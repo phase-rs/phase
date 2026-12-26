@@ -33,6 +33,7 @@ import { refreshServerDirectory } from "../../services/serverDirectory";
 import type { HostSeed } from "../../pages/multiplayerPageState";
 import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../../config/multiplayerServer";
 import { submitCandidateSeatDeck, useAiDeckCatalog } from "../../services/aiDeckCatalog";
+import { withUniversesBeyondPolicy } from "../../services/universesBeyond";
 import { useHordeSeating } from "../../hooks/useHordeSeating";
 import {
   cedhSeatProblem,
@@ -406,8 +407,14 @@ export function HostSetup({
     && (!isP2P || rememberedMinPlayers <= P2P_MAX_PEERS)
       ? lastHostConfig
       : null;
-  const initialFormatConfig =
+  const baseInitialFormatConfig =
     seedFormat ?? remembered?.formatConfig ?? storeFormatConfig ?? FORMAT_DEFAULTS.Commander;
+  // Non-UB is the instance default: a host starts with `universes_beyond:
+  // "banned"` unless they enabled "Allow Universes Beyond cards"; otherwise
+  // the remembered/room choice stands.
+  const initialFormatConfig = usePreferencesStore.getState().universesBeyondBanned
+    ? withUniversesBeyondPolicy(baseInitialFormatConfig, true)
+    : baseInitialFormatConfig;
   // Clamp a remembered player count to what this mode/format can actually seat.
   const seatCeiling = isP2P
     ? Math.min(initialFormatConfig.max_players, P2P_MAX_PEERS)
@@ -469,6 +476,7 @@ export function HostSetup({
   const aiDeckCatalog = useAiDeckCatalog({
     selectedFormat: formatConfig.format,
     selectedMatchType: effectiveMatchType,
+    universesBeyond: formatConfig.universes_beyond ?? null,
   });
   // A supplied-deck format's AI seats submit nothing, so no catalog deck is
   // needed and no per-seat deck picker is shown.
@@ -639,8 +647,14 @@ export function HostSetup({
     config: FormatConfig,
     savedId: string | null,
   ) => {
+    // Issue #12701: switching formats must not silently drop a host's
+    // Universes Beyond ban (FORMAT_DEFAULTS for other formats omit the field).
+    const preservedConfig =
+      formatConfig.universes_beyond === "banned" && config.universes_beyond !== "banned"
+        ? withUniversesBeyondPolicy(config, true)
+        : config;
     setSelectedFormat(format);
-    setLocalFormatConfig(config);
+    setLocalFormatConfig(preservedConfig);
     setSavedCustomFormatId(savedId);
     // Let multi-seat formats start at their own minimum (e.g. Commander's
     // min is 2, so it still defaults to a duel but users can bump up to 4).
@@ -1497,6 +1511,17 @@ export function HostSetup({
             desc={t("hostSetup.sandboxModeHelp")}
             on={formatConfig.allow_debug_actions}
             onChange={(v) => setLocalFormatConfig((prev) => ({ ...prev, allow_debug_actions: v }))}
+            accent={accentTone}
+          />
+          {/* Default (unchecked, non-UB): host-chosen Universes Beyond policy
+              for the room. Off = decks holding Universes Beyond cards are
+              rejected for every seat by the engine gate; check Allow UB to
+              permit them. */}
+          <OptionRow
+            label={t("hostSetup.universesBeyond")}
+            desc={t("hostSetup.universesBeyondHelp")}
+            on={formatConfig.universes_beyond !== "banned"}
+            onChange={(v) => setLocalFormatConfig((prev) => withUniversesBeyondPolicy(prev, !v))}
             accent={accentTone}
           />
           {!seed && (

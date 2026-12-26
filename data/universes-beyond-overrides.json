@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "note": "Small correction list for MTGJSON's set-level isUniversesBeyond flag. True marks a card from a mixed product (Secret Lair, The List) as Universes Beyond; false clears a false positive. Keep this short: new UB sets arrive through the flag, not through this list.",
+  "overrides": {
+    "Lara Croft, Tomb Raider": true,
+    "Aloy, Savior of Meridian": true,
+    "Deadpool, Trading Card": true
+  }
+}

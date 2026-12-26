@@ -234,6 +234,8 @@
     "invalidJoinServer": "Adres serwera w tym kodzie jest nieprawidłowy."
   },
   "hostSetup": {
+    "universesBeyond": "Allow Universes Beyond cards",
+    "universesBeyondHelp": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and players). Check to allow them.",
     "dedicatedUnavailable": "Żaden serwer dedykowany nie jest teraz dostępny. Możesz hostować grę przez P2P.",
     "hostDirectMatch": "Hostuj mecz bezpośredni",
     "hostMatch": "Hostuj mecz",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Żadna z {{selected}} wybranych talii nie jest legalna przy obecnych filtrach, więc losowi przeciwnicy korzystają ze wszystkich {{total}} talii."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "Ten pokój zezwala na karty Universes Beyond. Aby dołączyć, włącz Universes Beyond w ustawieniach gry albo wybierz pokój, który ich zakazuje.",
     "deckRejected": "Talia została odrzucona przez gospodarza.",
     "selectDeckFirst": "Wybierz talię przed kontynuowaniem.",
     "couldNotLoadDeck": "Nie udało się wczytać talii. Spróbuj zaimportować ją ponownie.",
@@ -373,5 +376,24 @@
     "finalViewsUnpublished": "Poddanie osiągnęło stan końcowy Full, ale nie udało się opublikować natywnych widoków końcowych.",
     "concedeUnreconciled": "Nie udało się uzgodnić wyniku poddania; miejsce pozostaje zablokowane.",
     "receiptUnsent": "Nie udało się wysłać trwałego potwierdzenia odbioru wyniku końcowego; oczekiwanie na ponowne dostarczenie"
+  },
+  "queue": {
+    "title": "Zagraj teraz",
+    "leave": "Opuść kolejkę",
+    "static": "Zawsze dostępne",
+    "rotating": "Zmienia się co tydzień",
+    "waiting": "oczekujących",
+    "playAiWhileWaiting": "Graj z AI w czasie oczekiwania",
+    "promptHost": "Znaleziono przeciwnika — hostować stół?",
+    "promptGuest": "Znaleziono przeciwnika — dołączyć do stołu?",
+    "promptWaiting": "Znaleziono przeciwnika — czekam na kod pokoju…",
+    "play": "Graj",
+    "connectFailed": "Nie udało się połączyć z lobby",
+    "joinFailed": "Nie udało się dołączyć do kolejki",
+    "joinTimeout": "Przekroczono czas dołączania do kolejki",
+    "connectionLost": "Utracono połączenie z lobby — opuszczono kolejkę",
+    "matchExpired": "Upłynął czas dopasowania — spróbuj ponownie",
+    "claimFailed": "Nie udało się rozpocząć meczu — dopasowanie nie jest już dostępne",
+    "opponentLeft": "Przeciwnik opuścił kolejkę — nadal czekasz"
   }
 }

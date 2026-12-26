@@ -159,3 +159,6 @@ triage/dashboard.md
 # Changelog backfill drafts — review staging only, never committed. The
 # canonical changelog lives at client/public/changelog.json.
 scripts/changelog/backfill-drafts.json
+
+# Centralised local cargo target-dir workaround for the broker wasm build
+lobby-worker/broker-wasm/target

@@ -159,7 +159,12 @@ describe("buildLegalAiDeckCatalog", () => {
     expect(catalog.candidates.map((candidate) => candidate.id)).toContain("saved:PDH Legal");
     expect(evaluateDeckCompatibility).toHaveBeenCalledWith(
       expect.objectContaining({ commander: ["Murmuring Mystic"] }),
-      { selectedFormat: "PauperCommander", selectedMatchType: "Bo1", summaryOnly: true },
+      {
+        selectedFormat: "PauperCommander",
+        selectedMatchType: "Bo1",
+        universesBeyond: null,
+        summaryOnly: true,
+      },
     );
   });
 
@@ -184,6 +189,7 @@ describe("buildLegalAiDeckCatalog", () => {
         selectedFormat: undefined,
         selectedMatchType: "Bo1",
         selectedChallengeDeck: "SauronHorde",
+        universesBeyond: null,
         summaryOnly: true,
       },
     );
@@ -193,6 +199,41 @@ describe("buildLegalAiDeckCatalog", () => {
     // Scans for different challenges must not share a request key.
     expect(catalogRequestKey(null, "Bo1", "SauronHorde")).not.toBe(
       catalogRequestKey(null, "Bo1", "CybermanHorde"),
+    );
+  });
+
+  it("filters Universes Beyond decks when the game policy bans them, and keeps them when allowed", async () => {
+    saveDeck("Rings Deck", deck("The One Ring"));
+    saveDeck("Plain Deck", deck("Plain Card"));
+    vi.mocked(evaluateDeckCompatibility).mockImplementation(async (parsed, options) =>
+      compatibility(
+        !(options?.universesBeyond === "banned" && parsed.main[0]?.name === "The One Ring")
+      )
+    );
+
+    const banned = await buildLegalAiDeckCatalog({
+      selectedFormat: "Standard",
+      selectedMatchType: "Bo1",
+      universesBeyond: "banned",
+    });
+    expect(banned.candidates.map((candidate) => candidate.id)).toContain("saved:Plain Deck");
+    expect(banned.candidates.map((candidate) => candidate.id)).not.toContain("saved:Rings Deck");
+    expect(evaluateDeckCompatibility).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ universesBeyond: "banned" }),
+    );
+
+    const allowed = await buildLegalAiDeckCatalog({
+      selectedFormat: "Standard",
+      selectedMatchType: "Bo1",
+      universesBeyond: "allowed",
+    });
+    expect(allowed.candidates.map((candidate) => candidate.id)).toEqual(
+      expect.arrayContaining(["saved:Plain Deck", "saved:Rings Deck"]),
+    );
+    // A different policy is a different request key (no stale catalog reuse).
+    expect(catalogRequestKey("Standard", "Bo1", null, "banned")).not.toBe(
+      catalogRequestKey("Standard", "Bo1", null, "allowed"),
     );
   });
 
@@ -277,7 +318,12 @@ describe("buildLegalAiDeckCatalog", () => {
     );
     expect(evaluateDeckCompatibility).toHaveBeenCalledWith(
       expect.objectContaining({ main: [{ count: 1, name: "Illegal Starter" }] }),
-      { selectedFormat: "Standard", selectedMatchType: "Bo1", summaryOnly: true },
+      {
+        selectedFormat: "Standard",
+        selectedMatchType: "Bo1",
+        universesBeyond: null,
+        summaryOnly: true,
+      },
     );
   });
 
@@ -407,7 +453,12 @@ describe("buildLegalAiDeckCatalog", () => {
     // — proving the engine ban-list check is consulted for precons.
     expect(evaluateDeckCompatibility).toHaveBeenCalledWith(
       expect.objectContaining({ commander: ["Zimone, Mystery Unraveler"] }),
-      { selectedFormat: "Commander", selectedMatchType: "Bo1", summaryOnly: true },
+      {
+        selectedFormat: "Commander",
+        selectedMatchType: "Bo1",
+        universesBeyond: null,
+        summaryOnly: true,
+      },
     );
   });
 

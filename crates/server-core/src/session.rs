@@ -8623,6 +8623,7 @@ mod tests {
         assert_eq!(sb, sb2);
         // Only the capability flag differs.
         let restored = FormatConfig {
+            universes_beyond: Default::default(),
             allow_debug_actions: false,
             ..sb
         };

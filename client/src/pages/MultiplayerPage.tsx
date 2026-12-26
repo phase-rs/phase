@@ -11,7 +11,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
-import type { GameFormat, JoinTargetInfo } from "../adapter/types";
+import type { GameFormat, JoinTargetInfo, UniversesBeyondPolicy } from "../adapter/types";
+import { withUniversesBeyondPolicy } from "../services/universesBeyond";
 import { useAudioContext } from "../audio/useAudioContext";
 import { DiscordBadge } from "../components/chrome/DiscordBadge";
 import { ScreenChrome } from "../components/chrome/ScreenChrome";
@@ -21,6 +22,7 @@ import { HostSetup } from "../components/lobby/HostSetup";
 import type { LobbyGame } from "../components/lobby/GameListItem";
 import { JoinErrorDialog } from "../components/lobby/JoinErrorDialog";
 import { LobbyView } from "../components/lobby/LobbyView";
+import { QueuePanel } from "../components/lobby/QueuePanel";
 import { PlayerIdentityBanner } from "../components/lobby/PlayerIdentityBanner";
 import { ServerOfflinePrompt } from "../components/lobby/ServerOfflinePrompt";
 import { ConnectionToast } from "../components/multiplayer/ConnectionToast";
@@ -69,10 +71,12 @@ import {
   hostingLobbySource,
   isServerCompatible,
   lobbySources,
+  FORMAT_DEFAULTS,
   useMultiplayerStore,
   type ConnectionMode,
   type LobbySource,
 } from "../stores/multiplayerStore";
+import { useQueueStore } from "../stores/queueStore";
 import { refreshServerDirectory } from "../services/serverDirectory";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
@@ -157,12 +161,17 @@ type PendingAction =
        * rather than to a value captured at submit time.
        */
       serverUrl: string | null;
+      /** The broker that paired a queue match; the host must register there. */
+      queueBrokerUrl?: string;
     }
   | {
       type: "join";
       code: string;
       password?: string;
       format?: GameFormat;
+      /** Issue #12701: the joined room's Universes Beyond policy (from its
+       *  format_config at lookup), threaded to the deck gate hints. */
+      universesBeyond?: UniversesBeyondPolicy | null;
       isP2P?: boolean;
       /**
        * The authority this join opens on, latched when the user acted. It
@@ -178,6 +187,11 @@ type PendingAction =
        * thread between clicking a game and picking a deck.
        */
       context?: LobbyGame;
+    }
+  | {
+      type: "queue";
+      format: GameFormat;
+      originUrl: string;
     };
 
 export function MultiplayerPage() {
@@ -258,7 +272,9 @@ function MultiplayerPageContent({
 
   const joinDraft = useMultiplayerDraftStore((s) => s.joinDraft);
 
-  const [activeDeckName, setActiveDeckName] = useState<string | null>(null);
+  const [activeDeckName, setActiveDeckName] = useState<string | null>(() =>
+    typeof localStorage === "undefined" ? null : localStorage.getItem(ACTIVE_DECK_KEY),
+  );
   const [showSettings, setShowSettings] = useState(false);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   // Host settings from a Discord host link, applied to HostSetup at mount.
@@ -303,6 +319,7 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  const sourceStatus = useMultiplayerStore((s) => s.sourceStatus);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);
@@ -324,10 +341,6 @@ function MultiplayerPageContent({
   // (no deck, no format, or not on host-setup). Evaluation runs through
   // the engine — the frontend never decides legality itself.
   const [liveCheck, setLiveCheck] = useState<LiveCheck>({ status: "idle" });
-
-  useEffect(() => {
-    setActiveDeckName(localStorage.getItem(ACTIVE_DECK_KEY));
-  }, []);
 
   useEffect(() => {
     const state = location.state as {
@@ -415,6 +428,7 @@ function MultiplayerPageContent({
         selectedFormat: format,
         playerCount:
           compatibilityPlayerCount ?? storeFormatConfig?.min_players ?? 2,
+        universesBeyond: storeFormatConfig?.universes_beyond ?? null,
       })
         .then((result) => {
           if (cancelled) return;
@@ -435,6 +449,7 @@ function MultiplayerPageContent({
     compatibilityPlayerCount,
     storeFormatConfig?.format,
     storeFormatConfig?.min_players,
+    storeFormatConfig?.universes_beyond,
   ]);
 
   // In deck-select, tapping a deck tile IS the confirmation — there's no
@@ -456,7 +471,10 @@ function MultiplayerPageContent({
       const pending = executeAction(action, name);
       const attempt = preparationAttempt.current;
       void pending.then((ok) => {
-        if (ok && attempt === preparationAttempt.current) setPendingAction(null);
+        if (ok && attempt === preparationAttempt.current) {
+          setPendingAction(null);
+          if (action.type === "queue") setView("lobby");
+        }
       });
       return;
     }
@@ -648,6 +666,9 @@ function MultiplayerPageContent({
           const compat = await evaluateDeckCompatibility(deck, {
             selectedFormat: format,
             playerCount: action.type === "host" ? action.settings.formatConfig.max_players : undefined,
+            universesBeyond: action.type === "host"
+              ? (action.settings.formatConfig.universes_beyond ?? null)
+              : ("universesBeyond" in action ? (action.universesBeyond ?? null) : null),
           });
           return compat.selected_format_compatible === false
             ? (compat.selected_format_reasons[0] ?? t("page.deckNotLegal", { format }))
@@ -681,6 +702,7 @@ function MultiplayerPageContent({
           if (refusal !== null) {
             showToast(refusal);
             setPendingAction(action);
+            if (action.type === "queue") setDeckSelectReturn("lobby");
             setView("deck-select");
             return false;
           }
@@ -698,6 +720,10 @@ function MultiplayerPageContent({
             return false;
           }
         }
+      }
+
+      if (action.type === "queue") {
+        return await useQueueStore.getState().join(action.format, action.originUrl);
       }
 
       if (action.type === "host") {
@@ -748,9 +774,10 @@ function MultiplayerPageContent({
         // guest links name.
         const resolved = action.connectionMode === "p2p"
           ? await store.resolveP2PBroker(
-              action.settings.requestedCode !== undefined
-                ? OFFICIAL_MULTIPLAYER_SERVER_URL
-                : store.hostingServer,
+              action.queueBrokerUrl
+                ?? (action.settings.requestedCode !== undefined
+                  ? OFFICIAL_MULTIPLAYER_SERVER_URL
+                  : store.hostingServer),
             )
           : {
               url: action.serverUrl,
@@ -836,11 +863,16 @@ function MultiplayerPageContent({
 
   // Host setup complete → execute immediately if a deck exists or the format supplies it, otherwise prompt
   const handleHostSetupComplete = useCallback(
-    async (settings: HostSettings, serverUrl: string | null): Promise<boolean> => {
+    async (
+      settings: HostSettings,
+      serverUrl: string | null,
+      queueBrokerUrl?: string,
+    ): Promise<boolean> => {
       preparationAttempt.current += 1;
       const action: PendingAction = {
         type: "host", settings, serverUrl,
         connectionMode: serverUrl === null ? "p2p" : "server",
+        queueBrokerUrl,
       };
       if (activeDeckName || isSuppliedFormat(settings.formatConfig.format)) {
         return executeAction(action, activeDeckName);
@@ -851,6 +883,53 @@ function MultiplayerPageContent({
     },
     [activeDeckName, executeAction],
   );
+
+  const handleQueuePlay = useCallback(
+    (format: GameFormat, originUrl: string) => {
+      const action: PendingAction = { type: "queue", format, originUrl };
+      if (activeDeckName) {
+        void executeAction(action, activeDeckName);
+        return;
+      }
+      setPendingAction(action);
+      setDeckSelectReturn("lobby");
+      setView("deck-select");
+    },
+    [activeDeckName, executeAction, setView],
+  );
+
+  // Host side of a queue match: the older queued player auto-hosts a normal
+  // P2P room on the originating broker, then claims the pair with the private
+  // token from QueueJoined. The handoff stays in this document so the queue
+  // store keeps the live subscription and can settle its membership on claim.
+  const queueHostHandoffPending = useQueueStore((s) => s.hostHandoffPending);
+  useEffect(() => {
+    if (!queueHostHandoffPending) return;
+    const handoff = useQueueStore.getState().consumeHostHandoff();
+    if (!handoff) return;
+    const baseConfig = FORMAT_DEFAULTS[handoff.format];
+    if (!baseConfig) return;
+    const formatConfig = handoff.onlyFaceNoUb
+      ? withUniversesBeyondPolicy(baseConfig, true)
+      : baseConfig;
+    const mp = useMultiplayerStore.getState();
+    const settings: HostSettings = {
+      displayName: mp.displayName || "Player",
+      public: true,
+      password: "",
+      timerSeconds: null,
+      formatConfig: { ...formatConfig, max_players: 2 },
+      matchType: "Bo1",
+      loopDetection: { type: "Off" },
+      aiSeats: [],
+      startWhenFull: true,
+      ranked: false,
+      roomName: null,
+      queuePairId: handoff.pairId,
+      queueClaimToken: handoff.claimToken,
+    };
+    void handleHostSetupComplete(settings, null, handoff.originUrl);
+  }, [queueHostHandoffPending, handleHostSetupComplete]);
 
   // Host Draft follows the player's transport choice, as Host Game does. A
   // player-hosted or unmade choice opens the multiplayer draft setup page. A
@@ -1085,6 +1164,7 @@ function MultiplayerPageContent({
       format?: GameFormat,
       context?: LobbyGame,
       onNotFound?: () => void,
+      autoDeck = false,
     ) => {
       preparationAttempt.current += 1;
       const trimmedCode = code.trim();
@@ -1112,13 +1192,18 @@ function MultiplayerPageContent({
           navigateDirectP2PJoin(directP2PCode);
           return;
         }
-        setPendingAction({
+        const directAction: PendingAction = {
           type: "join",
           code,
           password,
           format,
           origin,
-        });
+        };
+        if (autoDeck) {
+          const joined = await executeAction(directAction, activeDeckName);
+          if (joined) return;
+        }
+        setPendingAction(directAction);
         setView("deck-select");
         return;
       }
@@ -1164,6 +1249,7 @@ function MultiplayerPageContent({
         code,
         password: resolvedPassword,
         format: info.format_config?.format ?? format,
+        universesBeyond: info.format_config?.universes_beyond ?? null,
         isP2P: info.is_p2p,
         origin,
         context,
@@ -1171,6 +1257,10 @@ function MultiplayerPageContent({
       if (isSuppliedFormat(action.format)) {
         void executeAction(action);
         return;
+      }
+      if (autoDeck && activeDeckName) {
+        const joined = await executeAction(action, activeDeckName);
+        if (joined) return;
       }
       setPendingAction(action);
       setView("deck-select");
@@ -1181,7 +1271,7 @@ function MultiplayerPageContent({
   // Guest join from a Discord link. A room the host has not opened yet (or has
   // closed) is a wait, not an error, so "not found" offers Retry. The origin
   // is the link's, latched here and in the resulting pending join.
-  const joinFromBotLink = (code: string, origin: LobbySource) => {
+  const joinFromBotLink = (code: string, origin: LobbySource, autoDeck = false) => {
     setJoinErrorDialog(null);
     void handleJoinGame(code, origin, undefined, undefined, undefined, () =>
       setJoinErrorDialog({
@@ -1189,9 +1279,10 @@ function MultiplayerPageContent({
         message: t("page.waitingForHostMessage"),
         primaryAction: {
           label: t("connectionToast.retry"),
-          onClick: () => joinFromBotLink(code, origin),
+          onClick: () => joinFromBotLink(code, origin, autoDeck),
         },
       }),
+      autoDeck,
     );
   };
 
@@ -1212,7 +1303,7 @@ function MultiplayerPageContent({
           showToast(t("page.invalidGameLink"));
           return;
         }
-        joinFromBotLink(link.code, origin);
+        joinFromBotLink(link.code, origin, link.autoDeck === true);
         return;
       }
     }
@@ -1319,7 +1410,7 @@ function MultiplayerPageContent({
       setView(
         pendingAction?.type === "host"
           ? "host-setup"
-          : pendingAction?.type === "join"
+          : pendingAction?.type === "join" || pendingAction?.type === "queue"
             ? "lobby"
             : deckSelectReturn,
       );
@@ -1343,7 +1434,9 @@ function MultiplayerPageContent({
       ? pendingAction.settings.formatConfig.format
       : pendingAction?.type === "join"
         ? pendingAction.format
-        : storeFormatConfig?.format;
+        : pendingAction?.type === "queue"
+          ? pendingAction.format
+          : storeFormatConfig?.format;
 
   const title =
     view === "lobby"
@@ -1454,27 +1547,37 @@ function MultiplayerPageContent({
         )}
 
         {view === "lobby" && (
-          <LobbyView
-            // Remount on server change so local lobby state (playerCount,
-            // game list) resets and the subscription effect re-runs against
-            // the freshly-dialed socket — without this, switching servers
-            // left the previous region's PlayerCount on screen. lobbyRetryKey
-            // still drives the "Keep waiting" offline retry.
-            key={`${hostingServer ?? "direct"}:${lobbyRetryKey}`}
-            // Deliberately does NOT set a mode: the transport is chosen on
-            // Host Game itself, so arriving there keeps whatever the player
-            // last chose rather than silently overriding it.
-            onHostGame={() => {
-              preparationAttempt.current += 1;
-              // The lobby's own Host Game never inherits a Discord seed.
-              setHostSeed(null);
-              setView("host-setup");
-            }}
-            onHostDraft={handleHostDraft}
-            onJoinGame={handleJoinGame}
-            onSpectate={handleSpectate}
-            onServerOffline={handleServerOffline}
-          />
+          <>
+            <QueuePanel
+              enabled={
+                connectionMode === "p2p"
+                && hostingServer !== null
+                && sourceStatus.get(hostingServer)?.serverInfo?.queueEnabled === true
+              }
+              onPlay={handleQueuePlay}
+            />
+            <LobbyView
+              // Remount on server change so local lobby state (playerCount,
+              // game list) resets and the subscription effect re-runs against
+              // the freshly-dialed socket — without this, switching servers
+              // left the previous region's PlayerCount on screen. lobbyRetryKey
+              // still drives the "Keep waiting" offline retry.
+              key={`${hostingServer ?? "direct"}:${lobbyRetryKey}`}
+              // Deliberately does NOT set a mode: the transport is chosen on
+              // Host Game itself, so arriving there keeps whatever the player
+              // last chose rather than silently overriding it.
+              onHostGame={() => {
+                preparationAttempt.current += 1;
+                // The lobby's own Host Game never inherits a Discord seed.
+                setHostSeed(null);
+                setView("host-setup");
+              }}
+              onHostDraft={handleHostDraft}
+              onJoinGame={handleJoinGame}
+              onSpectate={handleSpectate}
+              onServerOffline={handleServerOffline}
+            />
+          </>
         )}
 
         {view === "host-setup" && (

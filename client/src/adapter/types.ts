@@ -539,6 +539,13 @@ export type DeckSizeRule =
   | { type: "Exactly"; data: number };
 
 /**
+ * Host-chosen Universes Beyond deck policy. Absent on the wire means `"allowed"`.
+ * The lobby join check requires a banned room when the joining player has
+ * Universes Beyond turned off.
+ */
+export type UniversesBeyondPolicy = "allowed" | "banned";
+
+/**
  * Provenance of `FormatConfig.deck_size`'s magnitude, mirroring the engine's
  * `DeckSizeOrigin`. `DraftSession` (CR 100.2b: a Cube session configures its
  * own minimum deck size) is admitted by the engine for Limited only.
@@ -643,6 +650,12 @@ export interface FormatConfig {
    */
   allow_debug_actions: boolean;
   /**
+   * Host-chosen Universes Beyond policy. Absent means `"allowed"` (the engine
+   * skips serializing the default); `"banned"` rejects Universes Beyond cards
+   * in any deck for this game. Host choice like `allow_debug_actions`.
+   */
+  universes_beyond?: UniversesBeyondPolicy;
+  /**
    * Present exactly when `format` is a `Custom:<id>` string, and then
    * `custom_rules.id` must equal that id — the engine's
    * `validate_custom_rules_consistency` enforces the biconditional in both
@@ -688,6 +701,16 @@ export type CompanionSlot =
   | { type: "LimitedPool" };
 
 // ── Lobby ────────────────────────────────────────────────────────────────
+
+export interface QueueMatchView {
+  pair_id: string;
+  format: GameFormat;
+  host_queue_id: string;
+  guest_queue_id: string;
+  host_name: string;
+  guest_name: string;
+  game_code?: string | null;
+}
 
 /**
  * Wire-level lobby row as broadcast by `phase-server`. Field names are

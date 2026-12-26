@@ -234,6 +234,8 @@
     "invalidJoinServer": "Die Serveradresse in diesem Beitrittscode ist ungültig."
   },
   "hostSetup": {
+    "universesBeyond": "Allow Universes Beyond cards",
+    "universesBeyondHelp": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and players). Check to allow them.",
     "dedicatedUnavailable": "Derzeit ist kein dedizierter Server verfügbar. Du kannst ein Spiel per P2P hosten.",
     "hostDirectMatch": "Direkte Partie hosten",
     "hostMatch": "Partie hosten",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Keines der {{selected}} gewählten Decks ist unter den aktuellen Filtern legal, daher ziehen zufällige KI-Gegner aus allen {{total}} Decks."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "Dieser Raum erlaubt Universes-Beyond-Karten. Aktiviere Universes Beyond in der Spieleinrichtung, um beizutreten, oder wähle einen Raum, der sie verbietet.",
     "deckRejected": "Das Deck wurde vom Host abgelehnt.",
     "selectDeckFirst": "Wähle ein Deck, bevor du fortfährst.",
     "couldNotLoadDeck": "Deck konnte nicht geladen werden. Versuche, es erneut zu importieren.",
@@ -373,5 +376,24 @@
     "finalViewsUnpublished": "Die Aufgabe hat einen Full-Endzustand erreicht, aber die nativen Endansichten konnten nicht veröffentlicht werden.",
     "concedeUnreconciled": "Das Ergebnis der Aufgabe konnte nicht abgeglichen werden; der Platz bleibt gesperrt.",
     "receiptUnsent": "Die dauerhafte Empfangsbestätigung für das Endergebnis konnte nicht gesendet werden; warte auf erneute Zustellung"
+  },
+  "queue": {
+    "title": "Jetzt spielen",
+    "leave": "Warteschlange verlassen",
+    "static": "Immer verfügbar",
+    "rotating": "Wechselt wöchentlich",
+    "waiting": "wartend",
+    "playAiWhileWaiting": "Während des Wartens gegen KI spielen",
+    "promptHost": "Gegner gefunden — Tisch hosten?",
+    "promptGuest": "Gegner gefunden — Tisch beitreten?",
+    "promptWaiting": "Gegner gefunden — warte auf den Raumcode…",
+    "play": "Spielen",
+    "connectFailed": "Verbindung zur Lobby fehlgeschlagen",
+    "joinFailed": "Beitritt zur Warteschlange fehlgeschlagen",
+    "joinTimeout": "Zeitüberschreitung beim Beitritt zur Warteschlange",
+    "connectionLost": "Lobbyverbindung verloren — Warteschlange verlassen",
+    "matchExpired": "Zeitüberschreitung beim Match — erneut suchen",
+    "claimFailed": "Match konnte nicht gestartet werden — die Warteschlangen-Paarung ist nicht mehr verfügbar",
+    "opponentLeft": "Gegner hat die Warteschlange verlassen — du wartest weiter"
   }
 }

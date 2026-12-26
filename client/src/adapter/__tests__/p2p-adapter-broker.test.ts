@@ -170,6 +170,7 @@ function makeBrokerMock(): BrokerClient & {
     })),
     updateMetadata: vi.fn(),
     unregister,
+    claimQueueMatch: vi.fn(),
     close: vi.fn(),
   };
 }

@@ -89,7 +89,7 @@
         "p2p-host": "P2P",
         "p2p-join": "P2P"
       },
-      "tagline": "An open-source Magic: The Gathering rules engine and game client",
+      "tagline": "The place to play formats you can't find elsewhere — Heirloom house format, free cards.",
       "turn": "Turn {{n}}",
       "yourTurn": "Your turn",
       "opponentTurn": "Opponent's turn",

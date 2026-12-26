@@ -1,0 +1,5291 @@
+{
+ "version": 1,
+ "sets": {
+  "FRA": {
+   "name": "Reality Fracture",
+   "cards": [
+    {
+     "name": "Emrakul, the Exigent Doom",
+     "rarity": "mythic",
+     "colors": []
+    },
+    {
+     "name": "Academic Ascent",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Campus Crier",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Enlightened Confidant",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Fateshaper Aspirant",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Flickering Hound",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Generous Revival",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Germinate Recruits",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Graft Surgeon",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Guiding Hydra",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Hexhaven Battalion",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Kindred Judgment",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Loyal Tutor",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Memory Trap",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Predictive Preparations",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Prophesied End",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Refute Destiny",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Repurposed Enforcer",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Return to the Light Realms",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Shatterwing Pegasus",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Surgical Precision",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Unflinching Hortimancer",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Your Fate Ends Here",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Countersculpt",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Cruel Calculations",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Cryotheory Adept",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Divining Duelist",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Icy Reception",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Infinite Coursework",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Jace's Machinations",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Mindseeker Oculus",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Perfected Theory",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Plan for All Outcomes",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Precise Redaction",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Protege's Awakening",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Seasoned Cryomancer",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Sphinx of False Conclusions",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Sphinx's Approach",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Surveillance Phantasm",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "The Theorist, Jace Beleren",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Theorist's Proxy",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Undulating Witness",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Unsummon",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Apex Witchstalker",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Break Under Pressure",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Cast Away Doubt",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dark Matter Manipulator",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Darklight Phoenix",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Extended Absence",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Extrapolate the Impossible",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Last Gasp",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Lich's Relic",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Multiply by Zero",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Overwrite the Multiverse",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Rampart Hunter",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Rank Rat",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Rewrite Regrets",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Rise of the Deathbringer",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Sanctum Lurker",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Screeching Soulbreaker",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Silence the Echo",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Solve for Disappointment",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Terminal Criticism",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Theoretical Necromancer",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Vraska's Final Mercy",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Ajani's Anguish",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Artifist Acumen",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Awaken the Inferno",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Blazing Crescendo",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Chandra's Emberling",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Command the Stage",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Craterclaw Colossus",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Curse-Marred Demon",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Draconic Visitor",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Eardrum Rattler",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Essence Burn",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Face Yourself",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Fulminous Forte",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Heartstring Puller",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Identity Echo",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Master of Barbs",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "No Admittance",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Skilled Battlecarver",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Stingcaster Mage",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tether Technician",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Violent Echoes",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Wrath of the Bloodmane",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Arcane Amphisbaena",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Bestial Incursion",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Budding Insurgent",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Compel Brutality",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Flourishing Grapple",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Gardenize",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Greenhouse Propagator",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Hexhaven Invigorator",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Hungering Puppetbeast",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Hunter's Axe",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Inspired Tethermage",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Omnipresence",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Puppet Crafting",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Restore with Empathy",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Simulacrum Shaper",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Something Worth Saving",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Sureshot Sower",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Tarmogoyf",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Tethermage's Advantage",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Verdant Kraken",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Vinelasher Adept",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Wrecking Gecko",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Aerid Konstrari",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Avatar of Burgeoning Echoes",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Blessed Ghoul",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Bloombrute",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Charge the Sanctum",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Clash of Elements",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Craftwork Crusher",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Denzilore Fatehold",
+     "rarity": "mythic",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Desperate Futurescribe",
+     "rarity": "uncommon",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Entrust the Spark",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Fatehold Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Ferocity of the Hunt",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Frostbite Pyromental",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Grim Repriser",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Ingris Stingerquill",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Konstrari Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Kwia Vigorbloom",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Mind Meanderer",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Null Summoner",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Primal Witchstalker",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Proctor of Potential",
+     "rarity": "rare",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Recursive Recruitment",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Solarium Sentry",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Solitary Cell",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Stingerquill Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Stinging Vitriol",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Tam's Resistance",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Tenured Tethermage",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Theorix Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Twinned Vision",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Twisted Fates",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Uldaros Theorix",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Vigorbloom Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Vindictive Triumph",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Warrior's Blades",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Afterthought Sentry",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Archive Arbiter",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Codie, Ravenous Codex",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "The Echoverse Fulcrum",
+     "rarity": "mythic",
+     "colors": []
+    },
+    {
+     "name": "Eye of Jace",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Keeper of the Quiet Hour",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Living Library",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Medic's Kitesail",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Murmuring Volume",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Dedicated Commons",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Deserted Beach",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Fatehold Annex",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Formidable Commons",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Hall of Echoes",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Haunted Ridge",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Hexhaven Dueling Arena",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Innovative Commons",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Konstrari Annex",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Meticulous Commons",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Overgrown Farmland",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Rockfall Vale",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Roiling Canopy",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Room of Refuge",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Shipwreck Marsh",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Stingerquill Annex",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Theorist's Sanctum",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Theorix Annex",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Transformative Commons",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Vigorbloom Annex",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Ajani Resolute",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Danitha, Sword of Hope",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Ghalta the Immovable",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Gideon's Memorial",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Koth of the Homestead",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Liliana the Faultless",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Lyra, Archangel of Dawn",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Rescue Girl, First Responder",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Saheeli, Consul of Oversight",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Teyo, Lightshield Expert",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Thalia, the Survivor",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Tomik, Orzhov Lawmage",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Way of the Healer",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Way of the Mentor",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Yoshimaru, Beloved Companion",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Yuriko, Blade of the Mighty",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Arni, Humble Scribe",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Chandra, Chill of Compliance",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Fblthp, Impossibly Lost",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Geist of Saint Thalia",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Hapatra, the Desert Frost",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Jace, Reality Sculptor",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Lyra, Tolarian Archangel",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Proft, Consulting Detective",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Ruric Thar, Biomagus",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Samut, Tyrant of Naktamun",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Tetsuko Umezawa, Fugitive",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Traxos, Academy Guardian",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Way of the Cryomancer",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Way of the Mind Sculptor",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Yargle, Goliath of Otaria",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Yuriko, Hope from the Shadows",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Danitha, Spear of Agony",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Gallia, Tragic Host",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Garruk, Veiled Butcher",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Gideon the Oathless",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Liliana the Repentant",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Loot, the Anomaly",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Mabel, Bitter Recluse",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Massacre Girl, Most Wanted",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Proft, Sinister Mastermind",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Teyo, Diamondblade Mage",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Tinybones, Pocket Nuisance",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Way of the Deathbringer",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Way of the Necromancer",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Winter, Tormented Loner",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Yargle, Glutton of Urborg",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Ajani Unrelenting",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Arni, Renowned Champion",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Chandra, Torch of Defiance",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Gallia, the Merrymaker",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Jiang Yanggu, Alone",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Kiora of Fire and Ashes",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Koth, the Geomancer",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Marwyn, the Clearcutter",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Pia, Determined Rebuilder",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Samut, Hazoret's Champion",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tetsuko Umezawa, Pursuer",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tomik, Izzet Sparkmage",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Way of the Pyromancer",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Way of the Warlord",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Winter, Team Player",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Edgar, Moonlit Sovereign",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Fblthp, Knows the Way",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Garruk, Curse Breaker",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Ghalta the Unstoppable",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Jiang Yanggu, Never Alone",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Loot, the Nexus",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Marwyn, the Preserver",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Pia, Aether Ascetic",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Ruric Thar, Magecrusher",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Titanbones, Towering Heart",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Way of the Paradox",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Way of the Wildspeaker",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Yoshimaru, Scrappy Stray",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Edgar, Ancient Bloodlord",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Hapatra, the Desert Fang",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Karn, Gilded Guardian",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G",
+      "R",
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Kiora of Salt and Sand",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Mabel, Valley Hero",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Saheeli, Jewel of Avishkar",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Tam, the Possibility",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Vraska, Soul of Stone",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Vraska, the Cutting Glare",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Karn, Argent Defender",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Traxos, Scourge Eternal",
+     "rarity": "uncommon",
+     "colors": []
+    }
+   ]
+  },
+  "SOS": {
+   "name": "Secrets of Strixhaven",
+   "cards": [
+    {
+     "name": "The Dawning Archaic",
+     "rarity": "mythic",
+     "colors": []
+    },
+    {
+     "name": "Rancorous Archaic",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Sundering Archaic",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Together as One",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Transcendent Archaic",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Ajani's Response",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Antiquities on the Loose",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Ascendant Dustspeaker",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Daydream",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Dig Site Inventory",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Eager Glyphmage",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Ennis, Debate Moderator",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Erode",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Graduation Day",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Group Project",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Harsh Annotation",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Informed Inkwright",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Inkshape Demonstrator",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Interjection",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Owlin Historian",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Practiced Offense",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Primary Research",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Rapier Wit",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Rehearsed Debater",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Restoration Seminar",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Shattered Acolyte",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Soaring Stoneglider",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Stand Up for Yourself",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Stirring Hopesinger",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Stone Docent",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Summoned Dromedary",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Banishing Betrayal",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Brush Off",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Chase Inspiration",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Deluge Virtuoso",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Divergent Equation",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Echocasting Symposium",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Essence Scatter",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Exhibition Tidecaller",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Flow State",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Fractal Anomaly",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Fractalize",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Homesickness",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Hydro-Channeler",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Mana Sculpt",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Mathemagics",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Matterbending Mage",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Muse Seeker",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Muse's Encouragement",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Orysa, Tide Choreographer",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Pensive Professor",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Procrastinate",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Quick Study",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Run Behind",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Tester of the Tangential",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Textbook Tabulator",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Wisdom of Ages",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Arcane Omens",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Arnyn, Deathbloom Botanist",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Burrog Banemaker",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Cost of Brilliance",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Decorum Dissertation",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dissection Practice",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "End of the Hunt",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Eternal Student",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Foolish Fate",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Forum Necroscribe",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Last Gasp",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Lecturing Scornmage",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Masterful Flourish",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Melancholic Poet",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Moseo, Vein's New Dean",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Poisoner's Apprentice",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Postmortem Professor",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Pox Plague",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Pull from the Grave",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Rabid Attack",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Ral Zarek, Guest Lecturer",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Send in the Pest",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Sneering Shadewriter",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Tragedy Feaster",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Ulna Alley Shopkeep",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Wander Off",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Withering Curse",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Ancestral Anger",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Archaic's Agony",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Artistic Process",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Charging Strifeknight",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Choreographed Sparks",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Duel Tactics",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Expressive Firedancer",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Flashback",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Garrison Excavator",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Heated Argument",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Impractical Joke",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Improvisation Capstone",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Living History",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Magmablood Archaic",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Mica, Reader of Ruins",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Molten-Core Maestro",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Rearing Embermare",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Rubble Rouser",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Seize the Spoils",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Steal the Show",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tablet of Discovery",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tackle Artist",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Thunderdrum Soloist",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tome Blast",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Unsubtle Mockery",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Zealous Lorecaster",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Aberrant Manawurm",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Additive Evolution",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Ambitious Augmenter",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Burrog Barrage",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Chelonian Tackle",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Comforting Counsel",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Efflorescence",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Emil, Vastlands Roamer",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Environmental Scientist",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Follow the Lumarets",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Germination Practicum",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Glorious Decay",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Hungry Graffalon",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Lumaret's Favor",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Mindful Biomancer",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Noxious Newt",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Oracle's Restoration",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Pestbrood Sloth",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Planar Engineering",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Shopkeeper's Bane",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Slumbering Trudge",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Snarl Song",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Tenured Concocter",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Thornfist Striker",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Topiary Lecturer",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Wild Hypothesis",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Wildgrowth Archaic",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Zimone's Experiment",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Abstract Paintmage",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Applied Geometry",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Ark of Hunger",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Aziza, Mage Tower Captain",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Berta, Wise Extrapolator",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Blech, Loafing Pest",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Bogwater Lumaret",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Borrowed Knowledge",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Cauldron of Essence",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Colorstorm Stallion",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Colossus of the Blood Age",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Conciliator's Duelist",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Cuboid Colony",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Dina's Guidance",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Elemental Mascot",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Embrace the Paradox",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Essenceknit Scholar",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Fix What's Broken",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Fractal Mascot",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Fractal Tender",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Geometer's Arthropod",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Grapple with Death",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Growth Curve",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Hardened Academic",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Imperious Inkmage",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Inkling Mascot",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Killian's Confidence",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Lorehold Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Lorehold, the Historian",
+     "rarity": "mythic",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Mind into Matter",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Mind Roots",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Molten Note",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Moment of Reckoning",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Nita, Forum Conciliator",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Old-Growth Educator",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Paradox Surveyor",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Pest Mascot",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Practiced Scrollsmith",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Prismari Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Prismari, the Inspiration",
+     "rarity": "mythic",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Proctor's Gaze",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Professor Dellian Fel",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Pterafractyl",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Pursue the Past",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Quandrix Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Quandrix, the Proof",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Rapturous Moment",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Render Speechless",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Resonating Lute",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Root Manipulation",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Scolding Administrator",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Silverquill Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Silverquill, the Disputant",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Snooping Page",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Social Snub",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Spectacular Skywhale",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Spirit Mascot",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Splatter Technique",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Stadium Tidalmage",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Startled Relic Sloth",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Stirring Honormancer",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Stress Dream",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Suspend Aggression",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Teacher's Pest",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Traumatic Critique",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Vibrant Outburst",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Vicious Rivalry",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Visionary's Dance",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Wilt in the Heat",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Witherbloom Charm",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Witherbloom, the Balancer",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Zaffai and the Tempests",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Biblioplex Tomekeeper",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Diary of Dreams",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Mage Tower Referee",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Page, Loose Leaf",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Potioner's Trove",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Strixhaven Skycoach",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Deathcap Glade",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Dreamroot Cascade",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Fields of Strife",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Forum of Amity",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Great Hall of the Biblioplex",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Paradox Gardens",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Petrified Hamlet",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Shattered Sanctum",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Skycoach Waypoint",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Spectacle Summit",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Stormcarved Coast",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Sundown Pass",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Terramorphic Expanse",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Titan's Grave",
+     "rarity": "common",
+     "colors": []
+    }
+   ]
+  },
+  "ECL": {
+   "name": "Lorwyn Eclipsed",
+   "cards": [
+    {
+     "name": "Changeling Wayfinder",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Rooftop Percher",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Adept Watershaper",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Ajani, Outland Chaperone",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Appeal to Eirdu",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Bark of Doran",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Burdened Stoneback",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Champion of the Clachan",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Clachan Festival",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Crib Swap",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Curious Colossus",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Encumbered Reejerey",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Evershrike's Gift",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Flock Impostor",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Gallant Fowlknight",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Goldmeadow Nomad",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Keep Out",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Kinbinding",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Kinsbaile Aspirant",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Kinscaer Sentry",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Kithkeeper",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Liminal Hold",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Meanders Guide",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Moonlit Lamenter",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Morningtide's Light",
+     "rarity": "mythic",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Personify",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Protective Response",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Pyrrhic Strike",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Reluctant Dounguard",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Rhys, the Evermore",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Riverguard's Reflexes",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Shore Lurker",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Slumbering Walker",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Spiral into Solitude",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Sun-Dappled Celebrant",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Thoughtweft Imbuer",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Timid Shieldbearer",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Tributary Vaulter",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Wanderbrine Preacher",
+     "rarity": "common",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Wanderbrine Trapper",
+     "rarity": "uncommon",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Winnowing",
+     "rarity": "rare",
+     "colors": [
+      "W"
+     ]
+    },
+    {
+     "name": "Aquitect's Defenses",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Blossombind",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Champions of the Shoal",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Disruptor of Currents",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Flitterwing Nuisance",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Glamer Gifter",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Glamermite",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Glen Elendra Guardian",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Glen Elendra's Answer",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Gravelgill Scoundrel",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Harmonized Crescendo",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Illusion Spinners",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Kulrath Mystic",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Loch Mare",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Lofty Dreams",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Mirrorform",
+     "rarity": "mythic",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Noggle the Mind",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Omni-Changeling",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Pestered Wellguard",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Rime Chill",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Rimefire Torque",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Rimekin Recluse",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Run Away Together",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Shinestriker",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Silvergill Mentor",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Silvergill Peddler",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Spell Snare",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Stratosoarer",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Summit Sentinel",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Sunderflock",
+     "rarity": "rare",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Swat Away",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Tanufel Rimespeaker",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Temporal Cleansing",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Thirst for Identity",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Unexpected Assistance",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Unwelcome Sprite",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Wanderwine Distracter",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Wanderwine Farewell",
+     "rarity": "uncommon",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Wild Unraveling",
+     "rarity": "common",
+     "colors": [
+      "U"
+     ]
+    },
+    {
+     "name": "Auntie's Sentence",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Barbed Bloodletter",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Bile-Vial Boggart",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Bitterbloom Bearer",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Blight Rot",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Blighted Blackthorn",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Bloodline Bidding",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Boggart Mischief",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Boggart Prankster",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Bogslither's Embrace",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Champion of the Weird",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Creakwood Safewright",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Darkness Descends",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dawnhand Dissident",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dawnhand Eulogist",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dose of Dawnglow",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Dream Seizer",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Gloom Ripper",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Gnarlbark Elm",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Graveshifter",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Gutsplitter Gang",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Heirloom Auntie",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Iron-Shield Elf",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Moonglove Extractor",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Moonshadow",
+     "rarity": "mythic",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Mornsong Aria",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Mudbutton Cursetosser",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Nameless Inversion",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Nightmare Sower",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Perfect Intimidation",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Requiting Hex",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Retched Wretch",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Scarblade Scout",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Scarblade's Malice",
+     "rarity": "common",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Shimmercreep",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Taster of Wares",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Twilight Diviner",
+     "rarity": "rare",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Unbury",
+     "rarity": "uncommon",
+     "colors": [
+      "B"
+     ]
+    },
+    {
+     "name": "Boldwyr Aggressor",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Boneclub Berserker",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Boulder Dash",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Brambleback Brute",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Burning Curiosity",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Champion of the Path",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Cinder Strike",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Collective Inferno",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Elder Auntie",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "End-Blaze Epiphany",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Enraged Flamecaster",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Explosive Prodigy",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Feed the Flames",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Flame-Chain Mauler",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Flamebraider",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Flamekin Gildweaver",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Giantfall",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Goatnap",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Goliath Daydreamer",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Gristle Glutton",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Hexing Squelcher",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Impolite Entrance",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Kindle the Inner Flame",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Kulrath Zealot",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Lasting Tarfire",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Lavaleaper",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Meek Attack",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Reckless Ransacking",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Scuzzback Scrounger",
+     "rarity": "rare",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Sear",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Sizzling Changeling",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Soul Immolation",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Soulbright Seeker",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Sourbread Auntie",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Spinerock Tyrant",
+     "rarity": "mythic",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Squawkroaster",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Sting-Slinger",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Tweeze",
+     "rarity": "common",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Warren Torchmaster",
+     "rarity": "uncommon",
+     "colors": [
+      "R"
+     ]
+    },
+    {
+     "name": "Assert Perfection",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Aurora Awakener",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Bloom Tender",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Blossoming Defense",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Bristlebane Battler",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Bristlebane Outrider",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Celestial Reunion",
+     "rarity": "mythic",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Champions of the Perfect",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Chomping Changeling",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Crossroads Watcher",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Dawn's Light Archer",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Dundoolin Weaver",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Formidable Speaker",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Gilt-Leaf's Embrace",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Great Forest Druid",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Luminollusk",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Lys Alana Dignitary",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Lys Alana Informant",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Midnight Tilling",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Mistmeadow Council",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Moon-Vigil Adherents",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Morcant's Eyes",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Mutable Explorer",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Pitiless Fists",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Prismabasher",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Prismatic Undercurrents",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Pummeler for Hire",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Safewright Cavalry",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Sapling Nursery",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Selfless Safewright",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Shimmerwilds Growth",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Spry and Mighty",
+     "rarity": "rare",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Surly Farrier",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Tend the Sprigs",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Thoughtweft Charge",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Unforgiving Aim",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Vinebred Brawler",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Virulent Emissary",
+     "rarity": "uncommon",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Wildvine Pummeler",
+     "rarity": "common",
+     "colors": [
+      "G"
+     ]
+    },
+    {
+     "name": "Abigale, Eloquent First-Year",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Ashling's Command",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Boggart Cursecrafter",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Bre of Clan Stoutarm",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Brigid's Command",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Catharsis",
+     "rarity": "mythic",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Chaos Spewer",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Chitinous Graspling",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Deceit",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Deepchannel Duelist",
+     "rarity": "uncommon",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Deepway Navigator",
+     "rarity": "rare",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Doran, Besieged by Time",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Dream Harvest",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Eclipsed Boggart",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Eclipsed Elf",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Eclipsed Flamekin",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Eclipsed Kithkin",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Eclipsed Merrow",
+     "rarity": "uncommon",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Emptiness",
+     "rarity": "mythic",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Feisty Spikeling",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Figure of Fable",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Flaring Cinder",
+     "rarity": "common",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Gangly Stompling",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Glister Bairn",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Grub's Command",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "High Perfect Morcant",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Hovel Hurler",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Kirol, Attentive First-Year",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "W"
+     ]
+    },
+    {
+     "name": "Lluwen, Imperfect Naturalist",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Maralen, Fae Ascendant",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Merrow Skyswimmer",
+     "rarity": "common",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Mischievous Sneakling",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Morcant's Loyalist",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Noggle Robber",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Prideful Feastling",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Raiding Schemes",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Reaping Willow",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "W"
+     ]
+    },
+    {
+     "name": "Sanar, Innovative First-Year",
+     "rarity": "rare",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Shadow Urchin",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "R"
+     ]
+    },
+    {
+     "name": "Stoic Grove-Guide",
+     "rarity": "common",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Sygg's Command",
+     "rarity": "rare",
+     "colors": [
+      "U",
+      "W"
+     ]
+    },
+    {
+     "name": "Tam, Mindful First-Year",
+     "rarity": "rare",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Thoughtweft Lieutenant",
+     "rarity": "uncommon",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Trystan's Command",
+     "rarity": "rare",
+     "colors": [
+      "B",
+      "G"
+     ]
+    },
+    {
+     "name": "Twinflame Travelers",
+     "rarity": "uncommon",
+     "colors": [
+      "R",
+      "U"
+     ]
+    },
+    {
+     "name": "Vibrance",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "R"
+     ]
+    },
+    {
+     "name": "Voracious Tome-Skimmer",
+     "rarity": "uncommon",
+     "colors": [
+      "B",
+      "U"
+     ]
+    },
+    {
+     "name": "Wary Farmer",
+     "rarity": "common",
+     "colors": [
+      "G",
+      "W"
+     ]
+    },
+    {
+     "name": "Wistfulness",
+     "rarity": "mythic",
+     "colors": [
+      "G",
+      "U"
+     ]
+    },
+    {
+     "name": "Chronicle of Victory",
+     "rarity": "mythic",
+     "colors": []
+    },
+    {
+     "name": "Dawn-Blessed Pennant",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Firdoch Core",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Foraging Wickermaw",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Gathering Stone",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Mirrormind Crown",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Puca's Eye",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Springleaf Drum",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Stalactite Dagger",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Blood Crypt",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Eclipsed Realms",
+     "rarity": "uncommon",
+     "colors": []
+    },
+    {
+     "name": "Evolving Wilds",
+     "rarity": "common",
+     "colors": []
+    },
+    {
+     "name": "Hallowed Fountain",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Overgrown Tomb",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Steam Vents",
+     "rarity": "rare",
+     "colors": []
+    },
+    {
+     "name": "Temple Garden",
+     "rarity": "rare",
+     "colors": []
+    }
+   ]
+  }
+ }
+}

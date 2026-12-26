@@ -23,6 +23,7 @@ pub mod env;
 pub mod inbound_guard;
 pub mod lobby;
 pub mod protocol;
+pub mod queue;
 pub mod reservation_auth;
 pub mod snapshot_codec;
 pub mod tournament;
@@ -54,8 +55,13 @@ pub use lobby::{
 };
 pub use protocol::{
     parse_lobby_client_message, DraftLobbyMetadata, LobbyClientMessage, LobbyGame,
-    LobbyServerMessage, ParsedFrame, ServerErrorCode, ServerMode, LOBBY_PROTOCOL_VERSION,
-    MIN_SUPPORTED_LOBBY_PROTOCOL, MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION,
+    LobbyServerMessage, ParsedFrame, QueueCancelReason, QueueFormatCount, QueueMatchView,
+    ServerErrorCode, ServerMode, LOBBY_PROTOCOL_VERSION, MIN_SUPPORTED_LOBBY_PROTOCOL,
+    MIN_SUPPORTED_PROTOCOL, PROTOCOL_VERSION,
+};
+pub use queue::{
+    QueueEntry, QueueEntryState, QueueJoinOutcome, QueueLeaveOutcome, QueueManager, QueuePair,
+    MAX_QUEUE_ENTRIES, QUEUE_PAIR_TTL_MS,
 };
 pub use reservation_auth::{
     conn_holds_reservation, consume_owned_reservation, release_owned_reservation,

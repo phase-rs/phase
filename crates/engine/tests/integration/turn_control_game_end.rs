@@ -338,6 +338,7 @@ fn the_play_draw_prompt_routes_to_its_own_seat() {
 fn a_format_without_a_sideboard_still_routes_to_the_owner() {
     let state = game_ended_by_a_loop_draw_under_control(
         FormatConfig {
+            universes_beyond: Default::default(),
             sideboard_policy: SideboardPolicy::Forbidden,
             ..FormatConfig::standard()
         },

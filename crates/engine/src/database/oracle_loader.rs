@@ -171,6 +171,7 @@ pub(crate) fn load_from_atomic_cards(atomic: AtomicCardsFile) -> CardDatabase {
         layout_index,
         legalities,
         printings_index: HashMap::new(),
+        universes_beyond_index: Default::default(),
         rulings_index: HashMap::new(),
         errors,
         bracket_lists: Default::default(),

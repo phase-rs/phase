@@ -1,0 +1,2085 @@
+{
+  "version": 1,
+  "decks": [
+    {
+      "id": "modern-burn",
+      "name": "Modern Burn",
+      "format_ids": [
+        "modern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Lightning Bolt and friends point at the opponent until life reaches zero.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Goblin Guide",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Eidolon of the Great Revel",
+          "count": 4
+        },
+        {
+          "name": "Searing Blaze",
+          "count": 4
+        },
+        {
+          "name": "Skewer the Critics",
+          "count": 4
+        },
+        {
+          "name": "Light Up the Stage",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 2
+        },
+        {
+          "name": "Searing Blood",
+          "count": 2
+        },
+        {
+          "name": "Roiling Vortex",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "legacy-burn",
+      "name": "Legacy Burn",
+      "format_ids": [
+        "legacy"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Cheap red spells; Price of Progress punishes greedy manabases.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Price of Progress",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Goblin Guide",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Eidolon of the Great Revel",
+          "count": 4
+        },
+        {
+          "name": "Light Up the Stage",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Red Elemental Blast",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "vintage-burn",
+      "name": "Vintage Red Burn",
+      "format_ids": [
+        "vintage"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Budget-friendly red burn shell for learning the Vintage table.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Price of Progress",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Goblin Guide",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Eidolon of the Great Revel",
+          "count": 4
+        },
+        {
+          "name": "Light Up the Stage",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Ravenous Trap",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "pioneer-mono-red",
+      "name": "Pioneer Mono-Red",
+      "format_ids": [
+        "pioneer"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Fast red creatures with cheap burn to clear blockers.",
+      "main": [
+        {
+          "name": "Kumano Faces Kakkazan",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Emberheart Challenger",
+          "count": 4
+        },
+        {
+          "name": "Soul-Scar Mage",
+          "count": 4
+        },
+        {
+          "name": "Monstrous Rage",
+          "count": 4
+        },
+        {
+          "name": "Lightning Strike",
+          "count": 4
+        },
+        {
+          "name": "Play with Fire",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 4
+        },
+        {
+          "name": "Wizard's Lightning",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Rending Volley",
+          "count": 4
+        },
+        {
+          "name": "Roast",
+          "count": 4
+        },
+        {
+          "name": "Fry",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "standard-mono-red",
+      "name": "Standard Mono-Red Prowess",
+      "format_ids": [
+        "standard"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Cheap red threats grow with every spell you cast.",
+      "main": [
+        {
+          "name": "Heartfire Hero",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Emberheart Challenger",
+          "count": 4
+        },
+        {
+          "name": "Screaming Nemesis",
+          "count": 2
+        },
+        {
+          "name": "Monstrous Rage",
+          "count": 4
+        },
+        {
+          "name": "Lightning Strike",
+          "count": 4
+        },
+        {
+          "name": "Torch the Tower",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 2
+        },
+        {
+          "name": "Burst Lightning",
+          "count": 4
+        },
+        {
+          "name": "Might of the Meek",
+          "count": 2
+        },
+        {
+          "name": "Rockface Village",
+          "count": 2
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Abrade",
+          "count": 2
+        },
+        {
+          "name": "Lithomantic Barrage",
+          "count": 2
+        },
+        {
+          "name": "Screaming Nemesis",
+          "count": 2
+        }
+      ]
+    },
+    {
+      "id": "standard-red-wins",
+      "name": "Standard Red Wins",
+      "format_ids": [
+        "standard"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Another red deck win; swap threats to taste.",
+      "main": [
+        {
+          "name": "Heartfire Hero",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Emberheart Challenger",
+          "count": 4
+        },
+        {
+          "name": "Screaming Nemesis",
+          "count": 4
+        },
+        {
+          "name": "Monstrous Rage",
+          "count": 4
+        },
+        {
+          "name": "Lightning Strike",
+          "count": 4
+        },
+        {
+          "name": "Torch the Tower",
+          "count": 4
+        },
+        {
+          "name": "Burst Lightning",
+          "count": 4
+        },
+        {
+          "name": "Might of the Meek",
+          "count": 2
+        },
+        {
+          "name": "Witchstalker Frenzy",
+          "count": 2
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Abrade",
+          "count": 4
+        },
+        {
+          "name": "Lithomantic Barrage",
+          "count": 4
+        },
+        {
+          "name": "Screaming Nemesis",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "modern-prowess",
+      "name": "Modern Red Prowess",
+      "format_ids": [
+        "modern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Cast cheap spells, grow your creatures, attack.",
+      "main": [
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Soul-Scar Mage",
+          "count": 4
+        },
+        {
+          "name": "Dragon's Rage Channeler",
+          "count": 4
+        },
+        {
+          "name": "Lava Dart",
+          "count": 4
+        },
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Mutagenic Growth",
+          "count": 4
+        },
+        {
+          "name": "Temur Battle Rage",
+          "count": 4
+        },
+        {
+          "name": "Manamorphose",
+          "count": 4
+        },
+        {
+          "name": "Kiln Fiend",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Abrade",
+          "count": 4
+        },
+        {
+          "name": "Tormod's Crypt",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "legacy-red-stompy",
+      "name": "Legacy Red Stompy",
+      "format_ids": [
+        "legacy"
+      ],
+      "difficulty": "intermediate",
+      "archetype": "prison",
+      "plan": "Lock the opponent with fast mana and early pressure.",
+      "main": [
+        {
+          "name": "Ancient Tomb",
+          "count": 4
+        },
+        {
+          "name": "City of Traitors",
+          "count": 4
+        },
+        {
+          "name": "Chrome Mox",
+          "count": 4
+        },
+        {
+          "name": "Simian Spirit Guide",
+          "count": 4
+        },
+        {
+          "name": "Magus of the Moon",
+          "count": 4
+        },
+        {
+          "name": "Blood Moon",
+          "count": 4
+        },
+        {
+          "name": "Chalice of the Void",
+          "count": 4
+        },
+        {
+          "name": "Trinisphere",
+          "count": 4
+        },
+        {
+          "name": "Goblin Rabblemaster",
+          "count": 4
+        },
+        {
+          "name": "Fiery Confluence",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 16
+        },
+        {
+          "name": "Great Furnace",
+          "count": 4
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Shattering Spree",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "vintage-burn-classic",
+      "name": "Vintage Burn Classic",
+      "format_ids": [
+        "vintage"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Another burn list with a lower curve.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Price of Progress",
+          "count": 4
+        },
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Goblin Guide",
+          "count": 4
+        },
+        {
+          "name": "Light Up the Stage",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Shattering Spree",
+          "count": 4
+        },
+        {
+          "name": "Tormod's Crypt",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "pauper-burn",
+      "name": "Pauper Mono-Red Burn",
+      "format_ids": [
+        "pauper",
+        "classic-pauper"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Common-only burn: count to twenty with red spells.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Thermo-Alchemist",
+          "count": 4
+        },
+        {
+          "name": "Keldon Marauders",
+          "count": 4
+        },
+        {
+          "name": "Ghitu Lavarunner",
+          "count": 4
+        },
+        {
+          "name": "Curse of the Pierced Heart",
+          "count": 4
+        },
+        {
+          "name": "Needle Drop",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Electrickery",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "pauper-blue-delver",
+      "name": "Pauper Mono-Blue Delver",
+      "format_ids": [
+        "pauper",
+        "classic-pauper"
+      ],
+      "difficulty": "intermediate",
+      "archetype": "tempo",
+      "plan": "Cheap fliers and interaction; tempo them out.",
+      "main": [
+        {
+          "name": "Delver of Secrets",
+          "count": 4
+        },
+        {
+          "name": "Faerie Seer",
+          "count": 4
+        },
+        {
+          "name": "Spellstutter Sprite",
+          "count": 4
+        },
+        {
+          "name": "Ninja of the Deep Hours",
+          "count": 4
+        },
+        {
+          "name": "Brainstorm",
+          "count": 4
+        },
+        {
+          "name": "Counterspell",
+          "count": 4
+        },
+        {
+          "name": "Snap",
+          "count": 4
+        },
+        {
+          "name": "Vapor Snag",
+          "count": 4
+        },
+        {
+          "name": "Opt",
+          "count": 4
+        },
+        {
+          "name": "Island",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Hydroblast",
+          "count": 4
+        },
+        {
+          "name": "Blue Elemental Blast",
+          "count": 4
+        },
+        {
+          "name": "Dispel",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-red",
+      "name": "Heirloom Mono-Red",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Budget red: every card fits the price cap.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Ghitu Lavarunner",
+          "count": 4
+        },
+        {
+          "name": "Thermo-Alchemist",
+          "count": 4
+        },
+        {
+          "name": "Needle Drop",
+          "count": 4
+        },
+        {
+          "name": "Curse of the Pierced Heart",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Electrickery",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "penny-mono-red",
+      "name": "Penny Dreadful Red",
+      "format_ids": [
+        "penny-dreadful"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "A sample red shell for the current Penny season; cards are cheap in tix.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Ghitu Lavarunner",
+          "count": 4
+        },
+        {
+          "name": "Thermo-Alchemist",
+          "count": 4
+        },
+        {
+          "name": "Keldon Marauders",
+          "count": 4
+        },
+        {
+          "name": "Needle Drop",
+          "count": 4
+        },
+        {
+          "name": "Curse of the Pierced Heart",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Electrickery",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "premodern-red",
+      "name": "Premodern Red",
+      "format_ids": [
+        "pre-modern",
+        "premodern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Old-frame red aggression: Jackal Pup and burn.",
+      "main": [
+        {
+          "name": "Jackal Pup",
+          "count": 4
+        },
+        {
+          "name": "Mogg Fanatic",
+          "count": 4
+        },
+        {
+          "name": "Ball Lightning",
+          "count": 4
+        },
+        {
+          "name": "Incinerate",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Price of Progress",
+          "count": 4
+        },
+        {
+          "name": "Sulfuric Vortex",
+          "count": 4
+        },
+        {
+          "name": "Cursed Scroll",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Red Elemental Blast",
+          "count": 4
+        },
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "tribal-goblins",
+      "name": "Tribal Apocalypse Goblins",
+      "format_ids": [
+        "tribal-apocalypse"
+      ],
+      "difficulty": "intermediate",
+      "archetype": "tribal aggro",
+      "plan": "Goblins everywhere: creature-type synergy plus burn.",
+      "main": [
+        {
+          "name": "Goblin Lackey",
+          "count": 4
+        },
+        {
+          "name": "Goblin Guide",
+          "count": 4
+        },
+        {
+          "name": "Goblin Piledriver",
+          "count": 4
+        },
+        {
+          "name": "Goblin Warchief",
+          "count": 4
+        },
+        {
+          "name": "Goblin Matron",
+          "count": 4
+        },
+        {
+          "name": "Goblin Ringleader",
+          "count": 4
+        },
+        {
+          "name": "Goblin Chieftain",
+          "count": 4
+        },
+        {
+          "name": "Goblin Bushwhacker",
+          "count": 4
+        },
+        {
+          "name": "Mogg Fanatic",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Red Elemental Blast",
+          "count": 4
+        },
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "artisan-red",
+      "name": "Artisan Red",
+      "format_ids": [
+        "artisan"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Commons and uncommons only; fast red spells.",
+      "main": [
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Ghitu Lavarunner",
+          "count": 4
+        },
+        {
+          "name": "Thermo-Alchemist",
+          "count": 4
+        },
+        {
+          "name": "Lightning Strike",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Wizard's Lightning",
+          "count": 4
+        },
+        {
+          "name": "Curse of the Pierced Heart",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Electrickery",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "oldschool-red",
+      "name": "Old School 93/94 Red",
+      "format_ids": [
+        "old-school-93-94"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "1993\u201394 cards only; red beats.",
+      "main": [
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Chain Lightning",
+          "count": 4
+        },
+        {
+          "name": "Fireball",
+          "count": 4
+        },
+        {
+          "name": "Ball Lightning",
+          "count": 4
+        },
+        {
+          "name": "Kird Ape",
+          "count": 4
+        },
+        {
+          "name": "Mogg Fanatic",
+          "count": 4
+        },
+        {
+          "name": "Jackal Pup",
+          "count": 4
+        },
+        {
+          "name": "Incinerate",
+          "count": 4
+        },
+        {
+          "name": "Sulfuric Vortex",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 24
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Red Elemental Blast",
+          "count": 4
+        },
+        {
+          "name": "Shatter",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-black",
+      "name": "Heirloom Mono-Black",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "midrange",
+      "plan": "Budget black midrange: discard, efficient removal and Gray Merchant drain. Every card targets the flat $1 / 0.10 tix cap.",
+      "main": [
+        {
+          "name": "Duress",
+          "count": 4
+        },
+        {
+          "name": "Despise",
+          "count": 4
+        },
+        {
+          "name": "Doom Blade",
+          "count": 4
+        },
+        {
+          "name": "Terror",
+          "count": 4
+        },
+        {
+          "name": "Sign in Blood",
+          "count": 4
+        },
+        {
+          "name": "Night's Whisper",
+          "count": 4
+        },
+        {
+          "name": "Gatekeeper of Malakir",
+          "count": 4
+        },
+        {
+          "name": "Vampire Nighthawk",
+          "count": 4
+        },
+        {
+          "name": "Read the Bones",
+          "count": 4
+        },
+        {
+          "name": "Gray Merchant of Asphodel",
+          "count": 4
+        },
+        {
+          "name": "Swamp",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Nihil Spellbomb",
+          "count": 4
+        },
+        {
+          "name": "Disfigure",
+          "count": 4
+        },
+        {
+          "name": "Infest",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-white",
+      "name": "Heirloom Mono-White Tokens",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "tokens",
+      "plan": "Go-wide white: token makers plus Intangible Virtue and team pumps. Every card targets the flat $1 / 0.10 tix cap.",
+      "main": [
+        {
+          "name": "Raise the Alarm",
+          "count": 4
+        },
+        {
+          "name": "Gather the Townsfolk",
+          "count": 4
+        },
+        {
+          "name": "Battle Screech",
+          "count": 4
+        },
+        {
+          "name": "Intangible Virtue",
+          "count": 4
+        },
+        {
+          "name": "Soul Warden",
+          "count": 4
+        },
+        {
+          "name": "Suture Priest",
+          "count": 4
+        },
+        {
+          "name": "Ajani's Pridemate",
+          "count": 4
+        },
+        {
+          "name": "Rally the Peasants",
+          "count": 4
+        },
+        {
+          "name": "Trumpet Blast",
+          "count": 4
+        },
+        {
+          "name": "Doomed Traveler",
+          "count": 4
+        },
+        {
+          "name": "Plains",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Disenchant",
+          "count": 4
+        },
+        {
+          "name": "Celestial Flare",
+          "count": 4
+        },
+        {
+          "name": "Pacifism",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-green",
+      "name": "Heirloom Mono-Green Stompy",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Curve-out green: mana elves into efficient bodies, Rancor and combat tricks. Every card targets the flat $1 / 0.10 tix cap.",
+      "main": [
+        {
+          "name": "Llanowar Elves",
+          "count": 4
+        },
+        {
+          "name": "Fyndhorn Elves",
+          "count": 4
+        },
+        {
+          "name": "Elvish Mystic",
+          "count": 4
+        },
+        {
+          "name": "Strangleroot Geist",
+          "count": 4
+        },
+        {
+          "name": "Leatherback Baloth",
+          "count": 4
+        },
+        {
+          "name": "Garruk's Companion",
+          "count": 4
+        },
+        {
+          "name": "Rancor",
+          "count": 4
+        },
+        {
+          "name": "Vines of Vastwood",
+          "count": 4
+        },
+        {
+          "name": "Giant Growth",
+          "count": 4
+        },
+        {
+          "name": "Mutagenic Growth",
+          "count": 4
+        },
+        {
+          "name": "Forest",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Naturalize",
+          "count": 4
+        },
+        {
+          "name": "Prey Upon",
+          "count": 4
+        },
+        {
+          "name": "Tranquil Thicket",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-blue",
+      "name": "Heirloom Mono-Blue Tempo",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "tempo",
+      "plan": "Cheap evasive blue creatures with light countermagic and tempo plays. Every card targets the flat $1 / 0.10 tix cap.",
+      "main": [
+        {
+          "name": "Cloudfin Raptor",
+          "count": 4
+        },
+        {
+          "name": "Faerie Miscreant",
+          "count": 4
+        },
+        {
+          "name": "Jeskai Sage",
+          "count": 4
+        },
+        {
+          "name": "Man-o'-War",
+          "count": 4
+        },
+        {
+          "name": "Mulldrifter",
+          "count": 4
+        },
+        {
+          "name": "Opt",
+          "count": 4
+        },
+        {
+          "name": "Sleight of Hand",
+          "count": 4
+        },
+        {
+          "name": "Rune Snag",
+          "count": 4
+        },
+        {
+          "name": "Mana Leak",
+          "count": 4
+        },
+        {
+          "name": "Unsummon",
+          "count": 4
+        },
+        {
+          "name": "Island",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Negate",
+          "count": 4
+        },
+        {
+          "name": "Essence Scatter",
+          "count": 4
+        },
+        {
+          "name": "Vapor Snag",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "pauper-mono-black",
+      "name": "Pauper Mono-Black Control",
+      "format_ids": [
+        "pauper",
+        "classic-pauper"
+      ],
+      "difficulty": "beginner",
+      "archetype": "midrange",
+      "plan": "Pauper black control: discard, edicts, value creatures and Gray Merchant finish.",
+      "main": [
+        {
+          "name": "Duress",
+          "count": 4
+        },
+        {
+          "name": "Disfigure",
+          "count": 4
+        },
+        {
+          "name": "Cast Down",
+          "count": 4
+        },
+        {
+          "name": "Chainer's Edict",
+          "count": 4
+        },
+        {
+          "name": "Cuombajj Witches",
+          "count": 4
+        },
+        {
+          "name": "Phyrexian Rager",
+          "count": 4
+        },
+        {
+          "name": "Chittering Rats",
+          "count": 4
+        },
+        {
+          "name": "Gray Merchant of Asphodel",
+          "count": 4
+        },
+        {
+          "name": "Sign in Blood",
+          "count": 4
+        },
+        {
+          "name": "Nihil Spellbomb",
+          "count": 4
+        },
+        {
+          "name": "Swamp",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Shrivel",
+          "count": 4
+        },
+        {
+          "name": "Relic of Progenitus",
+          "count": 4
+        },
+        {
+          "name": "Tragic Slip",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "pauper-stompy",
+      "name": "Pauper Mono-Green Stompy",
+      "format_ids": [
+        "pauper",
+        "classic-pauper"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Pauper green stompy: Burning-Tree Emissary into 2-drops, Rancor and cheap pump.",
+      "main": [
+        {
+          "name": "Burning-Tree Emissary",
+          "count": 4
+        },
+        {
+          "name": "Nettle Sentinel",
+          "count": 4
+        },
+        {
+          "name": "Quirion Ranger",
+          "count": 4
+        },
+        {
+          "name": "Young Wolf",
+          "count": 4
+        },
+        {
+          "name": "Rancor",
+          "count": 4
+        },
+        {
+          "name": "Vines of Vastwood",
+          "count": 4
+        },
+        {
+          "name": "Hunger of the Howlpack",
+          "count": 4
+        },
+        {
+          "name": "Mutagenic Growth",
+          "count": 4
+        },
+        {
+          "name": "Giant Growth",
+          "count": 4
+        },
+        {
+          "name": "Elephant Guide",
+          "count": 4
+        },
+        {
+          "name": "Forest",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Naturalize",
+          "count": 4
+        },
+        {
+          "name": "Prey Upon",
+          "count": 4
+        },
+        {
+          "name": "Scattershot Archer",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "premodern-uw-control",
+      "name": "Premodern UW Control",
+      "format_ids": [
+        "premodern",
+        "pre-modern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "control",
+      "plan": "Classic Premodern blue-white control: counters, Swords to Plowshares, Wrath and Decree of Justice.",
+      "main": [
+        {
+          "name": "Brainstorm",
+          "count": 4
+        },
+        {
+          "name": "Impulse",
+          "count": 4
+        },
+        {
+          "name": "Counterspell",
+          "count": 4
+        },
+        {
+          "name": "Force Spike",
+          "count": 4
+        },
+        {
+          "name": "Swords to Plowshares",
+          "count": 4
+        },
+        {
+          "name": "Wrath of God",
+          "count": 4
+        },
+        {
+          "name": "Fact or Fiction",
+          "count": 4
+        },
+        {
+          "name": "Absorb",
+          "count": 4
+        },
+        {
+          "name": "Eternal Dragon",
+          "count": 4
+        },
+        {
+          "name": "Decree of Justice",
+          "count": 4
+        },
+        {
+          "name": "Island",
+          "count": 10
+        },
+        {
+          "name": "Plains",
+          "count": 10
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Disenchant",
+          "count": 4
+        },
+        {
+          "name": "Circle of Protection: Red",
+          "count": 4
+        },
+        {
+          "name": "Rebuild",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "premodern-green",
+      "name": "Premodern Mono-Green",
+      "format_ids": [
+        "premodern",
+        "pre-modern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "midrange",
+      "plan": "Premodern green: mana elves, efficient bodies, River Boa and Rancor.",
+      "main": [
+        {
+          "name": "Llanowar Elves",
+          "count": 4
+        },
+        {
+          "name": "Fyndhorn Elves",
+          "count": 4
+        },
+        {
+          "name": "River Boa",
+          "count": 4
+        },
+        {
+          "name": "Rogue Elephant",
+          "count": 4
+        },
+        {
+          "name": "Albino Troll",
+          "count": 4
+        },
+        {
+          "name": "Wild Mongrel",
+          "count": 4
+        },
+        {
+          "name": "Yavimaya Elder",
+          "count": 4
+        },
+        {
+          "name": "Rancor",
+          "count": 4
+        },
+        {
+          "name": "Giant Growth",
+          "count": 4
+        },
+        {
+          "name": "Vines of Vastwood",
+          "count": 4
+        },
+        {
+          "name": "Forest",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Naturalize",
+          "count": 4
+        },
+        {
+          "name": "Compost",
+          "count": 4
+        },
+        {
+          "name": "Tranquility",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "premodern-black",
+      "name": "Premodern Mono-Black",
+      "format_ids": [
+        "premodern",
+        "pre-modern"
+      ],
+      "difficulty": "beginner",
+      "archetype": "midrange",
+      "plan": "Premodern black: Dark Ritual starts, discard and efficient threats backed by removal.",
+      "main": [
+        {
+          "name": "Dark Ritual",
+          "count": 4
+        },
+        {
+          "name": "Duress",
+          "count": 4
+        },
+        {
+          "name": "Cabal Therapy",
+          "count": 4
+        },
+        {
+          "name": "Nantuko Shade",
+          "count": 4
+        },
+        {
+          "name": "Hypnotic Specter",
+          "count": 4
+        },
+        {
+          "name": "Phyrexian Negator",
+          "count": 4
+        },
+        {
+          "name": "Snuff Out",
+          "count": 4
+        },
+        {
+          "name": "Smother",
+          "count": 4
+        },
+        {
+          "name": "Diabolic Edict",
+          "count": 4
+        },
+        {
+          "name": "Chainer's Edict",
+          "count": 4
+        },
+        {
+          "name": "Swamp",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Engineered Plague",
+          "count": 4
+        },
+        {
+          "name": "Perish",
+          "count": 4
+        },
+        {
+          "name": "Tormod's Crypt",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-white-tokens",
+      "name": "Heirloom Mono-White Tokens",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "tokens",
+      "plan": "Go wide with cheap token makers and Intangible Virtue, then finish with an anthem.",
+      "main": [
+        {
+          "name": "Raise the Alarm",
+          "count": 4
+        },
+        {
+          "name": "Gather the Townsfolk",
+          "count": 4
+        },
+        {
+          "name": "Doomed Traveler",
+          "count": 4
+        },
+        {
+          "name": "Spectral Procession",
+          "count": 4
+        },
+        {
+          "name": "Intangible Virtue",
+          "count": 4
+        },
+        {
+          "name": "Honor of the Pure",
+          "count": 4
+        },
+        {
+          "name": "Leonin Skyhunter",
+          "count": 4
+        },
+        {
+          "name": "Pacifism",
+          "count": 4
+        },
+        {
+          "name": "Ajani's Pridemate",
+          "count": 4
+        },
+        {
+          "name": "Serra Angel",
+          "count": 4
+        },
+        {
+          "name": "Plains",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Disenchant",
+          "count": 4
+        },
+        {
+          "name": "Celestial Purge",
+          "count": 4
+        },
+        {
+          "name": "Safe Passage",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-mono-blue-tempo",
+      "name": "Heirloom Mono-Blue Tempo",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "intermediate",
+      "archetype": "tempo",
+      "plan": "Cheap evasive creatures backed by countermagic and bounce; keep the opponent off balance.",
+      "main": [
+        {
+          "name": "Delver of Secrets",
+          "count": 4
+        },
+        {
+          "name": "Faerie Miscreant",
+          "count": 4
+        },
+        {
+          "name": "Spellstutter Sprite",
+          "count": 4
+        },
+        {
+          "name": "Cloudfin Raptor",
+          "count": 4
+        },
+        {
+          "name": "Counterspell",
+          "count": 4
+        },
+        {
+          "name": "Mana Leak",
+          "count": 4
+        },
+        {
+          "name": "Spell Pierce",
+          "count": 4
+        },
+        {
+          "name": "Ponder",
+          "count": 4
+        },
+        {
+          "name": "Preordain",
+          "count": 4
+        },
+        {
+          "name": "Unsummon",
+          "count": 4
+        },
+        {
+          "name": "Island",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Hydroblast",
+          "count": 4
+        },
+        {
+          "name": "Annul",
+          "count": 4
+        },
+        {
+          "name": "Dispel",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-red-sligh",
+      "name": "Heirloom Red Sligh",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Curve-out red creatures plus direct damage; cheap interaction for the mirror.",
+      "main": [
+        {
+          "name": "Monastery Swiftspear",
+          "count": 4
+        },
+        {
+          "name": "Ghitu Lavarunner",
+          "count": 4
+        },
+        {
+          "name": "Thermo-Alchemist",
+          "count": 4
+        },
+        {
+          "name": "Lightning Bolt",
+          "count": 4
+        },
+        {
+          "name": "Shock",
+          "count": 4
+        },
+        {
+          "name": "Incinerate",
+          "count": 4
+        },
+        {
+          "name": "Lava Spike",
+          "count": 4
+        },
+        {
+          "name": "Rift Bolt",
+          "count": 4
+        },
+        {
+          "name": "Searing Spear",
+          "count": 4
+        },
+        {
+          "name": "Fireblast",
+          "count": 4
+        },
+        {
+          "name": "Mountain",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Smash to Smithereens",
+          "count": 4
+        },
+        {
+          "name": "Pyroblast",
+          "count": 4
+        },
+        {
+          "name": "Electrickery",
+          "count": 4
+        }
+      ]
+    },
+    {
+      "id": "heirloom-green-stompy",
+      "name": "Heirloom Green Stompy",
+      "format_ids": [
+        "heirloom"
+      ],
+      "difficulty": "beginner",
+      "archetype": "aggro",
+      "plan": "Fast mana and efficient green creatures with Rancor to push damage through.",
+      "main": [
+        {
+          "name": "Llanowar Elves",
+          "count": 4
+        },
+        {
+          "name": "Elvish Mystic",
+          "count": 4
+        },
+        {
+          "name": "Experiment One",
+          "count": 4
+        },
+        {
+          "name": "Strangleroot Geist",
+          "count": 4
+        },
+        {
+          "name": "Leatherback Baloth",
+          "count": 4
+        },
+        {
+          "name": "Garruk's Companion",
+          "count": 4
+        },
+        {
+          "name": "Rancor",
+          "count": 4
+        },
+        {
+          "name": "Vines of Vastwood",
+          "count": 4
+        },
+        {
+          "name": "Giant Growth",
+          "count": 4
+        },
+        {
+          "name": "Troll Ascetic",
+          "count": 4
+        },
+        {
+          "name": "Forest",
+          "count": 20
+        }
+      ],
+      "sideboard": [
+        {
+          "name": "Naturalize",
+          "count": 4
+        },
+        {
+          "name": "Gut Shot",
+          "count": 4
+        },
+        {
+          "name": "Tranquil Grove",
+          "count": 4
+        }
+      ]
+    }
+  ]
+}

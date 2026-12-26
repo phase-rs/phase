@@ -2,7 +2,7 @@
 //! processes decode its indices instead of re-parsing the export. A file is served only under its
 //! key (fixture hash, binary size and mtime) and checksum; any failure falls back to the load.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::hash::Hasher;
@@ -23,7 +23,7 @@ use crate::types::card::{LayoutKind, Rarity};
 use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::mana::{ManaColor, ManaCost};
 
-const MAGIC: &[u8; 8] = b"PHFXC\0\0\x02";
+const MAGIC: &[u8; 8] = b"PHFXC\0\0\x03";
 /// Magic, fixture hash, binary length, binary mtime (ns), index length, records length, checksum.
 const HEADER_LEN: usize = 8 + 8 + 8 + 16 + 8 + 8 + 8;
 
@@ -376,6 +376,7 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         layout_index,
         legalities,
         printings_index,
+        universes_beyond_index,
         rulings_index,
         errors,
         bracket_lists,
@@ -526,6 +527,12 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
         out.len(atoms.bracket_signals.id(signals)?)?;
     }
     out.strs(creature_type_vocabulary)?;
+    let mut ub_keys: Vec<&String> = universes_beyond_index.iter().collect();
+    ub_keys.sort();
+    out.len(ub_keys.len())?;
+    for key in ub_keys {
+        out.str(key)?;
+    }
 
     let AtomTables {
         supertypes,
@@ -710,6 +717,11 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         bracket_signals_by_name.insert(input.string()?, *input.atom(&bracket_signal_atoms)?);
     }
     let creature_type_vocabulary = input.strings()?;
+    let n = input.count()?;
+    let mut universes_beyond_index = HashSet::with_capacity(n);
+    for _ in 0..n {
+        universes_beyond_index.insert(input.string()?);
+    }
     if !input.0.is_empty() {
         return None;
     }
@@ -730,6 +742,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
         layout_index,
         legalities,
         printings_index,
+        universes_beyond_index,
         rulings_index,
         errors: Vec::new(),
         bracket_lists,

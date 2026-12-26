@@ -190,6 +190,15 @@ describe("isFormatConfigShape", () => {
     expect(isFormatConfigShape({ ...builtInConfig(), deck_size_origin: "Host" })).toBe(false);
   });
 
+  it("accepts an absent or valid universes_beyond policy and rejects anything else", () => {
+    expect(isFormatConfigShape(builtInConfig())).toBe(true);
+    expect(isFormatConfigShape({ ...builtInConfig(), universes_beyond: "allowed" })).toBe(true);
+    expect(isFormatConfigShape({ ...builtInConfig(), universes_beyond: "banned" })).toBe(true);
+    expect(isFormatConfigShape({ ...builtInConfig(), universes_beyond: "Banned" })).toBe(false);
+    expect(isFormatConfigShape({ ...builtInConfig(), universes_beyond: true })).toBe(false);
+    expect(isFormatConfigShape({ ...builtInConfig(), universes_beyond: null })).toBe(false);
+  });
+
   it("rejects a bare integer deck_size (the pre-DeckSizeRule wire shape)", () => {
     expect(isFormatConfigShape({ ...builtInConfig(), deck_size: 100 })).toBe(false);
   });

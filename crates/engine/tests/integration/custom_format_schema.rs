@@ -120,6 +120,7 @@ fn validate_custom_rules_consistency_accepts_matching_id() {
         custom_rules: Some(Box::new(rules.clone())),
         deck_size_origin: Default::default(),
         ..FormatConfig {
+            universes_beyond: Default::default(),
             format: GameFormat::Custom(rules.id),
             ..FormatConfig::standard()
         }
@@ -130,6 +131,7 @@ fn validate_custom_rules_consistency_accepts_matching_id() {
 #[test]
 fn validate_custom_rules_consistency_rejects_mismatched_id() {
     let config = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(CustomFormatId(5)),
         custom_rules: Some(Box::new(sample_rules(7))),
         deck_size_origin: Default::default(),
@@ -141,6 +143,7 @@ fn validate_custom_rules_consistency_rejects_mismatched_id() {
 #[test]
 fn validate_custom_rules_consistency_rejects_custom_without_rules() {
     let config = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(CustomFormatId(5)),
         custom_rules: None,
         deck_size_origin: Default::default(),
@@ -152,6 +155,7 @@ fn validate_custom_rules_consistency_rejects_custom_without_rules() {
 #[test]
 fn validate_custom_rules_consistency_rejects_builtin_with_custom_rules() {
     let config = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Standard,
         custom_rules: Some(Box::new(sample_rules(5))),
         deck_size_origin: Default::default(),
@@ -1401,6 +1405,7 @@ fn assert_rejected_as_structural_mismatch<T: std::fmt::Debug>(
 #[test]
 fn format_config_deserialization_rejects_custom_without_matching_rules() {
     let invalid = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(CustomFormatId(1)),
         custom_rules: None,
         deck_size_origin: Default::default(),
@@ -1418,6 +1423,7 @@ fn format_config_deserialization_rejects_custom_without_matching_rules() {
 #[test]
 fn format_config_deserialization_rejects_custom_with_mismatched_rules_id() {
     let invalid = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(CustomFormatId(5)),
         custom_rules: Some(Box::new(sample_rules(7))),
         deck_size_origin: Default::default(),
@@ -2444,6 +2450,7 @@ fn companion_reveal_check_does_not_panic_for_an_in_memory_custom_format_config()
     let mut state = GameState::new(FormatConfig::standard(), 2, 42);
     let rules = sample_rules(5);
     state.format_config = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(rules.id),
         custom_rules: Some(Box::new(rules)),
         deck_size_origin: Default::default(),
@@ -2493,6 +2500,7 @@ fn custom_format_unlimited_sideboard_survives_deck_loading() {
     let mut state = GameState::new(FormatConfig::standard(), 2, 42);
     let rules = sample_rules(5);
     state.format_config = FormatConfig {
+        universes_beyond: Default::default(),
         format: GameFormat::Custom(rules.id),
         custom_rules: Some(Box::new(rules)),
         deck_size_origin: Default::default(),

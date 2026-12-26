@@ -234,6 +234,8 @@
     "invalidJoinServer": "O endereço de servidor desse código não é válido."
   },
   "hostSetup": {
+    "universesBeyond": "Allow Universes Beyond cards",
+    "universesBeyondHelp": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and players). Check to allow them.",
     "dedicatedUnavailable": "Nenhum servidor dedicado está disponível no momento. Você pode hospedar usando P2P.",
     "hostDirectMatch": "Hospedar Partida Direta",
     "hostMatch": "Hospedar Partida",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Nenhum dos {{selected}} decks selecionados é legal com os filtros atuais, então os oponentes aleatórios escolhem entre os {{total}} decks."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "Esta sala permite cartas de Universes Beyond. Ative Universes Beyond na configuração da partida para entrar ou escolha uma sala que as proíba.",
     "deckRejected": "O deck foi rejeitado pelo anfitrião.",
     "selectDeckFirst": "Selecione um deck antes de continuar.",
     "couldNotLoadDeck": "Não foi possível carregar o deck. Tente reimportá-lo.",
@@ -373,5 +376,24 @@
     "finalViewsUnpublished": "A concessão atingiu um estado final Full, mas não foi possível publicar as visualizações finais nativas.",
     "concedeUnreconciled": "Não foi possível reconciliar o resultado da concessão; o assento permanece bloqueado.",
     "receiptUnsent": "Não foi possível enviar o recibo durável do resultado final; aguardando nova entrega"
+  },
+  "queue": {
+    "title": "Jogar agora",
+    "leave": "Sair da fila",
+    "static": "Sempre disponível",
+    "rotating": "Muda semanalmente",
+    "waiting": "aguardando",
+    "playAiWhileWaiting": "Jogue contra a IA enquanto espera",
+    "promptHost": "Oponente encontrado — hospedar a mesa?",
+    "promptGuest": "Oponente encontrado — entrar na mesa?",
+    "promptWaiting": "Oponente encontrado — aguardando o código da sala…",
+    "play": "Jogar",
+    "connectFailed": "Não foi possível conectar ao lobby",
+    "joinFailed": "Não foi possível entrar na fila",
+    "joinTimeout": "Tempo esgotado ao entrar na fila",
+    "connectionLost": "Conexão com o lobby perdida — saiu da fila",
+    "matchExpired": "Tempo do pareamento esgotado — entre na fila novamente",
+    "claimFailed": "Não foi possível iniciar a partida — o pareamento não está mais disponível",
+    "opponentLeft": "O oponente saiu da fila — você continua esperando"
   }
 }

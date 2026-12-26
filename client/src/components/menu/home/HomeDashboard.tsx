@@ -1,7 +1,7 @@
 import type { ParseKeys } from "i18next";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 
 import { isAiDifficulty } from "../../../constants/ai";
 import { ACTIVE_DECK_KEY, isRandomDeckSelection } from "../../../constants/storage";
@@ -350,6 +350,32 @@ export function HomeDashboard() {
       <p className="mt-3 max-w-xl text-[1.02rem] leading-relaxed text-fg-muted">
         {t("home.dashboard.tagline")}
       </p>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <Link
+          to="/play"
+          className="inline-flex min-h-10 items-center rounded-[9px] border border-amber-300/30 bg-amber-400 px-4 py-2 text-sm font-semibold text-slate-950 transition-colors hover:bg-amber-300"
+        >
+          Play now — free loaner deck
+        </Link>
+        <Link
+          to="/tutorial"
+          className="inline-flex min-h-10 items-center rounded-[9px] border border-hairline bg-slate-950/55 px-3.5 py-2 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-hover hover:text-white"
+        >
+          New player guide
+        </Link>
+        <Link
+          to="/ranked"
+          className="inline-flex min-h-10 items-center rounded-[9px] border border-hairline bg-slate-950/55 px-3.5 py-2 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-hover hover:text-white"
+        >
+          Ranked
+        </Link>
+        <Link
+          to="/collection"
+          className="inline-flex min-h-10 items-center rounded-[9px] border border-hairline bg-slate-950/55 px-3.5 py-2 text-xs font-medium text-fg-muted transition-colors hover:border-hairline-hover hover:text-white"
+        >
+          Card library
+        </Link>
+      </div>
     </div>
   );
 

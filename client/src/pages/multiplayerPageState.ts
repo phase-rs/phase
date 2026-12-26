@@ -59,7 +59,7 @@ export interface HostSeed {
 
 export type BotLink =
   | { kind: "host"; seed: HostSeed }
-  | { kind: "join"; code: string; serverUrl: string }
+  | { kind: "join"; code: string; serverUrl: string; autoDeck?: boolean }
   | { kind: "invalid" };
 
 /**
@@ -106,7 +106,12 @@ export function parseBotLink(search: string): BotLink | null {
   const joinCode = join.slice(0, at);
   const url = parseWebSocketUrl(join.slice(at + 1));
   if (!BOT_GAME_CODE.test(joinCode) || url === null) return { kind: "invalid" };
-  return { kind: "join", code: joinCode, serverUrl: url.href };
+  return {
+    kind: "join",
+    code: joinCode,
+    serverUrl: url.href,
+    ...(params.get("queue") === "1" ? { autoDeck: true } : {}),
+  };
 }
 
 /**

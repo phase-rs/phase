@@ -647,8 +647,24 @@ pub fn validate_lobby_message(msg: &crate::protocol::LobbyClientMessage) -> Resu
                 rotation_nonce,
             })?;
         }
+        M::JoinQueue {
+            format: _,
+            display_name,
+            ..
+        } => {
+            validate_required_label("display_name", display_name, MAX_DISPLAY_NAME_LEN)?;
+        }
+        M::ClaimQueueMatch {
+            pair_id,
+            claim_token,
+            game_code,
+        } => {
+            validate_token("pair_id", pair_id, MAX_TOKEN_LEN)?;
+            validate_token("claim_token", claim_token, MAX_TOKEN_LEN)?;
+            validate_token("game_code", game_code, MAX_GAME_CODE_LEN)?;
+        }
         // No client-supplied bounded fields.
-        M::SubscribeLobby | M::UnsubscribeLobby | M::Ping { .. } => {}
+        M::SubscribeLobby | M::UnsubscribeLobby | M::LeaveQueue | M::Ping { .. } => {}
     }
 
     Ok(())

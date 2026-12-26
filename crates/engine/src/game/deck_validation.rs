@@ -20,7 +20,7 @@ use crate::types::custom_format::{
 use crate::types::format::{
     CardPool, ChallengeDeck, CompanionSlot, DeckCopyLimit, DeckSizeOverride, DeckSizeRule,
     DeckSizeSubject, DeckSupply, FormatConfig, GameFormat, SelectedFormat, SideboardPolicy,
-    SurvivorDeckFormat,
+    SurvivorDeckFormat, UniversesBeyondPolicy,
 };
 use crate::types::keywords::{Keyword, PartnerType};
 use crate::types::mana::{ManaColor, ManaCost};
@@ -95,6 +95,12 @@ pub struct DeckCompatibilityRequest {
         deserialize_with = "deserialize_draft_set_codes"
     )]
     pub draft_set_codes: Vec<String>,
+    /// Universes Beyond policy for this check when the format config does not
+    /// carry one — the web client's gate sends its preference here because
+    /// `SelectedFormat::Tag` is wire-inert. `None` ⇒ the resolved format
+    /// config's own `universes_beyond`.
+    #[serde(default)]
+    pub universes_beyond: Option<UniversesBeyondPolicy>,
 }
 
 impl DeckCompatibilityRequest {
@@ -110,6 +116,17 @@ impl DeckCompatibilityRequest {
             && self.attraction_deck.is_empty()
             && self.contraption_deck.is_empty()
             && self.sticker_sheets.is_empty()
+    }
+
+    /// The effective Universes Beyond policy: the explicit request value wins,
+    /// else the resolved format config's field, else Allowed.
+    pub fn universes_beyond_policy(&self) -> UniversesBeyondPolicy {
+        self.universes_beyond.unwrap_or_else(|| {
+            self.selected_format
+                .as_ref()
+                .and_then(|selected| selected.rules().ok().map(|c| c.universes_beyond))
+                .unwrap_or_default()
+        })
     }
 
     /// CR 100.2b + CR 702.139b: the minimum deck size a "minimum deck size"
@@ -569,6 +586,12 @@ pub fn evaluate_deck_compatibility(
         selected_format_reasons.clear();
     }
 
+    let ub = universes_beyond_violations(db, request);
+    if !ub.is_empty() {
+        selected_format_compatible = Some(false);
+        selected_format_reasons.extend(ub);
+    }
+
     let coverage = evaluate_deck_coverage(db, request);
     let format_legality = evaluate_format_legality(db, request);
 
@@ -605,6 +628,12 @@ fn evaluate_deck_compatibility_summary(
         selected_format_reasons.push("BO3 requires a sideboard".to_string());
     }
 
+    let ub = universes_beyond_violations(db, request);
+    if !ub.is_empty() {
+        selected_format_compatible = Some(false);
+        selected_format_reasons.extend(ub);
+    }
+
     DeckCompatibilityResult {
         standard: CompatibilityCheck {
             compatible: matches!(
@@ -636,6 +665,48 @@ fn evaluate_deck_compatibility_summary(
         coverage: None,
         format_legality: BTreeMap::new(),
     }
+}
+
+/// Universes Beyond policy violations (empty = legal). One reason per distinct
+/// offending card name, in submission order. Checked under a `Banned` policy
+/// against every card reference in the submission (main, sideboard, commander,
+/// signature spell, companion, and the auxiliary decks). The card flag comes
+/// from the export (`CardDatabase::is_universes_beyond`).
+fn universes_beyond_violations(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> Vec<String> {
+    if request.universes_beyond_policy() != UniversesBeyondPolicy::Banned {
+        return Vec::new();
+    }
+    let mut seen = BTreeSet::new();
+    let mut reasons = Vec::new();
+    // CR 903.5e: Commander-style requests submit Phase's builder-only
+    // Maybeboard in the sideboard slot; the engine drops it at load, so it is
+    // not part of the deck the gate rejects.
+    let sideboard = request
+        .sideboard
+        .iter()
+        .filter(|_| request.commander.is_empty());
+    for name in request
+        .main_deck
+        .iter()
+        .chain(sideboard)
+        .chain(request.commander.iter())
+        .chain(request.signature_spell.iter())
+        .chain(request.companion.iter())
+        .chain(request.planar_deck.iter())
+        .chain(request.scheme_deck.iter())
+        .chain(request.attraction_deck.iter())
+        .chain(request.contraption_deck.iter())
+        .map(String::as_str)
+    {
+        let display = display_name(db, name);
+        if db.is_universes_beyond(name) && seen.insert(display.clone()) {
+            reasons.push(format!("{display} is a Universes Beyond card"));
+        }
+    }
+    reasons
 }
 
 /// Validate a deck against its selected format, returning `Ok(())` if legal or
@@ -694,9 +765,15 @@ pub fn validate_deck_for_format(
     // builder-only Maybeboard staging area and the engine drops it at load
     // time, so they are never BO3-ready regardless of slot occupancy.
     let bo3_ready = !request.sideboard.is_empty() && request.commander.is_empty();
-    let (compatible, reasons) = evaluate_selected_format(db, request, &unknown_cards, bo3_ready);
+    let (compatible, mut reasons) =
+        evaluate_selected_format(db, request, &unknown_cards, bo3_ready);
+    let ub = universes_beyond_violations(db, request);
     match compatible {
-        Some(false) => Err(reasons),
+        Some(false) => {
+            reasons.extend(ub);
+            Err(reasons)
+        }
+        _ if !ub.is_empty() => Err(ub),
         _ => Ok(()),
     }
 }
@@ -876,6 +953,8 @@ pub fn validate_player_deck_for_format(
         player_count,
         summary_only: false,
         draft_set_codes: draft_set_codes.to_vec(),
+        // The Resolved config above carries the host policy.
+        universes_beyond: None,
     };
     validate_deck_for_format(db, &request)
 }
@@ -12108,6 +12187,7 @@ mod tests {
     #[test]
     fn selected_format_resolved_prefers_its_own_threaded_value() {
         let stricter = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::standard()
         };
@@ -12227,6 +12307,7 @@ mod tests {
     fn validate_name_deck_for_format_full_honors_a_stricter_resolved_copy_limit_on_standard() {
         let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
         let stricter_config = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::standard()
         };
@@ -12270,6 +12351,7 @@ mod tests {
     fn validate_name_deck_for_format_full_honors_a_stricter_resolved_copy_limit_on_commander() {
         let db = CardDatabase::from_json_str(&test_db_json()).unwrap();
         let stricter_config = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::commander()
         };
@@ -12317,6 +12399,7 @@ mod tests {
         assert!(unthreaded.compatible, "reasons: {:?}", unthreaded.reasons);
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::planechase()
         };
@@ -12365,6 +12448,7 @@ mod tests {
         );
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::planechase()
         };
@@ -12401,6 +12485,7 @@ mod tests {
         assert!(unthreaded.compatible, "reasons: {:?}", unthreaded.reasons);
 
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(1),
             ..FormatConfig::archenemy()
         };
@@ -12454,6 +12539,7 @@ mod tests {
         // allows through — unlike `Unlimited`, which that gate would reject
         // outright as looser than the registry.
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::tiny_leaders()
         };
@@ -12519,6 +12605,7 @@ mod tests {
         // unlike the `Unlimited` this test previously used, which
         // `built_in_axes_no_looser_than_rules` would reject outright.
         let stricter_rules = FormatConfig {
+            universes_beyond: Default::default(),
             default_deck_copy_limit: DeckCopyLimit::UpTo(0),
             ..FormatConfig::oathbreaker()
         };
@@ -14025,6 +14112,106 @@ mod tests {
         );
     }
 
+    /// #12701: a `Banned` Universes Beyond policy rejects decks holding a card
+    /// whose export carries `universes_beyond: true` — at the authoritative
+    /// gate and in the UI hint path — while `Allowed`/absent leaves the card
+    /// legal and a clean deck passes under the ban.
+    #[test]
+    fn universes_beyond_banned_rejects_ub_cards_and_accepts_clean_decks() {
+        let mut cards = serde_json::Map::new();
+        let mut ub = card_json_with_printings("UB Banger", &["LTR"]);
+        ub["legalities"] = serde_json::json!({ "standard": "legal" });
+        ub["universes_beyond"] = serde_json::json!(true);
+        cards.insert("ub banger".to_string(), ub);
+        let mut clean = card_json_with_printings("Clean Card", &["FDN"]);
+        clean["legalities"] = serde_json::json!({ "standard": "legal" });
+        cards.insert("clean card".to_string(), clean);
+        let mut plains = card_json_with_printings("Plains", &["FDN"]);
+        plains["card_type"] = serde_json::json!({
+            "supertypes": ["Basic"], "core_types": ["Land"], "subtypes": ["Plains"]
+        });
+        plains["legalities"] = serde_json::json!({ "standard": "legal" });
+        cards.insert("plains".to_string(), plains);
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
+
+        let request = |policy: Option<UniversesBeyondPolicy>, main: Vec<String>| {
+            let mut request = DeckCompatibilityRequest {
+                main_deck: main,
+                selected_format: Some(SelectedFormat::Tag(GameFormat::Standard)),
+                player_count: default_player_count(),
+                ..Default::default()
+            };
+            request.universes_beyond = policy;
+            request
+        };
+
+        // Positive control: Allowed (and the absent default) accept the card.
+        assert!(
+            validate_deck_for_format(&db, &request(None, legal_60_main("UB Banger"))).is_ok(),
+            "the UB card must be legal without the policy, or the rejection below proves nothing"
+        );
+
+        // Banned rejects the same legal Standard deck...
+        let err = validate_deck_for_format(
+            &db,
+            &request(
+                Some(UniversesBeyondPolicy::Banned),
+                legal_60_main("UB Banger"),
+            ),
+        )
+        .expect_err("a Banned policy must reject a deck holding a Universes Beyond card");
+        assert!(
+            err.iter()
+                .any(|reason| reason == "UB Banger is a Universes Beyond card"),
+            "the rejection must name the offending card, got: {err:?}"
+        );
+
+        // ...and a clean deck still passes under the same policy.
+        assert!(
+            validate_deck_for_format(
+                &db,
+                &request(
+                    Some(UniversesBeyondPolicy::Banned),
+                    legal_60_main("Clean Card")
+                )
+            )
+            .is_ok(),
+            "the ban must not reject decks without Universes Beyond cards"
+        );
+
+        // The hint path gives the same answer.
+        let hint = evaluate_deck_compatibility(
+            &db,
+            &request(
+                Some(UniversesBeyondPolicy::Banned),
+                legal_60_main("UB Banger"),
+            ),
+        );
+        assert_eq!(hint.selected_format_compatible, Some(false));
+        assert!(
+            hint.selected_format_reasons
+                .iter()
+                .any(|reason| reason.contains("UB Banger")),
+            "the hint must carry the UB reason, got: {:?}",
+            hint.selected_format_reasons
+        );
+
+        // A Resolved FormatConfig that itself carries the policy enforces it
+        // even when the request has no explicit override (the game-start path).
+        let mut config = FormatConfig::standard();
+        config.universes_beyond = UniversesBeyondPolicy::Banned;
+        let resolved = DeckCompatibilityRequest {
+            main_deck: legal_60_main("UB Banger"),
+            selected_format: Some(SelectedFormat::Resolved(Box::new(config))),
+            player_count: default_player_count(),
+            ..Default::default()
+        };
+        assert!(
+            validate_deck_for_format(&db, &resolved).is_err(),
+            "a Resolved config carrying Banned must reject the UB deck without a request override"
+        );
+    }
+
     /// CR 407.2: playing for ante makes the class legal again.
     ///
     /// Pinned at `ante_deck_violations` rather than end-to-end, and the reason
@@ -14167,6 +14354,7 @@ mod tests {
         // but a trusted, non-deserialized `FormatConfig` can still construct
         // it directly.
         let config = FormatConfig {
+            universes_beyond: Default::default(),
             custom_rules: None,
             deck_size_origin: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(
@@ -14426,6 +14614,7 @@ mod tests {
         // `Deserialize`), but a trusted, non-deserialized `FormatConfig` can
         // still construct it directly, as this row does.
         let missing_config = FormatConfig {
+            universes_beyond: Default::default(),
             custom_rules: None,
             deck_size_origin: Default::default(),
             ..FormatConfig::for_custom_rules(&base_custom_rules(

@@ -3740,6 +3740,10 @@ export class P2PHostAdapter implements EngineAdapter {
           // condition reads. Absent for a fixed-size rule.
           min_deck_size: minimumDeckSizeOf(this.formatConfig),
           selected_format: this.formatConfig!.format,
+          // Issue #12701: the room's host-chosen Universes Beyond policy; the
+          // request's `selected_format` is a wire-inert tag, so the policy has
+          // to travel explicitly or a banned room would never reject UB decks.
+          universes_beyond: this.formatConfig!.universes_beyond ?? null,
         }) as { compatible: boolean; reasons: string[] };
 
         if (!this.ownsAuthority()) return;

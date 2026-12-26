@@ -807,6 +807,7 @@ mod tests {
         };
         for config in [FormatConfig::brawl(), FormatConfig::historic_brawl()] {
             let legacy = with_config(FormatConfig {
+                universes_beyond: Default::default(),
                 commander_damage_threshold: Some(21),
                 ..config.clone()
             });

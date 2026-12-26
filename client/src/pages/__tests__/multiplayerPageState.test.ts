@@ -121,6 +121,16 @@ describe("parseBotLink", () => {
     });
   });
 
+  it("marks a queue-handoff guest link to use the queued active deck", () => {
+    const link = parseBotLink("?join=AB12CD@wss://lobby.phase-rs.dev/ws&queue=1");
+    expect(link).toEqual({
+      kind: "join",
+      code: "AB12CD",
+      serverUrl: "wss://lobby.phase-rs.dev/ws",
+      autoDeck: true,
+    });
+  });
+
   it.each([
     ["lowercase code", "?code=ab12cd"],
     ["5-character code", "?code=AB12C"],

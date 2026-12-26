@@ -12340,6 +12340,7 @@ fn a_two_headed_giant_counted_win_is_named_by_the_teams_recorded_loss() {
 fn a_teammates_loss_in_the_winning_repetition_does_not_name_the_win() {
     let Some(db) = shared_card_db() else { return };
     let format = FormatConfig {
+        universes_beyond: Default::default(),
         archenemy_player: Some(P1),
         ..FormatConfig::archenemy()
     };
@@ -12439,6 +12440,7 @@ fn a_threshold_offer_counts_and_names_the_hosts_poison_threshold() {
         (12, 5, WinKind::LethalDamage, LossReason::LifeTotal),
     ] {
         let format = FormatConfig {
+            universes_beyond: Default::default(),
             poison_counter_threshold: Some(threshold),
             ..FormatConfig::standard()
         };

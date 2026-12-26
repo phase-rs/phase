@@ -10397,6 +10397,7 @@ mod tests {
     fn poison_ward_reads_the_configured_threshold() {
         use engine::types::format::FormatConfig;
         let threshold = |t| FormatConfig {
+            universes_beyond: Default::default(),
             poison_counter_threshold: Some(t),
             ..FormatConfig::standard()
         };

@@ -63,6 +63,7 @@ fn setup(
 
 fn commander_with_threshold(threshold: u8) -> FormatConfig {
     FormatConfig {
+        universes_beyond: Default::default(),
         poison_counter_threshold: Some(threshold),
         ..FormatConfig::commander()
     }

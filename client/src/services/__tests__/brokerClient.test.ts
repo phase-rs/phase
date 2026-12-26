@@ -820,3 +820,47 @@ describe("requested game codes (lobby protocol 10)", () => {
     );
   });
 });
+
+describe("claimQueueMatch", () => {
+  it("sends ClaimQueueMatch and resolves once the broker accepts the pair", async () => {
+    const ws = new MockWebSocket();
+    const client = makeBrokerClient(makePhaseSocket(ws));
+    const claim = client.claimQueueMatch("p1", "t1", "ABC123");
+    expect(ws.send).toHaveBeenCalledWith(
+      JSON.stringify({
+        type: "ClaimQueueMatch",
+        data: { pair_id: "p1", claim_token: "t1", game_code: "ABC123" },
+      }),
+    );
+    ws.deliver(
+      JSON.stringify({
+        type: "QueueMatched",
+        data: {
+          pair: {
+            pair_id: "p1",
+            format: "Standard",
+            host_queue_id: "h1",
+            guest_queue_id: "g1",
+            host_name: "Alice",
+            guest_name: "Bob",
+            game_code: "ABC123",
+          },
+        },
+      }),
+    );
+    await expect(claim).resolves.toBe(true);
+  });
+
+  it("resolves false when the broker refuses the claim", async () => {
+    const ws = new MockWebSocket();
+    const client = makeBrokerClient(makePhaseSocket(ws));
+    const claim = client.claimQueueMatch("p1", "t1", "ABC123");
+    ws.deliver(
+      JSON.stringify({
+        type: "Error",
+        data: { message: "queue match has expired" },
+      }),
+    );
+    await expect(claim).resolves.toBe(false);
+  });
+});

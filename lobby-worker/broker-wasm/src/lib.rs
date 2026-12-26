@@ -195,21 +195,21 @@ impl WasmBroker {
     /// Fresh empty broker — cold start with no stored snapshot.
     #[wasm_bindgen(constructor)]
     pub fn new() -> WasmBroker {
-        WasmBroker {
-            inner: Broker::new(),
-        }
+        let mut inner = Broker::new();
+        inner.set_queue_enabled(true);
+        WasmBroker { inner }
     }
 
     /// Restore from a DO-storage snapshot. Falls back to an empty broker if the
     /// snapshot is absent or from an incompatible older format — a lobby reset
     /// (entries are ephemeral and short-lived) is preferable to failing to boot.
     pub fn from_snapshot(json: &str) -> WasmBroker {
-        match serde_json::from_str::<Broker>(json) {
-            Ok(inner) => WasmBroker { inner },
-            Err(_) => WasmBroker {
-                inner: Broker::new(),
-            },
-        }
+        let mut inner = match serde_json::from_str::<Broker>(json) {
+            Ok(inner) => inner,
+            Err(_) => Broker::new(),
+        };
+        inner.set_queue_enabled(true);
+        WasmBroker { inner }
     }
 
     /// Serialize the whole broker for DO storage as ASCII-only JSON, the exact
@@ -334,9 +334,17 @@ impl WasmBroker {
 
     /// Socket-close teardown: release the connection's seat reservations and
     /// remove any lobby entry it hosted. Player-count rebroadcast is shell-owned.
-    pub fn on_disconnect(&mut self, conn_json: &str) -> String {
+    ///
+    /// `now_ms` is `f64` for the same reason as [`Self::reap_expired`]: the DO
+    /// shell passes the plain number from `Date.now()`, and a `u64` parameter
+    /// would demand a `bigint` across the wasm-bindgen boundary and throw
+    /// before any cleanup ran.
+    pub fn on_disconnect(&mut self, conn_json: &str, now_ms: f64) -> String {
         let mut conn: ConnState = serde_json::from_str(conn_json).unwrap_or_default();
-        let outbounds = self.inner.on_disconnect(&mut conn);
+        let env = WorkerEnv {
+            now_ms: now_ms as u64,
+        };
+        let outbounds = self.inner.on_disconnect(&mut conn, &env);
         // A close releases reservations / removes a hosted entry — treat as a
         // mutation so the shell snapshots (cheap: close is low-frequency).
         result_json(CallResult {
@@ -1247,5 +1255,46 @@ mod tests {
             persisted,
             "the broker the shell would snapshot is byte-identical to before the frame"
         );
+    }
+
+    /// Closing a queued player's socket through the shim removes its entry and
+    /// pairs the requeued survivor with anyone already waiting. The `now_ms`
+    /// argument is the plain `f64` the DO shell passes from `Date.now()`.
+    #[test]
+    fn disconnecting_a_queued_player_through_the_shim_removes_the_entry_and_announces_a_new_match() {
+        const T0: f64 = 1_000_000.0;
+        let join = |name: &str| {
+            format!(r#"{{"type":"JoinQueue","data":{{"format":"Standard","display_name":"{name}"}}}}"#)
+        };
+        let mut b = WasmBroker::new();
+        let (conn_a, _) = call(&mut b, "{}", &join("Alice"), T0);
+        let (conn_b, _) = call(&mut b, "{}", &join("Bob"), T0);
+        let (conn_c, _) = call(&mut b, "{}", &join("Carol"), T0);
+        let alice: ConnState = serde_json::from_str(&conn_a).expect("conn parses");
+        let bob: ConnState = serde_json::from_str(&conn_b).expect("conn parses");
+        let carol: ConnState = serde_json::from_str(&conn_c).expect("conn parses");
+        let bob_queue_id = bob.queue_id.clone().expect("Bob is queued");
+
+        let result: serde_json::Value =
+            serde_json::from_str(&b.on_disconnect(&conn_b, T0 + 1_000.0)).expect("call result");
+        let outbounds = result["outbounds"].to_string();
+        let cancelled = outbounds
+            .find("QueuePairCancelled")
+            .expect("the old pair is cancelled");
+        let matched = outbounds
+            .find("QueueMatched")
+            .expect("the survivor is paired with the waiting player");
+        assert!(
+            cancelled < matched,
+            "the cancellation is published before the replacement match: {outbounds}"
+        );
+
+        let snapshot = b.snapshot();
+        assert!(
+            !snapshot.contains(&bob_queue_id),
+            "the disconnected player's entry is gone"
+        );
+        assert!(snapshot.contains(alice.queue_id.as_deref().expect("Alice is queued")));
+        assert!(snapshot.contains(carol.queue_id.as_deref().expect("Carol is queued")));
     }
 }

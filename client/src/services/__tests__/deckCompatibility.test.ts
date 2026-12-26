@@ -16,6 +16,7 @@ import type { ParsedDeck } from "../deckParser";
 const adapterMock = vi.hoisted(() => ({
   cardDbLoaded: true,
   checkDeckCompatibility: vi.fn(),
+  evaluateDeckFormatGate: vi.fn(),
 }));
 
 vi.mock("../../adapter/wasm-adapter", () => ({
@@ -54,6 +55,8 @@ beforeEach(() => {
   adapterMock.cardDbLoaded = true;
   adapterMock.checkDeckCompatibility.mockReset();
   adapterMock.checkDeckCompatibility.mockImplementation(async () => compatibleResult());
+  adapterMock.evaluateDeckFormatGate.mockReset();
+  adapterMock.evaluateDeckFormatGate.mockImplementation(async () => ({ compatible: true, reasons: [] }));
 });
 
 describe("evaluateDeckCompatibility — CR 903.13f(3) draft set codes", () => {
@@ -198,6 +201,40 @@ describe("evaluateDeckCompatibility — CR 903.13f(3) draft set codes", () => {
  * value reaches the engine request and keeps verdicts for different minimums
  * apart in the cache.
  */
+describe("evaluateDeckCompatibility — Universes Beyond policy (issue #12701)", () => {
+  it("sends the policy on the request and keeps verdicts apart in the cache", async () => {
+    const { evaluateDeckCompatibility } = await loadDeckCompatibility();
+
+    await evaluateDeckCompatibility(DECK, { selectedFormat: "Commander", universesBeyond: "banned" });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenLastCalledWith(
+      expect.objectContaining({ universes_beyond: "banned" }),
+    );
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(1);
+
+    // No policy named -> explicit null (the engine falls back to the format config).
+    await evaluateDeckCompatibility(DECK, { selectedFormat: "Commander" });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenLastCalledWith(
+      expect.objectContaining({ universes_beyond: null }),
+    );
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+
+    // Back to banned: a cache hit, so the two policies cannot share one verdict.
+    await evaluateDeckCompatibility(DECK, { selectedFormat: "Commander", universesBeyond: "banned" });
+    expect(adapterMock.checkDeckCompatibility).toHaveBeenCalledTimes(2);
+  });
+
+  it("evaluateDeckFormatGate forwards the policy too", async () => {
+    const { evaluateDeckFormatGate } = await loadDeckCompatibility();
+    await evaluateDeckFormatGate(DECK, {
+      selectedFormat: "Commander",
+      universesBeyond: "banned",
+    });
+    expect(adapterMock.evaluateDeckFormatGate).toHaveBeenCalledWith(
+      expect.objectContaining({ universes_beyond: "banned" }),
+    );
+  });
+});
+
 describe("evaluateDeckCompatibility — draft session minimum deck size", () => {
   const LIMITED_DECK: ParsedDeck = {
     main: [{ name: "Plains", count: 60 }],

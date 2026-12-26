@@ -40,6 +40,7 @@ import {
 } from "../components/draft/workspace/workspacePreferences";
 import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftProgress } from "../components/draft/DraftProgress";
+import { DraftPickGuide } from "../components/draft/DraftPickGuide";
 import { LlmDrafterStatus } from "../components/draft/LlmDrafterStatus";
 import { DraftLogModal } from "../components/draft/DraftLogModal";
 import { LimitedDeckBuilder } from "../components/draft/LimitedDeckBuilder";
@@ -936,6 +937,11 @@ export function DraftPage() {
                   fills its whole cell and an extra row would clip it. */}
               <LlmDrafterStatus
                 className={responsiveLayout === "desktop" ? "mt-2" : "absolute left-2 top-2 z-20 max-w-[calc(100%-1rem)]"}
+              />
+              <DraftPickGuide
+                view={draftView}
+                ranked={false}
+                className={responsiveLayout === "desktop" ? "mt-2" : "absolute right-2 top-2 z-20 max-w-[calc(100%-1rem)]"}
               />
               <PackDisplay
                 controller={packController}

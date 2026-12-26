@@ -54,6 +54,7 @@ import { FORMAT_DEFAULTS } from "../stores/multiplayerStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { useCardDataStore } from "../stores/cardDataStore";
 import { launchAiGame } from "../services/aiGameLaunch";
+import { withUniversesBeyondPolicy } from "../services/universesBeyond";
 import type { DeckCompatibilityResult } from "../services/deckCompatibility";
 import { DEFAULT_PILE_CHOICE, pileSourceParam, type PileChoice } from "../services/pileSource";
 
@@ -127,6 +128,7 @@ export function GameSetupPage() {
   const aiCatalog = useAiDeckCatalog({
     selectedFormat: formatConfig?.format,
     selectedMatchType: effectiveMatchType,
+    universesBeyond: formatConfig?.universes_beyond ?? null,
   });
   // Last settled catalog for the human pool, bound to the format/match
   // request that produced it: inventory rescans within the same request keep
@@ -135,7 +137,12 @@ export function GameSetupPage() {
   // differently-keyed snapshot.
   const settledAiCatalog = useSettledAiCatalog(
     aiCatalog,
-    catalogRequestKey(formatConfig?.format, effectiveMatchType),
+    catalogRequestKey(
+      formatConfig?.format,
+      effectiveMatchType,
+      null,
+      formatConfig?.universes_beyond ?? null,
+    ),
   );
   const [pile, setPile] = useState<PileChoice>(DEFAULT_PILE_CHOICE);
   // A pile is picked for one format; any format change returns to the default pile.
@@ -158,6 +165,7 @@ export function GameSetupPage() {
   const setLastPlayerCount = usePreferencesStore((s) => s.setLastPlayerCount);
   const hordeChallengeDeck = usePreferencesStore((s) => s.hordeChallengeDeck);
   const setHordeChallengeDeck = usePreferencesStore((s) => s.setHordeChallengeDeck);
+  const setUniversesBeyondBanned = usePreferencesStore((s) => s.setUniversesBeyondBanned);
 
   // Restore last session on mount
   useEffect(() => {
@@ -173,7 +181,10 @@ export function GameSetupPage() {
     // Restore last-used format, or default to Commander
     const restoredLastFormat = lastFormat && setupDefaults(lastFormat) ? lastFormat : null;
     const fmt = restoredLastFormat ?? "Commander";
-    const defaults = setupDefaults(fmt) ?? FORMAT_DEFAULTS.Commander;
+    const defaults = withUniversesBeyondPolicy(
+      setupDefaults(fmt) ?? FORMAT_DEFAULTS.Commander,
+      usePreferencesStore.getState().universesBeyondBanned,
+    );
     setSelectedFormat(fmt);
     setFormatConfig(defaults);
     // A co-Horde pick (e.g. Two Towers) stored from a prior session needs its
@@ -198,8 +209,12 @@ export function GameSetupPage() {
   }, [formatConfig, playerCount]);
 
   function applyFormat(format: GameFormat) {
-    const defaults = setupDefaults(format);
-    if (!defaults) return;
+    const baseDefaults = setupDefaults(format);
+    if (!baseDefaults) return;
+    const defaults = withUniversesBeyondPolicy(
+      baseDefaults,
+      usePreferencesStore.getState().universesBeyondBanned,
+    );
     setSelectedFormat(format);
     setFormatConfig(defaults);
     // The picked challenge deck may need co-Horde seats above the format's
@@ -453,6 +468,7 @@ export function GameSetupPage() {
             bare
             onActiveDeckCompatChange={setSelectedCompat}
             aiCatalog={settledAiCatalog}
+            universesBeyond={formatConfig?.universes_beyond ?? null}
           />
 
           {/* Sidebar */}
@@ -606,6 +622,31 @@ export function GameSetupPage() {
                       }
                       className="w-16 rounded-lg border border-gray-700 bg-gray-800/60 px-2 py-1 text-right text-sm text-white"
                     />
+                  </label>
+
+                  {/* Allow Universes Beyond cards — off by default. When off,
+                      decks holding such cards are rejected for every seat (AI
+                      included) and the choice is saved as the player's lobby
+                      preference. Checking it opts this player into UB decks. */}
+                  <label className="flex cursor-pointer items-start gap-2">
+                    <input
+                      type="checkbox"
+                      checked={formatConfig.universes_beyond !== "banned"}
+                      onChange={(event) => {
+                        const banned = !event.target.checked;
+                        setFormatConfig(withUniversesBeyondPolicy(formatConfig, banned));
+                        setUniversesBeyondBanned(banned);
+                      }}
+                      className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-amber-400"
+                    />
+                    <span className="flex flex-col">
+                      <span className="text-xs text-slate-300">
+                        {t("gameSetup.config.universesBeyond")}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {t("gameSetup.config.universesBeyondHint")}
+                      </span>
+                    </span>
                   </label>
 
                   {formatConfig.commander_damage_threshold != null && (

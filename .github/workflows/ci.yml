@@ -533,10 +533,12 @@ jobs:
         run: echo "week=$(date +%Y-W%V)" >> "$GITHUB_OUTPUT"
 
       - name: Cache MTGJSON data
-        # Scoped to AtomicCards.json under its own `mtgjson-atomic-` namespace —
-        # this job needs nothing else from data/mtgjson. The per-content
-        # namespace stops draft-pools (which populates only SetList + sets/,
-        # never AtomicCards) from clobbering this job's key with a partial dir.
+        # Scoped to AtomicCards.json + SetList.json under its own
+        # `mtgjson-atomic-` namespace. Both are needed: SetList supplies the
+        # per-set isUniversesBeyond flag that oracle-gen stamps onto cards.
+        # The per-content namespace stops draft-pools (which populates only
+        # SetList + sets/, never AtomicCards) from clobbering this job's key
+        # with a partial dir.
         #
         # Exact weekly key, NO restore-keys: a new week misses, so the download
         # step re-fetches fresh MTGJSON data (the weekly refresh we want); a
@@ -546,7 +548,9 @@ jobs:
         id: mtgjson-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: data/mtgjson/AtomicCards.json
+          path: |
+            data/mtgjson/AtomicCards.json
+            data/mtgjson/SetList.json
           key: mtgjson-atomic-${{ steps.cache-keys.outputs.week }}
 
       - name: Download MTGJSON data
@@ -557,10 +561,13 @@ jobs:
         # oracle-gen with "AtomicCards.json not found". Always run; fetch only
         # when the file is missing so a poisoned cache self-heals.
         run: |
+          mkdir -p data/mtgjson
+          source scripts/lib/mtgjson-fetch.sh
           if [ ! -f data/mtgjson/AtomicCards.json ]; then
-            mkdir -p data/mtgjson
-            source scripts/lib/mtgjson-fetch.sh
             mtgjson_download AtomicCards.json data/mtgjson/AtomicCards.json
+          fi
+          if [ ! -f data/mtgjson/SetList.json ]; then
+            mtgjson_download SetList.json data/mtgjson/SetList.json
           fi
 
       - name: Derive card-data cache key

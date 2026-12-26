@@ -636,19 +636,69 @@ describe("HostSetup", () => {
         "List in lobby",
         "Start when full",
         "Sandbox Mode — allow debug actions",
+        "Allow Universes Beyond cards",
         "Set password",
       ];
+      const described: Record<string, string> = {
+        "Sandbox Mode — allow debug actions": enMultiplayer.hostSetup.sandboxModeHelp,
+        "Allow Universes Beyond cards": enMultiplayer.hostSetup.universesBeyondHelp,
+      };
 
       expect(screen.getAllByRole("switch")).toHaveLength(names.length);
       for (const name of names) {
         const control = screen.getByRole("switch", { name });
-        if (name === "Sandbox Mode — allow debug actions") {
-          expect(control).toHaveAccessibleDescription(enMultiplayer.hostSetup.sandboxModeHelp);
+        if (name in described) {
+          expect(control).toHaveAccessibleDescription(described[name]);
         } else {
           expect(control).not.toHaveAttribute("aria-describedby");
           expect(control).not.toHaveAccessibleDescription();
         }
       }
+    });
+
+    it("defaults to non-UB and keeps a host's Universes Beyond ban across a format switch", async () => {
+      const user = userEvent.setup();
+      const onHost = vi.fn();
+      render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode={connectionMode} onConnectionModeChange={vi.fn()} />);
+
+      const universesSwitch = screen.getByRole("switch", { name: "Allow Universes Beyond cards" });
+      expect(universesSwitch).not.toBeChecked();
+
+      await user.click(screen.getByRole("button", { name: "Format" }));
+      await user.click(screen.getByRole("option", { name: "Dandân" }));
+      await user.click(
+        screen.getByRole("button", {
+          name: connectionMode === "server" ? "Host Game" : "Host P2P Game",
+        }),
+      );
+      expect(onHost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          formatConfig: expect.objectContaining({ universes_beyond: "banned" }),
+        }),
+        connectionMode === "server" ? DEFAULT_MULTIPLAYER_SERVER_URL : null,
+      );
+    });
+
+    it("lets a host opt into Universes Beyond cards", async () => {
+      const user = userEvent.setup();
+      const onHost = vi.fn();
+      render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode={connectionMode} onConnectionModeChange={vi.fn()} />);
+
+      const universesSwitch = screen.getByRole("switch", { name: "Allow Universes Beyond cards" });
+      expect(universesSwitch).not.toBeChecked();
+      await user.click(universesSwitch);
+      expect(universesSwitch).toBeChecked();
+      await user.click(
+        screen.getByRole("button", {
+          name: connectionMode === "server" ? "Host Game" : "Host P2P Game",
+        }),
+      );
+      expect(onHost).toHaveBeenCalledWith(
+        expect.objectContaining({
+          formatConfig: expect.objectContaining({ universes_beyond: "allowed" }),
+        }),
+        connectionMode === "server" ? DEFAULT_MULTIPLAYER_SERVER_URL : null,
+      );
     });
 
     it("gives the password field an accessible name", async () => {
@@ -708,6 +758,15 @@ describe("HostSetup", () => {
       expect(sandboxSwitch).not.toBeChecked();
       await user.keyboard("{Enter}");
       expect(sandboxSwitch).toBeChecked();
+
+      // Allow Universes Beyond sits between sandbox and the password switch,
+      // unchecked by default (non-UB is the instance default).
+      const universesSwitch = screen.getByRole("switch", { name: "Allow Universes Beyond cards" });
+      await user.tab();
+      expect(universesSwitch).toHaveFocus();
+      expect(universesSwitch).not.toBeChecked();
+      await user.keyboard(" ");
+      expect(universesSwitch).toBeChecked();
 
       const passwordSwitch = screen.getByRole("switch", { name: "Set password" });
       await user.tab();

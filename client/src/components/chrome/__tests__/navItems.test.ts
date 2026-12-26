@@ -10,6 +10,7 @@ describe("activeNavKey", () => {
   });
 
   it("lights the visible primary destinations on their own routes", () => {
+    expect(activeNavKey("/play")).toBe("play");
     expect(activeNavKey("/setup")).toBe("play");
     expect(activeNavKey("/multiplayer")).toBe("online");
     expect(activeNavKey("/draft")).toBe("draft");

@@ -234,6 +234,8 @@
     "invalidJoinServer": "L'indirizzo del server in quel codice non è valido."
   },
   "hostSetup": {
+    "universesBeyond": "Allow Universes Beyond cards",
+    "universesBeyondHelp": "Off by default: decks holding Universes Beyond cards are rejected for every seat (AI and players). Check to allow them.",
     "dedicatedUnavailable": "Al momento non è disponibile alcun server dedicato. Puoi ospitare una partita tramite P2P.",
     "hostDirectMatch": "Ospita partita diretta",
     "hostMatch": "Ospita partita",
@@ -299,6 +301,7 @@
     "poolBracketConflict": "Nessuno degli {{selected}} mazzi selezionati è legale con i filtri attuali, quindi gli avversari casuali pescano da tutti gli {{total}} mazzi."
   },
   "page": {
+    "roomUniversesBeyondMismatch": "Questa stanza consente le carte Universes Beyond. Attiva Universes Beyond nella configurazione della partita per entrare, oppure scegli una stanza che le vieta.",
     "deckRejected": "Il mazzo è stato rifiutato dall'host.",
     "selectDeckFirst": "Seleziona un mazzo prima di continuare.",
     "couldNotLoadDeck": "Impossibile caricare il mazzo. Prova a reimportarlo.",
@@ -373,5 +376,24 @@
     "finalViewsUnpublished": "La concessione ha raggiunto uno stato finale Full, ma non è stato possibile pubblicare le viste finali native.",
     "concedeUnreconciled": "Impossibile riconciliare l'esito della concessione; il posto resta bloccato.",
     "receiptUnsent": "Impossibile inviare la ricevuta persistente del risultato finale; in attesa di una nuova consegna"
+  },
+  "queue": {
+    "title": "Gioca ora",
+    "leave": "Lascia la coda",
+    "static": "Sempre disponibile",
+    "rotating": "Cambia ogni settimana",
+    "waiting": "in attesa",
+    "playAiWhileWaiting": "Gioca contro l'IA mentre attendi",
+    "promptHost": "Avversario trovato — ospitare il tavolo?",
+    "promptGuest": "Avversario trovato — unirsi al tavolo?",
+    "promptWaiting": "Avversario trovato — in attesa del codice stanza…",
+    "play": "Gioca",
+    "connectFailed": "Impossibile connettersi alla lobby",
+    "joinFailed": "Impossibile entrare in coda",
+    "joinTimeout": "Tempo scaduto per entrare in coda",
+    "connectionLost": "Connessione alla lobby persa — coda lasciata",
+    "matchExpired": "Tempo scaduto per il match — cerca di nuovo",
+    "claimFailed": "Impossibile avviare la partita — il match non è più disponibile",
+    "opponentLeft": "L'avversario ha lasciato la coda — stai ancora aspettando"
   }
 }

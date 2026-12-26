@@ -424,6 +424,7 @@ export function openPhaseSocket(
         protocol_version: number;
         mode: "Full" | "LobbyOnly";
         lobby_protocol_version?: number;
+        queue_enabled?: boolean;
         public_url?: string;
         wire_formats?: WireFormat[];
         heartbeat?: { ping_interval_ms?: unknown; silence_budget_ms?: unknown };
@@ -436,6 +437,7 @@ export function openPhaseSocket(
         protocolVersion: data.protocol_version,
         mode: data.mode,
         lobbyProtocolVersion: data.lobby_protocol_version,
+        queueEnabled: data.queue_enabled === true,
         publicUrl: data.public_url,
         wireFormats: data.wire_formats ?? [],
         heartbeat: parseHeartbeat(data.heartbeat),

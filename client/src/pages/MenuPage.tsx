@@ -100,7 +100,7 @@ export function MenuPage() {
           {t("shell.disclaimer")}
         </p>
 
-        <p className="text-[11px] tracking-wide text-slate-600">made with ❤️ by matt evans :: 2026</p>
+        <p className="text-[11px] tracking-wide text-slate-600">Phase Site — fan-run, free cards, no deck building</p>
       </div>
 
       <LoadGameStateModal

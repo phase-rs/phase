@@ -340,6 +340,7 @@ export function HostControlTile() {
   const aiDeckCatalog = useAiDeckCatalog({
     selectedFormat: hostSession?.formatConfig.format,
     selectedMatchType: hostSession?.matchType,
+    universesBeyond: hostSession?.formatConfig.universes_beyond ?? null,
   });
   const aiPoolSelection = usePreferencesStore((s) => s.aiPoolSelection);
   // Reactive folder revision: the curated pool below recomputes when a deck
