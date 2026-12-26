@@ -58,7 +58,7 @@ function makeGrowTile(initial: PollResult = "grow") {
     paints.push(pose);
     return paintResult;
   });
-  const finish = vi.fn<() => void>();
+  const finish = vi.fn(() => true);
   const dispose = vi.fn<() => void>();
   const tile = {
     poll,
@@ -101,6 +101,7 @@ interface FlyOptions {
   route?: CardFlightRoute;
   origin?: DOMRect;
   onContextLost?: () => void;
+  aim?: () => Aim;
 }
 
 function flyGrow(options: FlyOptions = {}) {
@@ -133,7 +134,7 @@ function flyGrow(options: FlyOptions = {}) {
     wash: null,
     rest: null,
     tier: "reduced",
-    aim: () => target,
+    aim: options.aim ?? (() => target),
     committed: () => false,
     board: options.board ?? boardFor("resolve-permanent"),
     ...(options.onContextLost && { onContextLost: options.onContextLost }),
@@ -363,6 +364,19 @@ it("paints in viewport coordinates and hides the GL card while paint claims the 
   expect(harness.host.scene.getObjectByName("card-flight")?.visible).toBe(true);
 });
 
+it("ends a full-card WebGL flight immediately when its original landing disappears", () => {
+  setupGrow("today");
+  const board = boardFor("resolve-permanent");
+  let destination: Aim = { kind: "provisional", el: null, pose: TO };
+  const harness = flyGrow({ board, aim: () => destination });
+
+  expect(harness.frame(0)).toBe(true);
+  destination = { kind: "hold" };
+  expect(harness.frame(16)).toBe(false);
+  harness.flight.dispose();
+  expect(board.complete).toHaveBeenCalledTimes(1);
+});
+
 it("draws the card again and releases after the press when a painted grow tile goes stale", () => {
   const fake = setupGrow("grow");
   fake.setPaintResult("drawn");
@@ -443,6 +457,7 @@ it("does not check grow readiness after WebGL takeoff while the back still shows
 
 it("calls finish when the flight releases after the press", () => {
   const fake = setupGrow("grow");
+  fake.setPaintResult("drawn");
   const harness = flyGrow();
   expect(harness.frame(0)).toBe(true);
   expect(harness.frame(PRESS_DONE_MS - 1)).toBe(true);

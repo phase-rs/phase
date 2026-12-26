@@ -11,6 +11,7 @@ import { PermanentCard } from "../../../board/PermanentCard.tsx";
 import { buildGameObject, buildObjectMap } from "../../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../../test/factories/gameStateFactory.ts";
 import { CastArcAnimation } from "../../CastArcAnimation.tsx";
+import { viewportCardPose, type CardPose } from "../cardAnchors.ts";
 import { createCardFlight, restingState } from "../cardFlight.ts";
 import { createGrowTile, type GrowPaint } from "../growTile.ts";
 
@@ -84,7 +85,8 @@ function pose(overrides: Partial<GrowPaint> = {}): GrowPaint {
     t: 0.5,
     progress: 0.5 ** 1.6,
     from: { w: 63, h: 88 },
-    toWidth: 100,
+    toWidth: TO.w,
+    toHeight: TO.h,
     ...overrides,
   };
 }
@@ -128,11 +130,11 @@ function mountTile() {
   return { tile, art };
 }
 
-function mountClassicFlight(complete: () => void) {
+function mountClassicFlight(complete: () => void, aim: () => CardPose | null = () => TO) {
   const { unmount } = render(<CastArcAnimation
     snapshot={{ objectId: X, cardName: "Llanowar Elves", faceIndex: 0, isToken: false }}
     mode="resolve-permanent"
-    board={{ objectId: X, ownerId: 0, snapshotSeq: 1, from: FROM, aim: () => TO,
+    board={{ objectId: X, ownerId: 0, snapshotSeq: 1, from: FROM, aim,
       accepts: () => true, stillThere: () => true, endFace: null }}
     onComplete={complete}
   />);
@@ -149,7 +151,7 @@ function mountClassicFlight(complete: () => void) {
   };
 }
 
-function mountWebGlFlight(tile: HTMLElement, complete: () => void) {
+function mountWebGlFlight(tile: HTMLElement, complete: () => void, aim: () => CardPose | null = () => TO) {
   const face = document.createElement("img");
   face.src = NORMAL_URL;
   const scene = new Scene();
@@ -160,15 +162,27 @@ function mountWebGlFlight(tile: HTMLElement, complete: () => void) {
     objectId: X, route: { from: "Stack", to: "Battlefield", ownerId: 0 },
     from: restingState(FROM, "none"), front: new Texture(face), back: null, flip: "none",
     pace: 1, delayMs: 0, wash: null, rest: null, tier: "reduced",
-    aim: () => ({ kind: "own", el: tile, pose: TO, opacity: 1, faceImagesSettled: true }),
+    aim: () => {
+      const pose = aim();
+      return pose ? { kind: "own", el: tile, pose, opacity: 1, faceImagesSettled: true } : { kind: "hold" };
+    },
     committed: () => true,
     board: { mode: "resolve-permanent", complete, signal: new AbortController().signal },
     onRelease: (reason) => { if (reason === "land") complete(); },
   });
+  let active = true;
   return {
-    frame: (ms: number) => { flight.update(ms); },
+    frame(ms: number) {
+      if (active && !flight.update(ms)) {
+        active = false;
+        flight.dispose();
+      }
+    },
     fullCardVisible: () => scene.getObjectByName("card-flight")?.visible,
-    dispose: () => flight.dispose(true),
+    dispose() {
+      if (active) flight.dispose(true);
+      active = false;
+    },
   };
 }
 
@@ -240,9 +254,98 @@ describe("grow tile over a mounted PermanentCard", () => {
 
     expect(grow.paint(pose({ t: 1, progress: 1 }))).toBe("drawn");
     grow.finish();
-    flushAnimationFrame();
+    await settle();
     expect(document.querySelector("[data-grow-tile]")).toBeNull();
     expect(tile.isConnected).toBe(true);
+  });
+
+  it.each((["Classic", "WebGL"] as const).flatMap((renderer) =>
+    (["rebuilt", "folded", "reshaped", "covered", "swing-covered"] as const).map((change) => ({ renderer, change })),
+  ))("$renderer restores the flying card before completing a $change landing", async ({ renderer, change }) => {
+    const { tile } = mountTile();
+    tile.style.visibility = "hidden";
+    tile.getBoundingClientRect = () => new DOMRect(450, 360, TO.w, TO.h);
+    const complete = vi.fn();
+    // The mounted node is the flight's endpoint; it never follows a new node.
+    const aim = () => tile.isConnected ? viewportCardPose(tile) : null;
+    const flight = renderer === "Classic" ? mountClassicFlight(complete, aim) : mountWebGlFlight(tile, complete, aim);
+    const takeoff = 16;
+    const end = takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+    const seat = tile.parentElement!;
+
+    try {
+      flight.frame(0);
+      await settle();
+      flight.frame(takeoff);
+      flight.frame(end - 1);
+      const picture = paintedGrowPicture();
+      expect(flight.fullCardVisible()).toBe(false);
+
+      if (change === "rebuilt") {
+        // Keep the old node laid out for this frame, but make the new one
+        // the live permanent. Grow must reject it even with a usable aim.
+        const replacement = tile.cloneNode(true) as HTMLElement;
+        Object.defineProperty(replacement, "offsetWidth", { value: TO.w });
+        tile.before(replacement);
+      } else if (change === "folded") {
+        tile.remove();
+      } else if (change === "reshaped") {
+        tile.style.width = `${TO.w * 1.5}px`;
+      } else if (change === "covered") {
+        seat.dataset.seatHeld = "";
+      } else {
+        tile.dataset.swingOriginal = "";
+      }
+
+      flight.frame(end);
+      expect(picture.isConnected).toBe(false);
+      expect(flight.fullCardVisible()).toBe(true);
+      expect(complete).not.toHaveBeenCalled();
+
+      flight.frame(end + 16);
+      expect(complete).toHaveBeenCalledTimes(1);
+    } finally {
+      flight.dispose();
+    }
+  });
+
+  it.each(["Classic", "WebGL"])("%s uses one final aim for a smaller, moved tile on the same node", async (renderer) => {
+    const { tile } = mountTile();
+    tile.style.visibility = "hidden";
+    const box = vi.fn(() => new DOMRect(450, 360, TO.w, TO.h));
+    tile.getBoundingClientRect = box;
+    const complete = vi.fn();
+    const aim = () => viewportCardPose(tile);
+    const flight = renderer === "Classic" ? mountClassicFlight(complete, aim) : mountWebGlFlight(tile, complete, aim);
+    const takeoff = 16;
+    const end = takeoff + BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
+
+    try {
+      flight.frame(0);
+      await settle();
+      flight.frame(takeoff);
+      const seat = tile.parentElement!;
+      seat.dataset.seatHeld = "";
+      flight.frame(end - 1);
+      const picture = paintedGrowPicture();
+      delete seat.dataset.seatHeld;
+      const next = new DOMRect(460, 365, TO.w * 0.9, TO.h * 0.9);
+      tile.style.width = `${next.width}px`;
+      tile.style.height = `${next.height}px`;
+      box.mockClear().mockReturnValue(next);
+
+      flight.frame(end);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(picture.isConnected).toBe(true);
+      expect(picture.style.transform).toBe(`translate(${next.x + next.width / 2}px, ${next.y + next.height / 2}px)`);
+      expect((picture.lastElementChild as HTMLElement).style.transform).toContain("scale(0.9)");
+      tile.style.visibility = "";
+      await settle();
+      expect(picture.isConnected).toBe(false);
+      expect(box).toHaveBeenCalledTimes(1);
+    } finally {
+      flight.dispose();
+    }
   });
 
   it.each(["Classic", "WebGL"])("%s falls back if art changes before a frame conceals the text", async (renderer) => {
@@ -307,7 +410,7 @@ describe("grow tile over a mounted PermanentCard", () => {
       }
       expect(complete).not.toHaveBeenCalled();
       flight.frame(end);
-      expect(flight.fullCardVisible()).toBe(false);
+      expect(flight.fullCardVisible()).not.toBe(true);
       expect(complete).toHaveBeenCalledTimes(1);
       expect(picture.lastElementChild?.querySelector("img.object-cover")).toHaveAttribute("src", ART_CROP_URL);
 

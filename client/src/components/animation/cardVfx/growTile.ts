@@ -19,7 +19,6 @@ import {
 } from "../../../animation/growMotion.ts";
 import { getEffectiveOffline } from "../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { scheduleFlightFrame } from "../flightFrame.ts";
 import { setFlightStyle } from "../flightStyle.ts";
 import { CARD_SURFACE_IDENTITY_ATTRIBUTES, permanentSurface } from "./cardAnchors.ts";
 
@@ -36,6 +35,7 @@ export interface GrowPaint {
   progress: number;
   from: { w: number; h: number };
   toWidth: number;
+  toHeight: number;
 }
 
 /** `drawn` claims the frame for the picture, `card` leaves it to the card
@@ -52,22 +52,21 @@ export interface GrowTile {
   paint(pose: GrowPaint): GrowPaintResult;
   /** Reads the live tile for one frame and returns the write phase. */
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
-  /** Removes the picture as the real tile becomes visible. */
-  finish(): void;
+  /** Hands off to the original tile as it unveils; false if it cannot take over. */
+  finish(): boolean;
   /** Removes the picture now, unless `finish` is waiting for the tile. */
   dispose(): void;
 }
 
 /** Just under the card overlay, so the landing dust still draws over it. */
 const Z_INDEX = 44;
+const COVERED_TILE = "[data-seat-held], [data-swing-original]";
 /** Polls without a landed tile after which there is none to grow into (the
  *  permanent sits in a collapsed pile or zone). */
 const MISSING_TILE_POLLS = 3;
 /** The flight time from which the copy takes on a dimmed area's opacity: late,
  *  so it is solid while it can still cross its neighbours. */
 const DIM_FROM = 0.88;
-/** Frames after landing by which the picture goes, shown tile or not. */
-const HANDOVER_MAX_FRAMES = 30;
 /** Markers other code finds live permanents by; a copy must carry none. */
 const STRIP: readonly string[] = [...CARD_SURFACE_IDENTITY_ATTRIBUTES, "data-testid"];
 /** Serialized tile content without the foil clock's animated inline style. */
@@ -141,6 +140,7 @@ const loaded = (img: HTMLImageElement) => img.complete && img.naturalWidth > 0;
 interface Picture {
   preparePaint(pose: GrowPaint): () => GrowPaintResult;
   changedWhileResting(): boolean;
+  handOver(remove: () => void): boolean;
   remove(): void;
 }
 
@@ -315,32 +315,24 @@ function buildPicture(
       return;
     }
   };
-  const observer = new MutationObserver((records) => markDirty(records));
+  let checkUnveil: (() => void) | undefined;
+  const observer = new MutationObserver((records) => {
+    if (checkUnveil) checkUnveil();
+    else markDirty(records);
+  });
   observer.observe(el, {
     subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true,
   });
-  const staleNow = (live: HTMLElement | null) => {
-    if (!live) return true;
-    if (live !== el) {
-      // A reparented or rebuilt tile can still take the handoff. Keep the
-      // decoded picture once its text is gone, but never carry it to a stand-in.
-      const object = useGameStore.getState().gameState?.objects[id];
-      return !printedTextHidden || live.dataset.permanentCard !== String(id)
-        || object?.zone !== "Battlefield" || object.face_down;
-    }
+  const staleNow = () => {
+    if (permanentSurface(id) !== el) return true;
     if (!dirty) return false;
     dirty = false;
     const object = useGameStore.getState().gameState?.objects[id];
-    if (!object || object.face_down || growVerdict(id, url) !== "grow") return true;
+    if (!object || object.face_down || !el.classList.contains("permanent-card-art-crop")
+      || growVerdict(id, url) !== "grow") return true;
     const currentArt = artOf(el);
     artMatches = currentArt !== null && sameCardPicture(currentArt.src, artSrc);
-    if (printedTextHidden) return false;
-    if (!artMatches) return true;
-    const nowStyle = getComputedStyle(el);
-    const w = parseFloat(nowStyle.width) || el.offsetWidth;
-    const h = parseFloat(nowStyle.height) || el.offsetHeight;
-    if (w > 0 && h > 0 && Math.abs(w / h / (W / H) - 1) > 0.01) return true;
-    return false;
+    return !printedTextHidden && !artMatches;
   };
 
   const tilePart = (holder: HTMLElement, placed: (Placed & { opacity: number }) | null) => {
@@ -402,17 +394,17 @@ function buildPicture(
     decoded: Promise.all(Array.from(root.querySelectorAll("img"), async (img) => img.decode())),
     changedWhileResting() {
       markDirty(observer.takeRecords());
-      return changed || staleNow(permanentSurface(id));
+      return changed || staleNow();
     },
     preparePaint(pose) {
       markDirty(observer.takeRecords());
-      const live = permanentSurface(id);
-      if (!live || staleNow(live)) return () => "stale";
-      const turned = Math.cos(pose.flip);
-      const { x, y, angleDeg, scaleX, scaleY, t } = pose;
+      const { x, y, angleDeg, scaleX, scaleY, t, toWidth, toHeight } = pose;
       const done = t >= 1;
+      // Use the flight's live aim, not a second measurement of the endpoint.
+      if (staleNow() || Math.abs(toWidth / toHeight / (W / H) - 1) > 0.01) return () => "stale";
+      const turned = Math.cos(pose.flip);
       const arriving = Math.min(1, Math.max(0, (t - DIM_FROM) / (1 - DIM_FROM)));
-      const opacity = turned > 0 && arriving > 0 ? 1 + (areaOpacity(live) - 1) * arriving : 1;
+      const opacity = turned > 0 && arriving > 0 ? 1 + (areaOpacity(el) - 1) * arriving : 1;
       return () => {
         setFlightStyle(root, "display", turned <= 0 ? "none" : "block");
         if (turned <= 0) return "card";
@@ -422,10 +414,10 @@ function buildPicture(
           : `translate(${x}px, ${y}px) rotate(${angleDeg}deg) scale(${scaleX * turned}, ${scaleY})`);
         setFlightStyle(root, "opacity", String(opacity));
 
-        const k = pose.toWidth / W;
+        const k = toWidth / W;
         // Keep the art already shown through the press if the printing changed.
         // The live tile takes over at unveil, so there is only one art change.
-        if (done && live === el && changed && artMatches && !getEffectiveOffline()) {
+        if (done && changed && artMatches && !getEffectiveOffline()) {
           changed = false;
           replaceCopy(copyTile().copy);
         }
@@ -442,6 +434,27 @@ function buildPicture(
         }
         return "drawn";
       };
+    },
+    handOver(drop) {
+      markDirty(observer.takeRecords());
+      if (staleNow() || el.closest(COVERED_TILE)) return false;
+      checkUnveil = () => {
+        if (!el.isConnected || el.offsetWidth === 0 || el.closest(COVERED_TILE)) drop();
+        else {
+          const { visibility } = getComputedStyle(el);
+          if (visibility !== "hidden" && visibility !== "collapse") drop();
+        }
+      };
+      // Only the original tile can unveil the picture. Observe its ancestry
+      // as well so detaching or folding the row also ends the handoff.
+      observer.disconnect();
+      for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+        observer.observe(node, {
+          childList: true, attributes: true, attributeFilter: ["class", "style", "data-seat-held", "data-swing-original"],
+        });
+      }
+      checkUnveil();
+      return true;
     },
     remove,
   };
@@ -463,15 +476,9 @@ export function createGrowTile(
   let warming = false;
   let warmSettled = false;
   let missing = 0;
-  let observer: MutationObserver | null = null;
-  let cancelHandover: (() => void) | undefined;
   let finishing = false;
 
   const remove = () => {
-    cancelHandover?.();
-    cancelHandover = undefined;
-    observer?.disconnect();
-    observer = null;
     picture?.remove();
     picture = null;
     decodeState = "pending";
@@ -554,29 +561,9 @@ export function createGrowTile(
     paint: (pose) => preparePaint(pose)(),
     preparePaint,
     finish() {
-      if (!picture || finishing) return;
-      finishing = true;
-      const visible = (live: HTMLElement) => {
-        if (live.style.visibility === "hidden" || live.closest("[data-seat-held]")) return false;
-        const visibility = getComputedStyle(live).visibility;
-        return visibility !== "hidden" && visibility !== "collapse";
-      };
-      // The unveil is a React commit; this removes the picture before it paints.
-      const landed = permanentSurface(id);
-      if (landed) {
-        observer = new MutationObserver(() => {
-          if (permanentSurface(id) === landed && visible(landed)) remove();
-        });
-        observer.observe(landed, { attributes: true, attributeFilter: ["class", "style"] });
-      }
-      let frames = 0;
-      const poll = (): (() => void) | undefined => {
-        if (!picture) return;
-        const live = permanentSurface(id);
-        if (++frames > HANDOVER_MAX_FRAMES || !live || visible(live)) return remove;
-        return () => { cancelHandover = scheduleFlightFrame(poll); };
-      };
-      cancelHandover = scheduleFlightFrame(poll);
+      if (finishing) return true;
+      finishing = picture?.handOver(remove) === true;
+      return finishing;
     },
     dispose() {
       if (!finishing) remove();

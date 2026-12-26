@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, ownPermanentSurface, sourceElement,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -142,13 +142,7 @@ export const presentBoardFlight = (
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
-      else {
-        let target: HTMLElement | null = surface;
-        launch(() => {
-          if (!target?.isConnected) target = ownPermanentSurface(objectId);
-          return viewportCardPose(target);
-        });
-      }
+      else launch(() => surface.isConnected ? viewportCardPose(surface) : null);
     }, releaseVeil);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or

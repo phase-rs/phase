@@ -38,7 +38,6 @@ const OTHER_ID = "05c1ce9a-2d66-4815-aead-91257fe1ff74";
 const OTHER_ART_CROP_URL = `https://cards.scryfall.io/art_crop/front/8/f/${OTHER_ID}.jpg?1783905591`;
 const TILE_W = 100;
 const TILE_H = 80;
-const HANDOVER_MAX_FRAMES = 30;
 
 function printing(id: string, overrides: Partial<PrintingEntry> = {}): PrintingEntry {
   return {
@@ -182,7 +181,8 @@ function growPose(overrides: Partial<GrowPaint> = {}): GrowPaint {
     t: 0.5,
     progress: 0.5 ** 1.6,
     from: { w: 63, h: 88 },
-    toWidth: 100,
+    toWidth: TILE_W,
+    toHeight: TILE_H,
     ...overrides,
   };
 }
@@ -701,39 +701,6 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
   });
 
-  it("removes the overlay after the handover frame cap while the tile stays hidden", async () => {
-    const { grow, tile } = await readyGrowTile();
-    tile.style.visibility = "hidden";
-    grow.finish();
-    for (let frame = 0; frame < HANDOVER_MAX_FRAMES; frame++) {
-      flushAnimationFrame();
-      expect(overlay()).not.toBeNull();
-    }
-    flushAnimationFrame();
-    expect(overlay()).toBeNull();
-  });
-
-  it("holds the landed picture until the seat cover releases after unveil", async () => {
-    const { grow, tile } = await readyGrowTile();
-    const seat = document.createElement("div");
-    tile.before(seat);
-    seat.append(tile);
-    seat.setAttribute("data-seat-held", "");
-    seat.style.opacity = "0";
-    tile.style.visibility = "hidden";
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
-    grow.finish();
-    tile.style.visibility = "";
-    await settle();
-    flushAnimationFrame();
-    expect(overlay()).not.toBeNull();
-
-    seat.removeAttribute("data-seat-held");
-    seat.style.opacity = "";
-    flushAnimationFrame();
-    expect(overlay()).toBeNull();
-  });
-
   it("dispose removes the overlay", async () => {
     const { grow } = await readyGrowTile();
     expect(overlay()).not.toBeNull();
@@ -804,7 +771,9 @@ describe("createGrowTile", () => {
         tile.style.width = `${TILE_W * 2}px`;
         Object.defineProperty(tile, "offsetWidth", { configurable: true, value: TILE_W * 2 });
       }
-      expect(grow.paint(growPose({ t: 0.6, progress: 0.6 ** 1.6 }))).toBe("stale");
+      expect(grow.paint(growPose({
+        t: 0.6, progress: 0.6 ** 1.6, toWidth: change === "another aspect" ? TILE_W * 2 : TILE_W,
+      }))).toBe("stale");
       expect(overlay()).toBeNull();
       expect(grow.poll()).toBe("today");
     },
@@ -818,49 +787,14 @@ describe("createGrowTile", () => {
     expect(overlay()).toBeNull();
   });
 
-  it("keeps the text gone when the same permanent gets a new tile", async () => {
-    const { grow, tile } = await readyGrowTile();
-    expect(grow.paint(growPose({ t: TEXT_GONE_AT, progress: TEXT_GONE_AT ** 1.6 }))).toBe("drawn");
-    const root = overlay();
-    const seat = document.createElement("div");
-    seat.style.opacity = "0.5";
-    document.body.append(seat);
-    tile.remove();
-    const replacement = makeTile({ artSrc: OTHER_ART_CROP_URL }).tile;
-    seat.append(replacement);
-    replacement.style.visibility = "hidden";
-
-    expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
-    expect(overlay()).toBe(root);
-    expect(root?.style.opacity).toBe("0.5");
-    expect(shownCopyArt()?.src).toBe(ART_CROP_URL);
-    grow.finish();
-    replacement.style.visibility = "";
-    await settle();
-    expect(overlay()).toBeNull();
-    seat.remove();
-  });
-
-  it("keeps the text gone when the same tile changes aspect during a refit", async () => {
-    const { grow, tile } = await readyGrowTile();
-    expect(grow.paint(growPose())).toBe("drawn");
-    tile.style.width = `${TILE_W * 2}px`;
-    expect(grow.paint(growPose({ t: 1, progress: 1, toWidth: TILE_W * 2 }))).toBe("drawn");
-  });
-
-  it("waits for a replacement tile that mounts during handover", async () => {
+  it("drops the picture if the original tile is rebuilt during unveil", async () => {
     const { grow, tile } = await readyGrowTile();
     tile.style.visibility = "hidden";
     expect(grow.paint(growPose({ t: 1, progress: 1 }))).toBe("drawn");
     grow.finish();
     tile.remove();
-    const replacement = makeTile().tile;
-    replacement.style.visibility = "hidden";
-    flushAnimationFrame();
-    expect(overlay()).not.toBeNull();
-
-    replacement.style.visibility = "";
-    flushAnimationFrame();
+    makeTile().tile.style.visibility = "hidden";
+    await settle();
     expect(overlay()).toBeNull();
   });
 

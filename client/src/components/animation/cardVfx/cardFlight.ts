@@ -594,8 +594,7 @@ class CardFlightEffect implements CardFlight {
     // Once the grow picture has faded the printed text, Classic would flash
     // the full card back: finish the landing on the picture instead.
     const frame = this.lastBoardFrame;
-    if (this.grow && this.growPaintedT >= TEXT_GONE_AT && frame) {
-      this.grow.finish();
+    if (this.grow && this.growPaintedT >= TEXT_GONE_AT && frame && this.grow.finish()) {
       this.release("land", { kind: "fading", startMs: 0, durationMs: 0, frame });
       return;
     }
@@ -694,8 +693,17 @@ class CardFlightEffect implements CardFlight {
    * the same low arc and set-down as Classic, not the uncommitted hold path. */
   private flyBoard(nowMs: number, mode: CommittedBoardFlight["mode"]): boolean {
     const { from, pace } = this.params;
-    const aim = this.params.aim(this.host.canvasOrigin());
-    if (aim.kind === "hold") return false;
+    const origin = this.host.canvasOrigin();
+    const aim = this.params.aim(origin);
+    if (aim.kind === "hold") {
+      const frame = this.lastBoardFrame;
+      if (this.growPaintedT < 0 || !frame) return false;
+      // Show the last card frame, then let disposal end the lost flight.
+      this.dropGrow();
+      this.card.visible = true;
+      this.phase = { kind: "fading", startMs: nowMs, durationMs: 0, frame };
+      return true;
+    }
     if (this.boardStartMs === undefined) {
       const timing = this.params.board?.timing;
       this.boardStartMs = nowMs;
@@ -726,10 +734,11 @@ class CardFlightEffect implements CardFlight {
     };
     this.state = frame;
     if (this.grow) this.lastBoardFrame = frame;
+    const wasGrown = this.growPaintedT >= 0;
     if (this.grow) {
-      const origin = this.host.canvasOrigin();
       const painted = this.grow.paint({
-        x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from, toWidth: aim.pose.w,
+        x: x + origin.left, y: y + origin.top, angleDeg, scaleX, scaleY, flip, t, progress, from,
+        toWidth: aim.pose.w, toHeight: aim.pose.h,
       });
       if (painted === "stale") this.dropGrow();
       this.card.visible = painted !== "drawn";
@@ -741,10 +750,15 @@ class CardFlightEffect implements CardFlight {
       this.params.onTouchdown?.(this.landing);
     }
     if (elapsed >= duration + pressMs) {
-      // Release the commit owner's veil at landing, before dispose or any later reveal.
-      this.grow?.finish();
-      this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
-      return false;
+      if (this.growPaintedT >= 0 && !this.grow?.finish()) {
+        this.dropGrow();
+        this.card.visible = true;
+      }
+      // If the picture just gave way, render the card before releasing its veil.
+      if (!wasGrown || !this.card.visible) {
+        this.release("land", { kind: "fading", startMs: nowMs, durationMs: 0, frame });
+        return false;
+      }
     }
     this.draw(frame, scaleX, alpha, scaleY);
     return true;

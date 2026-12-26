@@ -67,7 +67,7 @@ function makeGrowTile(initial: PollResult = "grow") {
   const poll = vi.fn<() => PollResult>(() => pollResult);
   const paint = vi.fn<(pose: GrowPaint) => PaintResult>(() => paintResult);
   const preparePaint = vi.fn((pose: GrowPaint) => () => paint(pose));
-  const finish = vi.fn<() => void>();
+  const finish = vi.fn(() => true);
   const dispose = vi.fn<() => void>();
   const tile = { poll, startTravel: () => pollResult === "grow", paint, preparePaint, finish, dispose };
   return {
@@ -523,7 +523,10 @@ it("grows a resolve-permanent Classic card into its tile and finishes before com
   fake.setPaintResult("drawn");
   growMock.create.mockReturnValue(fake.tile);
   const order: string[] = [];
-  fake.finish.mockImplementation(() => order.push("finish"));
+  fake.finish.mockImplementation(() => {
+    order.push("finish");
+    return true;
+  });
   const onComplete = vi.fn(() => order.push("complete"));
   const { advance } = frames();
   render(<CastArcAnimation

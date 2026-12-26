@@ -145,6 +145,7 @@ export function CastArcAnimation({
     let differ = previousTakeoff?.differ ?? false;
     let lastDestination: CardPose | null = null;
     let landedShown = false;
+    let grownLastFrame = false;
     let cancelFrame: () => void;
     const schedule = () => {
       if (isPermanentArrival) cancelFrame = scheduleFlightFrame(tick);
@@ -261,6 +262,12 @@ export function CastArcAnimation({
           heldForGrow = false;
           return prepareRest(now);
         }
+        if (grownLastFrame) return whileActive(() => {
+          // The aim is gone. Paint the card at its last pose before ending.
+          dropGrow();
+          node.style.visibility = "visible";
+          cancelFrame = scheduleFlightFrame(() => onComplete);
+        });
         return onComplete;
       }
       const img = isPermanentArrival && began === undefined
@@ -308,15 +315,17 @@ export function CastArcAnimation({
       const paintGrow = !(pose.t < 0.5 && differ)
         ? grow?.preparePaint({
           x: pose.x, y: pose.y, angleDeg: pose.angleDeg, scaleX: pose.scaleX, scaleY: pose.scaleY,
-          flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w,
+          flip: 0, t: pose.t, progress: pose.progress, from: origin, toWidth: destination.w, toHeight: destination.h,
         })
         : undefined;
       return whileActive(() => {
         if (discardGrow) dropGrow();
         const grown = paintGrow?.();
+        const restoredCard = grown === "stale" && grownLastFrame;
         if (grown === "stale") dropGrow();
+        grownLastFrame = grown === "drawn";
         const fadeBefore = shownFade;
-        paint(pose, now, grown === "drawn");
+        paint(pose, now, grownLastFrame);
         lastDestination = destination;
         const landed = elapsed >= duration + pressMs;
         // Start the hold's deadline on the first landing paint.
@@ -325,13 +334,17 @@ export function CastArcAnimation({
         const held = canFinish && board.holdLanding?.() === true;
         // The new face must paint alone before the stack row takes over.
         const crossing = canFinish && (fading || renamed || (!!board.arrivalPicture?.() && fadeBefore < 1));
-        if (canFinish && (board.landingOver?.() === true || (!held && !crossing))) {
-          growRef.current?.finish();
-          onComplete();
-        } else {
-          landedShown = landed;
-          schedule();
+        if (canFinish && !restoredCard && (board.landingOver?.() === true || (!held && !crossing))) {
+          if (!grownLastFrame || growRef.current?.finish()) {
+            onComplete();
+            return;
+          }
+          dropGrow();
+          grownLastFrame = false;
+          node.style.visibility = "visible";
         }
+        landedShown = landed;
+        schedule();
       });
     }
     schedule();

@@ -496,7 +496,7 @@ describe("commit-owned cast and arrival", () => {
       expect(offer.board?.aim()?.x).toBe(270);
       surface.remove();
       const replacement = mountAnchor(container, "data-permanent-card", X, 420, 180);
-      expect(offer.board?.aim()?.x).toBe(440);
+      expect(offer.board?.aim()).toBeNull();
       expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
       replacement.remove();
       expect(offer.board?.aim()).toBeNull();
@@ -549,7 +549,7 @@ describe("commit-owned cast and arrival", () => {
     act(() => castArcs().at(-1)?.onComplete());
   });
 
-  it.each(["offscreen", "unmounted"])("releases a Classic full-card arrival at its last paint when the tile is %s", (loss) => {
+  it.each(["offscreen", "unmounted", "rebuilt"])("releases a Classic full-card arrival at its last paint when the tile is %s", (loss) => {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
     layer.supported = false;
     classic.render = true;
@@ -571,8 +571,9 @@ describe("commit-owned cast and arrival", () => {
     expect(lastTravel).not.toBe(firstPaint);
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
 
-    if (loss === "unmounted") surface.remove();
-    else surface.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
+    if (loss === "offscreen") surface.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
+    else surface.remove();
+    if (loss === "rebuilt") mountAnchor(container, "data-permanent-card", X, 460, 180);
     act(() => vi.advanceTimersToNextFrame());
     expect(shell.isConnected).toBe(false);
     expect(shell.style.transform).toBe(lastTravel);
