@@ -27414,17 +27414,76 @@ fn cant_cast_during_your_turn_opponents() {
 
 #[test]
 fn cant_cast_opponents_same_name() {
-    // CR 101.2: "can't cast spells with the same name as" — approximate prohibition
-    let def = parse_static_line(
-            "Your opponents can't cast spells with the same name as a card exiled with Dragonlord Dromoka.",
-        )
-        .unwrap();
-    assert_eq!(
-        def.mode,
-        StaticMode::CantBeCast {
-            who: ProhibitionScope::Opponents,
-        }
+    // CR 101.2 + CR 607.2a: only spells sharing a name with a linked exiled card.
+    let expected = Some(TargetFilter::Typed(
+        TypedFilter::default().properties(vec![FilterProp::SameNameAsExiledBySource]),
+    ));
+    for (text, who) in [
+        (
+            "Your opponents can't cast spells with the same name as the exiled card.",
+            ProhibitionScope::Opponents,
+        ),
+        (
+            "Players can't cast spells with the same name as the exiled card.",
+            ProhibitionScope::AllPlayers,
+        ),
+        (
+            "Your opponents can't cast spells with the same name as a card exiled with ~.",
+            ProhibitionScope::Opponents,
+        ),
+    ] {
+        let def = parse_static_line(text).unwrap();
+        assert_eq!(def.mode, StaticMode::CantBeCast { who }, "{text}");
+        assert_eq!(def.affected, expected, "{text}");
+    }
+    // A referent that is not the linked exile is declined, never widened.
+    let declined =
+        parse_static_line("Players can't cast spells with the same name as a nontoken permanent.");
+    assert!(
+        !matches!(
+            declined,
+            Some(StaticDefinition {
+                mode: StaticMode::CantBeCast { .. },
+                ..
+            })
+        ),
+        "{declined:?}"
     );
+}
+
+/// CR 201.2: "for each land on the battlefield with the same name as the exiled
+/// card" counts the lands; it does not fall back to a fixed bonus.
+#[test]
+fn equipped_anthem_counts_lands_sharing_the_exiled_cards_name() {
+    let def = parse_static_line(
+        "Equipped creature gets +1/+1 for each land on the battlefield with the same name as the exiled card.",
+    )
+    .unwrap();
+    let dynamic: Vec<_> = def
+        .modifications
+        .iter()
+        .filter_map(|modification| match modification {
+            ContinuousModification::AddDynamicPower { value }
+            | ContinuousModification::AddDynamicToughness { value } => Some(value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dynamic.len(), 2, "{:?}", def.modifications);
+    for value in dynamic {
+        let QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        } = value
+        else {
+            panic!("expected an object count, got {value:?}");
+        };
+        let TargetFilter::Typed(typed) = filter else {
+            panic!("expected a typed land filter, got {filter:?}");
+        };
+        assert_eq!(typed.type_filters, vec![TypeFilter::Land]);
+        assert!(typed
+            .properties
+            .contains(&FilterProp::SameNameAsExiledBySource));
+    }
 }
 
 #[test]

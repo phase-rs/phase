@@ -146,7 +146,6 @@ per-player target announcement.
 - Arcade Gannon
 - Argivian Blacksmith
 - Arrogant Bloodlord
-- Ashiok's Erasure
 - Ashiok, Nightmare Weaver
 - Assassin's Blade
 - Assembly Hall
@@ -211,7 +210,6 @@ per-player target announcement.
 - Churning Reservoir
 - Cinder Seer
 - Cinnamon, Seasoned Steed
-- Circle of Confinement
 - City of the Daleks
 - Citystalker Connoisseur
 - Clamilton Estate
@@ -482,7 +480,6 @@ per-player target announcement.
 - Midnight Arsonist
 - Mimeoplasm, Revered One
 - Mindlink Mech
-- Mindreaver
 - Miracle Worker
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
@@ -2340,7 +2337,6 @@ per-player target announcement.
 - Starlight Spectacular
 - Storm Entity
 - Storm of Forms
-- Strata Scythe
 - Strefan, Maurer Progenitor
 - Takeno, Samurai General
 - Taster of Wares
@@ -3786,7 +3782,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Havengul Mystery
 - Intercessor's Arrest
 - Intrepid Ace
-- Invader Parasite
 - Karametra's Blessing
 - Kitesail Corsair
 - Knight of Malice
