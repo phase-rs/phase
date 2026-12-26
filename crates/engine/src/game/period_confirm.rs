@@ -8,6 +8,7 @@
 //! period a shortcut may repeat.
 
 use crate::game::object_reads::Reader;
+use std::cell::LazyCell;
 use std::collections::{BTreeSet, HashMap};
 
 use serde::{Deserialize, Serialize};
@@ -6375,21 +6376,15 @@ impl MandatoryReading {
         };
         let mut awaited: Vec<AwaitedCrossing> = Vec::new();
         for (before, after) in first.iter().zip(second).take(aligned) {
+            let earlier = consulted_comparators(before);
             let later = consulted_comparators(after);
-            for read in consulted_comparators(before) {
-                #[expect(clippy::disallowed_methods, reason = "same source first")]
-                let Some(other) = (later.iter())
-                    .filter(|other| read.same_condition(other))
-                    .min_by_key(|other| other.source != read.source)
-                else {
-                    continue;
-                };
+            for (read, other) in same_conditions(&earlier, &later) {
                 let margin = |read: &FunctioningComparator, frame: &GameState| {
                     (read.sides(frame)).map(|(lhs, rhs)| i64::from(lhs) - i64::from(rhs))
                 };
-                let Some(crossing) = margin(&read, before)
+                let Some(crossing) = margin(read, before)
                     .zip(margin(other, after))
-                    .and_then(|(from, to)| AwaitedCrossing::between(&read, from, to))
+                    .and_then(|(from, to)| AwaitedCrossing::between(read, from, to))
                 else {
                     continue;
                 };
@@ -6488,6 +6483,36 @@ impl MandatoryReading {
         };
         read().unwrap_or_default()
     }
+}
+
+/// Each read of `earlier` with the first read of `later` that has its condition on the same source
+/// or, where there is none, on any source; a read with neither is left out. The search past a
+/// read's own source visits each distinct condition of `later` once, so a board of copies costs one
+/// comparison for each copy.
+fn same_conditions<'a>(
+    earlier: &'a [FunctioningComparator],
+    later: &'a [FunctioningComparator],
+) -> impl Iterator<Item = (&'a FunctioningComparator, &'a FunctioningComparator)> {
+    let mut by_source: HashMap<ObjectId, Vec<&FunctioningComparator>> = HashMap::new();
+    for read in later {
+        by_source.entry(read.source).or_default().push(read);
+    }
+    let distinct = LazyCell::new(move || {
+        let mut distinct: Vec<&FunctioningComparator> = Vec::new();
+        for read in later {
+            if !distinct.iter().any(|seen| seen.same_condition(read)) {
+                distinct.push(read);
+            }
+        }
+        distinct
+    });
+    earlier.iter().filter_map(move |read| {
+        by_source
+            .get(&read.source)
+            .and_then(|own| own.iter().find(|other| read.same_condition(other)))
+            .or_else(|| distinct.iter().find(|other| read.same_condition(other)))
+            .map(|other| (read, *other))
+    })
 }
 
 /// CR 603.2b + CR 608.1 + CR 608.2c: the comparisons a loop inside one step consults at `frame`,
@@ -9076,7 +9101,9 @@ pub fn performed_for_tests(state: &GameState) -> Option<Result<Vec<String>, Offe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::ability_scan::{ComparatorRead, ConditionComparator, ReadScope};
     use crate::game::engine::apply;
+    use crate::types::ability::QuantityExpr;
     use crate::types::actions::DebugAction;
     use crate::types::game_state::{
         AutoPassMode, StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionPolicy,
@@ -10722,6 +10749,76 @@ mod tests {
         let five = frame("Scute Swarm", SCUTE, 1, 1, &names[..5]);
         let six = frame("Scute Swarm", SCUTE, 1, 1, &names[..6]);
         assert!(crossing_explains(&[five], &[six]));
+    }
+
+    /// A read is paired with its own source's read of the same condition wherever that sits, else
+    /// with the first read of that condition on another source, and with nothing where the
+    /// condition, its controller or its scoped player differs.
+    #[test]
+    fn same_conditions_prefers_the_same_source_then_the_first_other() {
+        let read = |source: u64, threshold: i32| FunctioningComparator {
+            source: ObjectId(source),
+            controller: PlayerId(0),
+            scoped: None,
+            read: ComparatorRead::Stated(ConditionComparator {
+                lhs: QuantityExpr::Fixed { value: 0 },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: threshold },
+                scope: ReadScope::Source,
+            }),
+        };
+        let of = |controller: u8, scoped: Option<u8>, read: FunctioningComparator| {
+            FunctioningComparator {
+                controller: PlayerId(controller),
+                scoped: scoped.map(PlayerId),
+                ..read
+            }
+        };
+        let later = [
+            read(1, 6),
+            read(2, 7),
+            read(2, 6),
+            read(2, 6),
+            read(3, 7),
+            of(1, None, read(4, 8)),
+            of(0, Some(1), read(5, 6)),
+        ];
+        // (earlier read, index of the `later` read it pairs with)
+        let rows = [
+            (read(1, 6), Some(0)),
+            // Its own source's read, behind another source's, and the first of two there.
+            (read(2, 6), Some(2)),
+            (read(2, 6), Some(2)),
+            (read(3, 7), Some(4)),
+            // Its source is gone, or stays without the condition: the first on another source.
+            (read(9, 6), Some(0)),
+            (read(9, 7), Some(1)),
+            (read(3, 6), Some(0)),
+            (of(0, Some(1), read(9, 6)), Some(6)),
+            // No read of `later` has the condition for the same players.
+            (read(1, 9), None),
+            (read(4, 8), None),
+            (of(0, Some(0), read(5, 6)), None),
+        ];
+        let earlier: Vec<FunctioningComparator> =
+            rows.iter().map(|(read, _)| read.clone()).collect();
+        let paired: Vec<(usize, usize)> = same_conditions(&earlier, &later)
+            .map(|(read, other)| {
+                let at = |reads: &[FunctioningComparator], read| {
+                    reads
+                        .iter()
+                        .position(|held| std::ptr::eq(held, read))
+                        .expect("a pair borrows from the slices")
+                };
+                (at(&earlier, read), at(&later, other))
+            })
+            .collect();
+        let expected: Vec<(usize, usize)> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(at, (_, other))| other.map(|other| (at, other)))
+            .collect();
+        assert_eq!(paired, expected);
     }
 
     /// CR 702.122c: crew payments record crewed-by pairs in this turn's crew ledger, so its count changes within a turn.
