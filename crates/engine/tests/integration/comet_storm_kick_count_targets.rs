@@ -142,7 +142,7 @@ fn permanent(r: &mut GameRunner, player: PlayerId, name: &str, core_type: CoreTy
     id
 }
 
-/// A Siege controlled by P1 and protected by P2, with defense 10 (CR 310.9b).
+/// A Siege controlled by P1 and protected by P2, an opponent (CR 310.12a), with defense 10.
 fn battle(r: &mut GameRunner) -> ObjectId {
     let id = permanent(r, P1, "Invasion of Gobakhan", CoreType::Battle);
     let object = r.state_mut().objects.get_mut(&id).unwrap();
