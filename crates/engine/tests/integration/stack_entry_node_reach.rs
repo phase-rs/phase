@@ -8,13 +8,13 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TriggerCondition,
+    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, StackAbilityKind,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{AbilityTargeter, GameEvent, Targeter};
 use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -2952,14 +2952,14 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
     for aimed_by_spell in [false, true] {
         let mut state = GameState::new_two_player(42);
         let warded = creature(&mut state, PlayerId(1));
-        let (aimer, aimed_entry) = if aimed_by_spell {
+        let (aimer, aimed_entry, targeter) = if aimed_by_spell {
             let spell = spell_object(&mut state, PlayerId(0));
             push_spell(
                 &mut state,
                 PlayerId(0),
                 node(Effect::NoOp, vec![TargetRef::Object(warded)], spell),
             );
-            (spell, spell)
+            (spell, spell, None)
         } else {
             let pinger = creature(&mut state, PlayerId(0));
             state.stack.push_back(StackEntry {
@@ -2971,7 +2971,11 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                     ability: Box::new(node(Effect::NoOp, vec![TargetRef::Object(warded)], pinger)),
                 },
             });
-            (pinger, ObjectId(800))
+            let targeter = Targeter::Ability(AbilityTargeter {
+                kind: StackAbilityKind::Activated,
+                stack_entry: Some(ObjectId(800)),
+            });
+            (pinger, ObjectId(800), Some(targeter))
         };
         let ward = push_trigger(
             &mut state,
@@ -2982,18 +2986,15 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                 target: TargetRef::Object(warded),
                 source_id: aimer,
                 source_controller: PlayerId(0),
-                targeter: None,
+                targeter,
             }),
         );
         let acted_on = reach(&state, ward)[0].2.clone();
-        if aimed_by_spell {
-            assert_eq!(acted_on, vec![TargetRef::Object(aimer)]);
-        } else {
-            assert!(
-                !acted_on.contains(&TargetRef::Object(aimer)),
-                "the source permanent is not what ward counters: {acted_on:?}"
-            );
-        }
+        assert_eq!(
+            acted_on,
+            vec![TargetRef::Object(aimed_entry)],
+            "ward counters the entry that targeted, not its source permanent (spell: {aimed_by_spell})"
+        );
         let runner = resolve_raw(state);
         assert!(
             !runner.state().stack.iter().any(|e| e.id == aimed_entry),

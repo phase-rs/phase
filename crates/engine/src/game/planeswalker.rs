@@ -559,6 +559,8 @@ fn complete_loyalty_activation(
     let record = super::casting::take_activation_record(&mut resolved, player)?;
     record_loyalty_activation(state, pw_id, player);
 
+    let entry_id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
     let assigned_targets = declared_targets_in_chain(&resolved);
     let crime_candidate = super::casting::targets_commit_crime(state, &assigned_targets, player);
     emit_targeting_events(
@@ -567,13 +569,14 @@ fn complete_loyalty_activation(
         pw_id,
         player,
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Activated,
+            crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Activated,
+                stack_entry: Some(entry_id),
+            },
         )),
         events,
     );
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
     // CR 603.4: Stamp the loyalty-ability index for per-turn resolution tracking.
     let mut resolved_with_idx = resolved;
     resolved_with_idx.ability_index = Some(ability_index);

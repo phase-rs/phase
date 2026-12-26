@@ -1,3 +1,4 @@
+use crate::game::ability_utils::declared_targets_in_chain;
 use crate::game::effects::destroy::{self, DestroyOutcome};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::stack::{self, CounteredSpell};
@@ -10,7 +11,7 @@ use crate::types::ability::{
     CounterSourceRider, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
     SpellStackToGraveyardReplacement, StaticDefinition, TargetFilter, TargetRef,
 };
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
     BatchCompletion, CastingVariant, CounterPopulation, CounterSpellDelivery, GameState,
     StackEntry, StackEntryKind,
@@ -73,10 +74,9 @@ pub fn resolve(
             let TargetRef::Object(referent) = target else {
                 return None;
             };
-            let index = countered_stack_index(state, ability, referent)?;
-            let entry = &state.stack[index];
+            let entry = &state.stack[countered_stack_index(state, referent)?];
             seen.insert(entry.id).then_some(())?;
-            admit_counter(state, ability, entry, referent)
+            admit_counter(state, ability, entry)
         })
         .collect();
     let mut countered_ability_source = None;
@@ -159,21 +159,9 @@ pub fn resolve(
 /// CR 701.6a + CR 113.7a: the stack entry `resolve` removes for the countered
 /// referent `obj_id`: the entry whose id is `obj_id`. An entry that only has
 /// `obj_id` as its source, such as a spell's own cast trigger, is a different
-/// stack object and is not matched, except when the counter's
-/// `counter_trigger_event` is a `BecomesTarget` event (ward).
-pub(super) fn countered_stack_index(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    obj_id: ObjectId,
-) -> Option<usize> {
-    match counter_trigger_event(state, ability) {
-        // CR 702.21a: see `event_countered_referent`'s `BecomesTarget` arm.
-        Some((GameEvent::BecomesTarget { .. }, _)) => state
-            .stack
-            .iter()
-            .rposition(|e| e.id == obj_id || e.source_id == obj_id),
-        _ => state.stack.iter().rposition(|e| e.id == obj_id),
-    }
+/// stack object and is not matched.
+pub(super) fn countered_stack_index(state: &GameState, obj_id: ObjectId) -> Option<usize> {
+    state.stack.iter().rposition(|e| e.id == obj_id)
 }
 
 /// CR 608.2k: the trigger event a `Counter { TriggeringSource | ParentTarget }`
@@ -249,10 +237,12 @@ fn event_countered_referent(
             Some(TriggeringSpell::OnStack(entry)) => Some(entry.id),
             Some(TriggeringSpell::Departed(_) | TriggeringSpell::Gone) | None => None,
         },
-        // CR 702.21a: the event names a targeting spell by its id and a
-        // targeting ability by its source, and not which entry targeted;
-        // `countered_stack_index` matches this referent against both.
-        GameEvent::BecomesTarget { .. } => Some(object_id),
+        // CR 702.21a: "that spell or ability" is the one that targeted.
+        GameEvent::BecomesTarget {
+            source_id,
+            targeter,
+            ..
+        } => targeting_stack_entry(state, *source_id, *targeter),
         // CR 113.7: the event names the object that moved.
         GameEvent::ZoneChanged { .. } => state
             .stack
@@ -262,6 +252,35 @@ fn event_countered_referent(
             .map(|e| e.id),
         _ => on_stack(object_id),
     }
+}
+
+/// CR 702.21a + CR 608.2k: the id of the stack entry a `BecomesTarget` event
+/// records as the one that targeted. Changing that entry's targets does not
+/// change which entry it is. `None` once it has left the stack, even when
+/// another spell or ability of its source is still there (CR 113.7a).
+fn targeting_stack_entry(
+    state: &GameState,
+    source_id: ObjectId,
+    targeter: Option<Targeter>,
+) -> Option<ObjectId> {
+    let names = |entry: &&StackEntry| match targeter {
+        Some(Targeter::Spell(_)) => {
+            targeting::is_targeting_entry(state, entry, source_id, targeter)
+        }
+        Some(Targeter::Ability(ability)) => ability.stack_entry == Some(entry.id),
+        // An event saved before the targeter was recorded. Restore names the
+        // entry when an ability targeted
+        // (`GameState::restore_or_refuse_legacy_targeting_events`), so what is
+        // left is a spell that declares targets.
+        None => {
+            entry.id == source_id
+                && matches!(entry.kind, StackEntryKind::Spell { .. })
+                && entry
+                    .ability()
+                    .is_some_and(|ability| !declared_targets_in_chain(ability).is_empty())
+        }
+    };
+    state.stack.iter().find(names).map(|entry| entry.id)
 }
 
 /// CR 701.6 + CR 405.1: Mass counter — iterate every stack entry and counter
@@ -305,7 +324,7 @@ pub fn resolve_all(
                 ability.source_id,
             )
         })
-        .filter_map(|entry| admit_counter(state, ability, entry, entry.id))
+        .filter_map(|entry| admit_counter(state, ability, entry))
         .collect();
     drive_counters(state, ability, targets, &mut None, events);
     Ok(())
@@ -313,7 +332,6 @@ pub fn resolve_all(
 
 struct AdmittedCounter {
     entry: ObjectId,
-    referent: ObjectId,
     spell: Option<AdmittedSpell>,
 }
 
@@ -328,11 +346,10 @@ fn admit_counter(
     state: &GameState,
     ability: &ResolvedAbility,
     entry: &StackEntry,
-    referent: ObjectId,
 ) -> Option<AdmittedCounter> {
     // CR 101.2: a counter prohibition is checked before any of the other
     // entries affected by this instruction are removed.
-    if spell_cant_be_countered(state, referent) {
+    if spell_cant_be_countered(state, entry.id) {
         return None;
     }
     let spell = if let StackEntryKind::Spell {
@@ -352,7 +369,6 @@ fn admit_counter(
     };
     Some(AdmittedCounter {
         entry: entry.id,
-        referent,
         spell,
     })
 }
@@ -388,7 +404,7 @@ fn drive_counters(
         )
         .expect("matched entry is on the stack");
         events.push(GameEvent::SpellCountered {
-            object_id: target.referent,
+            object_id: target.entry,
             countered_by: ability.source_id,
             countered_by_controller: ability.controller,
         });
@@ -408,10 +424,10 @@ fn drive_counters(
                 destination: spell.request.to,
             });
             requests.push(spell.request);
-            population.countered.push((target.referent, spell.cause));
+            population.countered.push((target.entry, spell.cause));
         } else {
             *countered_ability_source = Some(removed.entry.source_id);
-            population.countered.push((target.referent, None));
+            population.countered.push((target.entry, None));
             stack::report_countered_ability(removed, events);
         }
     }

@@ -9594,6 +9594,19 @@ pub enum StackAbilityKind {
     Triggered,
 }
 
+/// Tripwire: fails to compile once the workspace ships past 0.164.x, the
+/// removal point for the bare ability kind the engine reads as an
+/// `events::AbilityTargeter` (`AbilityTargeterWire::Kind`).
+#[allow(dead_code)]
+const _LEGACY_ABILITY_TARGETER_KIND_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 164,
+        "LEGACY_ABILITY_TARGETER_KIND_2026Q4: remove AbilityTargeterWire::Kind in crates/engine/src/types/events.rs and this tripwire; see docs/LEGACY-COMPAT.md"
+    );
+};
+
 /// Typed target filter replacing all Forge filter strings and TargetSpec.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]

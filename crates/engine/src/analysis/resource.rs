@@ -30,6 +30,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
+use crate::types::events::{GameEvent, Targeter};
 use crate::types::game_state::{
     active_trigger_ledger_bindings_equal, object_content_eq, AbilityUsageKey, DamageEventKey,
     DamageRecord, GameState, LKISnapshot, StackEntry, StackEntryKind, TrackedMemberOrigin,
@@ -10479,8 +10480,31 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // raw stack id (`stack_paid_facts`, `pending_trigger_entry`, a `WaitingFor` carrying one) is
     // left AS-IS: a residual mismatch can only suppress a match, so canonicalizing the position
     // id can never MANUFACTURE a false positive.
+    //
+    // CR 113.7a: a becomes-target trigger names the ability that targeted by that same volatile
+    // id, so it follows its entry to the entry's position. One that names an ability no longer
+    // on the stack names nothing there.
+    let positions: HashMap<ObjectId, ObjectId> = s
+        .stack
+        .iter()
+        .enumerate()
+        .map(|(pos, entry)| (entry.id, ObjectId(pos as u64)))
+        .collect();
     let mut trigger_firings = std::mem::take(&mut s.stack_trigger_firings);
     for (pos, entry) in s.stack.iter_mut().enumerate() {
+        if let StackEntryKind::TriggeredAbility {
+            trigger_event:
+                Some(GameEvent::BecomesTarget {
+                    targeter: Some(Targeter::Ability(targeter)),
+                    ..
+                }),
+            ..
+        } = &mut entry.kind
+        {
+            targeter.stack_entry = targeter
+                .stack_entry
+                .and_then(|placed| positions.get(&placed).copied());
+        }
         let original_id = entry.id;
         let canonical_id = ObjectId(pos as u64);
         entry.id = canonical_id;
@@ -16112,6 +16136,42 @@ mod tests {
             &cycle_point(-1, 199, First),
             &cycle_point(-1, 199, Later)
         ));
+    }
+
+    /// CR 104.4b + CR 113.7a: a becomes-target trigger names the ability that targeted by its
+    /// stack id, which is fresh each period. It follows that entry to its position: the same
+    /// shape compares equal, and naming a different entry does not.
+    #[test]
+    fn modulo_equal_follows_a_becomes_target_trigger_to_the_entry_that_targeted() {
+        use crate::types::events::AbilityTargeter;
+
+        let point = |first: u64, named: u64| {
+            let mut state = GameState::new_two_player(7);
+            state.stack.push_back(trigger_entry(first, 500, 0));
+            state.stack.push_back(trigger_entry(first + 1, 500, 0));
+            let mut ward = trigger_entry(first + 2, 501, 1);
+            if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut ward.kind {
+                *trigger_event = Some(GameEvent::BecomesTarget {
+                    target: TargetRef::Object(ObjectId(501)),
+                    source_id: ObjectId(500),
+                    source_controller: PlayerId(0),
+                    targeter: Some(Targeter::Ability(AbilityTargeter {
+                        kind: crate::types::ability::StackAbilityKind::Triggered,
+                        stack_entry: Some(ObjectId(named)),
+                    })),
+                });
+            }
+            state.stack.push_back(ward);
+            state
+        };
+        assert!(
+            loop_states_equal_modulo_resources(&point(10, 10), &point(20, 20)),
+            "each period's ward trigger names the lower ability"
+        );
+        assert!(
+            !loop_states_equal_modulo_resources(&point(10, 10), &point(20, 21)),
+            "a ward trigger naming the other ability counters something else"
+        );
     }
 
     /// The modulo comparator must treat two cascade cycle points whose stacks hold

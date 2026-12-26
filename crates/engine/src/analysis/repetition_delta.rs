@@ -7310,7 +7310,8 @@ impl AdvanceOperands for GameEvent {
                 source_id.operands(f);
                 match targeter {
                     Some(Targeter::Spell(announcement)) => announcement.operands(f),
-                    Some(Targeter::Ability(_)) | None => {}
+                    Some(Targeter::Ability(ability)) => ability.stack_entry.operands(f),
+                    None => {}
                 }
             }
             Self::VehicleCrewed {

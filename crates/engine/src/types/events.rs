@@ -63,7 +63,59 @@ pub enum Targeter {
     Spell(super::game_state::SpellAnnouncement),
     /// An activated or triggered ability. Its controller is fixed once it is on
     /// the stack (CR 113.8): the event's `source_controller`.
-    Ability(super::ability::StackAbilityKind),
+    Ability(AbilityTargeter),
+}
+
+/// CR 113.1c + CR 113.7a: the ability that announced a target. It is a stack
+/// object of its own, so its source permanent does not name it: the same source
+/// can have several abilities on the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "AbilityTargeterWire")]
+pub struct AbilityTargeter {
+    pub kind: super::ability::StackAbilityKind,
+    /// The ability's `StackEntry` id. An activation declares its targets before
+    /// its costs are paid (CR 602.2b), so its event is `None` until the ability
+    /// is placed (`announcement_triggers::bind_activation_targeting`). `None` on
+    /// a placed ability's event only in a save written before this was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack_entry: Option<super::identifiers::ObjectId>,
+}
+
+impl AbilityTargeter {
+    /// An activated ability whose costs are still being paid.
+    pub fn announced_activation() -> Self {
+        Self {
+            kind: super::ability::StackAbilityKind::Activated,
+            stack_entry: None,
+        }
+    }
+}
+
+/// Deserialize-only mirror of [`AbilityTargeter`] that also reads the bare
+/// ability kind older saves carry. Tripwired by
+/// `_LEGACY_ABILITY_TARGETER_KIND_2026Q4`; see docs/LEGACY-COMPAT.md.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AbilityTargeterWire {
+    Recorded {
+        kind: super::ability::StackAbilityKind,
+        #[serde(default)]
+        stack_entry: Option<super::identifiers::ObjectId>,
+    },
+    /// LEGACY_ABILITY_TARGETER_KIND_2026Q4: the shape before `stack_entry`.
+    Kind(super::ability::StackAbilityKind),
+}
+
+impl From<AbilityTargeterWire> for AbilityTargeter {
+    fn from(wire: AbilityTargeterWire) -> Self {
+        match wire {
+            AbilityTargeterWire::Recorded { kind, stack_entry } => Self { kind, stack_entry },
+            AbilityTargeterWire::Kind(kind) => Self {
+                kind,
+                stack_entry: None,
+            },
+        }
+    }
 }
 
 /// A passive, viewer-safe snapshot of one face seen during a hidden-zone search.

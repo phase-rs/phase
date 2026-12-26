@@ -140,7 +140,11 @@ fn place_trigger_targets(
         trigger.source_id,
         trigger.controller,
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Triggered,
+            crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Triggered,
+                // CR 603.3d: the entry was pushed before its targets were chosen.
+                stack_entry: state.pending_trigger_entry,
+            },
         )),
         events,
     );
