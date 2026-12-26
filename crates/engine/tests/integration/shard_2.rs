@@ -64,6 +64,7 @@ mod ajani_nacatl_pariah_transform;
 mod ajani_resolute;
 mod ajani_strength_of_the_pride;
 mod akroan_horse;
+mod akroma_per_keyword_bonus;
 mod aku_djinn_upkeep;
 mod alania_divergent_storm;
 mod alchemists_gift_pump_modal_keyword_choice;

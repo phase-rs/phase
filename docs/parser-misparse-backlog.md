@@ -133,7 +133,6 @@ per-player target announcement.
 - Agent Phil Coulson
 - Airlift Chaplain
 - Akoum
-- Akroma, Vision of Ixidor
 - Alchemist's Retrieval
 - Aleatory
 - Amphibious Kavu

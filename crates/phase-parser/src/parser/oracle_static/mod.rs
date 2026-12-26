@@ -213,6 +213,9 @@ pub(crate) use shared::{
     is_tiered_enters_with_additional_counters_static,
     parse_tiered_enters_with_additional_counters_pattern,
 };
+pub(crate) use shared::{
+    parse_recipient_qualified_grants, recipient_qualified_definitions, RecipientQualifiedGrant,
+};
 pub(crate) use static_helpers::apply_raw_parenthetical_cant_cast_gate;
 pub(crate) use static_helpers::bind_shares_quality_to_linked_exile;
 pub(crate) use static_helpers::parse_basic_land_type_plural;
