@@ -1,6 +1,8 @@
-import { type MouseEvent, type PointerEvent, useRef } from "react";
+import { type MouseEvent, type PointerEvent, useEffect, useRef } from "react";
+import { wordsWereHidden } from "./useCornerMotion.ts";
 
 const buttonOf = (target: EventTarget) => (target as Element).closest<HTMLElement>("button[data-corner-press]");
+const pointerIdOf = (event: globalThis.MouseEvent & { pointerId?: number }) => event.pointerId ?? 0;
 
 /** An opacity animation still in its first half: the words it brings in are not showing yet. */
 const hidesWords = (animation: Animation) => {
@@ -11,9 +13,9 @@ const hidesWords = (animation: Animation) => {
 };
 
 /** True while the crossfade still shows the button's old words over it (or nothing yet, for a new button). */
-export const wordsHidden = (button: HTMLElement) =>
+export const wordsHidden = (button: HTMLElement, began?: number) =>
   [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
-    .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
+    .some((el) => el.getAnimations?.().some(hidesWords) || (began !== undefined && wordsWereHidden(el, began)));
 
 /** A picture in the second half of its fade: the words under it are showing. */
 const pastHalf = (picture: HTMLElement) =>
@@ -50,19 +52,49 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
  * Any other press acts at once: during the rest of the movement, and whenever no crossfade runs (the panel's first
  * buttons, a change of screen size, no animations). Actions are told apart by `data-corner-press`.
  */
-export function useCornerPressGuard() {
-  const down = useRef<{ press: string | null; early: boolean } | null>(null);
+export function useCornerPressGuard<T = never>() {
+  const down = useRef(new Map<number, { press: string | null; early: boolean; data: T | undefined }>());
   const clicked = useRef<string | null>(null);
   /** Whether a confirmation has dropped a click since the last pointer click that acted. */
   const spent = useRef(false);
 
+  useEffect(() => {
+    const presses = down.current;
+    const cancel = (event: globalThis.PointerEvent) => presses.delete(pointerIdOf(event));
+    const release = (event: globalThis.PointerEvent) => {
+      const id = pointerIdOf(event), press = presses.get(id);
+      if (!press) return;
+      // Let the release's click consume the record; also retire releases that produce no click.
+      window.setTimeout(() => { if (presses.get(id) === press) presses.delete(id); });
+    };
+    window.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("pointerup", release, true);
+    return () => {
+      window.removeEventListener("pointercancel", cancel, true);
+      window.removeEventListener("pointerup", release, true);
+      presses.clear();
+    };
+  }, []);
+
   return {
-    onPointerDownCapture: (event: PointerEvent) => {
+    onPointerDownCapture: (event: PointerEvent, data?: T) => {
       const button = buttonOf(event.target);
-      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event, button)) };
+      down.current.set(pointerIdOf(event.nativeEvent), {
+        press: button?.dataset.cornerPress ?? null,
+        early: !!button && (wordsHidden(button) || coveredByFading(event, button)),
+        data,
+      });
     },
-    onClickCapture: (event: MouseEvent) => {
+    onClickCapture: (event: MouseEvent, accepts?: (data: T | undefined) => boolean) => {
       const button = buttonOf(event.target);
+      const id = pointerIdOf(event.nativeEvent);
+      const began = event.detail > 0 ? down.current.get(id) : undefined;
+      if (event.detail > 0) down.current.delete(id);
+      if (accepts && !accepts(began?.data)) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       // A keyboard or scripted click has no pointer press behind it: only the combat confirmations and
       // End turn / Pass All opt in, and only while their words are still hidden.
       if (event.detail === 0) {
@@ -72,10 +104,9 @@ export function useCornerPressGuard() {
         return;
       }
       const press = button?.dataset.cornerPress ?? null;
-      const began = down.current, previous = clicked.current;
-      down.current = null;
+      const previous = clicked.current;
       const confirmation = button?.hasAttribute("data-corner-confirmation") ?? false;
-      const dropped = (began !== null && (began.early || began.press !== press))
+      const dropped = (began !== undefined && (began.early || began.press !== press))
         || (event.detail > 1 && previous !== null && previous !== press && !(confirmation && spent.current));
       if (!dropped) {
         clicked.current = press;

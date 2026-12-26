@@ -32,8 +32,8 @@ import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 
 const PASS_BUTTON_SELECTOR = "[data-corner-pass-button]";
-const canPressMain = (button: HTMLElement) =>
-  !button.matches(':disabled, [aria-disabled="true"]') && !wordsHidden(button);
+const canPressMain = (button: HTMLElement, began?: number) =>
+  !button.matches(':disabled, [aria-disabled="true"]') && !wordsHidden(button, began);
 
 type ActionButtonMode =
   | "combat-attackers"
@@ -261,10 +261,8 @@ export function ActionButton() {
   // Before the motion reads the new buttons, so it moves them as they will be drawn.
   useCornerLabelFit(panelRef);
   useCornerMotion(panelRef);
-  const pressGuard = useCornerPressGuard();
+  const pressGuard = useCornerPressGuard<{ began: number; offer: string | undefined; held: boolean }>();
   const pressBegan = useRef(0);
-  const pointerBegan = useRef(0);
-  const pointerOffer = useRef<string | null>(null);
   type PanelKey = "Enter" | " ";
   type KeyPress = { button: HTMLButtonElement; began: number; refused: boolean; offer: string | undefined };
   const keyPresses = useRef(new Map<PanelKey, KeyPress>());
@@ -942,9 +940,9 @@ export function ActionButton() {
   // The pass keys and this button answer the window that is drawn, from the moment it is.
   const offered = !pending && !mainOff && (mode === "priority-empty" || mode === "priority-stack") && !passWithheld ? windowKey : null;
   useLayoutEffect(() => {
-    showPassWindow(offered, () => {
+    showPassWindow(offered, (began) => {
       const button = panelRef.current?.querySelector<HTMLButtonElement>(PASS_BUTTON_SELECTOR);
-      return button != null && canPressMain(button);
+      return button != null && canPressMain(button, began);
     });
   }, [offered]);
   useEffect(() => () => showPassWindow(undefined), []);
@@ -965,14 +963,12 @@ export function ActionButton() {
   // While held, a click on a settled button (a pointer, or a focused one's native Enter or Space activation) does nothing: the buttons'
   // actions are on their way or not theirs to take. A pointer press that began on a held row does nothing either,
   // even when it ends after the hold (main's buttons were disabled when it began). Otherwise the press guard decides.
-  const pressBeganHeld = useRef(false);
-  const onPanelPointerDownCapture = (event: PointerEvent) => {
-    pointerBegan.current = pressTime(event.nativeEvent);
-    pointerOffer.current = passPressOffer((event.target as Element).closest("button")) ?? null;
-    pressBeganHeld.current = held.holding && !acts(event.target);
-    pressGuard.onPointerDownCapture(event);
-  };
-  const onPanelClickCapture = (event: MouseEvent) => {
+  const onPanelPointerDownCapture = (event: PointerEvent) => pressGuard.onPointerDownCapture(event, {
+    began: pressTime(event.nativeEvent),
+    offer: passPressOffer((event.target as Element).closest("button")),
+    held: held.holding && !acts(event.target),
+  });
+  const onPanelClickCapture = (event: MouseEvent) => pressGuard.onClickCapture(event, (pointer) => {
     const activation = keyClick.current;
     const button = (event.target as Element).closest<HTMLButtonElement>("button");
     const offer = pressOffer(button);
@@ -983,19 +979,11 @@ export function ActionButton() {
       keyPresses.current.delete(activation.key);
       keyClick.current = null;
     } else {
-      pressBegan.current = event.detail > 0 ? pointerBegan.current : pressTime(event.nativeEvent);
+      pressBegan.current = event.detail > 0 ? pointer?.began ?? 0 : pressTime(event.nativeEvent);
+      changed = pointer?.offer !== undefined && pointer.offer !== offer;
     }
-    // Only the pointer's own click ends its press: a keyboard click in between leaves the record alone.
-    const beganHeld = event.detail > 0 && pressBeganHeld.current;
-    if (event.detail > 0) {
-      changed = pointerOffer.current !== null && pointerOffer.current !== offer;
-      pointerOffer.current = null;
-      pressBeganHeld.current = false;
-    }
-    if (!(held.holding && !acts(event.target)) && !beganHeld && !changed) return pressGuard.onClickCapture(event);
-    event.preventDefault();
-    event.stopPropagation();
-  };
+    return !(held.holding && !acts(event.target)) && !pointer?.held && !changed;
+  });
   // Native Enter activates on keydown and Space activates on keyup. Only the click
   // produced by that event may take the timestamp. A canceled event has no click.
   const expectKeyClick = (key: PanelKey, press: KeyPress) => {

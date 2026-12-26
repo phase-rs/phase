@@ -155,12 +155,20 @@ function stop(move: Shown["move"]) {
   labelMoves.get(move.animation)?.cancel();
 }
 
-/** The fade-in on each label, so a change during it starts the label from what is on screen. */
-const reveals = new WeakMap<Element, Animation>();
+/** Keep the last fade-in even after it finishes, for events that arrive late. */
+const wordFades = new WeakMap<Element, Animation>();
+
+export function wordsWereHidden(el: HTMLElement, at: number): boolean {
+  const fade = wordFades.get(el);
+  if (!fade || fade.playState === "idle" || typeof fade.startTime !== "number") return false;
+  // These fades run linearly on the document timeline, on the same clock as the event.
+  const duration = fade.effect?.getComputedTiming().duration;
+  return typeof duration === "number" && at < fade.startTime + duration / 2;
+}
 
 /** Stops any fade-in still running on an element's labels. */
 function unreveal(el: HTMLElement) {
-  for (const label of el.querySelectorAll("[data-corner-label]")) reveals.get(label)?.cancel();
+  for (const label of el.querySelectorAll("[data-corner-label]")) wordFades.get(label)?.cancel();
 }
 
 /**
@@ -169,7 +177,7 @@ function unreveal(el: HTMLElement) {
  */
 function reveal(el: HTMLElement, duration: number) {
   for (const label of el.querySelectorAll("[data-corner-label]")) {
-    reveals.set(label, label.animate([{ opacity: 0.5 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }], { duration, easing: "linear" }));
+    wordFades.set(label, label.animate([{ opacity: 0.5 }, { opacity: 1, offset: 0.5 }, { opacity: 1 }], { duration, easing: "linear" }));
   }
 }
 
@@ -199,7 +207,7 @@ function labelOpacity(el: HTMLElement): number {
     const value = getComputedStyle(label).opacity;
     if (value !== "") return Number(value);
   }
-  const done = reveals.get(label)?.effect?.getComputedTiming().progress;
+  const done = wordFades.get(label)?.effect?.getComputedTiming().progress;
   return done == null ? 1 : Math.max(0.5, Math.min(1, 0.5 + done));
 }
 
@@ -378,6 +386,7 @@ export function useCornerMotion(panelRef: RefObject<HTMLElement | null>): void {
         // A new button shows in the second half, after anything that left has faded out.
         next.enter = el.animate([{ opacity: 0, transform: "scaleX(.8)" }, { opacity: 0, transform: "scaleX(.9)", offset: 0.5 }, { opacity: 1, transform: "none" }],
           { duration, easing: "linear" });
+        wordFades.set(el, next.enter);
         continue;
       }
       const from = paintedBox(was);
