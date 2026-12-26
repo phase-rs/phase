@@ -25,7 +25,7 @@ import {
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleRect } from "../../../utils/visibleRect.ts";
+import { CARD_SCROLLPORTS, hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
@@ -387,6 +387,11 @@ export function battlefieldSummary(id: ObjectId): HTMLElement | null {
   return creaturePileButton(id) ?? firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
 }
 
+/** Permanent `id`'s card in an open battlefield drawer, which covers the board's own copy of it. */
+export function drawerPermanentSurface(id: ObjectId): HTMLElement | null {
+  return firstRenderedOf(permanentSelectors(id).map((selector) => `[role="dialog"] ${selector}`));
+}
+
 /** Player `id`'s HUD, where damage to them lands. */
 export function playerHudSurface(id: PlayerId): HTMLElement | null {
   return firstRendered(`[data-player-hud="${id}"]`);
@@ -461,6 +466,17 @@ export function onScreen(el: HTMLElement): boolean {
 export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;
+}
+
+/** The least of a card that must show inside its scrollports for a flight to use it. */
+const SHOWN_CARD_MIN_FRACTION = 0.4;
+
+/** Where `el` stands, while enough of it shows: a card scrolled out of its seat
+ *  or row still has a box on screen, hidden under what clips it. */
+export function shownCardPose(el: HTMLElement | null): CardPose | null {
+  const rect = el?.getBoundingClientRect();
+  if (!el || !rect || visibleCardFraction(rect, visibleRect(el, rect, undefined, CARD_SCROLLPORTS)) < SHOWN_CARD_MIN_FRACTION) return null;
+  return viewportCardPose(el);
 }
 
 /** A destination that is not rendered falls back to the seat's HUD; only a hand
