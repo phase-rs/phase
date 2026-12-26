@@ -2024,7 +2024,7 @@ mod tests {
         );
 
         // The card burned by seat 0's first selection (seat0_pack_cards[1]) must
-        // be retained in removed_pick_log_cards with its catalog metadata intact.
+        // be present in removed_pick_log_cards.
         // Removing only the burn ledger write must fail this assertion while the
         // threshold assertion above still distinguishes the discard path.
         let burned_card = &seat0_pack_cards[1];
