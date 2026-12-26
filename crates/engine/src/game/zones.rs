@@ -2272,10 +2272,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     }
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: the other direction of the same relationship — each
@@ -2286,6 +2283,8 @@ pub(crate) fn move_to_zone_with_entry_flags(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre_bump_incarnation),
         });
     }
 
@@ -4181,10 +4180,7 @@ pub fn move_to_library_at_index(
     );
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: mirrors the `move_to_zone` emit — the attachments
@@ -4193,6 +4189,8 @@ pub fn move_to_library_at_index(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre),
         });
     }
 
@@ -9432,6 +9430,7 @@ mod tests {
                 GameEvent::Unattached {
                     attachment_id,
                     old_target: crate::types::ability::TargetRef::Object(old_host),
+                    ..
                 } if *attachment_id == equipment && *old_host == host
             )),
             "host exit must announce the unattach: {events:?}"
@@ -9966,7 +9965,8 @@ mod tests {
                     event,
                     GameEvent::Unattached {
                         attachment_id,
-                        old_target
+                        old_target,
+                        ..
                     } if *attachment_id == aura
                         && *old_target == crate::types::ability::TargetRef::Object(host)
                 )

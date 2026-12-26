@@ -10817,10 +10817,7 @@ pub(crate) fn handle_unattach_for_cost(
     // battlefield (only the attachment link is cleared).
     for &id in chosen {
         if let Some(old_target) = super::effects::attach::unattach(state, id) {
-            events.push(GameEvent::Unattached {
-                attachment_id: id,
-                old_target,
-            });
+            events.push(GameEvent::unattached(state, id, old_target));
         }
     }
     pending.mark_activation_cost_committed();

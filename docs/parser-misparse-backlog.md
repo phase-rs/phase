@@ -1010,7 +1010,6 @@ per-player target announcement.
 - Hidetsugu's Second Rite
 - Hidetsugu, Devouring Chaos
 - Hisoka, Minamo Sensei
-- Hixus, Prison Warden
 - Hobgoblin Captain
 - Holistic Wisdom
 - Hotheaded Giant

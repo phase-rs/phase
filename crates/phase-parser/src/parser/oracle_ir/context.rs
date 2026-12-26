@@ -5,6 +5,7 @@
 
 use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
+use crate::parser::oracle_target::type_filter_admits_permanent_noun;
 use crate::types::ability::{
     AbilityCost, ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec,
     ObjectScope, OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
@@ -433,6 +434,9 @@ pub enum PriorTriggerBodyTargets {
 pub enum DemonstrativeObjectPin {
     Object(TargetFilter),
     EventManaValue(Vec<TypeFilter>),
+    /// CR 608.2k: the permanent the trigger event happened to; only a noun
+    /// that can name a permanent takes it.
+    EventPermanent,
 }
 
 impl DemonstrativeObjectPin {
@@ -443,6 +447,26 @@ impl DemonstrativeObjectPin {
     pub(crate) fn object_filter(&self) -> Option<&TargetFilter> {
         match self {
             Self::Object(filter) => Some(filter),
+            Self::EventManaValue(_) | Self::EventPermanent => None,
+        }
+    }
+
+    /// The object a demonstrative with the parsed type phrase `noun` names.
+    pub(crate) fn object_named_by(&self, noun: &TargetFilter) -> Option<TargetFilter> {
+        match self {
+            Self::Object(filter) => Some(filter.clone()),
+            Self::EventPermanent => match noun {
+                TargetFilter::Typed(typed)
+                    if !typed.type_filters.is_empty()
+                        && typed
+                            .type_filters
+                            .iter()
+                            .all(type_filter_admits_permanent_noun) =>
+                {
+                    Some(TargetFilter::TriggeringSource)
+                }
+                _ => None,
+            },
             Self::EventManaValue(_) => None,
         }
     }
@@ -1900,7 +1924,7 @@ impl ParseContext {
             demonstrative_object_ref: self
                 .demonstrative_object_ref
                 .as_ref()
-                .filter(|pin| matches!(pin.as_ref(), DemonstrativeObjectPin::Object(_)))
+                .filter(|pin| !matches!(pin.as_ref(), DemonstrativeObjectPin::EventManaValue(_)))
                 .cloned(),
             return_mana_value_comparand: None,
             ..self.clone()

@@ -2074,10 +2074,7 @@ fn check_unattached_auras(
                     .as_ref()
                     .filter(|target| should_emit_sba_unattached_event(state, target))
                 {
-                    events.push(GameEvent::Unattached {
-                        attachment_id: id,
-                        old_target: old_target.clone(),
-                    });
+                    events.push(GameEvent::unattached(state, id, old_target.clone()));
                 }
             }
         }
@@ -2158,10 +2155,11 @@ fn check_unattached_equipment(
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
         {
-            events.push(GameEvent::Unattached {
-                attachment_id: equipment_id,
-                old_target: old_target.clone(),
-            });
+            events.push(GameEvent::unattached(
+                state,
+                equipment_id,
+                old_target.clone(),
+            ));
         }
         *any_performed = true;
     }
@@ -2669,10 +2667,11 @@ fn check_illegal_attachment_unattach(
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
         {
-            events.push(GameEvent::Unattached {
+            events.push(GameEvent::unattached(
+                state,
                 attachment_id,
-                old_target: old_target.clone(),
-            });
+                old_target.clone(),
+            ));
         }
         *any_performed = true;
     }
