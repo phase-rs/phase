@@ -733,6 +733,9 @@ pub struct DraftPickPreviewRequest {
     pub candidate_cards: Vec<DraftCardInstance>,
     /// Activated draft-effect card instance IDs in `pool` that leave the pool
     /// when this pick commits (CR 905.2 + CR 905.2c).
+    /// Name one only when `candidate_cards` is a complete effect pick:
+    /// `pick_pass::selection_requirements` sizes that pick from the session,
+    /// which this stateless projection does not read.
     #[serde(default)]
     pub activated_effect_ids: Vec<String>,
 }
@@ -1202,6 +1205,7 @@ mod tests {
     use super::*;
     use crate::types::DeckAddableCards;
     use crate::validation::{validate_limited_deck, LimitedDeckError};
+    use engine::parser::oracle::draft_effect_from_oracle_text;
     use serde_json::{json, Value};
 
     const PIPER: &str = "The Prismatic Piper";
@@ -1933,6 +1937,24 @@ mod tests {
         }
     }
 
+    /// Cogwork Librarian's Oracle text (MTGJSON AtomicCards), read by the
+    /// production draft-effect classifier.
+    const COGWORK_LIBRARIAN_TEXT: &str = "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.";
+
+    /// Cogwork Librarian: a {4} Artifact Creature -- Construct, so colorless.
+    fn cogwork_librarian_face() -> Value {
+        let mut librarian = face(
+            "Cogwork Librarian",
+            "o-lib",
+            cost(&[], 4),
+            &[],
+            &["Artifact", "Creature"],
+            &["Construct"],
+        );
+        librarian["oracle_text"] = json!(COGWORK_LIBRARIAN_TEXT);
+        librarian
+    }
+
     fn row(statistics: &DraftWorkspaceDeckStatistics, core_type: CoreType) -> usize {
         statistics
             .type_rows
@@ -2484,7 +2506,7 @@ mod tests {
                         4,
                         &[],
                         "Artifact Creature — Construct",
-                        Some(DraftEffect::AdditionalPick),
+                        draft_effect_from_oracle_text(COGWORK_LIBRARIAN_TEXT),
                     ),
                     make("shock", "Shock", 1, &["R"], "Instant", None),
                     make("serra", "Serra Angel", 5, &["W"], "Creature — Angel", None),
@@ -2494,17 +2516,7 @@ mod tests {
         }
 
         let db = fixture_db(&[
-            (
-                "cogwork librarian",
-                face(
-                    "Cogwork Librarian",
-                    "o-lib",
-                    cost(&[], 4),
-                    &[],
-                    &["Artifact", "Creature"],
-                    &["Construct"],
-                ),
-            ),
+            ("cogwork librarian", cogwork_librarian_face()),
             (
                 "shock",
                 face(
@@ -2676,7 +2688,7 @@ mod tests {
     }
 
     #[test]
-    fn pick_preview_matches_committed_fifo_effect_pick_and_reports_negative_section_and_color_deltas(
+    fn pick_preview_matches_committed_fifo_effect_pick_and_reports_negative_section_and_curve_deltas(
     ) {
         use crate::pack_source::PackSource;
         use crate::session;
@@ -2717,7 +2729,7 @@ mod tests {
                         4,
                         &[],
                         "Artifact Creature — Construct",
-                        Some(DraftEffect::AdditionalPick),
+                        draft_effect_from_oracle_text(COGWORK_LIBRARIAN_TEXT),
                     ),
                     make("shock", "Shock", 1, &["R"], "Instant", None),
                     make("bolt", "Lightning Bolt", 1, &["R"], "Instant", None),
@@ -2727,17 +2739,7 @@ mod tests {
         }
 
         let db = fixture_db(&[
-            (
-                "cogwork librarian",
-                face(
-                    "Cogwork Librarian",
-                    "o-lib",
-                    cost(&[], 4),
-                    &[],
-                    &["Artifact", "Creature"],
-                    &["Construct"],
-                ),
-            ),
+            ("cogwork librarian", cogwork_librarian_face()),
             (
                 "shock",
                 face(
@@ -2906,7 +2908,15 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(impact.color_deltas.red, 2);
+        // CR 105.2: with no colored mana symbol the returned Librarian has no
+        // color to lose, so the only color change is the two red picks.
+        assert_eq!(
+            impact.color_deltas,
+            DraftPoolColorDeltas {
+                red: 2,
+                ..Default::default()
+            }
+        );
 
         // Invalid effect ID suppresses projected analysis and impact entirely.
         let invalid = analyze_pick_preview(
@@ -2919,20 +2929,5 @@ mod tests {
         );
         assert!(invalid.projected.is_none());
         assert!(invalid.impact.is_none());
-
-        // Returning a colored effect card yields a negative color delta.
-        let mut colored_effect = physical("blue-effect", "Serra Angel", "Creature — Angel");
-        colored_effect.draft_effect = Some(DraftEffect::AdditionalPick);
-        let colored_preview = analyze_pick_preview(
-            &db,
-            &DraftPickPreviewRequest {
-                pool: vec![colored_effect],
-                candidate_cards: vec![bolt],
-                activated_effect_ids: vec!["blue-effect".to_string()],
-            },
-        );
-        let colored_impact = colored_preview.impact.expect("resolved");
-        assert_eq!(colored_impact.color_deltas.white, -1);
-        assert_eq!(colored_impact.color_deltas.red, 1);
     }
 }

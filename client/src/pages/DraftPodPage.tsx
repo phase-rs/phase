@@ -59,7 +59,7 @@ import {
 } from "../components/draft/workspace/workspacePreferences";
 import { useDraftWorkspacePreferences } from "../components/draft/workspace/useDraftWorkspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { resolveCandidatePackCards } from "../components/draft/workspace/useWorkspaceDeckAnalysis";
+import { usePickPreview } from "../components/draft/workspace/useWorkspaceDeckAnalysis";
 import type { WorkspaceOrderingSnapshot } from "../components/draft/workspace/usePoolOrdering";
 import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
@@ -879,6 +879,7 @@ function MatchInProgressView() {
   // A native seat's match is the one the server announced and started for it.
   const nativeMatchSeat = useMultiplayerDraftStore((s) => s.nativeMatchSeat);
   const startMatch = useMultiplayerDraftStore((s) => s.startMatch);
+  const view = useMultiplayerDraftStore((s) => s.view);
   const [showPool, setShowPool] = useState(false);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
   const opponentName = matchPairing
@@ -937,7 +938,7 @@ function MatchInProgressView() {
         >
           {showPool ? t("podPhaseView.hidePool") : t("podPhaseView.reviewPool")}
         </button>
-        {showPool && <PoolPanel onCardHover={setHoveredCard} />}
+        {showPool && <PoolPanel view={view} onCardHover={setHoveredCard} />}
       </div>
       <HoverCardPreview
         card={hoveredCard}
@@ -1223,9 +1224,6 @@ function DraftingPhaseContent({
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const draftDoubleClickConfirmPick = usePreferencesStore((s) => s.draftDoubleClickConfirmPick);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
-  const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
-  const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
-  const [activeEffectCardId, setActiveEffectCardId] = useState<string | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [workspacePreferences, setWorkspacePreferences] = useDraftWorkspacePreferences();
   const view = useMultiplayerDraftStore((s) => s.view);
@@ -1242,25 +1240,15 @@ function DraftingPhaseContent({
   // public, so the comparison needs the seat the transport assigned us.
   const seatIndex = useMultiplayerDraftStore((s) => s.seatIndex);
   const presentation = view ? draftViewPresentation(view) : null;
-  const hasSharedStack = view?.shared_stack != null;
-  useEffect(() => {
-    setHoveredPackCardId(null);
-    setAdditionalSelectedIds([]);
-    setActiveEffectCardId(null);
-  }, [view?.current_pack_number, view?.pick_number, hasSharedStack]);
+  const { preview: pickPreview, packCallbacks } = usePickPreview(view, selectedCard);
+  // A shared-stack turn takes a whole pile and never a pack card.
   const candidateCards = useMemo(() => {
     const shared = view?.shared_stack ?? null;
-    if (shared !== null) {
-      if (shared.active_seat !== seatIndex) return [];
-      const activePile = shared.piles.find((pile) => pile.index === shared.active_pile);
-      return activePile?.revealed ?? [];
-    }
-    return resolveCandidatePackCards(view?.current_pack, hoveredPackCardId, selectedCard, additionalSelectedIds);
-  }, [additionalSelectedIds, hoveredPackCardId, seatIndex, selectedCard, view?.current_pack, view?.shared_stack]);
-  const activatedEffectIds = useMemo(
-    () => (!hasSharedStack && activeEffectCardId !== null ? [activeEffectCardId] : []),
-    [activeEffectCardId, hasSharedStack],
-  );
+    if (shared === null) return pickPreview.candidateCards;
+    if (shared.active_seat !== seatIndex) return [];
+    const activePile = shared.piles.find((pile) => pile.index === shared.active_pile);
+    return activePile?.revealed ?? [];
+  }, [pickPreview.candidateCards, seatIndex, view?.shared_stack]);
   const phoneToolbarPinned = phoneLayout && !mobileWorkspaceOpen;
   const handlePreferencesChange = useCallback((next: DraftWorkspacePreferences) => {
     if (useMultiplayerDraftStore.getState().pickInteractionLocked) {
@@ -1521,9 +1509,7 @@ function DraftingPhaseContent({
               presentation={{ packScale: workspacePreferences.packScale, setPackScale }}
               enableDraftEffects
               onCardHover={setHoveredCard}
-              onPackCardHover={(card) => setHoveredPackCardId(card?.instance_id ?? null)}
-              onAdditionalSelectedChange={setAdditionalSelectedIds}
-              onActiveEffectChange={setActiveEffectCardId}
+              {...packCallbacks}
               responsiveLayout={responsiveLayout}
               phoneToolbarPinned={phoneToolbarPinned}
               mobileWorkspaceOpen={mobileWorkspaceOpen}
@@ -1556,7 +1542,7 @@ function DraftingPhaseContent({
               mobileWorkspaceOpen={mobileWorkspaceOpen}
               onMobileWorkspaceOpenChange={setMobileWorkspaceOpen}
               candidateCards={candidateCards}
-              activatedEffectIds={activatedEffectIds}
+              activatedEffectIds={pickPreview.activatedEffectIds}
             />
           </div>
         )}

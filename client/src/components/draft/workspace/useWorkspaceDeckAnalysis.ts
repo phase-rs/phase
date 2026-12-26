@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   analyzePickPreview,
   analyzeWorkspaceDeck,
+  draftSelectionPickCount,
   type DraftCardInstance,
   type DraftPickPreviewAnalysis,
   type DraftPickPreviewRequest,
@@ -55,6 +56,74 @@ export function resolveCandidatePackCards(
     if (hovered !== undefined) return [hovered];
   }
   return selected.length > 0 ? selected : EMPTY_CANDIDATE_CARDS;
+}
+
+/** What the pack currently holds under consideration: the inputs a commit would read. */
+export interface PackPickSelection {
+  hoveredPackCardId: string | null;
+  selectedCardId: string | null;
+  additionalSelectedIds: readonly string[];
+  activeEffectCardId: string | null;
+}
+
+/** The candidate pack card(s) to project, with the draft-effect cards that pick would return. */
+export interface PickPreview {
+  candidateCards: readonly DraftCardInstance[];
+  activatedEffectIds: readonly string[];
+}
+
+/**
+ * CR 905.2: an active draft-effect card returns to the pack only when the pick
+ * takes its additional card. So the effect is projected only with candidates as
+ * many as the engine's count for that effect (`draftSelectionPickCount`, the
+ * count the pack commits by). Until then, and for a lone unselected card being
+ * compared, the preview is of the candidates alone: an effect pick always takes
+ * more than one card.
+ */
+export function resolvePickPreview(
+  view: DraftPlayerView | null,
+  { hoveredPackCardId, selectedCardId, additionalSelectedIds, activeEffectCardId }: PackPickSelection,
+): PickPreview {
+  const candidateCards = resolveCandidatePackCards(
+    view?.current_pack,
+    hoveredPackCardId,
+    selectedCardId,
+    additionalSelectedIds,
+  );
+  const completesEffectPick = view !== null
+    && activeEffectCardId !== null
+    && candidateCards.length === draftSelectionPickCount(view, activeEffectCardId);
+  return {
+    candidateCards,
+    activatedEffectIds: completesEffectPick ? [activeEffectCardId] : EMPTY_EFFECT_IDS,
+  };
+}
+
+/**
+ * The live pick preview for a drafting page: collects what `PackDisplay`
+ * reports through `packCallbacks` and resolves it with the store's selected
+ * card. Every page that mounts the pack beside a workspace reads this one.
+ */
+export function usePickPreview(view: DraftPlayerView | null, selectedCardId: string | null) {
+  const [hoveredPackCardId, setHoveredPackCardId] = useState<string | null>(null);
+  const [additionalSelectedIds, setAdditionalSelectedIds] = useState<readonly string[]>([]);
+  const [activeEffectCardId, setActiveEffectCardId] = useState<string | null>(null);
+  const hasSharedStack = view?.shared_stack != null;
+  useEffect(() => {
+    setHoveredPackCardId(null);
+    setAdditionalSelectedIds([]);
+    setActiveEffectCardId(null);
+  }, [view?.current_pack_number, view?.pick_number, hasSharedStack]);
+  const preview = useMemo(
+    () => resolvePickPreview(view, { hoveredPackCardId, selectedCardId, additionalSelectedIds, activeEffectCardId }),
+    [activeEffectCardId, additionalSelectedIds, hoveredPackCardId, selectedCardId, view],
+  );
+  const packCallbacks = useMemo(() => ({
+    onPackCardHover: (card: DraftCardInstance | null) => setHoveredPackCardId(card?.instance_id ?? null),
+    onAdditionalSelectedChange: setAdditionalSelectedIds,
+    onActiveEffectChange: setActiveEffectCardId,
+  }), []);
+  return { preview, packCallbacks };
 }
 
 interface WorkspaceDeckAnalysisReading {

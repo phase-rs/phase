@@ -2425,9 +2425,9 @@ describe("PackDisplay local workspace controller", () => {
     expect(onPackCardHover).toHaveBeenLastCalledWith(null);
   });
 
-  it("publishes_active_draft_effect_and_keeps_both_selected_cards_previewed_when_focus_stays_on_second_card", async () => {
+  it("keeps_both_selected_cards_previewed_when_focus_stays_on_the_second_card", async () => {
     const { DraftPicksSummary } = await import("../workspace/DraftPicksSummary");
-    const { resolveCandidatePackCards } = await import("../workspace/useWorkspaceDeckAnalysis");
+    const { usePickPreview } = await import("../workspace/useWorkspaceDeckAnalysis");
     const draftAdapter = await import("../../../adapter/draft-adapter");
     const { analyzePickPreviewFake, analyzeWorkspaceDeckFake } = await import("../../../test/helpers/draftWorkspaceEngineFake");
     const analyzeSpy = vi.spyOn(draftAdapter, "analyzeWorkspaceDeck").mockImplementation(analyzeWorkspaceDeckFake);
@@ -2445,13 +2445,6 @@ describe("PackDisplay local workspace controller", () => {
       cmc: 0,
       type_line: "Land",
     };
-    const librarian: DraftCardInstance = {
-      ...packCard("lib-1"),
-      name: "Cogwork Librarian",
-      cmc: 4,
-      type_line: "Artifact Creature — Construct",
-      draft_effect: "additional_pick",
-    };
     const commanderView = {
       status: "Drafting",
       kind: "CommanderDraft",
@@ -2460,14 +2453,14 @@ describe("PackDisplay local workspace controller", () => {
       pass_direction: "Left",
       current_pack: [signet, tower],
       required_pick_count: 2,
-      pool: [librarian],
-      draft_effects: [librarian],
+      pool: [],
+      draft_effects: [],
       pool_groups: {
         color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
         type_filter_options: [], color_filter_options: [],
         color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
         workspace_capabilities: { rarity_group_order: null },
-        workspace_row_classification: { creature_instance_ids: ["lib-1"], noncreature_instance_ids: [] },
+        workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
       },
       seats: [],
       cards_per_pack: 20,
@@ -2485,15 +2478,7 @@ describe("PackDisplay local workspace controller", () => {
 
     function PickViewHarness() {
       const [selectedId, setSelectedId] = useState<string | null>(null);
-      const [additionalIds, setAdditionalIds] = useState<readonly string[]>([]);
-      const [hoveredId, setHoveredId] = useState<string | null>(null);
-      const [activeEffectId, setActiveEffectId] = useState<string | null>(null);
-      const candidateCards = resolveCandidatePackCards(
-        commanderView.current_pack,
-        hoveredId,
-        selectedId,
-        additionalIds,
-      );
+      const { preview, packCallbacks } = usePickPreview(commanderView, selectedId);
       return (
         <>
           <PackDisplay
@@ -2503,17 +2488,14 @@ describe("PackDisplay local workspace controller", () => {
               selectCard: setSelectedId,
             })}
             presentation={{ packScale: 1, setPackScale: vi.fn() }}
-            enableDraftEffects
             onCardHover={vi.fn()}
-            onPackCardHover={(card) => setHoveredId(card?.instance_id ?? null)}
-            onAdditionalSelectedChange={setAdditionalIds}
-            onActiveEffectChange={setActiveEffectId}
+            {...packCallbacks}
           />
           <DraftPicksSummary
             pool={commanderView.pool}
             colorCounts={commanderView.pool_groups.color_counts}
-            candidateCards={candidateCards}
-            activatedEffectIds={activeEffectId !== null ? [activeEffectId] : []}
+            candidateCards={preview.candidateCards}
+            activatedEffectIds={preview.activatedEffectIds}
           />
         </>
       );
@@ -2537,13 +2519,6 @@ describe("PackDisplay local workspace controller", () => {
         expect(summary.querySelector('[data-picks-type-delta="noncreature_spells"]')).toHaveTextContent("+1");
         expect(summary.querySelector('[data-picks-type-delta="lands"]')).toHaveTextContent("+1");
         expect(summary.querySelector('[data-mana-curve-meter="2"]')).toHaveAttribute("aria-valuetext", "0 (+1 preview)");
-      });
-
-      // Activating Cogwork Librarian projects its removal (-1 creature, -1 4-drop) alongside the candidate.
-      fireEvent.click(screen.getByRole("checkbox", { name: "Cogwork Librarian" }));
-      await waitFor(() => {
-        expect(summary.querySelector('[data-picks-type-delta="creatures"]')).toHaveTextContent("-1");
-        expect(summary.querySelector('[data-mana-curve-meter="4"]')).toHaveAttribute("aria-valuetext", "1 (-1 preview)");
       });
     } finally {
       analyzeSpy.mockRestore();
