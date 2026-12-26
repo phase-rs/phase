@@ -1810,9 +1810,11 @@ button.permanent-count-badge:hover {
   }
 
   [data-flex-zone="actionRail"] {
-    right: 0 !important;
-    left: 0 !important;
-    width: 100% !important;
+    /* Drawn scale s > 1 (--widget-scale): the 100%/s box scaled by s fills the board, centred. */
+    --rail-fit: max(1, var(--widget-scale, 1));
+    right: auto !important;
+    left: calc((100% - 100% / var(--rail-fit)) / 2) !important;
+    width: calc(100% / var(--rail-fit)) !important;
     flex-direction: row !important;
     align-items: flex-end !important;
     justify-content: space-between !important;
@@ -3202,6 +3204,9 @@ button.permanent-count-badge:hover {
 }
 /* The pass-mode and mana controls are bare icons on this row. */
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] { border-color: transparent; background-color: transparent; }
+/* The buttons are as tall as this row or taller, and the row can sit on the screen's edge: their focus ring goes on the icon. */
+.two-mains-modes [data-testid="priority-mode-chips"] button:focus-visible { outline: none; }
+.two-mains-modes [data-testid="priority-mode-chips"] button:focus-visible > span[aria-hidden] { outline: 2px solid var(--color-cyan-300); outline-offset: -1px; }
 /* The hand and drop icons read at the weight of the step labels (about 1.2x), kept on their centre. */
 .two-mains-modes [data-testid="priority-mode-chips"] button > span[aria-hidden] svg { scale: 1.2; }
 /* ...and the menu's icons read at the same size as the chip's they came from (the menu is told apart from other menus by its label). */

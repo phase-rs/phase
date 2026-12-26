@@ -1468,6 +1468,8 @@ function GamePageContent({
     ),
     [handleKickPlayer, isOnlineMode, opponentDisplayName, isP2PHost, splitBoardActive],
   );
+  // At every size, unlike the desktop hand reserve: the column clips, so a rail outside it takes focus unseen.
+  const { limits: railDragBounds, fitScale: railFitScale } = useRailDragBounds(!isSpectatorMode);
   // Use the mounted bottom HUD for overlay geometry, not the acting seat:
   // controlling another player's turn puts that player's plate here.
   const [playerHudElement, setPlayerHudElement] = useState<HTMLDivElement | null>(null);
@@ -1475,9 +1477,12 @@ function GamePageContent({
   // With the slim bar the action rail stops growing where the bar beside it
   // would no longer hold its controls; the saved scale is left alone.
   const [railMaxScale, setRailMaxScale] = useState(Infinity);
+  // The one drawn cap the rail, its status row and the HUD's docked buttons share:
+  // the layout's own cap and the largest scale whose content still fits the board.
+  const drawnRailScale = Math.min(railMaxScale, railFitScale);
   const playerHud = useMemo(
-    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={railMaxScale} />,
-    [sideControlsHost, railMaxScale],
+    () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={drawnRailScale} />,
+    [sideControlsHost, drawnRailScale],
   );
 
   useAudioContext("battlefield");
@@ -1771,7 +1776,6 @@ function GamePageContent({
   // scale moves the reserve with it. Zero below `lg` and for a spectator (who
   // has no action buttons), so mobile geometry is unchanged.
   const reservesRail = !isMobile && !isSpectatorMode;
-  const railDragBounds = useRailDragBounds(reservesRail);
   const playerHudBounds = usePlayerHudBounds(slimBar);
   // The docked log and the piles' scale change the room beside the bar: it refits in this commit, before paint.
   useLayoutEffect(() => { requestBarRefit(); }, [logPanelOpen, playerPilesScale]);
@@ -2070,7 +2074,9 @@ function GamePageContent({
         tabIndex={-1}
         data-game-board-column=""
         data-connection-banner={isReconnecting ? "" : undefined}
-        className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
+        // Clip, not hidden: a hidden box can still be scrolled by focus() or
+        // scrollIntoView, and nothing here scrolls it back. Older Safari keeps hidden.
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden supports-[overflow:clip]:overflow-clip contain-paint outline-none"
         data-corner-column=""
         // A marker the browser tests read to sample frames while a card is carried.
         data-card-carried={cardCarried || undefined}
@@ -2413,7 +2419,7 @@ function GamePageContent({
         target={{ kind: "widget", key: "actionRail" }}
         flexZone="actionRail"
         scaleKey="actionRail"
-        maxScale={railMaxScale}
+        maxScale={drawnRailScale}
         releaseLimits={railDragBounds}
         resizeCorner="bl"
         // The rail spans the middle of tablet boards. Only its actual controls
@@ -2506,7 +2512,7 @@ function GamePageContent({
               <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <ActionRailStatusRow playerHud={playerHudElement} />
+              <ActionRailStatusRow playerHud={playerHudElement} railMaxScale={drawnRailScale} />
               <div
                 data-testid="action-column"
                 data-tap-through
