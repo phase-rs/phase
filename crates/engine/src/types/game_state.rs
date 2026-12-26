@@ -5735,7 +5735,7 @@ impl PendingContinuation {
             attachment_choice: None,
             attachment_remainder: None,
             attach_completion: None,
-            player_scope_tail: state.resolving_player_scope_tail.clone(),
+            player_scope_tail: state.resolving_player_scope_tail.as_deref().cloned(),
             player_scope_queue_end: false,
             x_announcement: None,
             replacement_action: crate::game::quantity::current_replacement_action(),
@@ -5766,7 +5766,7 @@ mod player_scope_tail_serde_tests {
 
     fn continuation_with_tail(tail: PendingPlayerScopeTail) -> PendingContinuation {
         let state = GameState {
-            resolving_player_scope_tail: Some(tail),
+            resolving_player_scope_tail: Some(Box::new(tail)),
             ..GameState::default()
         };
         let chain = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(7), PlayerId(0));
@@ -40759,7 +40759,7 @@ declare_game_state! {
     /// The serialized authority lives on `PendingContinuation`; every pause
     /// re-parks it before control returns to callers.
     #[serde(skip)]
-    pub(crate) resolving_player_scope_tail: Option<PendingPlayerScopeTail>,
+    pub(crate) resolving_player_scope_tail: Option<Box<PendingPlayerScopeTail>>,
 
     /// Execution-local handoff of a completed player-scoped token clause's
     /// per-seat creation results to its detached tail. Installed only around
