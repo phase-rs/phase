@@ -4907,6 +4907,83 @@ fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
     }
 }
 
+/// The same with a choice that isn't about replacements: P1's blocker is Dralnu, Lich Lord ("If
+/// damage would be dealt to Dralnu, sacrifice that many permanents instead."), and P2 gives up
+/// while P1 chooses the three permanents, before any damage of this combat is dealt.
+#[test]
+fn a_copy_that_ends_while_a_blockers_sacrifice_is_chosen_is_not_named() {
+    for aura_owner_leaves in [false, true] {
+        let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let giant = on_board(&mut scenario, P0, "Hill Giant");
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let dralnu = on_board(&mut scenario, P1, "Dralnu, Lich Lord");
+        let others = [(); 3].map(|()| on_board(&mut scenario, P1, "Hill Giant"));
+        let colossapede = on_board(&mut scenario, P2, "Colossapede");
+        let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
+        let mut runner = scenario.build();
+        for player in [P1, P2] {
+            next_turn_of(&mut runner, player);
+        }
+        ready(&mut runner, P2, &[BLUE, ManaType::Colorless]);
+        runner
+            .cast(alteration)
+            .target_object(bears)
+            .copy_target(colossapede)
+            .resolve();
+        next_turn_of(&mut runner, P0);
+        set_life(&mut runner, &[P1], 5);
+
+        declare_attack_on(&mut runner, &[giant, bears], P1);
+        play_until(&mut runner, "the blockers", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { .. }
+            )
+        });
+        runner
+            .declare_blockers(&[(dralnu, giant)])
+            .expect("block Hill Giant");
+        play_until(&mut runner, "P1's sacrifice", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::EffectZoneChoice { player: P1, .. }
+            )
+        });
+        assert!(
+            runner.state().pending_replacement.is_none(),
+            "reach guard: no replacement is being chosen"
+        );
+        assert_eq!(runner.life(P1), 5, "reach guard: no damage is dealt yet");
+        if aura_owner_leaves {
+            concede(&mut runner, P2);
+            assert_eq!(
+                runner.state().objects[&bears].name,
+                "Grizzly Bears",
+                "reach guard: the Aura left with its owner"
+            );
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: others.to_vec(),
+            })
+            .expect("sacrifice the other three");
+        play_until(&mut runner, "P1 is out", |runner| {
+            runner.state().players[1].is_eliminated
+        });
+
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(hit_amounts(state, bears, P1), [5]);
+        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
+        assert_eq!(
+            final_blow(state, P1),
+            named.filter(|_| !aura_owner_leaves),
+            "the Aura's owner left: {aura_owner_leaves}"
+        );
+    }
+}
+
 /// Lightning-Rig Crew: "{T}: This creature deals 1 damage to each opponent." Metamorphic
 /// Alteration makes P0's Grizzly Bears a copy of it, and P1 orders Furnace of Rath ("deals double
 /// that damage") and Torbran ("deals that much damage plus 2") for their hit before P2's hit is
