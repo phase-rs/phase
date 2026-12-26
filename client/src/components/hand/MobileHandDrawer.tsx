@@ -188,6 +188,7 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
   }, [interactionDisabled, setOpen]);
 
   useEffect(() => {
+    if (useGameStore.getState().gameMode === "spectate") return;
     if (
       waitingForType === "TargetSelection"
       || waitingForType === "TriggerTargetSelection"

@@ -604,5 +604,6 @@ export function useHandScrubPreview(
   return {
     handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture: onPointerCancel },
     consumeClick,
+    invalidateScrub,
   };
 }

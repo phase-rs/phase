@@ -1080,7 +1080,7 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
-    const hasSession = loadWsSession() !== null;
+    const hasSession = !isSpectate && loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 
     // AbortController threaded through the P2P setup pipeline (below).
@@ -1688,8 +1688,9 @@ export function GameProvider({
       const setupWs = async () => {
         if (cancelled) return;
         const reconnectSession = isReconnect ? loadWsSession() : null;
-        if (wsMode === "host" && !reconnectSession) {
-          // Online play is entered by a join code or a saved session; with neither there is no game to attach to.
+        if (!joinCode && !reconnectSession) {
+          // Online play is entered by a join code or a saved session, watching only by the code; without them
+          // there is no game to attach to.
           useMultiplayerStore.getState().setConnectionStatus("disconnected");
           useMultiplayerStore.getState().showToast(tRef.current("gameProvider.toasts.connectionFailed"));
           onWsEventRef.current?.({ type: "reconnectFailed" });

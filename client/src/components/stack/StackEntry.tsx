@@ -1347,7 +1347,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
                 dismisses on outside-click/Escape (the bespoke in-card menu did none of
                 these). Each option dispatches SetPriorityYield; the frontend only names
                 the source + scope (Add) or echoes a stored YieldTarget (Remove). */}
-            {isTriggered && (
+            {isTriggered && ownSeat !== undefined && (
               <PopoverMenu
                 ariaLabel={matchingYield ? t("priorityYield.menuButtonActive") : t("priorityYield.menuButton")}
                 ownsActivationKeys

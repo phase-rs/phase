@@ -194,6 +194,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
+  const heldObject = mobileHandGesture ? objects?.[mobileHandGesture.objectId] : undefined;
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const requestInspect = useUiStore((s) => s.requestInspect);
@@ -230,6 +231,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `player.hand`, so drag-to-reorder (ReorderHand) is suppressed below.
   const gameMode = useGameStore((s) => s.gameMode);
   const isSpectating = gameMode === "spectate";
+  const heldCardHidden = heldObject !== undefined && isWatchedCardBack(heldObject, gameMode);
   const ownSort = usePreferencesStore((s) => s.handSort);
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
   const ownFilter = useUiStore((s) => s.handFilter);
@@ -403,6 +405,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const {
     handlers: handScrubHandlers,
     consumeClick: consumeHandScrubClick,
+    invalidateScrub,
   } = useHandScrubPreview(handContainerRef, isMobile, {
     isPlayable: isMobileHandCardPlayable,
     canReleaseToCast: canReleaseMobileHandCardToCast,
@@ -411,6 +414,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     onReleaseToCast: commitHandPlay,
     onPreviewRelease: resumeHover,
   });
+
+  useLayoutEffect(() => {
+    if (heldCardHidden) invalidateScrub();
+  }, [heldCardHidden, invalidateScrub]);
 
   const previewManaPayment = useCallback((objectId: number) => {
     const requestId = ++manaPaymentPreviewRequestId.current;
@@ -1187,12 +1194,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       </div>
       <MobileHeldHandCard
         gesture={mobileHandGesture}
-        object={
-          // A held card that has just been hidden from its watcher leaves the finger: it has no face to carry.
-          mobileHandGesture && objects[mobileHandGesture.objectId] && !isWatchedCardBack(objects[mobileHandGesture.objectId], gameMode)
-            ? objects[mobileHandGesture.objectId]
-            : null
-        }
+        object={heldCardHidden ? null : heldObject ?? null}
         stormCopyCount={
           mobileHandGesture
             ? prospectiveStormCounts[String(mobileHandGesture.objectId)]
@@ -1331,7 +1333,7 @@ const HandCard = memo(function HandCard({
   );
   const isMobileDragged = useUiStore(
     (s) =>
-      s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
+      !showsBack && s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
   const veil = useHandFlightVeil(objectId);
   const flightHidden = veil.hidden;

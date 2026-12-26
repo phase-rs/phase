@@ -6,17 +6,21 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { StackEntry } from "../StackEntry.tsx";
 import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import type { GameState, StackEntry as StackEntryType } from "../../../adapter/types.ts";
+import type { GameObject, GameState, StackEntry as StackEntryType, StackEntryDisplay } from "../../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import projectedElectrolyze from "../../../test/fixtures/electrolyze-spectator-stack.json";
 import {
   buildChooseXValueWaitingFor,
   buildCopyTargetSlot,
+  buildFormatConfig,
   buildGameState,
   buildPendingCast,
+  buildPlayer,
   buildPriorityWaitingFor,
   buildStackEntry,
   buildTargetSelectionProgress,
@@ -1516,6 +1520,66 @@ describe("StackEntry", () => {
     });
   });
 
+  it("shows the yield bell to both seated and knocked-out players and hides it from a watcher", () => {
+    const source = buildGameObject({
+      id: 50, card_id: 9, owner: 1, controller: 1, name: "Elvish Visionary",
+      zone: "Battlefield", power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      card_types: { core_types: ["Creature"], subtypes: ["Elf", "Shaman"], supertypes: [] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 }, color: ["Green"], base_color: ["Green"],
+    });
+    const entry = buildStackEntry({
+      id: 88,
+      source_id: source.id,
+      controller: 1,
+      kind: {
+        type: "TriggeredAbility",
+        data: {
+          source_id: source.id,
+          ability: { targets: [], source_card_id: source.card_id },
+          source_name: source.name,
+          description: "When this creature enters, draw a card.",
+        },
+      },
+    });
+    const gameState = createGameState({
+      players: [buildPlayer({ id: 0 }), buildPlayer({ id: 1 }), buildPlayer({ id: 2 })],
+      seat_order: [0, 1, 2],
+      format_config: buildFormatConfig({ format: "FreeForAll", max_players: 6 }),
+      battlefield: [source.id], objects: buildObjectMap(source), stack: [entry],
+      active_player: 1, priority_player: 1,
+      waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
+    });
+    const previous = useMultiplayerStore.getState();
+    const mountFor = (mode: "online" | "spectate", eliminated: boolean) => {
+      const state = eliminated ? {
+        ...gameState,
+        players: [buildPlayer({ id: 0, life: 0, is_eliminated: true }), ...gameState.players.slice(1)],
+        eliminated_players: [0],
+      } : gameState;
+      act(() => {
+        useMultiplayerStore.setState({
+          activePlayerId: mode === "spectate" ? SPECTATOR_PLAYER_ID : 0,
+          isSpectator: eliminated || mode === "spectate",
+        });
+        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: mode });
+      });
+      return render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    };
+    try {
+      for (const eliminated of [false, true]) {
+        const player = mountFor("online", eliminated);
+        expect(screen.getByRole("button", { name: "Auto-pass this trigger" })).toBeInTheDocument();
+        player.unmount();
+      }
+      mountFor("spectate", false);
+      expect(screen.queryByRole("button", { name: "Auto-pass this trigger" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      useMultiplayerStore.setState({ activePlayerId: previous.activePlayerId, isSpectator: previous.isSpectator });
+      useGameStore.setState({ gameMode: null });
+    }
+  });
+
   describe("own-seat display names", () => {
     const cardSize = { width: 120, height: 168 };
 
@@ -1528,15 +1592,21 @@ describe("StackEntry", () => {
       id: 77,
       source_id: 42,
       controller: 0,
-      kind: { type: "Spell", data: { card_id: 1, actual_mana_spent: 0 } },
+      kind: {
+        type: "Spell",
+        data: { card_id: 1, actual_mana_spent: 1, ability: { targets: [{ Player: 0 }] } },
+      },
     });
 
+    const bolt = buildGameObject({
+      id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack", entered_battlefield_turn: null,
+      card_types: { core_types: ["Instant"], subtypes: [], supertypes: [] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 0 }, color: ["Red"], base_color: ["Red"],
+    });
     const mountController = (gameMode: "ai" | "spectate") => {
       const entry = controllerEntry();
       const gameState = createGameState({
-        objects: buildObjectMap(
-          buildGameObject({ id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack" }),
-        ),
+        objects: buildObjectMap(bolt),
         stack: [entry],
       });
       act(() => {
@@ -1567,13 +1637,17 @@ describe("StackEntry", () => {
       expect(screen.queryByTitle("Ada")).not.toBeInTheDocument();
     });
 
-    it("names player targets to a watcher instead of calling seat 0 You", () => {
-      const entry = controllerEntry();
+    it("names both of Electrolyze's player targets to a watcher", () => {
+      // Seat 0 cast Electrolyze at both players and assigned one damage to each.
+      const { entry, object, details } = projectedElectrolyze as unknown as {
+        entry: StackEntryType;
+        object: GameObject;
+        details: StackEntryDisplay;
+      };
       const gameState = createGameState({
-        objects: buildObjectMap(
-          buildGameObject({ id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack" }),
-        ),
+        objects: buildObjectMap(object),
         stack: [entry],
+        derived: { stack_entry_details: { [entry.id]: details } },
       });
       useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
       act(() => {
@@ -1585,15 +1659,7 @@ describe("StackEntry", () => {
           index={0}
           isTop
           cardSize={cardSize}
-          details={{
-            source_name: "Lightning Bolt",
-            kind_label: "Spell",
-            controller: 0,
-            targets: [
-              { target: { Player: 0 }, label: "Player 0" },
-              { target: { Player: 1 }, label: "Player 1" },
-            ],
-          }}
+          details={gameState.derived?.stack_entry_details?.[entry.id]}
         />,
       );
 

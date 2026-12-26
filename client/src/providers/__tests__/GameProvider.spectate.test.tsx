@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
 import { SPECTATOR_PLAYER_ID } from "../../constants/game";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
+import { loadWsSession, WS_SESSION_STORAGE_KEY, type WsSessionData } from "../../services/multiplayerSession";
+import { recoverFullTerminal } from "../../services/fullTerminalRecovery";
 
 /**
  * Watching a game from the lobby: the route's `code` has to reach the server in
@@ -79,10 +81,13 @@ vi.mock("../../stores/multiplayerDraftStore", () => ({
   useMultiplayerDraftStore: { getState: () => ({ matchPairing: null }) },
 }));
 
-vi.mock("../../services/multiplayerSession", () => ({
-  clearWsSession,
-  loadWsSession: () => null,
-  saveWsSession,
+vi.mock("../../services/multiplayerSession", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../services/multiplayerSession")>();
+  return { ...actual, clearWsSession, loadWsSession: vi.fn(actual.loadWsSession), saveWsSession };
+});
+
+vi.mock("../../services/fullTerminalRecovery", () => ({
+  recoverFullTerminal: vi.fn(async () => "continue"),
 }));
 
 vi.mock("../../services/nativeEngine", () => ({
@@ -146,6 +151,20 @@ class FakeSocket extends EventTarget {
   }
 }
 
+function storePlayerSession() {
+  const session = {
+    gameCode: "OWN001",
+    playerId: 0,
+    playerToken: "own-seat-token",
+    fullKey: { game_code: "OWN001", generation: 1 },
+    serverUrl: "ws://player.example/ws",
+    timestamp: Date.now(),
+  } satisfies WsSessionData;
+  const raw = JSON.stringify(session);
+  localStorage.setItem(WS_SESSION_STORAGE_KEY, raw);
+  return raw;
+}
+
 describe("GameProvider watching a game", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -156,7 +175,49 @@ describe("GameProvider watching a game", () => {
 
   afterEach(() => {
     cleanup();
+    localStorage.removeItem(WS_SESSION_STORAGE_KEY);
     vi.unstubAllGlobals();
+  });
+
+  it.each([false, true])("fails a code-less watch link with saved session %s", async (hasSession) => {
+    const saved = hasSession ? storePlayerSession() : null;
+    const onWsEvent = vi.fn();
+    render(
+      <GameProvider gameId="g1" mode="spectate" serverUrl="ws://origin.example/ws" onWsEvent={onWsEvent}>
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(onWsEvent).toHaveBeenCalledWith({ type: "reconnectFailed" }));
+    expect(multiplayerState.setConnectionStatus).toHaveBeenLastCalledWith("disconnected");
+    expect(multiplayerState.showToast).toHaveBeenCalledWith("Connection failed. Retry or change server in Settings.");
+    expect(FakeSocket.last).toBeNull();
+    expect(recoverFullTerminal).not.toHaveBeenCalled();
+    expect(loadWsSession).not.toHaveBeenCalled();
+    expect(clearWsSession).not.toHaveBeenCalled();
+    expect(localStorage.getItem(WS_SESSION_STORAGE_KEY)).toBe(saved);
+  });
+
+  it("sends the watch code without using a saved player session", async () => {
+    const saved = storePlayerSession();
+    render(
+      <GameProvider gameId="g1" mode="spectate" joinCode="GAME01" serverUrl="ws://origin.example/ws">
+        <div />
+      </GameProvider>,
+    );
+
+    await waitFor(() => expect(FakeSocket.last?.onmessage).toBeTruthy());
+    const socket = FakeSocket.last!;
+    socket.receive({
+      type: "ServerHello",
+      data: { server_version: "0.0.0-test", build_commit: "testhash", protocol_version: PROTOCOL_VERSION, mode: "Full" },
+    });
+    await waitFor(() => expect(socket.sent()).toContainEqual({ type: "SpectatorJoin", data: { game_code: "GAME01" } }));
+    expect(loadWsSession).not.toHaveBeenCalled();
+    expect(recoverFullTerminal).not.toHaveBeenCalled();
+    expect(saveWsSession).not.toHaveBeenCalled();
+    expect(clearWsSession).not.toHaveBeenCalled();
+    expect(localStorage.getItem(WS_SESSION_STORAGE_KEY)).toBe(saved);
   });
 
   it("names the game in SpectatorJoin and shows its board", async () => {

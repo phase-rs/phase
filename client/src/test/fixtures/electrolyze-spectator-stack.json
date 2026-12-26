@@ -1,0 +1,361 @@
+{
+  "object": {
+    "abilities": [
+      {
+        "condition": null,
+        "cost": null,
+        "description": "~ deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+        "distribute": {
+          "type": "Damage"
+        },
+        "duration": null,
+        "effect": {
+          "amount": {
+            "type": "Fixed",
+            "value": 2
+          },
+          "target": {
+            "type": "Any"
+          },
+          "type": "DealDamage"
+        },
+        "forward_result": false,
+        "kind": "Spell",
+        "multi_target": {
+          "max": {
+            "type": "Fixed",
+            "value": 2
+          },
+          "min": 1
+        },
+        "optional": false,
+        "optional_targeting": false,
+        "sub_ability": {
+          "condition": null,
+          "cost": null,
+          "description": null,
+          "duration": null,
+          "effect": {
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "target": {
+              "type": "Controller"
+            },
+            "type": "Draw"
+          },
+          "forward_result": false,
+          "kind": "Spell",
+          "optional": false,
+          "optional_targeting": false,
+          "sub_ability": null,
+          "sub_link": "SequentialSibling",
+          "target_prompt": null
+        },
+        "target_prompt": null
+      }
+    ],
+    "attached_to": null,
+    "attachments": [],
+    "base_abilities": [
+      {
+        "condition": null,
+        "cost": null,
+        "description": "~ deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+        "distribute": {
+          "type": "Damage"
+        },
+        "duration": null,
+        "effect": {
+          "amount": {
+            "type": "Fixed",
+            "value": 2
+          },
+          "target": {
+            "type": "Any"
+          },
+          "type": "DealDamage"
+        },
+        "forward_result": false,
+        "kind": "Spell",
+        "multi_target": {
+          "max": {
+            "type": "Fixed",
+            "value": 2
+          },
+          "min": 1
+        },
+        "optional": false,
+        "optional_targeting": false,
+        "sub_ability": {
+          "condition": null,
+          "cost": null,
+          "description": null,
+          "duration": null,
+          "effect": {
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "target": {
+              "type": "Controller"
+            },
+            "type": "Draw"
+          },
+          "forward_result": false,
+          "kind": "Spell",
+          "optional": false,
+          "optional_targeting": false,
+          "sub_ability": null,
+          "sub_link": "SequentialSibling",
+          "target_prompt": null
+        },
+        "target_prompt": null
+      }
+    ],
+    "base_card_types": {
+      "core_types": [
+        "Instant"
+      ],
+      "subtypes": [],
+      "supertypes": []
+    },
+    "base_characteristics_initialized": true,
+    "base_color": [
+      "Red",
+      "Blue"
+    ],
+    "base_controller": 0,
+    "base_keywords": [],
+    "base_mana_cost": {
+      "generic": 1,
+      "shards": [
+        "Blue",
+        "Red"
+      ],
+      "type": "Cost"
+    },
+    "base_name": "Electrolyze",
+    "base_power": null,
+    "base_printed_ref": {
+      "face_name": "Electrolyze",
+      "oracle_id": "07b222d7-24f2-4994-9004-ff6672ebe161"
+    },
+    "base_toughness": null,
+    "card_id": 1,
+    "card_types": {
+      "core_types": [
+        "Instant"
+      ],
+      "subtypes": [],
+      "supertypes": []
+    },
+    "cast_controller": 0,
+    "cast_from_zone": "Hand",
+    "cast_occurrence": {
+      "caster": 0,
+      "turn_journal_index": 0
+    },
+    "color": [
+      "Red",
+      "Blue"
+    ],
+    "colors_spent_to_cast": {
+      "blue": 1,
+      "red": 1
+    },
+    "controller": 0,
+    "counters": {},
+    "damage_marked": 0,
+    "dealt_deathtouch_damage": false,
+    "display_visible_to_viewer": true,
+    "entered_battlefield_turn": null,
+    "face_down": false,
+    "flipped": false,
+    "id": 1,
+    "incarnation": 1,
+    "keywords": [],
+    "loyalty": null,
+    "mana_cost": {
+      "generic": 1,
+      "shards": [
+        "Blue",
+        "Red"
+      ],
+      "type": "Cost"
+    },
+    "mana_spent_to_cast_amount": 3,
+    "name": "Electrolyze",
+    "owner": 0,
+    "power": null,
+    "printed_ref": {
+      "face_name": "Electrolyze",
+      "oracle_id": "07b222d7-24f2-4994-9004-ff6672ebe161"
+    },
+    "replacement_definitions": [],
+    "spell_announcement": 1,
+    "static_definitions": [],
+    "tapped": false,
+    "timestamp": 0,
+    "toughness": null,
+    "transformed": false,
+    "trigger_definitions": [],
+    "zone": "Stack"
+  },
+  "entry": {
+    "controller": 0,
+    "id": 1,
+    "kind": {
+      "data": {
+        "ability": {
+          "cast_occurrence": {
+            "caster": 0,
+            "turn_journal_index": 0
+          },
+          "chosen_target_slots": [
+            0,
+            1
+          ],
+          "condition": null,
+          "context": {
+            "additional_cost_paid": false,
+            "alternative_mana_cost_paid": false,
+            "cast_active_player": 0,
+            "cast_controller": 0,
+            "cast_from_zone": "Hand",
+            "cast_phase": "PreCombatMain",
+            "optional_effect_performed": false
+          },
+          "controller": 0,
+          "description": "~ deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+          "detached_remainder": "NoProducer",
+          "distribute": {
+            "type": "Damage"
+          },
+          "distribution": [
+            [
+              {
+                "Player": 0
+              },
+              1
+            ],
+            [
+              {
+                "Player": 1
+              },
+              1
+            ]
+          ],
+          "duration": null,
+          "effect": {
+            "amount": {
+              "type": "Fixed",
+              "value": 2
+            },
+            "target": {
+              "type": "Any"
+            },
+            "type": "DealDamage"
+          },
+          "forward_result": false,
+          "instruction_join": "Own",
+          "kind": "Spell",
+          "multi_target": {
+            "max": {
+              "type": "Fixed",
+              "value": 2
+            },
+            "min": 1
+          },
+          "optional": false,
+          "optional_targeting": false,
+          "source_id": 1,
+          "sub_ability": {
+            "cast_occurrence": {
+              "caster": 0,
+              "turn_journal_index": 0
+            },
+            "chosen_target_slots": [],
+            "condition": null,
+            "context": {
+              "additional_cost_paid": false,
+              "alternative_mana_cost_paid": false,
+              "optional_effect_performed": false
+            },
+            "controller": 0,
+            "description": "~ deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+            "detached_remainder": "NoProducer",
+            "duration": null,
+            "effect": {
+              "count": {
+                "type": "Fixed",
+                "value": 1
+              },
+              "target": {
+                "type": "Controller"
+              },
+              "type": "Draw"
+            },
+            "forward_result": false,
+            "instruction_join": "Own",
+            "kind": "Spell",
+            "optional": false,
+            "optional_targeting": false,
+            "source_id": 1,
+            "sub_ability": null,
+            "sub_link": "SequentialSibling",
+            "targets": []
+          },
+          "targets": [
+            {
+              "Player": 0
+            },
+            {
+              "Player": 1
+            }
+          ]
+        },
+        "actual_mana_spent": 3,
+        "card_id": 1,
+        "casting_variant": "Normal"
+      },
+      "type": "Spell"
+    },
+    "source_id": 1
+  },
+  "details": {
+    "source_name": "Electrolyze",
+    "kind_label": "Spell",
+    "ability_description": "~ deals 2 damage divided as you choose among one or two targets.\nDraw a card.",
+    "targets": [
+      {
+        "target": {
+          "Player": 0
+        },
+        "label": "Player 0"
+      },
+      {
+        "target": {
+          "Player": 1
+        },
+        "label": "Player 1"
+      }
+    ],
+    "paid": [
+      {
+        "type": "ManaSpent",
+        "data": {
+          "amount": 3
+        }
+      },
+      {
+        "type": "ColorsSpent",
+        "data": {
+          "distinct": 2
+        }
+      }
+    ],
+    "controller": 0
+  }
+}
