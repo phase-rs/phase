@@ -276,6 +276,29 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     }
 }
 
+/// CR 401.2 + CR 732.2a: the offer made inside the land drop's own action already reads the
+/// answer as acting on the card Braulios's trigger showed.
+#[test]
+fn the_in_action_offer_reads_the_answers_hidden_card() {
+    use crate::game::perf_counters::play_trace_counters;
+    let name = "Hellkite Charger + Bear Umbra + Braulios of Pheres Band, the land drop accepted";
+    let before = play_trace_counters();
+    let status = corpus::drive_row(card_db(), row_idx(name)).status;
+    let run = play_trace_counters().since(before);
+    assert!(run.confirm_asks > 0, "reach-guard: {run:?}");
+    assert!(run.hidden_card_refusals > 0, "{run:?}");
+    assert!(
+        matches!(
+            status,
+            corpus::RowStatus::Confirmed {
+                by: corpus::Confirmation::RulesRefusal,
+                ..
+            }
+        ),
+        "{status:?}"
+    );
+}
+
 /// A reading confirms or defers its row only when it is the reading the row declares.
 #[test]
 fn judge_compares_reading_against_expectation() {

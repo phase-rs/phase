@@ -707,6 +707,8 @@ pub struct PlayTraceCounters {
     pub legality_reads: u64,
     pub legality_read_copies: u64,
     pub confirm_asks: u64,
+    /// CR 401.2: asks the confirmer refused as turning on a card the holder's view hid.
+    pub hidden_card_refusals: u64,
     pub confirm_drives: u64,
     /// Replays `mandatory_period_holds` ran.
     pub mandatory_replays: u64,
@@ -740,6 +742,7 @@ impl PlayTraceCounters {
             legality_reads: self.legality_reads - earlier.legality_reads,
             legality_read_copies: self.legality_read_copies - earlier.legality_read_copies,
             confirm_asks: self.confirm_asks - earlier.confirm_asks,
+            hidden_card_refusals: self.hidden_card_refusals - earlier.hidden_card_refusals,
             confirm_drives: self.confirm_drives - earlier.confirm_drives,
             mandatory_replays: self.mandatory_replays - earlier.mandatory_replays,
             carry_appends: self.carry_appends - earlier.carry_appends,
@@ -1093,6 +1096,7 @@ thread_local! {
             legality_reads: 0,
             legality_read_copies: 0,
             confirm_asks: 0,
+            hidden_card_refusals: 0,
             confirm_drives: 0,
             mandatory_replays: 0,
             carry_appends: 0,

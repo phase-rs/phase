@@ -1477,6 +1477,9 @@ pub(super) fn apply_action_boundary_with_stack_limit(
         AnswerJournal::Record,
     )
     .and_then(|raw| {
+        // CR 401.2 + CR 608.2d: the action's own move is complete, so what its answer moved is
+        // written before the auto-pass drive or the window's naming reads or copies the trace.
+        super::play_trace::settle(state);
         // CR 104.4b: recorded before this action's own auto-pass drive samples the loop.
         if let Some(answer) = answered.filter(|_| raw.result.disposition.is_applied()) {
             state.record_point_answer(answer, point);
@@ -8178,8 +8181,19 @@ fn try_offer_object_growth_shortcut(
         }
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_play_trace(|counters| counters.confirm_asks += 1);
-        let confirmation = super::period_confirm::confirm(state, span).ok()?;
-        Some((span, confirmation))
+        let confirmation = super::period_confirm::confirm(state, span);
+        #[cfg(feature = "test-support")]
+        if matches!(
+            confirmation,
+            Err(super::period_confirm::OfferRefusal::UnpredictableOutcome {
+                source: super::period_confirm::OutcomeSource::HiddenCard
+            })
+        ) {
+            crate::game::perf_counters::record_play_trace(|counters| {
+                counters.hidden_card_refusals += 1
+            });
+        }
+        Some((span, confirmation.ok()?))
     })?;
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.

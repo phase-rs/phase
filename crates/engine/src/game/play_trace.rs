@@ -781,20 +781,16 @@ impl PlayTrace {
             .collect()
     }
 
-    /// Writes into every copy of the entry `recorded` names, named carried spans included, since
-    /// a carried span's copy is read in place of the window's.
+    /// Writes into every copy of the entry `recorded` names: the window's and each live carried
+    /// span's.
     fn stamp(&mut self, recorded: &Recorded, write: impl Fn(&mut EntryKind)) {
-        let copies = self
-            .carried
-            .iter_mut()
-            .chain(self.carried_named.iter_mut())
-            .filter_map(|span| {
-                let &(.., at) = recorded
-                    .carried
-                    .iter()
-                    .find(|(seat, key, _)| *seat == span.seat && *key == span.key)?;
-                span.trace.entries.get_mut(at)
-            });
+        let copies = self.carried.iter_mut().filter_map(|span| {
+            let &(.., at) = recorded
+                .carried
+                .iter()
+                .find(|(seat, key, _)| *seat == span.seat && *key == span.key)?;
+            span.trace.entries.get_mut(at)
+        });
         for entry in self.entries.get_mut(recorded.at).into_iter().chain(copies) {
             write(&mut entry.kind);
         }
@@ -898,9 +894,10 @@ impl PlayTrace {
     }
 }
 
-/// Makes every pending write as `state` now stands, into each copy of its entry; anything that
-/// copies or rebuilds the entries settles first, so no copy misses a write.
-fn settle(state: &mut GameState) {
+/// Makes every pending write as `state` now stands, into each copy of its entry. The action
+/// boundary calls it once the action's own move is complete, before anything in the action reads
+/// or copies the entries.
+pub(crate) fn settle(state: &mut GameState) {
     let pending = state
         .play_trace
         .as_deref_mut()
@@ -947,9 +944,6 @@ fn trace_mut(state: &mut GameState) -> &mut PlayTrace {
 /// occurrence there (an extra-turn span from the window's start), and a carried span runs on while its reach admits the new window and its key
 /// is still carried.
 fn roll(state: &mut GameState) {
-    if current(state).is_none() {
-        settle(state);
-    }
     let window = WindowKey::of(state);
     let Some(old) = state
         .play_trace
@@ -1852,7 +1846,6 @@ pub(crate) fn end_action(
         .play_trace
         .as_deref_mut()
         .is_some_and(|trace| std::mem::take(&mut trace.process_reversed));
-    settle(state);
     if let Some(reversal) = snapshot.reverses {
         reverse(state, reversal);
     } else if process_reversed {
@@ -1887,7 +1880,6 @@ pub(crate) fn end_action(
 /// making the play and their choices, which the engine does not reverse (CR 733.1), and a
 /// withdrawn mana ability leaves everything but its own answers.
 fn reverse(state: &mut GameState, reversal: Reversal) {
-    settle(state);
     let Some(trace) = state.play_trace.as_deref() else {
         return;
     };
@@ -2722,7 +2714,6 @@ fn current(state: &GameState) -> Option<&PlayTrace> {
 /// made after it, since a period is evidence about the seat that made it and only the holder's own
 /// is theirs to discard.
 pub(crate) fn discard_seat(state: &mut GameState, holder: PlayerId) {
-    settle(state);
     let Some(trace) = current(state) else {
         state.play_trace = None;
         return;
