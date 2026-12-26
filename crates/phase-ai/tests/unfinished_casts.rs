@@ -12,6 +12,7 @@
 use std::sync::Arc;
 
 use engine::ai_support::AiDecisionContract;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -458,6 +459,37 @@ fn fireball_rejects_a_second_target_it_cannot_pay_for() {
             "stopping at one target stays available"
         );
     }
+}
+
+/// Every further target raises Fireball to the same cost, so whether the AI can pay
+/// it is simulated once per prompt, however many targets there are.
+#[test]
+fn a_wide_board_simulates_the_payment_for_a_second_target_once() {
+    let probes = |creatures: usize| {
+        let mut scenario = board(&[ManaColor::Red; 3]);
+        let bears: Vec<_> = (0..creatures)
+            .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+            .collect();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Fireball", false, FIREBALL)
+            .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Red]))
+            .id();
+        let mut runner = scenario.build();
+        let action = cast(runner.state(), spell);
+        act(&mut runner, action);
+        act(&mut runner, GameAction::ChooseX { value: 2 });
+        let target = Some(TargetRef::Object(bears[0]));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        perf_counters::reset();
+        let verdicts = target_verdicts(runner.state());
+        let probes = perf_counters::snapshot().auto_payment_borrowed_wrapper_calls;
+        let refused = verdicts.iter().filter(|(_, score)| score.is_none()).count();
+        assert!(refused >= creatures - 1, "reach guard: {verdicts:?}");
+        probes
+    };
+    let narrow = probes(3);
+    assert!(narrow > 0, "reach guard: the payment is simulated");
+    assert_eq!(probes(20), narrow);
 }
 
 #[test]

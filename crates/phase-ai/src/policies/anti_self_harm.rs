@@ -3,7 +3,7 @@ use engine::ai_support::is_pact_payment_ability;
 use engine::ai_support::{
     certify_pact_plan, current_target_selection_targets, find_copy_targets, is_pact_payment_cast,
 };
-use engine::game::casting::pending_cast_payable_with_targets;
+use engine::game::casting::pending_cast_cost_with_targets;
 use engine::game::combat;
 use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::effects::draw::can_draw_at_least_one;
@@ -59,7 +59,7 @@ use super::effect_classify::{
 };
 use super::effect_legs::{slot_reading, slot_targets, untaps_one, SlotReading, StealRider};
 use super::registry::{
-    DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
+    DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
 };
 use super::removal_lethality;
 use super::self_cost::count_death_triggers_on_board;
@@ -123,6 +123,14 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         if let CandidateLifeSafety::Unsafe {
             before,
             after,
@@ -136,7 +144,7 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
                     .with_fact("committed", i64::from(committed)),
             );
         }
-        if let Some(reason) = reject_reason(ctx) {
+        if let Some(reason) = reject_reason(ctx).or_else(|| extra_target_unpayable(ctx, sweep)) {
             return PolicyVerdict::reject(reason);
         }
 
@@ -179,10 +187,9 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         {
             Some(PolicyReason::new("anti_self_harm_lethal_life_cost"))
         }
-        GameAction::ChooseTarget { target } => target.as_ref().and_then(|target| {
-            target_reject_reason(ctx, 0, target, slot_reading(ctx, 0, target))
-                .or_else(|| extra_target_unpayable(ctx, target))
-        }),
+        GameAction::ChooseTarget { target } => target
+            .as_ref()
+            .and_then(|target| target_reject_reason(ctx, 0, target, slot_reading(ctx, 0, target))),
         GameAction::SelectTargets { targets } => {
             targets.iter().enumerate().find_map(|(position, target)| {
                 target_reject_reason(ctx, position, target, slot_reading(ctx, position, target))
@@ -195,7 +202,16 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
 /// CR 601.2f + CR 601.2h: a further target of a spell that costs more for each one
 /// (Fireball, strive), when the AI cannot pay the raised total. The cast could only
 /// be reversed (CR 733.1).
-fn extra_target_unpayable(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<PolicyReason> {
+fn extra_target_unpayable(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+) -> Option<PolicyReason> {
+    let GameAction::ChooseTarget {
+        target: Some(target),
+    } = &ctx.candidate.action
+    else {
+        return None;
+    };
     let WaitingFor::TargetSelection {
         player,
         pending_cast,
@@ -220,7 +236,8 @@ fn extra_target_unpayable(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option
     let mut slots = chosen.to_vec();
     slots.push(Some(target.clone()));
     slots.resize(target_slots.len(), None);
-    (!pending_cast_payable_with_targets(ctx.state, *player, pending_cast, &slots))
+    let cost = pending_cast_cost_with_targets(ctx.state, *player, pending_cast, &slots)?;
+    (!sweep.can_pay_announced(*player, pending_cast.object_id, cost))
         .then(|| PolicyReason::new("extra_target_unpayable"))
 }
 
