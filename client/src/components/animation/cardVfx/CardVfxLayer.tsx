@@ -215,9 +215,9 @@ class CardVfxController {
   private sceneModule: typeof CardVfxSceneModule | null = null;
   /** `undefined` until the back loader settles; `null` when no back loaded. */
   private backImage: HTMLImageElement | null | undefined = undefined;
-  private initScheduled = false;
-  private initFrame = 0;
-  private initTask: ReturnType<typeof setTimeout> | undefined;
+  /** Whether an effect ran Classic because the scene was not ready. */
+  private effectMissed = false;
+  private stopScene?: () => void;
   private scene: CardVfxScene | null = null;
   private stopSleeveWatch?: () => void;
   private lastStackPose: CardPose | null = null;
@@ -261,14 +261,12 @@ class CardVfxController {
       }
     });
     this.setState("idle");
-    this.initScheduled = false;
-    // Prefetch: fetch, parse and evaluate the scene module now, so the first
-    // init pays none of it. Loading it creates no renderer.
+    this.effectMissed = false;
     import("./cardVfxScene.ts").then(
       (module) => {
         if (lifecycle.disposed) return;
         this.sceneModule = module;
-        this.scheduleInit();
+        this.startScene();
       },
       () => {
         if (!lifecycle.disposed) this.setState("failed");
@@ -280,11 +278,10 @@ class CardVfxController {
     this.lifecycle.disposed = true;
     this.stopSleeveWatch?.();
     this.stopSleeveWatch = undefined;
-    cancelAnimationFrame(this.initFrame);
-    clearTimeout(this.initTask);
     // The scene first: disposing a strike that has not landed lands it, and
     // releasing then drops the veil that landing takes.
-    this.scene?.dispose();
+    this.stopScene?.();
+    this.stopScene = undefined;
     this.scene = null;
     this.releaseAll();
     this.canvas = null;
@@ -308,20 +305,16 @@ class CardVfxController {
   readonly backSettled = (image: HTMLImageElement | null) => {
     if (this.backImage !== undefined) return;
     this.backImage = image;
-    this.scheduleInit();
+    this.startScene();
   };
 
   present(spec: CardVfxSpec, classic: () => void, onImpact: () => void = () => {}) {
     switch (this.state) {
       case "idle":
-        // The first effect of a mount presents Classic and starts init.
-        classic();
-        this.setState("initializing");
-        this.scheduleInit();
-        return;
       case "initializing":
       case "lost":
       case "failed":
+        this.effectMissed = true;
         classic();
         return;
       case "ready":
@@ -409,34 +402,31 @@ class CardVfxController {
     runAll(pending.classics);
   }
 
-  private scheduleInit() {
+  /** Starts the scene once its module and the card back have settled. The
+   *  scene picks its own quiet moments; no effect starts it. */
+  private startScene() {
     const { canvas, sceneModule, backImage } = this;
-    if (this.state !== "initializing" || this.initScheduled) return;
-    if (!canvas || !sceneModule || backImage === undefined) return;
-    this.initScheduled = true;
-    const callbacks = this.sceneCallbacks(backImage);
-    // After the next paint: a task posted straight from `present` would run
-    // before the Classic presentation's first frame paints.
-    this.initFrame = requestAnimationFrame(() => {
-      this.initTask = setTimeout(sceneModule.initCardVfxScene, 0, canvas, callbacks);
-    });
+    if (this.state !== "idle" || !canvas || !sceneModule || backImage === undefined) return;
+    this.setState("initializing");
+    this.stopScene = sceneModule.initCardVfxScene(canvas, this.sceneCallbacks(backImage));
   }
 
   private sceneCallbacks(backImage: HTMLImageElement | null): CardVfxSceneCallbacks {
     const { lifecycle } = this;
     return {
       backImage,
+      effectMissed: () => this.effectMissed,
       onReady: (scene) => {
-        if (lifecycle.disposed) {
-          scene.dispose();
-          return;
-        }
         this.scene = scene;
+        this.effectMissed = false;
         scene.setPixelRatio(pixelRatioFor(this.tier));
         this.setState("ready");
       },
       onFailed: () => {
-        if (!lifecycle.disposed) this.setState("failed");
+        if (lifecycle.disposed) return;
+        // It has already ended itself.
+        this.stopScene = undefined;
+        this.setState("failed");
       },
       onContextLost: () => {
         if (lifecycle.disposed) return;

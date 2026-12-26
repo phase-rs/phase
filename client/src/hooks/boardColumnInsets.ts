@@ -1,8 +1,8 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** The horizontal offset a transform adds to the element (a screen shake), so
- *  a box measured from it follows the board's layout, not a frame of its shake. */
-function translateX(element: HTMLElement): number {
+/** The horizontal offset a transform adds to the element (a screen shake, a drag), so
+ *  a box measured from it follows the layout, not a frame of the movement. */
+export function translateX(element: HTMLElement): number {
   const transform = getComputedStyle(element).transform;
   if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
   return new DOMMatrixReadOnly(transform).m41;
