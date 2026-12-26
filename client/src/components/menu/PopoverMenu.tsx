@@ -301,7 +301,7 @@ export function PopoverMenu({
         options[0].focus();
         return;
       }
-      if (!(active instanceof HTMLElement) || active !== (event.shiftKey ? options[0] : options[options.length - 1])) return;
+      if (!(active instanceof HTMLElement) || active !== (event.shiftKey ? options[0] : options.at(-1))) return;
       event.preventDefault();
       close();
       focusTrigger();
