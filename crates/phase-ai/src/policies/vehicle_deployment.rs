@@ -89,9 +89,9 @@ impl TacticalPolicy for VehicleDeploymentPolicy {
 
         // Only now pay for the board walk. Eligibility is NOT re-derived here:
         // `creature_can_pay_crew` is the engine's own composed authority, the
-        // same rule the crew payment path enforces (controlled, untapped, a
-        // creature, not `CantTap`, not `CantCrew`). Assembling that filter from
-        // parts is how this policy previously over-counted — it omitted the
+        // same rule the crew payment path enforces (phased in, controlled,
+        // untapped, a creature, not `CantTap`, not `CantCrew`). Assembling that
+        // filter from parts is how this policy previously over-counted — it omitted the
         // `object_cant_tap` term, so a `CantTap` 3/3 read as able to pay Crew 3.
         //
         // Per-creature power likewise goes through `object_crew_power_contribution`,

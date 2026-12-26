@@ -46508,13 +46508,16 @@ pub(crate) enum NonManaKeywordActivationBlock {
     SplitSecond,
     /// CR 602.5: a `CantActivateDuring` static prohibits the activation.
     CantActivateDuring,
+    /// CR 702.26b: the source is phased out, so it is treated as though it does not exist.
+    PhasedOut,
 }
 
-/// CR 602.5 + CR 117.1b + CR 702.61a: What, if anything, currently prohibits a
+/// CR 602.5 + CR 117.1b + CR 702.61a + CR 702.26b: What, if anything, currently prohibits a
 /// non-mana keyword activated ability (Crew CR 702.122a, Ninjutsu CR 702.49a,
 /// Saddle CR 702.171a, Station CR 702.184a) on `activating_source_id` that does
 /// not construct an `AbilityDefinition`. The dedicated Equip action checks split
-/// second only; see `equip_activation_targets`.
+/// second and phasing itself, but not `CantActivateDuring`; see
+/// `equip_activation_targets`.
 /// [`split_second_prevents_activation`] is the split-second check for
 /// activations that do.
 ///
@@ -46529,6 +46532,15 @@ pub(crate) fn non_mana_keyword_activation_block_reason(
 ) -> Option<NonManaKeywordActivationBlock> {
     if split_second_active {
         return Some(NonManaKeywordActivationBlock::SplitSecond);
+    }
+    // CR 702.26b + CR 702.26d: a phased-out permanent stays on the battlefield but is
+    // treated as though it does not exist, so none of its abilities can be activated.
+    if state
+        .objects
+        .get(&activating_source_id)
+        .is_some_and(GameObject::is_phased_out_permanent)
+    {
+        return Some(NonManaKeywordActivationBlock::PhasedOut);
     }
     // CR 604.1: O(1) presence gate — no CantActivateDuring static means no restriction.
     if !static_kind_present(state, StaticModeKind::CantActivateDuring) {
