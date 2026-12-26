@@ -2641,8 +2641,7 @@ fn validate_attackers_with_cap(
         let obj = state
             .objects
             .get(&id)
-            // CR 800.4a: also the reason shown when a chosen attacker left with its owner.
-            .ok_or_else(|| format!("{:?} is not on the battlefield", id))?;
+            .ok_or_else(|| format!("Attacker {:?} not found", id))?;
 
         // CR 508.1: Only battlefield creatures controlled by active player can attack.
         if obj.zone != crate::types::zones::Zone::Battlefield {
