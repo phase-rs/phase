@@ -450,6 +450,66 @@ export function getWaitingForObjectChoiceIds(
   }
 }
 
+/**
+ * Every object the engine currently lets the acting player click on the board
+ * for `waitingFor` — the union of target/choice picks, board choices (crew,
+ * saddle, station, sacrifice, etc.), equip targets, and tap-creature costs.
+ * Mirrors the object-highlight sources collected in `GameBoard`.
+ */
+export function getWaitingForSelectableObjectIds(
+  waitingFor: WaitingFor | null | undefined,
+  objects?: Record<ObjectId, GameObject>,
+  allowsCancelCast?: boolean,
+): ObjectId[] {
+  if (!waitingFor) return [];
+  const ids = new Set<ObjectId>(getWaitingForObjectChoiceIds(waitingFor));
+  const boardChoice = getBoardChoiceView(waitingFor, objects, allowsCancelCast);
+  if (boardChoice) {
+    for (const id of boardChoice.objectIds) ids.add(id);
+  }
+  if (waitingFor.type === "EquipTarget") {
+    for (const id of waitingFor.data.valid_targets) ids.add(id);
+  }
+  if (waitingFor.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    for (const id of waitingFor.data.choices) ids.add(id);
+  }
+  return Array.from(ids);
+}
+
+/**
+ * Semantic identity for an active object-choice prompt. Stable across UI
+ * re-renders of the same prompt, and distinct across target slots, sources,
+ * and eligible-object sets so per-prompt overrides do not leak between asks.
+ */
+export function getObjectChoicePromptKey(
+  waitingFor: WaitingFor | null | undefined,
+  eligibleObjectIds: readonly ObjectId[],
+): string | null {
+  if (!waitingFor || eligibleObjectIds.length === 0) return null;
+  let detail = "";
+  switch (waitingFor.type) {
+    case "TargetSelection":
+      detail = `${waitingFor.data.pending_cast?.object_id ?? ""}:${waitingFor.data.selection?.current_slot ?? 0}`;
+      break;
+    case "TriggerTargetSelection":
+      detail = `${waitingFor.data.source_id ?? ""}:${waitingFor.data.selection?.current_slot ?? 0}`;
+      break;
+    case "CopyRetarget":
+      detail = `${waitingFor.data.current_slot ?? 0}`;
+      break;
+    case "RetargetChoice":
+      detail = `${waitingFor.data.stack_entry_index}`;
+      break;
+    case "EquipTarget":
+      detail = `${waitingFor.data.equipment_id}`;
+      break;
+    default:
+      break;
+  }
+  const sortedIds = [...eligibleObjectIds].sort((a, b) => a - b).join(",");
+  return `${waitingFor.type}:${detail}:${sortedIds}`;
+}
+
 export interface BattlefieldSacrificeChoiceView {
   objectIds: ObjectId[];
   count: number;

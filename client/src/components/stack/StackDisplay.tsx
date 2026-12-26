@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { type CSSProperties, type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -11,7 +11,7 @@ import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { deriveHeldStack, emptyHeldStackMemory, type DrawnStackItem, type HeldStackCard, type HeldStackMemory, type LiveStackItem } from "./heldStackEntries.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
-  STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
+  STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackRectsCoverEligibleTarget, stackToggleHolesClipPath,
 } from "./stackLayout.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { StackPanelLeavingContext } from "./stackPanelLeaving.ts";
@@ -22,9 +22,12 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import type { MultiplayerBoardLayout } from "../../stores/preferencesStore.ts";
 import { useTargetingPromptStore } from "../../stores/targetingPromptStore.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import {
+  getObjectChoicePromptKey,
   getSeatCount,
   getWaitingForObjectChoiceIds,
+  getWaitingForSelectableObjectIds,
   isSplitBoardActive,
 } from "../../viewmodel/gameStateView.ts";
 import type { GameState, ObjectId, StackDisplayGroup, StackEntry as StackEntryType, StackEntryDisplay } from "../../adapter/types.ts";
@@ -36,6 +39,7 @@ import { observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 const EMPTY_STACK: StackEntryType[] = [];
 const EMPTY_GROUPS: StackDisplayGroup[] = [];
 const EMPTY_DETAILS: Record<string, StackEntryDisplay> = {};
+const EMPTY_OBJECT_IDS: ObjectId[] = [];
 
 interface DisplayStackEntry {
   entry: StackEntryType;
@@ -327,15 +331,52 @@ export function StackDisplay({
     (s) => s.gameState?.derived?.stack_entry_details ?? EMPTY_DETAILS,
   );
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const canActForWaitingState = useCanActForWaitingState();
   // Keep AnimatePresence alive for the render that removes its last child.
   const [panelExited, setPanelExited] = useState(stack.length === 0);
-  const [isCollapsed, setIsCollapsed] = useState(false);
+  const [userCollapsed, setUserCollapsed] = useState(false);
+  // Tracks whether the stack auto-collapsed because it covered an eligible
+  // battlefield target (#12448), or was manually re-expanded for that prompt.
+  // Clears when the prompt ends so the stack restores without overriding a
+  // manual collapse.
+  const [autoCollapse, setAutoCollapse] = useState<{
+    promptKey: string;
+    state: "collapsed" | "dismissed";
+  } | null>(null);
+  const selectableObjectIds = useMemo(
+    () => canActForWaitingState
+      ? getWaitingForSelectableObjectIds(waitingFor, gameState?.objects, gameState?.allows_cancel_cast)
+      : EMPTY_OBJECT_IDS,
+    [canActForWaitingState, waitingFor, gameState?.objects, gameState?.allows_cancel_cast],
+  );
+  const hasEligibleStackTarget = selectableObjectIds.length > 0
+    && stack.some((entry) => selectableObjectIds.includes(entry.id));
+  const autoCollapsePromptKey = selectableObjectIds.length > 0 && !hasEligibleStackTarget
+    ? getObjectChoicePromptKey(waitingFor, selectableObjectIds)
+    : null;
+  const activeAutoCollapse = autoCollapsePromptKey !== null && autoCollapse?.promptKey === autoCollapsePromptKey
+    ? autoCollapse.state
+    : null;
+  const isAutoCollapsed = !userCollapsed && activeAutoCollapse === "collapsed";
+  const isCollapsed = userCollapsed || isAutoCollapsed;
   const toggleRef = useRef<HTMLButtonElement>(null);
   const restoreToggleFocus = useRef(false);
   const toggleCollapsed = (button: HTMLButtonElement) => {
     restoreToggleFocus.current = document.activeElement === button;
-    setIsCollapsed((collapsed) => !collapsed);
+    if (isAutoCollapsed && autoCollapsePromptKey !== null) {
+      setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "dismissed" });
+      return;
+    }
+    if (userCollapsed && autoCollapsePromptKey !== null) {
+      setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "dismissed" });
+    }
+    setUserCollapsed((collapsed) => !collapsed);
   };
+  useLayoutEffect(() => {
+    setAutoCollapse((current) =>
+      current !== null && current.promptKey !== autoCollapsePromptKey ? null : current,
+    );
+  }, [autoCollapsePromptKey]);
   useLayoutEffect(() => {
     if (!restoreToggleFocus.current) return;
     restoreToggleFocus.current = false;
@@ -859,6 +900,73 @@ export function StackDisplay({
     fullPanelHeight,
     Math.max(MIN_PANEL_HEIGHT, panelBottomLimitPx - panelTopPx),
   );
+  // Auto-collapse the stack while it covers an eligible battlefield target and
+  // no eligible target sits on the stack itself (#12448). Measure the resting
+  // anchor box when available so entrance motion never delays the collapse.
+  useLayoutEffect(() => {
+    if (
+      !hasLiveStack
+      || !panelOpen
+      || userCollapsed
+      || autoCollapsePromptKey === null
+      || activeAutoCollapse !== null
+    ) {
+      return;
+    }
+    const panel = stackPanelRef.current;
+    if (!panel) return;
+    const scope = panel.closest<HTMLElement>(".contain-paint") ?? document;
+    const eligibleIdSet = new Set(selectableObjectIds);
+    const check = () => {
+      const anchorRect = panelAnchor?.getBoundingClientRect();
+      const restingRect = anchorRect && anchorRect.width > 0 && anchorRect.height > 0
+        ? {
+            left: dockedLeft ? anchorRect.left : anchorRect.right - panelWidth,
+            right: dockedLeft ? anchorRect.left + panelWidth : anchorRect.right,
+            top: anchorRect.top,
+            bottom: anchorRect.top + panelHeight,
+          }
+        : panel.getBoundingClientRect();
+      const calloutRects = Array.from(
+        scope.querySelectorAll<HTMLElement>("[data-stack-callout]"),
+      )
+        .filter((el) => !el.hasAttribute("inert") && getComputedStyle(el).visibility !== "hidden")
+        .map((el) => el.getBoundingClientRect());
+      if (stackRectsCoverEligibleTarget([restingRect, ...calloutRects], eligibleIdSet, scope, panel)) {
+        setAutoCollapse({ promptKey: autoCollapsePromptKey, state: "collapsed" });
+      }
+    };
+    check();
+    const observeRoot = scope instanceof Element ? scope : document.body;
+    window.addEventListener("scroll", check, true);
+    const resizeObserver = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    resizeObserver?.observe(panel);
+    resizeObserver?.observe(observeRoot);
+    const mutationObserver = typeof MutationObserver === "undefined" ? null : new MutationObserver(check);
+    mutationObserver?.observe(observeRoot, {
+      childList: true,
+      attributes: true,
+      attributeFilter: ["style"],
+      subtree: true,
+    });
+    return () => {
+      window.removeEventListener("scroll", check, true);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [
+    hasLiveStack,
+    panelOpen,
+    userCollapsed,
+    autoCollapsePromptKey,
+    activeAutoCollapse,
+    selectableObjectIds,
+    panelAnchor,
+    dockedLeft,
+    panelTopPx,
+    panelWidth,
+    panelHeight,
+  ]);
   const holdEndedShrinking = previousGeometry.held && !holdingCards && canHold && (
     geometryDepth < previousGeometry.depth
     || cardDepth < previousGeometry.cardDepth
