@@ -201,6 +201,7 @@ mod exchange_control_up_to_one_target;
 mod exchange_life_totals_cards;
 mod exert_cost_bookkeeping;
 mod exhaust_keyword_once_per_permanent;
+mod exhaustion_next_untap_step;
 mod exhibition_tidecaller_target_player_mill;
 mod exile_dynamic_from_top;
 mod exile_one_card_from_each_graveyard_9213;

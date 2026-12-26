@@ -22,11 +22,12 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
-    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -8665,10 +8666,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8697,7 +8707,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -13271,6 +13280,65 @@ mod tests {
             definition.condition,
             Some(StaticCondition::UnlessPay { .. })
         ));
+    }
+
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
     }
 
     #[test]
