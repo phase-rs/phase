@@ -33,7 +33,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../platform", () => ({ isDesktopTauri: isDesktopTauriMock }));
 
-import { NativeEngineSocket } from "../nativeEngineSocket";
+import { MAX_REASSEMBLED_MESSAGE_LENGTH, NativeEngineSocket } from "../nativeEngineSocket";
 import { openPhaseSocket } from "../openPhaseSocket";
 
 type Deferred<T> = {
@@ -187,6 +187,29 @@ describe("NativeEngineSocket", () => {
     emitChannelEvent({ type: "message", text: '{"type":"Pong","data":{"timestamp":8}}' });
     expect(messages).toHaveLength(3);
     expect(messages[2]).toBe('{"type":"Pong","data":{"timestamp":8}}');
+  });
+
+  it("releases marked chunks past the reassembly limit and closes instead of dispatching", async () => {
+    invokeMock.mockResolvedValue(7);
+    const socket = new NativeEngineSocket();
+    const messages: string[] = [];
+    const events: string[] = [];
+    socket.onmessage = (event) => messages.push(event.data);
+    socket.onerror = () => events.push("error");
+    socket.onclose = (event) => events.push(`close ${event.code}`);
+    await vi.waitFor(() => expect(socket.readyState).toBe(NativeEngineSocket.OPEN));
+
+    const half = "x".repeat(MAX_REASSEMBLED_MESSAGE_LENGTH / 2);
+    emitChannelEvent({ type: "message", text: `\u001e${half}` });
+    expect(events).toEqual([]);
+    emitChannelEvent({ type: "message", text: `\u001e${half}` });
+    emitChannelEvent({ type: "message", text: "{}" });
+
+    expect(messages).toEqual([]);
+    expect(events).toEqual(["error", "close 1006"]);
+    expect(socket.readyState).toBe(NativeEngineSocket.CLOSED);
+    expect((socket as unknown as { pendingMessage: string }).pendingMessage).toBe("");
+    expect(invokeMock).toHaveBeenCalledWith("native_engine_bridge_close", { id: 7 });
   });
 
   it("finishes closing after a connection that was closed while connecting settles", async () => {

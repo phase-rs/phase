@@ -14,6 +14,8 @@ type BridgeTextDelivery = "fragments";
 const TEXT_DELIVERY: BridgeTextDelivery = "fragments";
 // Keep this aligned with crates/phase-server/src/wire.rs.
 const CHUNK_CONTINUES = "\u001e";
+// server-core's `MAX_SERVER_FRAME_BYTES`; a UTF-16 length never exceeds the UTF-8 byte count, so no valid message is refused.
+export const MAX_REASSEMBLED_MESSAGE_LENGTH = 256 * 1024 * 1024;
 
 type CloseListener = (event: CloseEvent) => void;
 type MessageListener = (event: MessageEvent<string>) => void;
@@ -180,6 +182,12 @@ export class NativeEngineSocket {
       case "message": {
         const frame = this.pendingText + event.text;
         this.pendingText = "";
+        if (this.pendingMessage.length + frame.length > MAX_REASSEMBLED_MESSAGE_LENGTH) {
+          this.pendingMessage = "";
+          if (this.bridgeId !== null) this.closeBridge(this.bridgeId);
+          this.handleBridgeFailure(new Error("Server message exceeds the reassembly limit"));
+          break;
+        }
         if (frame.startsWith(CHUNK_CONTINUES)) {
           this.pendingMessage += frame.slice(CHUNK_CONTINUES.length);
           break;
