@@ -186,8 +186,8 @@ export const LogEntry = memo(function LogEntry({
   const resolution = surface === "resolution";
   const seatOrder = useGameStore((s) => s.gameState?.seat_order);
   const boardNames = useMultiplayerStore((s) => s.playerNames);
-  // The row's first card and no other: a nameless one keeps the grey tile rather than borrow
-  // a later card's art. None for a row hidden from players.
+  // Use only the first card named by the row, never the live object or a later card.
+  // A token reference is not a printed-card name lookup: leave those rows text-only.
   const card = resolution || presentation.visibility === "HiddenInformation"
     ? undefined
     : entry.segments.find((segment) => segment.type === "CardName");
@@ -214,8 +214,8 @@ export const LogEntry = memo(function LogEntry({
         >
           {CATEGORY_GLYPHS[entry.category]}
         </span>
-      ) : card?.type === "CardName" && (
-        <LogArt name={card.value.name} token={entry.token_image_ref} />
+      ) : card?.type === "CardName" && card.value.name && !entry.token_image_ref && (
+        <LogArt name={card.value.name} />
       )}
       <span className={resolution ? "min-w-0 flex-1" : "min-w-0 flex-1 self-center"}>
         {showCategoryLabel && categoryLabel ? (

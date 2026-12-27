@@ -1,10 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameLogEntry, LogSegment, TokenImageRef } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
-import { loadScryfallData, type LogArtCard } from "../../../services/scryfall.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildFormatConfig, buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { LogDividerRow } from "../LogDividerRow.tsx";
@@ -13,21 +11,11 @@ import { logRuns } from "../../../viewmodel/logFormatting.ts";
 import { filterLogEntries } from "../../../viewmodel/logSearch.ts";
 import { setSyntheticViewerName } from "../../../viewmodel/playerNames.ts";
 
-const images = vi.hoisted(() => vi.fn());
-const known = vi.hoisted(() => new Map<string, LogArtCard>());
-
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: (name: string, options: { faceIndex: number; size: string }) => {
-    images(name, options);
-    return { src: `${name}-${options.faceIndex}.jpg`, isLoading: false };
-  },
-}));
-vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
-  loadScryfallData: vi.fn(async () => null),
-  logArtCard: (name: string) => known.get(name) ?? null,
-  // The token's picture is of the name the row prints.
-  fetchTokenImageAssetByRef: () => Promise.resolve({ src: "token.jpg", faceIndex: 0 }),
+  useCardImage: (name: string) => ({
+    src: name === "Lightning Bolt" ? "/bolt-crop.jpg" : null,
+    isLoading: false,
+  }),
 }));
 
 const card = (name: string): LogSegment => ({ type: "CardName", value: { name, object_id: 7 } });
@@ -46,126 +34,54 @@ function entry(segments: LogSegment[], visibility: "Public" | "HiddenInformation
 const art = (container: HTMLElement) => container.querySelector<HTMLElement>("[data-log-art]");
 
 describe("log row art", () => {
-  beforeEach(() => {
-    // Every tile counts as on screen.
-    vi.stubGlobal("IntersectionObserver", undefined);
-    images.mockClear();
-    vi.mocked(loadScryfallData).mockClear();
-    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-    known.clear();
-    known.set("Lightning Bolt", { name: "Lightning Bolt", faceIndex: 0, colors: ["R"] });
-    known.set("Island", { name: "Island", faceIndex: 0, colors: [] });
-    known.set("Insectile Aberration", { name: "Delver // Insectile", faceIndex: 1, faceName: "insectile aberration", colors: ["U"] });
-  });
-  afterEach(() => {
-    cleanup();
-    useConnectivityStore.setState({ forcedOffline: false });
-    vi.unstubAllGlobals();
-  });
+  afterEach(cleanup);
 
-  it("shows the art of the first card the sentence names, without reading it", async () => {
+  it("shows a decorative crop of the first card the sentence names", () => {
     const { container } = render(<LogEntry entry={entry([card("Lightning Bolt"), card("Island")])} />);
-    await waitFor(() => expect(art(container)?.querySelector("img")).toHaveAttribute("src", "Lightning Bolt-0.jpg"));
-    expect(art(container)).toHaveAttribute("aria-hidden", "true");
-    expect(images).not.toHaveBeenCalledWith("Island", expect.anything());
+    expect(art(container)).toHaveAttribute("src", "/bolt-crop.jpg");
+    expect(art(container)).toHaveAttribute("alt", "");
   });
 
-  it("keeps the text row and drops a broken ordinary thumbnail", async () => {
-    const row = entry([card("Lightning Bolt")]);
-    const { container, rerender } = render(<LogEntry entry={row} />);
-    await waitFor(() => expect(art(container)?.querySelector("img")).toBeInTheDocument());
-    fireEvent.error(art(container)!.querySelector("img")!);
+  it("keeps the row without a crop when the first card has no image", () => {
+    const { container } = render(<LogEntry entry={entry([card("Island"), card("Lightning Bolt")])} />);
+    expect(screen.getByRole("listitem")).toHaveTextContent("Island");
+    expect(art(container)).toBeNull();
+  });
+
+  it("does not substitute a printed card's crop for a token reference", () => {
+    const row = {
+      ...entry([card("Lightning Bolt")]),
+      token_image_ref: { scryfall_id: "token-printing", preset_id: "token" },
+    };
+    const { container } = render(<LogEntry entry={row} />);
     expect(screen.getByRole("listitem")).toHaveTextContent("Lightning Bolt");
     expect(art(container)).toBeNull();
-
-    rerender(<LogEntry entry={{ ...row }} />);
-    await act(async () => {});
-    expect(art(container)).toBeNull();
-    expect(loadScryfallData).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads only cached catalog data offline and fills a mounted card tile when online", async () => {
-    known.delete("Island");
-    useConnectivityStore.setState({ forcedOffline: true });
-    vi.mocked(loadScryfallData).mockImplementationOnce(async () => null)
-      .mockImplementationOnce(async () => {
-        known.set("Island", { name: "Island", faceIndex: 0, colors: [] });
-        return null;
-      });
-    const { container } = render(<LogEntry entry={entry([card("Island")])} />);
-    await act(async () => {});
-    expect(loadScryfallData).toHaveBeenCalledWith({ cacheOnly: true });
-    expect(art(container)?.querySelector("img")).toBeNull();
-
-    act(() => useConnectivityStore.setState({ forcedOffline: false }));
-    await waitFor(() => expect(art(container)?.querySelector("img")).toHaveAttribute("src", "Island-0.jpg"));
-    expect(loadScryfallData).toHaveBeenLastCalledWith({ cacheOnly: false });
-  });
-
-  it("drops the art when the same row is replayed with another or no name", async () => {
-    const { container, rerender } = render(<LogEntry entry={entry([card("Island")])} />);
-    await waitFor(() => expect(art(container)?.querySelector("img")).not.toBeNull());
-    rerender(<LogEntry entry={entry([card("")])} />);
-    expect(art(container)?.querySelector("img")).toBeNull();
-    rerender(<LogEntry entry={entry([card("Spirit")])} />);
-    await act(async () => {});
-    expect(art(container)?.querySelector("img")).toBeNull();
-  });
-
-  it("shows the token picture the engine put on the row, for a name it could not place", async () => {
-    const token = { scryfall_id: "soldier-scry", preset_id: "soldier" };
-    const { container } = render(<LogEntry entry={{ ...entry([card("Soldier")]), token_image_ref: token }} />);
-    await waitFor(() => expect(art(container)?.querySelector("img")).toHaveAttribute("src", "Soldier-0.jpg"));
-    expect(images).toHaveBeenCalledWith("Soldier", { size: "art_crop", faceIndex: 0, isToken: true, tokenImageRef: token, exactTokenImage: true });
   });
 
   it("names the button of a face-down card, whose row prints no name", () => {
-    render(<LogEntry entry={entry([card(""), card("Island")])} onInspectObjectSticky={() => {}} />);
+    const { container } = render(<LogEntry entry={entry([card(""), card("Lightning Bolt")])} onInspectObjectSticky={() => {}} />);
     expect(screen.getByRole("button", { name: "Face-down card" })).toBeInTheDocument();
-    // A named card keeps its printed name.
-    expect(screen.getByRole("button", { name: "Island" })).not.toHaveAttribute("aria-label");
+    expect(screen.getByRole("button", { name: "Lightning Bolt" })).not.toHaveAttribute("aria-label");
+    expect(art(container)).toBeNull();
   });
 
-  it("keeps containment off rows with overflowing card buttons and on passive rows", async () => {
-    const row = entry([card("Island")]);
+  it("keeps containment off rows with overflowing card buttons and on passive rows", () => {
+    const row = entry([card("Lightning Bolt")]);
     const { rerender } = render(<LogEntry entry={row} onInspectObjectSticky={vi.fn()} />);
-    expect(screen.getByRole("button", { name: "Island" })).toHaveClass("min-h-11", "-my-3");
+    expect(screen.getByRole("button", { name: "Lightning Bolt" })).toHaveClass("min-h-11", "-my-3");
     expect(screen.getByRole("listitem")).not.toHaveClass("[content-visibility:auto]");
 
     rerender(<LogEntry entry={row} />);
     expect(screen.getByRole("listitem")).toHaveClass("[content-visibility:auto]");
-    await waitFor(() => expect(screen.getByRole("listitem").querySelector("img")).toBeInTheDocument());
-  });
-
-  it("asks for a back face by that face", async () => {
-    const { container } = render(<LogEntry entry={entry([card("Insectile Aberration")])} />);
-    await waitFor(() => expect(art(container)?.querySelector("img")).toHaveAttribute("src", "Delver // Insectile-1.jpg"));
-    expect(images).toHaveBeenCalledWith("Delver // Insectile", { size: "art_crop", faceIndex: 1, faceName: "insectile aberration" });
-  });
-
-  it("keeps a plain tile and looks up no image for a name it cannot place", async () => {
-    const { container } = render(<LogEntry entry={entry([card("Spirit")])} />);
-    await Promise.resolve();
-    expect(art(container)).toBeInTheDocument();
-    expect(art(container)?.querySelector("img")).toBeNull();
-    expect(images).not.toHaveBeenCalled();
-  });
-
-  it("keeps the grey tile for a nameless first card, whatever the row names next", async () => {
-    const { container } = render(<LogEntry entry={entry([card(""), card("Island")])} />);
-    await act(async () => {});
-    expect(art(container)).not.toBeNull();
-    expect(art(container)?.querySelector("img")).toBeNull();
-    expect(images).not.toHaveBeenCalled();
+    expect(screen.getByRole("listitem").querySelector("img")).toBeInTheDocument();
   });
 
   it.each([
-    ["a row hidden from players", entry([card("Island")], "HiddenInformation")],
+    ["a row hidden from players", entry([card("Lightning Bolt")], "HiddenInformation")],
     ["a row naming no card", entry([{ type: "Text", value: "Drew a card" }])],
-  ] satisfies [string, GameLogEntry][])("draws no tile for %s", (_case, row) => {
+  ] satisfies [string, GameLogEntry][])("draws no crop for %s", (_case, row) => {
     const { container } = render(<LogEntry entry={row} />);
     expect(art(container)).toBeNull();
-    expect(images).not.toHaveBeenCalled();
   });
 });
 

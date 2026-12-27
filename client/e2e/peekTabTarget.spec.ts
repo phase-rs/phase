@@ -1920,7 +1920,18 @@ test.describe("log filter space", () => {
       })).toBe(true);
     }
     if (inset) {
-      await play.first().evaluate((entry) => { entry.parentElement!.scrollTop = 0; });
+      const entries = log.getByRole("region", { name: "Game log", exact: true });
+      const { before, after, distanceFromBottom } = await entries.evaluate((region) => {
+        const before = region.scrollTop;
+        region.scrollTop = 0;
+        return {
+          before,
+          after: region.scrollTop,
+          distanceFromBottom: region.scrollHeight - region.clientHeight - region.scrollTop,
+        };
+      });
+      expect(after).toBeLessThan(before);
+      expect(distanceFromBottom).toBeGreaterThan(1);
       await expect(play.first()).toBeInViewport({ ratio: 0.9 });
       // The full hand is needed for another play on the shortest boards.
       if (height < 254) await page.setViewportSize({ width: 568, height: 254 });

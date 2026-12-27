@@ -2,7 +2,6 @@ import type { GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
 import { localeArtShardPrefixWidth, oracleShardKey, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
-import { tokenFaceMatches } from "./tokenFaceName.ts";
 
 export { printingsShardKey };
 
@@ -277,42 +276,18 @@ function isPrintingsDataMap(value: unknown): value is PrintingsDataMap {
   return isNonEmptyRecord(value) && Object.values(value).every(isPrintingsList);
 }
 
-async function readCachedCatalog<T>(url: string, parse: (data: unknown) => T | null): Promise<T | null> {
-  try {
-    const response = await globalThis.caches?.match(url);
-    return response?.ok ? parse(await response.json()) : null;
-  } catch {
-    return null;
-  }
-}
-
-function publishScryfallData(data: ScryfallDataMap): ScryfallDataMap {
-  scryfallFoldedNameIndex = buildFoldedNameIndex(data);
-  scryfallDataResolved = data;
-  notifyOwnerArtReadiness();
-  return data;
-}
-
-interface CatalogReadOptions {
-  cacheOnly?: boolean;
-}
-
-let cachedScryfallRead: Promise<ScryfallDataMap | null> | null = null;
-
-export function loadScryfallData({ cacheOnly = false }: CatalogReadOptions = {}): Promise<ScryfallDataMap | null> {
-  if (scryfallDataResolved) return Promise.resolve(scryfallDataResolved);
-  if (cacheOnly) {
-    cachedScryfallRead ??= readCachedCatalog(__SCRYFALL_DATA_URL__, admitScryfallDataMap)
-      .then((data) => scryfallDataResolved ?? (data && publishScryfallData(data)))
-      .finally(() => { cachedScryfallRead = null; });
-    return cachedScryfallRead;
-  }
+export function loadScryfallData(): Promise<ScryfallDataMap | null> {
   if (!scryfallDataPromise) {
     const pending = (async () => {
       const response = await fetch(__SCRYFALL_DATA_URL__);
       if (!response.ok) return null;
       const data = admitScryfallDataMap(await response.json());
-      return data && publishScryfallData(data);
+      if (!data) return null;
+      const foldedNameIndex = buildFoldedNameIndex(data);
+      scryfallDataResolved = data;
+      scryfallFoldedNameIndex = foldedNameIndex;
+      notifyOwnerArtReadiness();
+      return data;
     })()
       .catch(() => null);
     scryfallDataPromise = pending;
@@ -395,43 +370,11 @@ export function isCardDataResident(): boolean {
   return scryfallDataResolved !== null && printingsDataResolved !== null;
 }
 
-let tokenImagesDataResolved: TokenImagesDataMap | null = null;
-let cachedTokenImagesRead: Promise<TokenImagesDataMap | null> | null = null;
-const tokenImageCatalogListeners = new Set<() => void>();
-
-export function onTokenImageCatalogLoaded(listener: () => void): () => void {
-  if (tokenImagesDataResolved) return () => {};
-  tokenImageCatalogListeners.add(listener);
-  return () => { tokenImageCatalogListeners.delete(listener); };
-}
-
-function publishTokenImagesData(data: TokenImagesDataMap): TokenImagesDataMap {
-  tokenImagesDataResolved = data;
-  for (const listener of tokenImageCatalogListeners) listener();
-  tokenImageCatalogListeners.clear();
-  return data;
-}
-
-function loadTokenImagesData(cacheOnly = false): Promise<TokenImagesDataMap | null> {
-  if (tokenImagesDataResolved) return Promise.resolve(tokenImagesDataResolved);
-  if (cacheOnly) {
-    cachedTokenImagesRead ??= readCachedCatalog(__SCRYFALL_TOKEN_IMAGES_URL__, (data) =>
-      isNonEmptyRecord(data) ? data as TokenImagesDataMap : null)
-      .then((data) => tokenImagesDataResolved ?? (data && publishTokenImagesData(data)))
-      .finally(() => { cachedTokenImagesRead = null; });
-    return cachedTokenImagesRead;
-  }
+function loadTokenImagesData(): Promise<TokenImagesDataMap | null> {
   if (!tokenImagesDataPromise) {
     tokenImagesDataPromise = fetch(__SCRYFALL_TOKEN_IMAGES_URL__)
-      .then((r) => {
-        if (!r.ok) throw new Error(`Token image catalog returned ${r.status}`);
-        return r.json() as Promise<TokenImagesDataMap>;
-      })
-      .then(publishTokenImagesData)
-      .catch(() => {
-        tokenImagesDataPromise = null;
-        return null;
-      });
+      .then((r) => r.json() as Promise<TokenImagesDataMap>)
+      .catch(() => null);
   }
   return tokenImagesDataPromise;
 }
@@ -1478,56 +1421,6 @@ function lookupEntryByName(
   return data?.[resolveNameLookupKey(name, data, foldedIndex)];
 }
 
-export interface LogArtCard {
-  /** A name the image lookup resolves: the data has no key for a back face. */
-  name: string;
-  faceIndex: number;
-  /** Installed semantic art lookup keys on the face name as well as the card. */
-  faceName?: string;
-  colors: string[];
-}
-
-/**
- * The card a log row's name stands for, or null when the name is unknown or
- * could mean two cards. A token that copies the card of the same name is that
- * card; a front card is a deck divider, not a card. Null until data loads.
- */
-export function logArtCard(cardName: string): LogArtCard | null {
-  const name = normalizeCardName(cardName).toLowerCase();
-  const named = lookupEntryByName(cardName);
-  // A card's own full name wins: some cards carry another card's name on a
-  // face. A face name two cards carry could mean either.
-  const own = named && normalizeCardName(named.name).toLowerCase() === name;
-  const faced = faceNames().get(name);
-  if (!own && (faced === null || (named && faced && faced.oracle_id !== named.oracle_id))) return null;
-  const entry = named ?? faced;
-  if (!entry || entry.layout === "front_card") return null;
-  const token = scryfallDataResolved?.[`token:${name}`];
-  if (token && token.type_line !== `Token ${entry.type_line}`) return null;
-  const faceIndex = Math.max(0, entry.face_names.indexOf(name));
-  return { name: entry.name, faceIndex, faceName: entry.face_names[faceIndex], colors: entry.colors };
-}
-
-let faceIndexCache: { data: ScryfallDataMap; names: Map<string, ScryfallDataEntry | null> } | null = null;
-
-/** Face name to its card; null when two cards share that face name. */
-function faceNames(): Map<string, ScryfallDataEntry | null> {
-  const data = scryfallDataResolved;
-  if (!data) return new Map();
-  if (faceIndexCache?.data !== data) {
-    const names = new Map<string, ScryfallDataEntry | null>();
-    for (const [key, entry] of Object.entries(data)) {
-      if (key.startsWith("token:")) continue;
-      for (const face of entry.face_names) {
-        const known = names.get(face);
-        names.set(face, known === undefined || known?.oracle_id === entry.oracle_id ? entry : null);
-      }
-    }
-    faceIndexCache = { data, names };
-  }
-  return faceIndexCache.names;
-}
-
 export async function fetchCardData(cardName: string): Promise<ScryfallCard> {
   await loadScryfallData();
   const entry = lookupEntryByName(cardName);
@@ -1874,33 +1767,30 @@ export interface TokenImageAssetByRef {
 export async function fetchTokenImageAssetByRef(
   ref: TokenImageRef,
   size: ImageSize = "normal",
-  expectedName?: string,
-  { cacheOnly = false }: CatalogReadOptions = {},
 ): Promise<TokenImageAssetByRef | null> {
-  const data = await loadTokenImagesData(cacheOnly);
+  const data = await loadTokenImagesData();
   if (!data) return null;
 
-  const faceKey = ref.face_name?.toLowerCase() ?? "";
-  const entry = data[`scryfall:${ref.scryfall_id.toLowerCase()}`] ?? (
-    ref.scryfall_oracle_id ? data[`oracle:${ref.scryfall_oracle_id.toLowerCase()}:${faceKey}`] : undefined
-  );
-  if (!entry) return null;
-
-  const index = faceKey ? entry.face_names.indexOf(faceKey) : 0;
-  if (expectedName !== undefined) {
-    if (!tokenFaceMatches(entry.face_names[index], expectedName)) return null;
-    // Require the named face's own URL. A shared URL on faces with different
-    // names gives no proof of which face the image depicts.
-    const src = localFaceImageUrl(entry.faces[index], size, null);
-    if (!src || entry.faces.some((face, i) =>
-      i !== index && entry.face_names[i] !== entry.face_names[index] && localFaceImageUrl(face, size, null) === src
-    )) return null;
-    return { src, faceIndex: index };
+  const idEntry = data[`scryfall:${ref.scryfall_id.toLowerCase()}`];
+  if (idEntry) {
+    const faceIndex = ref.face_name
+      ? Math.max(0, idEntry.face_names.indexOf(ref.face_name.toLowerCase()))
+      : 0;
+    return { src: resolveImageUrl(idEntry, faceIndex, size, idEntry.name, await settledLocaleArt(idEntry.oracle_id)), faceIndex };
   }
 
-  const faceIndex = Math.max(0, index);
-  const localeArt = cacheOnly ? canonicalLocaleArt(entry.oracle_id) : await settledLocaleArt(entry.oracle_id);
-  return { src: resolveImageUrl(entry, faceIndex, size, entry.name, localeArt), faceIndex };
+  if (ref.scryfall_oracle_id) {
+    const faceKey = ref.face_name?.toLowerCase() ?? "";
+    const oracleEntry = data[`oracle:${ref.scryfall_oracle_id.toLowerCase()}:${faceKey}`];
+    if (oracleEntry) {
+      const faceIndex = ref.face_name
+        ? Math.max(0, oracleEntry.face_names.indexOf(ref.face_name.toLowerCase()))
+        : 0;
+      return { src: resolveImageUrl(oracleEntry, faceIndex, size, oracleEntry.name, await settledLocaleArt(oracleEntry.oracle_id)), faceIndex };
+    }
+  }
+
+  return null;
 }
 
 export async function fetchTokenImageByRef(

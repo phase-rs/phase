@@ -113,16 +113,17 @@ export function GameLogPanel() {
     [logHistory, view, categoryFilter, showHiddenInformation],
   );
   const boardNames = useMultiplayerStore((s) => s.playerNames);
+  const trimmedQuery = searchQuery.trim();
   const filteredEntries = useMemo(
     () =>
       filterLogEntries(presentationFiltered, {
-        query: searchQuery,
+        query: trimmedQuery,
         categories: null,
         turn: turnFilter,
         boardNames,
       }),
     // A language change can rename a seat that uses the translated fallback.
-    [presentationFiltered, searchQuery, turnFilter, boardNames, i18n.language],
+    [presentationFiltered, trimmedQuery, turnFilter, boardNames, i18n.language],
   );
   // The last thing that happened in this view, whatever a search leaves showing.
   const newestSeq = useMemo(
@@ -161,12 +162,12 @@ export function GameLogPanel() {
   const filterSignature = useMemo(
     () => JSON.stringify({
       categories: Array.from(categoryFilter).sort(),
-      searchQuery,
+      query: trimmedQuery,
       showHiddenInformation,
       turnFilter,
       view,
     }),
-    [categoryFilter, searchQuery, showHiddenInformation, turnFilter, view],
+    [categoryFilter, trimmedQuery, showHiddenInformation, turnFilter, view],
   );
   const lastVisibleLogSeqRef = useRef(rows[rows.length - 1] && timelineRowSeq(rows[rows.length - 1]));
   const lastFilterSignatureRef = useRef(filterSignature);
@@ -368,7 +369,8 @@ export function GameLogPanel() {
     reportCopyStatus((await copyText(text)) ? "success" : "failure");
   };
 
-  const narrowed = searchQuery !== "" || turnFilter != null || categoryFilter.size > 0;
+  const hasSearch = trimmedQuery !== "";
+  const narrowed = hasSearch || turnFilter != null || categoryFilter.size > 0;
   const filterSummary = t("log.filterSummary", { count: filteredEntries.length });
 
   if (!isOpen) return null;
@@ -442,7 +444,7 @@ export function GameLogPanel() {
                     <circle cx="9" cy="9" r="5.5" />
                     <path d="m13.2 13.2 3.3 3.3" />
                   </svg>
-                  {searchQuery && <LogFilterDot />}
+                  {hasSearch && <LogFilterDot />}
                 </button>
                 <LogMenu
                   key={showingResults ? "finished" : "playing"}
@@ -494,7 +496,7 @@ export function GameLogPanel() {
                   )}
                   <div className={`shrink-0 border-b border-gray-800 px-3 py-2 [@media(max-height:380px)]:py-0 ${searchOpen ? "max-h-[max(116px,60%)] overflow-y-auto" : ""}`}>
                     <button type="button" onClick={() => setSearchOpen((open) => !open)} aria-expanded={searchOpen} className="block min-h-11 w-full rounded px-1 text-left text-[10px] text-gray-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">
-                      {t("log.filters", { count: categoryFilter.size + Number(turnFilter != null) + Number(searchQuery !== "") })}
+                      {t("log.filters", { count: categoryFilter.size + Number(turnFilter != null) + Number(hasSearch) })}
                     </button>
                     {searchOpen && (
                       <div className="space-y-2 pt-2">

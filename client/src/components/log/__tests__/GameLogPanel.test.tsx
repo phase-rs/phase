@@ -971,6 +971,29 @@ describe("GameLogPanel", () => {
     expect(screen.getByText("Initial event")).toBeInTheDocument();
   });
 
+  it.each(["desktop", "mobile"])("does not count spaces as a filter on %s", (layout) => {
+    const mobile = layout === "mobile";
+    if (mobile) setViewportWidth(390);
+    render(<GameLogPanel />);
+    if (mobile) act(() => useUiStore.getState().setLogPanelOpen(true));
+
+    const searchToggle = screen.getByRole("button", {
+      name: mobile ? "Filters (0)" : "Search game log",
+    });
+    fireEvent.click(searchToggle);
+    const search = screen.getByRole("searchbox", { name: "Search game log" });
+    fireEvent.change(search, { target: { value: "   " } });
+
+    expect(search).toHaveValue("   ");
+    expect(within(entriesRegion()).getByText("Initial event")).toBeInTheDocument();
+    if (mobile) {
+      expect(searchToggle).toHaveTextContent("Filters (0)");
+    } else {
+      expect(screen.queryByText("Filtered")).not.toBeInTheDocument();
+      expect(searchToggle.querySelector("[data-log-dot]")).toBeNull();
+    }
+  });
+
   it.each(["{Enter}", "{Escape}"])("keeps %s on a game-menu confirmation with the log open", async (key) => {
     const user = userEvent.setup();
     const concede = vi.fn();
