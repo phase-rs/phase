@@ -731,6 +731,7 @@ fn replay_installs_recorded_defender_when_ambient_derivation_diverges() {
             .retain(|a| a.object_id != attack.angel && a.object_id != attack.kaalia);
     }
     replay.current_trigger_event = Some(GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: attack.kaalia,
         target: TargetRef::Player(P0),
         amount: 1,
