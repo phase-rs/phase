@@ -1649,7 +1649,6 @@ per-player target announcement.
 - The Crab Queen
 - The Dogronmaster
 - The Hive
-- Thelonite Druid
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
