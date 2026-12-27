@@ -466,7 +466,7 @@ pub(crate) fn settle_dig_choice_after_departure(
             *keep_count = keep_bound.min(live_selectable.len());
             *cards = live_cards;
             *selectable_cards = live_selectable;
-            *entry_withheld = (!live_withheld.is_empty()).then(|| EntryWithheldKeep {
+            *entry_withheld = (!live_withheld.is_empty()).then_some(EntryWithheldKeep {
                 cards: live_withheld,
                 keep_count: keep_bound,
             });
@@ -1859,7 +1859,7 @@ fn settle_zone_pick_candidates_after_departure(
             *count = count_bound.min(live.len());
             *min_count = min_bound.min(live.len());
             *cards = live;
-            *entry_withheld = (!live_withheld.is_empty()).then(|| EntryWithheldPick {
+            *entry_withheld = (!live_withheld.is_empty()).then_some(EntryWithheldPick {
                 cards: live_withheld,
                 count: count_bound,
                 min_count: min_bound,

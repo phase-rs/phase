@@ -10115,6 +10115,10 @@ pub(crate) struct BattlefieldPickGate<'a> {
     controller_override: Option<PlayerId>,
     enter_transformed: bool,
     attach_to: Option<AttachTarget>,
+    source_id: Option<ObjectId>,
+    face_down_profile: Option<&'a FaceDownProfile>,
+    /// CR 611.2e + CR 614.12: judged with the effect the entry will carry.
+    with_entry_effect: Option<Box<WithEntryEffect>>,
 }
 
 impl<'a> BattlefieldPickGate<'a> {
@@ -10130,28 +10134,57 @@ impl<'a> BattlefieldPickGate<'a> {
             controller_override,
             enter_transformed,
             attach_to,
+            source_id: None,
+            face_down_profile: None,
+            with_entry_effect: None,
         }
     }
 
+    /// The entry's source, face-down profile and simultaneous effect, which shape the entrant judged.
+    pub(crate) fn with_entry(
+        mut self,
+        source_id: ObjectId,
+        face_down_profile: Option<&'a FaceDownProfile>,
+        with_entry_effect: Option<Box<WithEntryEffect>>,
+    ) -> Self {
+        self.source_id = Some(source_id);
+        self.face_down_profile = face_down_profile;
+        self.with_entry_effect = with_entry_effect;
+        self
+    }
+
+    /// `None` for a card already on the battlefield, which makes no entry to judge.
     fn entry(&self, id: ObjectId) -> Option<ProposedEvent> {
         let from = self.state.objects.get(&id)?.zone;
-        let mut event = ProposedEvent::zone_change(id, from, Zone::Battlefield, None);
+        if from == Zone::Battlefield {
+            return None;
+        }
+        let mut event = ProposedEvent::zone_change(id, from, Zone::Battlefield, self.source_id);
         if let ProposedEvent::ZoneChange {
             controller_override,
             enter_transformed,
+            face_down_profile,
+            with_entry_effect,
             ..
         } = &mut event
         {
             *controller_override = self.controller_override;
             *enter_transformed = self.enter_transformed;
+            *face_down_profile = self.face_down_profile.cloned().map(Box::new);
+            *with_entry_effect = self.with_entry_effect.clone();
         }
         Some(event)
     }
 
     pub(crate) fn admits(&mut self, id: ObjectId) -> bool {
         let Some(entry) = self.entry(id) else {
-            return false;
+            return self
+                .state
+                .objects
+                .get(&id)
+                .is_some_and(|obj| obj.zone == Zone::Battlefield);
         };
+        // CR 614.17d binds every entry; a named host replaces CR 303.4g's host check with CR 303.4i's at delivery.
         zones::can_enter_battlefield(self.state, id, self.enter_transformed)
             && (self.attach_to.is_some() || !self.judge.lacks_legal_host(entry))
     }

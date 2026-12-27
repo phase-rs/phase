@@ -20,7 +20,7 @@ use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit}
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db as load_db;
+use crate::support::shared_card_db;
 
 const SHOW_AND_TELL_ORACLE: &str = "Each player may put an artifact, creature, enchantment, or land card from their hand onto the battlefield.";
 
@@ -344,7 +344,7 @@ fn show_and_tell_p0_declines_p1_accepts_from_own_hand() {
 /// stops at the first legal Aura, and every Aura with a host is still offered.
 #[test]
 fn show_and_tell_projects_each_distinct_aura_once() {
-    let db = load_db().expect("fixture db");
+    let db = shared_card_db().expect("fixture db");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(
@@ -423,7 +423,7 @@ fn show_and_tell_projects_each_distinct_aura_once() {
 /// the chooser's prompt and hidden from the opponent, like the offered hand cards.
 #[test]
 fn show_and_tell_hides_the_withheld_hand_card_from_the_opponent() {
-    let db = load_db().expect("fixture db");
+    let db = shared_card_db().expect("fixture db");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(
@@ -473,4 +473,54 @@ fn show_and_tell_hides_the_withheld_hand_card_from_the_opponent() {
         (sorted_lands, Some(vec![pacifism]))
     );
     assert_eq!(offer(&filter_state_for_viewer(runner.state(), P1)).1, None);
+}
+
+/// CR 303.4g + CR 608.2d: with real cards, a Pacifism is offered only when a
+/// creature can host it. Black Knight has protection from white (CR 702.16c).
+#[test]
+fn show_and_tell_offers_an_aura_only_with_a_legal_host() {
+    let db = shared_card_db().expect("fixture card database");
+    for (creature, offered) in [
+        (None, false),
+        (Some("Black Knight"), false),
+        (Some("Grizzly Bears"), true),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let show_and_tell = scenario.add_real_card(P0, "Show and Tell", Zone::Hand, db);
+        let pacifism = scenario.add_real_card(P0, "Pacifism", Zone::Hand, db);
+        let host = creature.map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db));
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 3],
+        );
+        let mut runner = scenario.build();
+
+        let outcome = runner
+            .cast(show_and_tell)
+            .commit()
+            .stop_at_optional()
+            .resolve();
+        let waiting = outcome.final_waiting_for().clone();
+        let prompted = matches!(
+            waiting,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        );
+        assert_eq!(prompted, offered, "{creature:?}: {waiting:?}");
+        if !offered {
+            assert!(
+                matches!(waiting, WaitingFor::Priority { .. }),
+                "{creature:?}: {waiting:?}"
+            );
+            assert_eq!(runner.state().objects[&show_and_tell].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&pacifism].zone, Zone::Hand);
+            continue;
+        }
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the put");
+        let pacifism = &runner.state().objects[&pacifism];
+        assert_eq!(pacifism.zone, Zone::Battlefield);
+        assert_eq!(pacifism.attached_to, host.map(AttachTarget::Object));
+    }
 }

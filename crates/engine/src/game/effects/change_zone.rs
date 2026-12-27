@@ -1444,9 +1444,10 @@ struct UntargetedZonePool {
 }
 
 /// CR 608.2c: the zones an untargeted resolution-time move chooses from, and its
-/// eligible objects. `resolve` reads it and `optional_zone_pick_is_infeasible`
-/// asks [`untargeted_zone_holds`] over the same candidates and gate, so the
-/// offer and the move can't disagree.
+/// eligible objects. `resolve` reads this list and
+/// `optional_zone_pick_is_infeasible` asks [`untargeted_zone_holds`], both
+/// over the same candidates and through the same [`battlefield_pick_gate`], so
+/// the offer and the move can't disagree.
 fn untargeted_zone_pool(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1471,7 +1472,9 @@ fn untargeted_zone_pool(
     pool
 }
 
-/// CR 608.2d: whether [`untargeted_zone_pool`] holds at least `min` objects, stopping at the `min`th.
+/// CR 608.2d + CR 303.4g: whether [`untargeted_zone_pool`] holds at least
+/// `needed` objects. Stops as soon as it does, and asks the cards that need no
+/// battlefield projection first.
 fn untargeted_zone_holds(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1479,7 +1482,7 @@ fn untargeted_zone_holds(
     origin: Option<Zone>,
     destination: Zone,
     filter_controller: PlayerId,
-    min: usize,
+    needed: usize,
 ) -> bool {
     let candidates = untargeted_zone_candidates(
         state,
@@ -1492,20 +1495,21 @@ fn untargeted_zone_holds(
     )
     .eligible;
     match battlefield_pick_gate(state, ability, destination) {
-        Some(mut gate) => gate.admits_at_least(&candidates, min),
-        None => candidates.len() >= min,
+        Some(mut gate) => gate.admits_at_least(&candidates, needed),
+        None => candidates.len() >= needed,
     }
 }
 
 /// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
 fn battlefield_pick_gate<'a>(
     state: &'a GameState,
-    ability: &ResolvedAbility,
+    ability: &'a ResolvedAbility,
     destination: Zone,
 ) -> Option<crate::game::zone_pipeline::BattlefieldPickGate<'a>> {
     let Effect::ChangeZone {
         enters_under,
         enter_transformed,
+        face_down_profile,
         ..
     } = &ability.effect
     else {
@@ -1519,6 +1523,11 @@ fn battlefield_pick_gate<'a>(
                 .flatten(),
             *enter_transformed,
             untargeted_pick_attach_host(state, ability),
+        )
+        .with_entry(
+            ability.source_id,
+            face_down_profile.as_ref(),
+            crate::game::effects::with_entry_effect(state, ability),
         )
     })
 }
