@@ -6451,11 +6451,34 @@ fn event_source_tap_lift_preserves_reflexive_and_untap_referents() {
         "When Snaremaster Sprite enters, you may pay {2}. When you do, tap target creature an opponent controls and put a stun counter on it.",
         "Snaremaster Sprite",
     );
+    let snare_tap = trigger_chain_abilities(&snare)
+        .into_iter()
+        .find(|def| matches!(def.effect.as_ref(), Effect::SetTapState { .. }))
+        .expect("the reflexive taps");
+    // CR 603.3d: the reflexive announces its own target, so its tap names neither the
+    // entering object nor the parent's referent (issue #9124).
+    assert!(
+        matches!(
+            snare_tap.effect.as_ref(),
+            Effect::SetTapState {
+                target: TargetFilter::Typed(filter),
+                state: TapStateChange::Tap,
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "got {:?}",
+        snare_tap.effect
+    );
+    // CR 608.2c: "it" names that target.
     assert!(matches!(
-        snare.execute.as_deref().and_then(first_tap),
-        Some(Effect::SetTapState {
+        snare_tap
+            .sub_ability
+            .as_deref()
+            .map(|def| def.effect.as_ref()),
+        Some(Effect::PutCounter {
+            counter_type: CounterType::Stun,
             target: TargetFilter::ParentTarget,
-            state: TapStateChange::Tap,
             ..
         })
     ));

@@ -21,30 +21,47 @@
 //!
 //! Red at base: the typed trigger subject skipped the continuation's anaphor
 //! rewrite, so the stun counter landed on the ability's source.
+//!
+//! The same sentence as a LATER instruction (Snaremaster Sprite, Stunning Shot): the
+//! head keeps the target it announces instead of taking an earlier instruction's. Mind
+//! Spiral's, which needs a promised gift, is held back.
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, TargetSelectionSlot, WaitingFor};
+use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::game_state::{CastPaymentMode, GameState, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const GRAPPLING_KRAKEN: &str = "Landfall — Whenever a land you control enters, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
 const FEAR_OF_SLEEP_PARALYSIS: &str = "Flying\nEerie — Whenever this creature or another enchantment you control enters and whenever you fully unlock a Room, tap up to one target creature and put a stun counter on it.\nStun counters can't be removed from permanents your opponents control. (They won't untap if they have stun counters.)";
 const MJOLNIR_STORM_HAMMER: &str = "When Mjölnir enters, attach it to target legendary creature you control.\nWhenever equipped creature attacks, tap target creature defending player controls and put a stun counter on it. Then Mjölnir deals damage to each opponent equal to the number of tapped creatures that opponent controls.\nEquip {4}";
+const SNAREMASTER_SPRITE: &str = "Flying\nWhen this creature enters, you may pay {2}. When you do, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
+const STUNNING_SHOT: &str = "Put two +1/+1 counters on up to one target creature you control. Tap up to one target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
+const MIND_SPIRAL: &str = "Gift a tapped Fish (You may promise an opponent a gift as you cast this spell. If you do, they create a tapped 1/1 blue Fish creature token before its other effects.)\nTarget player draws three cards. If the gift was promised, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
 
-fn stun(state: &GameState, id: ObjectId) -> u32 {
+fn counters(state: &GameState, id: ObjectId, kind: CounterType) -> u32 {
     state.objects[&id]
         .counters(Reader::Outside)
-        .get(&CounterType::Stun)
+        .get(&kind)
         .copied()
         .unwrap_or(0)
+}
+
+fn stun(state: &GameState, id: ObjectId) -> u32 {
+    counters(state, id, CounterType::Stun)
 }
 
 fn tapped(state: &GameState, id: ObjectId) -> bool {
@@ -92,12 +109,22 @@ fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
 /// until the stack is empty. Any other prompt fails the test. Returns every
 /// event emitted from the answer through completion.
 fn choose_and_settle(runner: &mut GameRunner, target: Option<ObjectId>) -> Vec<GameEvent> {
-    let mut events = runner
+    let mut events = choose(runner, target);
+    events.extend(settle(runner));
+    events
+}
+
+fn choose(runner: &mut GameRunner, target: Option<ObjectId>) -> Vec<GameEvent> {
+    runner
         .act(GameAction::ChooseTarget {
             target: target.map(TargetRef::Object),
         })
         .expect("target choice accepted")
-        .events;
+        .events
+}
+
+fn settle(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
     for _ in 0..32 {
         if settled(runner.state()) {
             return events;
@@ -395,4 +422,396 @@ fn mjolnir_equipped_attack_stuns_the_target_and_counts_each_opponents_tapped_cre
     );
     assert_eq!(stun(state, a), 0);
     assert!(settled(state));
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId) {
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast accepted");
+}
+
+fn floating_mana(state: &GameState) -> usize {
+    state.players[P0.0 as usize].mana_pool.total()
+}
+
+struct SpriteBoard {
+    runner: GameRunner,
+    sprite: ObjectId,
+    own: ObjectId,
+    /// The opponent's creatures.
+    theirs: Vec<ObjectId>,
+}
+
+/// Cast the Sprite with exactly {2} floating, resolve it and answer its one "you may pay
+/// {2}" with `pay`. `theirs` gives the tapped state of each creature the opponent controls.
+/// Stops at the reflexive's target prompt, or settled when there is none.
+fn sprite_board(pay: bool, theirs: &[bool]) -> SpriteBoard {
+    sprite_board_in(GameScenario::new(), pay, theirs)
+}
+
+/// [`sprite_board`] in a scenario that already holds other cards.
+fn sprite_board_in(mut s: GameScenario, pay: bool, theirs: &[bool]) -> SpriteBoard {
+    s.at_phase(Phase::PreCombatMain);
+    // No mana cost: the floating mana pays the trigger only.
+    let sprite = s
+        .add_creature_to_hand_from_oracle(P0, "Snaremaster Sprite", 1, 1, SNAREMASTER_SPRITE)
+        .id();
+    let own = s.add_creature(P0, "Own Bear", 2, 2).id();
+    let opposing: Vec<ObjectId> = theirs
+        .iter()
+        .map(|_| s.add_creature(P1, "Opponent Bear", 2, 2).id())
+        .collect();
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 2],
+    );
+    let mut runner = s.build();
+    for (id, tapped) in opposing.iter().zip(theirs) {
+        runner.state_mut().objects.get_mut(id).unwrap().tapped = *tapped;
+    }
+
+    cast(&mut runner, sprite);
+    let mut payment_prompts = 0;
+    for _ in 0..32 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                payment_prompts += 1;
+                assert_eq!(floating_mana(runner.state()), 2, "the {{2}} is still there");
+                GameAction::DecideOptionalEffect { accept: pay }
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the Sprite's trigger advances");
+    }
+    assert_eq!(payment_prompts, 1, "\"you may pay {{2}}\" is asked once");
+    assert_eq!(runner.state().objects[&sprite].zone, Zone::Battlefield);
+    assert_eq!(
+        floating_mana(runner.state()),
+        if pay { 0 } else { 2 },
+        "paying spends the {{2}}"
+    );
+    SpriteBoard {
+        runner,
+        sprite,
+        own,
+        theirs: opposing,
+    }
+}
+
+/// Neither tapped nor stunned.
+fn assert_untouched(state: &GameState, ids: &[ObjectId]) {
+    for &id in ids {
+        assert!(!tapped(state, id), "{id:?} is not tapped");
+        assert_eq!(stun(state, id), 0, "{id:?} has no stun counter");
+    }
+}
+
+/// CR 603.12 + CR 603.3d: "When you do" is a reflexive trigger, and it announces its own
+/// target as it goes on the stack: a creature an opponent controls, not the Sprite.
+#[test]
+fn snaremaster_sprite_reflexive_stuns_the_chosen_target_not_itself() {
+    let SpriteBoard {
+        mut runner,
+        sprite,
+        own,
+        theirs,
+    } = sprite_board(true, &[false, false]);
+    let slot = trigger_target_slot(&runner);
+    assert_eq!(
+        legal_objects(&slot),
+        sorted(theirs.clone()),
+        "only creatures an opponent controls are legal"
+    );
+    choose_and_settle(&mut runner, Some(theirs[1]));
+    let state = runner.state();
+    assert!(tapped(state, theirs[1]), "the chosen creature is tapped");
+    assert_eq!(stun(state, theirs[1]), 1, "and gets the stun counter");
+    assert_untouched(state, &[sprite, own, theirs[0]]);
+
+    let committed = ConfirmedMisparses::committed();
+    assert!(
+        !committed.is_empty(),
+        "reach guard: the committed misparse census loads"
+    );
+    for card in ["snaremaster sprite", "stunning shot"] {
+        assert_eq!(committed.class_of(card), None, "{card}'s row is retired");
+    }
+}
+
+/// Snaremaster Sprite ruling: a creature that is already tapped may be chosen, and it still
+/// gets the stun counter.
+#[test]
+fn snaremaster_sprite_stuns_an_already_tapped_target() {
+    let SpriteBoard {
+        mut runner,
+        sprite,
+        own,
+        theirs,
+    } = sprite_board(true, &[false, true]);
+    assert_eq!(
+        legal_objects(&trigger_target_slot(&runner)),
+        sorted(theirs.clone())
+    );
+    choose_and_settle(&mut runner, Some(theirs[1]));
+    let state = runner.state();
+    assert!(tapped(state, theirs[1]));
+    assert_eq!(stun(state, theirs[1]), 1);
+    assert_untouched(state, &[sprite, own, theirs[0]]);
+}
+
+/// CR 603.12: without the payment there is no reflexive trigger, so nothing is targeted.
+#[test]
+fn snaremaster_sprite_declined_payment_does_nothing() {
+    let SpriteBoard {
+        runner,
+        sprite,
+        own,
+        theirs,
+    } = sprite_board(false, &[false, false]);
+    let state = runner.state();
+    assert!(settled(state), "no target prompt: {:?}", state.waiting_for);
+    assert_untouched(state, &[sprite, own, theirs[0], theirs[1]]);
+}
+
+/// CR 603.3d: a triggered ability with no legal target is removed from the stack.
+#[test]
+fn snaremaster_sprite_without_a_legal_target_does_nothing() {
+    let SpriteBoard {
+        runner,
+        sprite,
+        own,
+        ..
+    } = sprite_board(true, &[]);
+    let state = runner.state();
+    assert!(settled(state), "no target prompt: {:?}", state.waiting_for);
+    assert_untouched(state, &[sprite, own]);
+}
+
+/// CR 608.2b: the only target left, so the reflexive doesn't resolve. In particular
+/// nothing falls back to the ability's source.
+#[test]
+fn snaremaster_sprite_target_gone_does_not_fall_back_to_the_source() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut s = GameScenario::new();
+    let murder = s.add_real_card(P1, "Murder", Zone::Hand, db);
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 3],
+    );
+    let SpriteBoard {
+        mut runner,
+        sprite,
+        own,
+        theirs,
+    } = sprite_board_in(s, true, &[false, false]);
+    choose(&mut runner, Some(theirs[1]));
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the reflexive is on the stack"
+    );
+    let reflexive = runner.state().stack[0].id;
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority with the reflexive on the stack");
+    let outcome = runner.cast(murder).target_object(theirs[1]).resolve();
+    assert_eq!(
+        outcome.zone_of(theirs[1]),
+        Zone::Graveyard,
+        "reach guard: Murder destroyed the chosen creature"
+    );
+    assert!(
+        outcome.events().contains(&GameEvent::StackResolved {
+            object_id: reflexive,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        }),
+        "the reflexive's only target is illegal, so it doesn't resolve"
+    );
+    assert_untouched(outcome.state(), &[sprite, own, theirs[0]]);
+}
+
+/// The prompts a spell raised on its way from hand to resolution.
+struct CastPrompts {
+    /// The target slots of the announcement, in order.
+    slots: Vec<TargetSelectionSlot>,
+    gift_prompts: usize,
+}
+
+/// Cast `spell`, give `answers` to its target slots in order (`None` declines an "up to one"
+/// slot), promise no gift, and resolve it.
+fn cast_and_settle(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    answers: &[Option<TargetRef>],
+) -> CastPrompts {
+    cast(runner, spell);
+    let mut prompts = CastPrompts {
+        slots: vec![],
+        gift_prompts: 0,
+    };
+    for _ in 0..32 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return prompts,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalCostChoice { .. } => {
+                prompts.gift_prompts += 1;
+                GameAction::DecideOptionalCost { index: 1 }
+            }
+            WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                prompts.slots.clone_from(target_slots);
+                let target = answers
+                    .get(selection.current_slot)
+                    .unwrap_or_else(|| panic!("unexpected target slot: {target_slots:?}"))
+                    .clone();
+                GameAction::ChooseTarget { target }
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("the cast advances");
+    }
+    panic!(
+        "the spell did not resolve: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+struct ShotBoard {
+    runner: GameRunner,
+    ours: ObjectId,
+    theirs: ObjectId,
+}
+
+/// Cast Stunning Shot and resolve it, choosing or declining each of its two targets.
+fn stunning_shot(choose_ours: bool, choose_theirs: bool) -> ShotBoard {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let shot = s
+        .add_spell_to_hand_from_oracle(P0, "Stunning Shot", false, STUNNING_SHOT)
+        .id();
+    let ours = s.add_creature(P0, "Own Bear", 2, 2).id();
+    let theirs = s.add_creature(P1, "Opponent Bear", 2, 2).id();
+    let mut runner = s.build();
+    let prompts = cast_and_settle(
+        &mut runner,
+        shot,
+        &[
+            choose_ours.then_some(TargetRef::Object(ours)),
+            choose_theirs.then_some(TargetRef::Object(theirs)),
+        ],
+    );
+    // CR 601.2c: both targets are announced as the spell is cast.
+    assert_eq!(
+        prompts.slots.len(),
+        2,
+        "each instruction announces its own target: {:?}",
+        prompts.slots
+    );
+    for (slot, id) in prompts.slots.iter().zip([ours, theirs]) {
+        assert!(slot.optional, "\"up to one target\" is an optional slot");
+        assert_eq!(legal_objects(slot), vec![id]);
+    }
+    ShotBoard {
+        runner,
+        ours,
+        theirs,
+    }
+}
+
+/// CR 608.2c: "it" is the opponent's creature the second instruction tapped, not the
+/// creature the first one put +1/+1 counters on.
+#[test]
+fn stunning_shot_stuns_the_opponents_creature() {
+    let ShotBoard {
+        runner,
+        ours,
+        theirs,
+    } = stunning_shot(true, true);
+    let state = runner.state();
+    assert_eq!(counters(state, ours, CounterType::Plus1Plus1), 2);
+    assert_untouched(state, &[ours]);
+    assert!(tapped(state, theirs), "the opponent's creature is tapped");
+    assert_eq!(stun(state, theirs), 1, "and gets the stun counter");
+}
+
+/// CR 115.6: with no second target there is nothing to tap and nothing for "it" to name.
+#[test]
+fn stunning_shot_second_target_declined() {
+    let ShotBoard {
+        runner,
+        ours,
+        theirs,
+    } = stunning_shot(true, false);
+    let state = runner.state();
+    assert_eq!(counters(state, ours, CounterType::Plus1Plus1), 2);
+    assert_untouched(state, &[ours, theirs]);
+}
+
+/// CR 115.6: declining the first target leaves the second instruction whole.
+#[test]
+fn stunning_shot_first_target_declined() {
+    let ShotBoard {
+        runner,
+        ours,
+        theirs,
+    } = stunning_shot(false, true);
+    let state = runner.state();
+    assert_eq!(counters(state, ours, CounterType::Plus1Plus1), 0);
+    assert_untouched(state, &[ours]);
+    assert!(tapped(state, theirs));
+    assert_eq!(stun(state, theirs), 1);
+}
+
+/// Cast Mind Spiral without promising the gift, beside one creature `controller` controls.
+/// Returns that creature.
+fn mind_spiral_without_the_gift(controller: PlayerId) -> (GameRunner, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spiral = s
+        .add_spell_to_hand(P0, "Mind Spiral", false)
+        .from_oracle_text_with_keywords(&["Gift"], MIND_SPIRAL)
+        .id();
+    let creature = s.add_creature(controller, "Bear", 2, 2).id();
+    s.with_library_top(P0, &["One", "Two", "Three", "Four"]);
+    let mut runner = s.build();
+    let prompts = cast_and_settle(&mut runner, spiral, &[Some(TargetRef::Player(P0))]);
+    assert_eq!(prompts.gift_prompts, 1, "the gift is offered once");
+    assert_eq!(
+        prompts.slots.len(),
+        1,
+        "only the player is a target: {:?}",
+        prompts.slots
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        3,
+        "three cards drawn"
+    );
+    (runner, creature)
+}
+
+/// CR 702.174m + CR 601.2c: the creature is a target only if the gift was promised.
+#[test]
+fn mind_spiral_without_the_gift_asks_for_no_creature() {
+    let (runner, theirs) = mind_spiral_without_the_gift(P1);
+    assert_untouched(runner.state(), &[theirs]);
+}
+
+/// CR 702.174m + CR 601.2c: so the spell can be cast with no opposing creature.
+#[test]
+fn mind_spiral_without_the_gift_is_castable_with_no_opposing_creature() {
+    let (runner, own) = mind_spiral_without_the_gift(P0);
+    assert_untouched(runner.state(), &[own]);
 }
