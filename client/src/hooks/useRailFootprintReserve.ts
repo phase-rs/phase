@@ -1,5 +1,7 @@
 import { createContext, type RefObject, useLayoutEffect } from "react";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
+import { screenScale } from "../utils/screenScale.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
@@ -25,6 +27,12 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 
 export const DockedRailReserveContext = createContext(false);
 
+const CREATURE_YIELD = "[data-rail-yield][data-debug-label='Creatures']";
+const BUDGET_ATTRIBUTE = "data-rail-line-width";
+const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
+/** One fixed margin per edge: the largest resting badge or peek, including its ring. */
+export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
+
 /** Reach into the default desktop pane, independent of its rows and of first-run hints. */
 function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, parts: NodeListOf<Element>): number {
   const column = rail.querySelector("[data-corner-controls]");
@@ -34,7 +42,7 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, parts: Nod
   const hintSlot = hint && css ? hint.getBoundingClientRect().height
     + (parseFloat(css.rowGap) || 0) * (Number(css.zoom) || 1) : 0;
   let reach = 0;
-  for (const part of Array.from(parts)) {
+  for (const part of parts) {
     if (part.closest("[data-rail-nudge]")) continue;
     const { left, right, top, bottom, width, height } = part.getBoundingClientRect();
     const drop = column?.contains(part) ? 0 : hintSlot;
@@ -51,7 +59,8 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
     const area = areaRef.current;
     const pane = area?.parentElement;
     if (!enabled || !area || !pane) return;
-    const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
+    const row = area.querySelector<HTMLElement>(CREATURE_YIELD);
+    if (!row) return;
     let rail: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => {
@@ -71,38 +80,30 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
           railChanged.observe(rail, { childList: true, subtree: true });
         }
       }
-      if (!rail) return;
-      const parts = rail.querySelectorAll(RAIL_PARTS);
-      parts.forEach((part) => resized.observe(part));
-      const box = pane.getBoundingClientRect();
-      const css = getComputedStyle(area);
-      const reach = dockedReach(rail, box, box.bottom - (parseFloat(css.paddingBottom) || 0), parts);
-      const inset = parseFloat(css.paddingRight) || 0;
-      for (const row of Array.from(rows())) {
-        const width = Number(row.querySelector<HTMLElement>("[data-rail-line-width]")?.dataset.railLineWidth ?? 0);
-        const needsRoom = row.hasAttribute("data-rail-occupied") ||
-          (width > 0 && width / 2 + reach >= box.width / 2);
-        let outset = 0;
-        if (needsRoom && reach > inset) {
-          row.querySelectorAll<HTMLElement>("[data-rail-card-outset]").forEach((part) => {
-            outset = Math.max(outset, Number(part.dataset.railCardOutset));
-          });
+      let padding = "";
+      const budget = row.querySelector(BUDGET_SELECTOR)?.getAttribute(BUDGET_ATTRIBUTE);
+      if (rail && budget) {
+        const parts = rail.querySelectorAll(RAIL_PARTS);
+        parts.forEach((part) => resized.observe(part));
+        const box = pane.getBoundingClientRect();
+        const css = getComputedStyle(area);
+        const reach = dockedReach(rail, box, box.bottom - (parseFloat(css.paddingBottom) || 0), parts);
+        const inset = parseFloat(css.paddingRight) || 0;
+        if (reach > inset && (budget === "always" || Number(budget) / 2 + reach >= box.width / 2)) {
+          padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * screenScale())}px`;
         }
-        const padding = needsRoom && reach > inset ? `${Math.ceil(reach - inset + outset)}px` : "";
-        if (row.style.paddingRight !== padding) row.style.paddingRight = padding;
-        if (!padding) delete row.dataset.railPadded;
-        else if (row.dataset.railPadded !== "dock") row.dataset.railPadded = "dock";
       }
+      if (row.style.paddingRight !== padding) row.style.paddingRight = padding;
+      if (!padding) delete row.dataset.railPadded;
+      else if (row.dataset.railPadded !== "dock") row.dataset.railPadded = "dock";
     };
-    const budgetAttributes = ["data-rail-line-width", "data-rail-card-outset", "data-rail-occupied"];
-    const budgetSelector = budgetAttributes.map((name) => `[${name}]`).join(",");
     const arrived = new MutationObserver((records) => {
       // The new face can paint this frame, before another animation callback.
       if (records.some((record) => record.type === "attributes" ||
         [...record.addedNodes, ...record.removedNodes].some((node) =>
-          node instanceof Element && (node.matches(budgetSelector) || node.querySelector(budgetSelector))))) reserve();
+          node instanceof Element && (node.matches(BUDGET_SELECTOR) || node.querySelector(BUDGET_SELECTOR))))) reserve();
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: budgetAttributes });
+    arrived.observe(row, { childList: true, subtree: true, attributes: true, attributeFilter: [BUDGET_ATTRIBUTE] });
     reserve();
     schedule();
     return () => {
@@ -110,10 +111,8 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       railChanged.disconnect();
       resized.disconnect();
       cancelAnimationFrame(frame);
-      for (const row of Array.from(rows())) {
-        row.style.paddingRight = "";
-        delete row.dataset.railPadded;
-      }
+      row.style.paddingRight = "";
+      delete row.dataset.railPadded;
     };
   }, [areaRef, enabled, seat]);
 }
@@ -168,11 +167,12 @@ const holdsCard = (node: Node) =>
  * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
  * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
  */
-export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number): void {
+export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, countedCreatures: boolean): void {
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!enabled || !area) return;
     const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
+    const counted = (row: HTMLElement) => countedCreatures && row.matches(CREATURE_YIELD);
     let rail: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => {
@@ -208,6 +208,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         resized.observe(row);
         const cards = row.querySelectorAll(CARD_SURFACES);
         for (const card of cards) resized.observe(card);
+        if (counted(row)) continue; // Still observed for the plate shift below.
         const box = row.getBoundingClientRect();
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a
         // padded row is decided again only when the rail, the row, its columns or its cards have changed.
@@ -325,6 +326,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {
+        if (counted(row)) continue;
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
@@ -335,5 +337,5 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       plate?.style.removeProperty("--rail-drop");
       plate?.style.removeProperty("scale");
     };
-  }, [areaRef, enabled, seat]);
+  }, [areaRef, enabled, seat, countedCreatures]);
 }

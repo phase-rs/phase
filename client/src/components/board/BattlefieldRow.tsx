@@ -6,16 +6,15 @@ import type { ObjectId } from "../../adapter/types";
 import { creatureHeightDemand, fitBattlefieldLines } from "./boardSizing.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
-import { DockedRailReserveContext } from "../../hooks/useRailFootprintReserve.ts";
+import { DockedRailReserveContext, RAIL_CREATURE_EDGE_PX } from "../../hooks/useRailFootprintReserve.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { decorationScale, observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
-import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import type { PermanentCount } from "./PermanentCountBadge.tsx";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, exileCountBadgeOffsetPx, PERMANENT_BADGE_OUTSET_PX, permanentTapAngle, permanentTapOvershoot, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss, visibleExileGhostCount } from "./tapGeometry.ts";
+import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { KEEP_TAP_SIZE, REGROUP_RESERVE_PX } from "./useFitSeatZoom.ts";
@@ -133,9 +132,8 @@ export function BattlefieldRow({
 }: BattlefieldRowProps) {
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
-  const usesDockedRailReserve = useContext(DockedRailReserveContext) && !fixedSize;
+  const usesDockedRailReserve = useContext(DockedRailReserveContext) && rowType === "creatures" && !fixedSize;
   const largeCards = usePreferencesStore((s) => usesDockedRailReserve && s.cardSize === "large");
-  const showKeywordStrip = usePreferencesStore((s) => usesDockedRailReserve && (s.showKeywordStrip ?? true));
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const isPhone = useIsPhoneScreen();
@@ -159,7 +157,6 @@ export function BattlefieldRow({
   // whose planeswalker or battle left combat has no entry and must not fall
   // back to its stale declaration target.
   const derivedAttackTargets = useGameStore((s) => s.gameState?.derived?.attack_targets);
-  const derived = useGameStore((s) => usesDockedRailReserve ? s.gameState?.derived : undefined);
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number; besideRail: boolean } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
@@ -428,69 +425,17 @@ export function BattlefieldRow({
   };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
-  // Budget the unshrunk line and paint that can escape a slot. The solver's
-  // measured ink depends on its fitted faces.
-  let railLineWidth: number | undefined;
-  let railCardOutset: number | undefined;
+  // Never feed the fitted row's height or painted bounds back into its width.
+  // Open piles always yield; any attachment can fan out, so yield before it opens.
+  let railLineWidth: number | "always" | undefined;
   if (usesDockedRailReserve) {
-    const aspect = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
-    const cap = MAX_CARD_H * (fitted && largeCards ? 1.25 : 1);
-    // The desktop support face can be up to 7rem × 1.4 (full card), before Card Size.
-    const faceHeight = rowType === "creatures" ? cap : 160 * viewportScale * (largeCards ? 1.25 : 1);
-    const attachmentAspect = isArtCrop && (rowType === "lands" || rowType === "support") ? 1 / 0.85 : aspect;
-    const path = new Set<ObjectId>();
-    const cardOutset = (id: ObjectId, faceScale: number): number => {
-      if (path.has(id)) return 0;
-      const attached = gameObjects?.[id]?.attachments;
-      const links = derived?.linked_exile_ids?.[id]?.length ?? 0;
-      const ghosts = visibleExileGhostCount(links);
-      const hasBadge = (attached?.length ?? 0) > 1 || (showKeywordStrip && getKeywordRows(derived, id)?.length);
-      // Only the resting peek and count affect the dock. Keep room for the
-      // count's bottom offset and ring as well as the ghost's diagonal peek.
-      const exileOutset = Math.max(
-        Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX,
-        links > ghosts ? exileCountBadgeOffsetPx(ghosts) + 2 : 0,
-      );
-      // Attachments take no slot margin. Bound the composed tap sweep, even
-      // while untapped, so their rotation does not change the row's budget.
-      const angle = (tapAngleNow + permanentTapOvershoot(tapAngleNow)) * (path.size + 1);
-      const tilt = path.size ? faceHeight * faceScale * tapRestOverhang(attachmentAspect, angle).inline
-        + tapRestOverhangFixedPx(isArtCrop, attachmentAspect, angle) : 0;
-      let reach = tilt + Math.max(exileOutset, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0) * viewportScale;
-      const peek = attached?.[0];
-      if (peek != null) {
-        // The collapsed stack paints one peek; an inline spread owns its
-        // additional width through PermanentCard's fan margin. +N opens a portal.
-        path.add(id);
-        reach = Math.max(reach, attachmentPeekPx(0) * viewportScale + cardOutset(peek, faceScale));
-        path.delete(id);
-      }
-      return reach;
-    };
-    let lineOutsets = 0;
-    let edgeOutset = 0;
-    for (const { group, renderMode } of renderedGroups) {
-      let widest = 0;
-      let sum = 0;
-      for (const id of group.ids) {
-        const outset = cardOutset(id, groupCardScale(group));
-        widest = Math.max(widest, outset);
-        sum += outset;
-      }
-      edgeOutset = Math.max(edgeOutset, widest);
-      lineOutsets += renderMode === "expanded" ? sum : widest;
-    }
-    railCardOutset = edgeOutset || undefined;
-    if (rowType === "creatures") {
-      railLineWidth = Math.ceil(
-        cap * totalVisibleSlotWidth * (aspect + 2 * overhang.inline)
-        + 2 * totalVisibleCardSlots * overhangFixedPx + totalVisibleStagger
-        + Math.max(0, totalVisibleCardSlots - 1 - openPileGaps) * ROW_GAP_PX
-        + openPileGaps * PILE_GAP_PX + 2 * lineOutsets,
-      );
-    }
+    const canFan = groups.some((group) => group.ids.some((id) => gameObjects?.[id]?.attachments.length));
+    railLineWidth = openPileGaps > 0 || canFan ? "always" : Math.ceil(
+      MAX_CARD_H * (fitted && largeCards ? 1.25 : 1) * (isArtCrop ? ART_CROP_AR : FULL_CARD_AR) * totalVisibleSlotWidth
+      + (totalVisibleCardSlots - 1) * ROW_GAP_PX + 2 * RAIL_CREATURE_EDGE_PX * viewportScale,
+    );
   }
-
+ 
   /** The creature row's card height for a band, and whether its wrapped rows still overflow it. */
   const solveCreatureRow = (cw: number, ch: number, besideRail: boolean) => {
     const gap = ROW_GAP_PX;
@@ -684,7 +629,7 @@ export function BattlefieldRow({
     </div>
   ) : null;
   if (rowType === "creatures" && fitted && !fixedSize) {
-    return <FittedCreatures entries={renderedGroups} splitOverview={splitOverview} opponent={opponentCards} railLineWidth={railLineWidth} railCardOutset={railCardOutset}
+    return <FittedCreatures entries={renderedGroups} splitOverview={splitOverview} opponent={opponentCards} railLineWidth={railLineWidth}
       className={className} overflow={overflow} regroup={regroup} onExpand={toggleGroup} heldTapIds={heldIds} combatParticipants={combatParticipants}
       solvePlain={solveCreatureRow} scrollFallback={scrollFallback} lineSpillPerHeight={lineSpillPerHeight} tallestCardScale={tallestCardScale}
       frontEntry={renderedGroups.find(entry => entry.group.ids.some(id => combatParticipants.has(id))) ?? renderedGroups[0]} />;
@@ -696,7 +641,6 @@ export function BattlefieldRow({
       ref={containerRef}
       data-battlefield-row={rowType}
       data-rail-line-width={railLineWidth}
-      data-rail-card-outset={railCardOutset}
       data-card-swing-clip={creatureScrolls ? "" : undefined}
       data-rail-targets={railTargets ? "" : undefined}
       data-expanded-groups={expandedGroupIds.size || undefined}
@@ -904,9 +848,8 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
   return ink;
 }
 
-function FittedCreatures({ entries, frontEntry, splitOverview, opponent, className, overflow, regroup, onExpand, heldTapIds, combatParticipants, solvePlain, scrollFallback, lineSpillPerHeight, tallestCardScale, railLineWidth, railCardOutset }: {
-  railLineWidth?: number;
-  railCardOutset?: number;
+function FittedCreatures({ entries, frontEntry, splitOverview, opponent, className, overflow, regroup, onExpand, heldTapIds, combatParticipants, solvePlain, scrollFallback, lineSpillPerHeight, tallestCardScale, railLineWidth }: {
+  railLineWidth?: number | "always";
   entries: RowEntry[];
   frontEntry: RowEntry;
   splitOverview: boolean;
@@ -1079,7 +1022,6 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   const expandedCount = opened || undefined;
   // On every layout, so that it changes with the control alone and never with the layout a zoom being tried picks.
   const regroupMark = hasRegroup || undefined;
-  const railBudget = { "data-rail-line-width": railLineWidth, "data-rail-card-outset": railCardOutset };
   if (ordinary) {
     // A quarter turn sweeps above and below its line: the row takes that room while something is tapped, as on main.
     const tapped = entries.filter(entry => entry.group.ids.some(id => heldTapIds.includes(id)));
@@ -1096,7 +1038,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
       "--card-w": `${ordinary.height * FULL_CARD_AR}px`, "--card-h": `${ordinary.height}px`,
       ...(ordinary.scrolls ? { maxHeight: height, overflowY: "auto" } : {}),
     };
-    return <TapRoomContext.Provider value={ordinary.tapRoom}>{ruler}<div ref={rowRef} {...railBudget} data-rail-targets={ordinary.railTargets ? "" : undefined} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
+    return <TapRoomContext.Provider value={ordinary.tapRoom}>{ruler}<div ref={rowRef} data-rail-line-width={railLineWidth} data-rail-targets={ordinary.railTargets ? "" : undefined} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
       className={`relative flex w-full min-w-0 flex-wrap ${ordinary.scrolls ? "content-start" : "content-end"} items-end justify-center gap-x-2 gap-y-3 ${className ?? ""}`} style={size}>
       {regroup}
       {withTurnedNeighbours(entries.map(entry => <div key={entry.group.ids[0]} data-row-unit={entry.group.ids[0]} className={`flex items-end ${entry.renderMode === "expanded" ? "min-w-0 max-w-full" : "shrink-0"}`}>{display(entry)}</div>))}
@@ -1104,7 +1046,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
   }
 
   if (lane && !fit && scrollFallback) {
-    return <>{ruler}<div ref={rowRef} {...railBudget} data-regroup={regroupMark} data-pile-layout="scroll" className="h-full w-full min-w-0">{scrollFallback}</div></>;
+    return <>{ruler}<div ref={rowRef} data-rail-line-width={railLineWidth} data-regroup={regroupMark} data-pile-layout="scroll" className="h-full w-full min-w-0">{scrollFallback}</div></>;
   }
 
   if (lane && !fit) {
@@ -1129,7 +1071,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     const stacked = beside < MIN_FITTED_FACE_PX && faceIn(lane.width, height - (regroup ? 2 : 1) * (44 + 8)) > beside;
     const buttonOnly = isPhone && !stacked && beside < MIN_FITTED_FACE_PX;
     const controlMaxWidth = `max(50%, ${Math.ceil(pileButtonPx / (lane.zoom || 1))}px)`;
-    return <>{ruler}<div ref={rowRef} {...railBudget} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
+    return <>{ruler}<div ref={rowRef} data-rail-line-width={railLineWidth} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined}
       data-pile-layout={buttonOnly ? "button" : stacked ? "stacked" : "beside"}
       className={`relative flex w-full min-w-0 items-center gap-2 ${stacked || buttonOnly ? "flex-col justify-center" : ""}`}
       style={{ height }}>
@@ -1166,7 +1108,7 @@ function FittedCreatures({ entries, frontEntry, splitOverview, opponent, classNa
     }),
   } as React.CSSProperties;
   const ends = fit?.ends ?? [entries.length];
-  return <>{ruler}<div ref={rowRef} {...railBudget} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined} className={`relative flex w-full min-w-0 flex-col gap-3 ${className ?? ""}`} style={style}>
+  return <>{ruler}<div ref={rowRef} data-rail-line-width={railLineWidth} data-expanded-groups={expandedCount} data-regroup={regroupMark} data-battlefield-row="creatures" data-opponent-cards={opponent ? "" : undefined} className={`relative flex w-full min-w-0 flex-col gap-3 ${className ?? ""}`} style={style}>
     {regroup}
     {withTurnedNeighbours(ends.map((end, line) => {
       const start = ends[line - 1] ?? 0;

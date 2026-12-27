@@ -591,7 +591,7 @@ function ZoneSummaryTile({
               ? "mt-1 block w-full"
               : splitOverview
                 ? "mt-1 flex flex-wrap items-center gap-1"
-                : "mt-1 flex items-center gap-1 in-[[data-rail-padded=dock]]:flex-wrap"
+                : "mt-1 flex items-center gap-1"
           }
         >
           {zone === "lands" ? (
