@@ -146,6 +146,10 @@ impl Board {
             .count()
     }
 
+    /// Give `id` suspend as if printed. On the host this is a printed board:
+    /// Durkwood Baloth ("Suspend 5—{G}") under Gemrazer. No printed mutate card
+    /// has suspend, so a board that gives it to Gemrazer is synthetic; Durkwood
+    /// Baloth under Gemrazer is the nearest printed one.
     fn print_suspend(&mut self, id: ObjectId) {
         let suspend = Keyword::Suspend {
             count: SuspendCount::Fixed(3),

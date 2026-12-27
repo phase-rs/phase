@@ -18229,7 +18229,8 @@ fn is_parent_target_rider(effect: &Effect) -> bool {
 
 /// CR 730.3c + CR 608.2c: the recipients of `rider` when "it" is a merged
 /// permanent that an earlier instruction of this resolution moved off the
-/// battlefield: every object the permanent became, restricted to those that
+/// battlefield: every object the permanent became that shares the surviving
+/// object's zone (`merge::co_split_components`), restricted to those that
 /// meet `condition` ("If it doesn't have suspend, it gains suspend"). `None`
 /// when no referent of `ability` split, so the rider keeps its ordinary binding
 /// and gate.
@@ -18355,7 +18356,7 @@ fn instruction_gate_met(
 }
 
 /// CR 730.3c: "the same actions are taken upon each of them": the rider bound to
-/// every object the merged permanent became that its condition admits. Only the
+/// every object found by [`merge_component_recipients`]. Only the
 /// dispatched instruction is bound; the instructions after it inherit the
 /// original referent and find the objects for themselves. A condition that does
 /// not test "it" was settled by the gate and is not read again here.
