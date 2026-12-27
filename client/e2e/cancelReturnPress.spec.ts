@@ -448,7 +448,7 @@ test.describe("desktop fan 1366x768, mouse", () => {
 test.describe("phone drawer 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
-  test("tapping the returning drawer card casts Lightning Bolt once", async ({ page }, testInfo) => {
+  test("tapping the returning drawer card casts Lightning Bolt once", { tag: "@smoke" }, async ({ page }, testInfo) => {
     await page.clock.install();
     await loadCastablePendingCast(page, "split");
     await openHandDrawer(page);

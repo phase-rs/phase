@@ -15,6 +15,23 @@ use crate::types::player::PlayerId;
 use crate::types::resolution::LookEvidence;
 use crate::types::zones::{EtbTapState, Zone};
 
+/// CR 401.4 + CR 701.20e: ask `player` for the bottom order of `cards`, which only
+/// they may look at until they answer.
+pub(crate) fn pause_bottom_order(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    cards: Vec<ObjectId>,
+) {
+    state.private_look_ids.clone_from(&cards);
+    state.private_look_player = Some(player);
+    state.set_waiting_for(WaitingFor::DigBottomOrder {
+        player,
+        source_id,
+        cards,
+    });
+}
+
 /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
 /// select some to keep per the effect's instructions, rest go elsewhere.
 pub fn resolve(
@@ -620,10 +637,11 @@ fn resolve_from_prior_look(
             // player chooses "put on bottom in any order" as one of the options.
             if dest == Zone::Library && rest_order == DigRestOrder::PlayerChoice && cards.len() >= 2
             {
-                state.set_waiting_for(WaitingFor::DigBottomOrder {
-                    player: ability.controller,
+                pause_bottom_order(state, ability.controller, ability.source_id, cards);
+                events.push(GameEvent::EffectResolved {
+                    kind: EffectKind::Dig,
                     source_id: ability.source_id,
-                    cards: cards.clone(),
+                    subject: None,
                 });
                 return Ok(());
             }
