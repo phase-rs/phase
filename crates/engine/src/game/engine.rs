@@ -5996,8 +5996,8 @@ fn entry_announces(
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
     // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
     // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
-    // most one entry projection per distinct Aura card, stopping at the first card that can be
-    // chosen, and none when a card that isn't an Aura can be).
+    // most one entry projection per distinct Aura card, stopping once the pick's minimum can be
+    // chosen, and none when enough cards that aren't Auras can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot

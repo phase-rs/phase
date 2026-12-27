@@ -467,6 +467,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     true
 }

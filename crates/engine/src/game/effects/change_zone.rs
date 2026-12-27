@@ -3,14 +3,13 @@ use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
 use crate::game::game_object::{AttachTarget, GameObject};
-use crate::game::zone_pipeline::AuraEntryHostJudge;
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
     AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
-    EffectResolutionResult, FaceDownProfile, FilterProp, LibraryPosition, LibraryShuffleMode,
-    OpponentMayScope, ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
+    EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
+    ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
+    TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -24,7 +23,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::{ProposedEvent, WithEntryEffect};
+use crate::types::proposed_event::ProposedEvent;
 use crate::types::zones::{EtbTapState, Zone};
 
 /// CR 303.4f + CR 701.23a: Search effects that put an Aura onto the battlefield
@@ -217,17 +216,35 @@ pub(crate) fn take_paused_pick_attach_host(
     source_id: ObjectId,
 ) -> Option<AttachTarget> {
     let frame = state.ability_continuation_at_top_or_parent_mut()?;
-    let owns_frame = frame
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host.take()
+}
+
+/// CR 303.4i: the host [`take_paused_pick_attach_host`] would take, left in place.
+pub(crate) fn paused_pick_attach_host(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AttachTarget> {
+    let frame = state.ability_continuation_at_top_or_parent()?;
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host
+}
+
+fn owns_paused_pick_frame(
+    frame: &crate::types::resolution::AbilityContinuationFrame,
+    source_id: ObjectId,
+) -> bool {
+    frame
         .pending
         .chain
         .context
         .pending_forwarded_zone_result
         .as_ref()
-        .is_some_and(|marker| marker.producer == source_id);
-    if !owns_frame {
-        return None;
-    }
-    frame.pending.search_attach_host.take()
+        .is_some_and(|marker| marker.producer == source_id)
 }
 
 fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef] {
@@ -1430,13 +1447,15 @@ fn event_referent_unfindable(
 struct UntargetedZonePool {
     scan_zones: Vec<Zone>,
     eligible: Vec<ObjectId>,
+    /// CR 608.2d: candidates the battlefield-entry gate withheld from `eligible`.
+    withheld: Vec<ObjectId>,
 }
 
 /// CR 608.2c: the zones an untargeted resolution-time move chooses from, and its
 /// eligible objects. `resolve` reads this list and
 /// `optional_zone_pick_is_infeasible` asks [`untargeted_zone_holds`], both
-/// over the same candidates and through the same [`AuraPickGate`], so the offer
-/// and the move can't disagree.
+/// over the same candidates and through the same [`battlefield_pick_gate`], so
+/// the offer and the move can't disagree.
 fn untargeted_zone_pool(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1455,9 +1474,8 @@ fn untargeted_zone_pool(
         filter_controller,
         exile_tracked_set_library_only,
     );
-    if let Some(mut gate) = AuraPickGate::new(state, ability, destination) {
-        pool.eligible
-            .retain(|&id| gate.entry(id).is_none_or(|entry| gate.admits(entry)));
+    if let Some(mut gate) = battlefield_pick_gate(state, ability, destination) {
+        (pool.eligible, pool.withheld) = gate.partition(std::mem::take(&mut pool.eligible));
     }
     pool
 }
@@ -1484,32 +1502,45 @@ fn untargeted_zone_holds(
         false,
     )
     .eligible;
-    let Some(mut gate) = AuraPickGate::new(state, ability, destination) else {
-        return candidates.len() >= needed;
-    };
-    let mut found = 0;
-    let mut projected = Vec::new();
-    for id in candidates {
-        match gate.entry(id) {
-            None => found += 1,
-            Some(entry) if gate.judge.needs_projection(&entry) => projected.push(entry),
-            Some(entry) => found += usize::from(gate.admits(entry)),
-        }
-        if found >= needed {
-            return true;
-        }
+    match battlefield_pick_gate(state, ability, destination) {
+        Some(mut gate) => gate.admits_at_least(&candidates, needed),
+        None => candidates.len() >= needed,
     }
-    for entry in projected {
-        found += usize::from(gate.admits(entry));
-        if found >= needed {
-            return true;
-        }
-    }
-    found >= needed
 }
 
-/// The scan zones and candidates of [`untargeted_zone_pool`], before the Auras
-/// nothing can host are withheld.
+/// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
+fn battlefield_pick_gate<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+    destination: Zone,
+) -> Option<crate::game::zone_pipeline::BattlefieldPickGate<'a>> {
+    let Effect::ChangeZone {
+        enters_under,
+        enter_transformed,
+        face_down_profile,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (destination == Zone::Battlefield).then(|| {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(
+            state,
+            resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
+                .ok()
+                .flatten(),
+            *enter_transformed,
+            untargeted_pick_attach_host(state, ability),
+        )
+        .with_entry(
+            ability.source_id,
+            face_down_profile.as_ref(),
+            crate::game::effects::with_entry_effect(state, ability),
+        )
+    })
+}
+
+/// The scan zones and candidates of [`untargeted_zone_pool`], before the battlefield-entry gate.
 fn untargeted_zone_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1556,87 +1587,7 @@ fn untargeted_zone_candidates(
     UntargetedZonePool {
         scan_zones,
         eligible,
-    }
-}
-
-/// CR 303.4g + CR 608.2d: withholds from a battlefield pick every Aura card
-/// nothing can host. It would stay in its zone, so choosing it is impossible
-/// (Vault 101: Birthday Party ruling: "If the Aura can't legally be attached to
-/// anything, you can't choose to put it onto the battlefield at all."). Holds
-/// what is the same for every card of one pick; equal Auras are judged once
-/// ([`AuraEntryHostJudge`]).
-struct AuraPickGate<'a> {
-    state: &'a GameState,
-    judge: AuraEntryHostJudge<'a>,
-    source_id: ObjectId,
-    /// CR 110.2a: the enchant ability is read for the player the Aura enters
-    /// under.
-    entering_controller: Option<PlayerId>,
-    enter_transformed: bool,
-    face_down_profile: Option<&'a FaceDownProfile>,
-    /// CR 611.2e + CR 614.12: judged with the effect the entry will carry.
-    entry_effect: Option<Box<WithEntryEffect>>,
-}
-
-impl<'a> AuraPickGate<'a> {
-    /// `None`: the pick withholds nothing. A pick whose effect names the host
-    /// ([`untargeted_pick_attach_host`]) is CR 303.4i's and is left alone.
-    fn new(state: &'a GameState, ability: &'a ResolvedAbility, destination: Zone) -> Option<Self> {
-        if destination != Zone::Battlefield || untargeted_pick_attach_host(state, ability).is_some()
-        {
-            return None;
-        }
-        let Effect::ChangeZone {
-            enters_under,
-            enter_transformed,
-            face_down_profile,
-            ..
-        } = &ability.effect
-        else {
-            return None;
-        };
-        // `resolve` reports an unresolvable reference itself.
-        let entering_controller =
-            resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
-                .ok()?;
-        Some(Self {
-            state,
-            judge: AuraEntryHostJudge::new(state),
-            source_id: ability.source_id,
-            entering_controller,
-            enter_transformed: *enter_transformed,
-            face_down_profile: face_down_profile.as_ref(),
-            entry_effect: crate::game::effects::with_entry_effect(state, ability),
-        })
-    }
-
-    /// The entry the card would make. `None`: there is none to judge, and the
-    /// card is kept.
-    fn entry(&self, id: ObjectId) -> Option<ProposedEvent> {
-        let from = self.state.objects.get(&id)?.zone;
-        if from == Zone::Battlefield {
-            return None;
-        }
-        let mut entry =
-            ProposedEvent::zone_change(id, from, Zone::Battlefield, Some(self.source_id));
-        if let ProposedEvent::ZoneChange {
-            controller_override,
-            enter_transformed,
-            face_down_profile,
-            with_entry_effect,
-            ..
-        } = &mut entry
-        {
-            *controller_override = self.entering_controller;
-            *enter_transformed = self.enter_transformed;
-            *face_down_profile = self.face_down_profile.cloned().map(Box::new);
-            *with_entry_effect = self.entry_effect.clone();
-        }
-        Some(entry)
-    }
-
-    fn admits(&mut self, entry: ProposedEvent) -> bool {
-        !self.judge.lacks_legal_host(entry)
+        withheld: Vec::new(),
     }
 }
 
@@ -2458,6 +2409,7 @@ pub(super) fn resolve_with_arrivals(
         let UntargetedZonePool {
             scan_zones,
             eligible,
+            withheld,
         } = untargeted_zone_pool(
             state,
             ability,
@@ -2726,6 +2678,20 @@ pub(super) fn resolve_with_arrivals(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
+        // CR 608.2d + CR 800.4a: the bounds the pick would have had with the withheld cards offered.
+        let entry_withheld = (!withheld.is_empty()).then(|| {
+            let (count, min_count, _) = resolution_choice_cardinality(
+                state,
+                ability,
+                eligible.len() + withheld.len(),
+                up_to,
+            );
+            crate::types::game_state::EntryWithheldPick {
+                cards: withheld,
+                count,
+                min_count,
+            }
+        });
         state.set_waiting_for(WaitingFor::EffectZoneChoice {
             prior_choices: Default::default(),
             player: filter_controller,
@@ -2779,6 +2745,7 @@ pub(super) fn resolve_with_arrivals(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
+            entry_withheld,
         });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -3924,6 +3891,7 @@ fn mass_library_order_effect_zone_choice(
         enters_modified_if: None,
         duration,
         privacy_zones: None,
+        entry_withheld: None,
     }
 }
 
@@ -11879,6 +11847,11 @@ mod tests {
             "Hand B".to_string(),
             Zone::Hand,
         );
+        // CR 712.14a: only a double-faced card can be put onto the battlefield transformed.
+        for id in [a, b] {
+            state.objects.get_mut(&id).unwrap().back_face =
+                Some(crate::game::game_object::BackFaceData::default());
+        }
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,
@@ -18448,6 +18421,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         // A real `EffectZoneChoice` prompt is raised while the producing

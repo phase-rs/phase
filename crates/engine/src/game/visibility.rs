@@ -3728,6 +3728,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref prior_kept,
         ref constraint,
         explore_completion,
+        entry_withheld: _,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -3784,6 +3785,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // branch, no characteristics; `source_id` above is copied
                     // the same way.
                     explore_completion,
+                    // This projection blanks every pile id, so the withheld ids go too.
+                    entry_withheld: None,
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3827,6 +3830,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     // branch, no characteristics; `source_id` above is copied
                     // the same way.
                     explore_completion,
+                    // CR 701.20e: which cards the entry check withheld is the chooser's alone.
+                    entry_withheld: None,
                 };
             }
         }
@@ -4710,6 +4715,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref duration,
         performed_by,
         ref privacy_zones,
+        entry_withheld: _,
     } = state.waiting_for
     {
         // A private-zone choice reveals exactly which cards can be selected,
@@ -4826,6 +4832,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // The prompt keeps its own classification after projection;
                 // only the viewer-visible members are replaced.
                 privacy_zones: privacy_zones.clone(),
+                // CR 402.3: withheld candidates are as private as the offered ones.
+                entry_withheld: None,
             };
         }
     }
@@ -13950,6 +13958,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
         for revealed in [false, true] {
             if revealed {

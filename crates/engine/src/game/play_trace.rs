@@ -2815,6 +2815,7 @@ mod tests {
             duration: None,
             performed_by: None,
             privacy_zones: None,
+            entry_withheld: None,
         }
     }
 
