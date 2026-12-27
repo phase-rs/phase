@@ -100,6 +100,13 @@ pub struct CardMetadata {
     /// characteristics are the other `off_stack_*` fields).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub off_stack_face: Option<Box<CardFace>>,
+    /// CR 709.4a: A split card's combined off-stack names (all halves in face
+    /// order, e.g. `["Fire", "Ice"]`), stamped by `CardDatabase` when loading a
+    /// `LayoutKind::Split` card so any bare `CardFace` (sideboard, companion,
+    /// booster pack) exposes all of the split card's names off the stack without
+    /// needing a database lookup at runtime. Empty for non-split cards.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub off_stack_names: Vec<String>,
     /// Curated support classification only; never projected onto a game object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed_misparse: Option<MisparseClass>,
@@ -118,6 +125,7 @@ impl CardMetadata {
             && self.off_stack_mana_costs.is_empty()
             && self.off_stack_card_type.is_none()
             && self.off_stack_face.is_none()
+            && self.off_stack_names.is_empty()
             && self.confirmed_misparse.is_none()
     }
 }

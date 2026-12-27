@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add selection_constraint, opponent_choice, OutsideGameChoiceStage, OutsideGameSelectionMode, OutsideGameChoiceEntry max_selectable/conflict_keys, OutsideGameChoiceSource/OutsideGameSelection LimitedBasicLand, and ZoneOpponentChooserPurpose::OutsideGameSubset for constrained/opponent-chosen outside-game searches"
+}

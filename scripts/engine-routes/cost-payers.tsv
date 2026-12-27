@@ -279,7 +279,7 @@
 13h	crates/engine/src/game/engine_payment_choices.rs	prepare_unless_selection_payment	EffectCost	1
 13h	crates/engine/src/game/engine_payment_choices.rs	prepare_unless_selection_payment	KeywordCostOfCastSpell	1
 # 13i
-13i	crates/engine/src/game/casting.rs	can_cast_prepared_now_with_probe	Waterbend	1
+13i	crates/engine/src/game/casting.rs	can_cast_prepared_now	Waterbend	1
 13i	crates/engine/src/game/casting.rs	ensure_x_locked_activation_payable	Mana	1
 13i	crates/engine/src/game/casting_costs.rs	bounded_blight_x_can_be_paid	Mana	1
 13i	crates/engine/src/game/casting_costs.rs	bounded_blight_x_can_be_paid	ManaDynamic	1
