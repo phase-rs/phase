@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { GameEvent, StackEntry } from "../../adapter/types";
+import type { GameEvent, GameObject, StackEntry } from "../../adapter/types";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory } from "../../test/factories/gameStateFactory";
 import type { AnimationStep } from "../types";
@@ -762,6 +762,28 @@ describe("normalizeEvents", () => {
       expect(effects.find((effect) => effect.event === entry)?.duration).toBe(0);
     },
   );
+
+  it("treats a land played from the graveyard as a board flight, not one an effect put onto the battlefield", () => {
+    const event = { type: "ZoneChanged", data: {
+      object_id: 7, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 3 },
+    } } as const;
+    const cardTypes: GameObject["card_types"] = { supertypes: [], core_types: ["Land"], subtypes: ["Forest"] };
+    const played = buildGameObject({
+      id: 7, name: "Forest", zone: "Battlefield", incarnation: 3, played_from_zone: "Graveyard", card_types: cardTypes,
+    });
+    const put = buildGameObject({
+      id: 7, name: "Forest", zone: "Battlefield", incarnation: 3, card_types: cardTypes,
+    });
+    const playedEffects = normalizeEvents([event], {
+      postEventState: buildGameState({ objects: { 7: played } }),
+    })[0].effects;
+    const putEffects = normalizeEvents([event], {
+      postEventState: buildGameState({ objects: { 7: put } }),
+    })[0].effects;
+
+    expect(playedEffects[0].boardFlightPacing).toBe(1);
+    expect(putEffects[0].boardFlightPacing).toBeUndefined();
+  });
 
   it("does not add a quiet-removal beat before the last spell travels to exile", () => {
     const exile = { type: "ZoneChanged", data: { object_id: 1, from: "Stack", to: "Exile" } } as const;
