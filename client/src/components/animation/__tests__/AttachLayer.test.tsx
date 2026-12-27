@@ -1481,7 +1481,7 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual(["+2/+0"]);
   });
 
-  it("holds P/T through another update that leaves it alone, but not through a new reading", async () => {
+  it("releases held P/T on a new reading but shows the attachment gain once at landing", async () => {
     await board(loose());
     commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
     await loadImages();
@@ -1500,7 +1500,8 @@ describe("AttachLayer", () => {
 
     await pass(900);
     expect(seen()).toBe(true);
-    expect(numbers()).toEqual([]);
+    expect(box(BEARS)).toBe("7/5");
+    expect(numbers()).toEqual(["+2/+0"]);
   });
 
   it("holds up no update with a step of its own", () => {

@@ -649,7 +649,13 @@ export function AttachLayer() {
         for (const payoff of payoffs.values()) {
           const committed = payoff.hold?.committed;
           const now = after?.objects[payoff.id];
-          if (committed && (!now || now.power !== committed.power || now.toughness !== committed.toughness)) pay(payoff, false);
+          if (!now) pay(payoff, false);
+          else if (committed && (now.power !== committed.power || now.toughness !== committed.toughness)) {
+            // The box is stale, but the attachment's delta still belongs to the flight.
+            payoff.releaseHold?.();
+            payoff.releaseHold = undefined;
+            payoff.hold = undefined;
+          }
         }
       }
       if (!before || !after || !attachment) return;
