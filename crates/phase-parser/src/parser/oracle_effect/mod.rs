@@ -8045,7 +8045,7 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
 /// controls it, rather than to any object.
 ///
 /// CR 611.2a: the continuous effect lasts as long as the ability states.
-/// CR 611.2c (second sentence): it does not modify the characteristics of
+/// CR 611.2c: it does not modify the characteristics of
 /// objects, so it applies at large, including to objects that appear later.
 /// CR 113.7a: the effect exists independently of the source that created it.
 /// CR 109.5: "you" in the granted static is that controller.

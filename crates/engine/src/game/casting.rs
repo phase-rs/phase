@@ -14341,6 +14341,9 @@ fn locked_cost_with(
 /// battlefield collector already uses; the spell's own definitions are checked
 /// directly because a self-spell reducer ("This spell costs {1} less to cast")
 /// lives on a card in hand, which that index does not cover.
+/// Player-held grants (`static_abilities::player_held_grants`) are deliberately
+/// not asked about: every printed one reduces generic mana only, so it commutes
+/// with every other reduction and never needs an order election (CR 601.2f).
 fn cast_can_have_cost_modifiers(state: &GameState, pending: &PendingCast) -> bool {
     if static_kind_present(state, StaticModeKind::ModifyCost) {
         return true;

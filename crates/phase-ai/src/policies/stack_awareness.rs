@@ -4700,6 +4700,9 @@ mod tests {
     /// CR 601.2f: a cost change the player holds, with no such static on the
     /// battlefield, is as much a reason not to call a recast free as a printed
     /// one.
+    /// The effect is built by hand: no supported card makes a player-held increase.
+    /// The nearest printed one is Academy Loremaster ("spells they cast this turn
+    /// cost {2} more to cast").
     #[test]
     fn a_player_held_cost_change_stops_a_recast_looking_free() {
         use engine::types::ability::{ContinuousModification, Duration, StaticDefinition};

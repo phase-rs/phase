@@ -131672,6 +131672,8 @@ fn temporary_cost_change_reads_the_printed_spell_quality() {
 
 /// CR 601.2f: a quality the static authority cannot read leaves the sentence
 /// unimplemented. It must not become a change to every spell.
+/// "xyzzy" is made up: every printed quality in this wording is read. The
+/// nearest printed cards are Spellbinding Soprano and Rowan, Scion of War.
 #[test]
 fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
     for text in [

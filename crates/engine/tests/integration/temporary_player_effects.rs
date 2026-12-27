@@ -445,7 +445,7 @@ fn rowan_discount_applies_when_rowan_dies_in_response() {
 }
 
 /// CR 109.5: "you" is the player who activated the ability, not the player who
-/// controls Rowan afterwards. CR 102.1: a third player gets nothing either.
+/// controls Rowan afterwards, and not a third player.
 #[test]
 fn rowan_discount_stays_with_the_player_who_activated_it() {
     let mut board = rowan_board();
