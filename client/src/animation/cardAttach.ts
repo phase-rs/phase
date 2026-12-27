@@ -25,7 +25,7 @@ export type AttachPose = Pick<TileBox, "x" | "y" | "w" | "angleDeg">;
 
 export interface AttachFrame {
   /** The card where its host covers it. */
-  behind: { pose: AttachPose; opacity: number } | null;
+  behind: AttachPose | null;
   /** The card where it covers its host. */
   front: { pose: AttachPose; opacity: number } | null;
 }
@@ -214,7 +214,7 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
       w: mix(from.w, below.w, at),
       angleDeg: mix(from.angleDeg, below.angleDeg, at),
     };
-    return { behind: { pose, opacity: 1 }, front: null };
+    return { behind: pose, front: null };
   }
   const covered: AttachPose = { ...end, x: host.x, y: host.y };
   const shown: AttachPose = { ...covered, w: end.w * SHOWN_SCALE };
@@ -225,7 +225,7 @@ export function attachFrame(from: AttachPose | null, host: TileBox, end: TileBox
   }
   const sunk = ease(Math.min(1, sinking / SINK_MS));
   return {
-    behind: { pose: mixPose(covered, end, sunk), opacity: 1 },
+    behind: mixPose(covered, end, sunk),
     front: { pose: { ...shown, w: shown.w * (1 - 0.12 * sunk) }, opacity: 1 - sunk },
   };
 }

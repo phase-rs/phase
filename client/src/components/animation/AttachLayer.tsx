@@ -12,7 +12,6 @@ import {
   cutAround,
   isAttachedTo,
   plainAttach,
-  type AttachFrame,
   type AttachPose,
 } from "../../animation/cardAttach.ts";
 import { subscribeDrawMotion } from "../../animation/cardFlightTiming.ts";
@@ -226,30 +225,14 @@ export function AttachLayer() {
   const events = useGameStore((s) => s.events);
   const gameState = useGameStore((s) => s.gameState);
   const [wholes, setWholes] = useState<Whole[]>([]);
-  const pictured = useRef(new Set<string>());
   const place = useRef<() => void>(() => {});
   const verify = useRef<() => void>(() => {});
 
   useLayoutEffect(() => {
-    const ready = pictured.current;
     const moves = new Map<ObjectId, Move>();
     let keys = 0;
 
     const sync = () => setWholes([...moves.values()].flatMap(({ whole }) => whole ?? []));
-    const wholeReady = ({ key, hosts }: Whole) => hosts.every((_, index) => ready.has(`${key}:${index}`));
-    const dropWhole = (move: Move) => {
-      if (!move.whole) return;
-      for (const [index, host] of move.whole.hosts.entries()) {
-        ready.delete(`${move.whole.key}:${index}`);
-        host.remove();
-      }
-      move.whole = undefined;
-      if (move.fromStack) {
-        if (move.behind.face) move.behind.face.style.opacity = "1";
-        if (move.front.face) move.front.face.style.opacity = "1";
-      }
-      sync();
-    };
     /** An arriving wrapper changes which parts its ancestor tiles paint. */
     const setArriving = (peek: HTMLElement | undefined, arriving: boolean) => {
       if (!peek || peek.hasAttribute(ARRIVING_ATTRIBUTE) === arriving) return;
@@ -269,7 +252,7 @@ export function AttachLayer() {
       move.releaseStack?.();
       move.releaseStack = undefined;
       releaseTile(move);
-      dropWhole(move);
+      if (move.whole) sync();
     };
     const release = (move: Move) => {
       if (moves.get(move.id) !== move) return;
@@ -381,11 +364,11 @@ export function AttachLayer() {
       if (mover.face && artWidth) mover.face.style.scale = String(width / artWidth);
     };
 
-    const draw = (mover: Mover, shown: AttachFrame["front"], width: number, height: number, clip: string, opacity?: number) => {
-      mover.root.style.visibility = shown ? "visible" : "";
-      if (!shown) return;
-      const { pose: { x, y, w, angleDeg } } = shown;
-      mover.card.style.opacity = String(opacity ?? shown.opacity);
+    const draw = (mover: Mover, pose: AttachPose | null, width: number, height: number, clip: string, opacity: number) => {
+      mover.root.style.visibility = pose ? "visible" : "";
+      if (!pose) return;
+      const { x, y, w, angleDeg } = pose;
+      mover.card.style.opacity = String(opacity);
       mover.card.style.transform = `translate(${x - width / 2}px, ${y - height / 2}px) rotate(${angleDeg}deg) scale(${w / width})`;
       mover.root.style.clipPath = clip;
     };
@@ -438,9 +421,11 @@ export function AttachLayer() {
         move.settled = true;
       }
       if (move.last === undefined) {
-        const loaded = move.whole !== undefined && wholeReady(move.whole);
-        const pictureReady = move.full ? loaded || move.art !== undefined : move.whole ? loaded : move.art !== undefined;
-        if (!pictureReady && !expired) return;
+        // A whole card already paints its name (or the old tile) while decoding.
+        if (!move.whole && !move.art) {
+          release(move);
+          return;
+        }
         if (move.fromStack) {
           // Capture the strips once so hand masking only reads live card geometry.
           move.opponentHandClips = new WeakMap();
@@ -448,11 +433,7 @@ export function AttachLayer() {
             move.opponentHandClips.set(strip, strip.getBoundingClientRect());
           }
         }
-        if (move.whole && (pictureReady || move.full)) move.releaseStack = holdFlightVeil(move.id, "Stack");
-        else if (move.whole) {
-          dropWhole(move);
-          move.from = null;
-        }
+        if (move.whole) move.releaseStack = holdFlightVeil(move.id, "Stack");
         if (!move.from) move.clock = ATTACH_BELOW_MS;
       }
       advance(move, now);
@@ -471,7 +452,7 @@ export function AttachLayer() {
       // only on the copy sinking into the attachment strip.
       const approaches = move.fromStack && !front;
       const sinkCover = move.fromStack ? STACK_SINK_CARDS : OTHER_CARDS;
-      const behindClip = behind ? clipFor(move, outer, behind.pose, width, height,
+      const behindClip = behind ? clipFor(move, outer, behind, width, height,
         approaches ? undefined : outerBox, approaches ? HAND_CARDS : sinkCover) : "";
       const frontClip = front ? clipFor(move, outer, front.pose, width, height,
         undefined, move.fromStack ? HAND_CARDS : OTHER_CARDS) : "";
@@ -489,9 +470,10 @@ export function AttachLayer() {
       // Keep the stack picture in its original raster backing through the rise.
       // Only the two-sided sink needs the second copy.
       const riseOnFlightLayer = move.fromStack && !move.full && !behind;
-      draw(move.behind, riseOnFlightLayer ? front : behind, rasterWidth, rasterHeight,
-        riseOnFlightLayer ? frontClip : behindClip, riseOnFlightLayer ? undefined : opacity);
-      draw(move.front, riseOnFlightLayer ? null : front, rasterWidth, rasterHeight, frontClip);
+      const frontMover = riseOnFlightLayer ? move.behind : move.front;
+      const behindMover = riseOnFlightLayer ? move.front : move.behind;
+      draw(behindMover, behind, rasterWidth, rasterHeight, behindClip, opacity);
+      draw(frontMover, front?.pose ?? null, rasterWidth, rasterHeight, frontClip, front?.opacity ?? 1);
       const hosts = move.whole?.hosts;
       if (hosts && !move.full) {
         const landedPicture = move.art !== undefined && move.clock >= BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
@@ -645,7 +627,6 @@ export function AttachLayer() {
 
   return wholes.flatMap(({ key, snapshot, hosts, overArt }) => hosts.map((host, index) => {
     const text = overArt ? null : <CardArtFallback name={snapshot.cardName} className="absolute inset-0 h-full w-full" />;
-    const shown = () => pictured.current.add(`${key}:${index}`);
     return createPortal(
       <ResolvedAnimationImage
         snapshot={snapshot}
@@ -654,8 +635,6 @@ export function AttachLayer() {
         draggable={false}
         fallback={text}
         decodingFallback={text}
-        onReady={shown}
-        onExhausted={shown}
       />,
       host,
       `${key}:${index}`,

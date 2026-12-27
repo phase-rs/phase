@@ -919,21 +919,21 @@ describe("AttachLayer", () => {
     expect(seen()).toBe(true);
   });
 
-  it("rises at its host when the spell's picture never comes", async () => {
+  it("shows the spell's name in flight while its picture stalls, then hands off to the tile", async () => {
     await board(casting());
     stackEntry();
     commit(enchanted(), RESOLVES);
     await loadImages(tile());
-    await pass(1400);
-    expect(drawn()).toHaveLength(0);
-
-    // The first frame at the deadline: the whole is gone and the card rises from below its host.
-    await pass(104);
-    expect(whole()).toBeNull();
-    expectCentre([182, 445]);
-    expect(copy().style.opacity).toBe("0");
     await pass(16);
-    expect(copy().querySelector<HTMLElement>(".card-attach-face")?.style.opacity).toBe("1");
+
+    expect(copy()).toContainElement(whole());
+    expect(whole()).toHaveTextContent(STRENGTH);
+    expect(whole()!.style.opacity).toBe("1");
+    expect(copy().style.opacity).toBe("1");
+
+    await pass(900);
+    expectAtRest();
+    expect(seen()).toBe(true);
   });
 
   it("lands at the deadline without the tile's picture", async () => {
