@@ -44,8 +44,9 @@ use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord, GameState,
-    LinkedExileSnapshot, TargetSelectionConstraint, TriggerSourceContext,
+    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord,
+    DiscardLedgerBinding, GameState, LinkedExileSnapshot, TargetSelectionConstraint,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{ManaColor, ManaCost};
@@ -2903,6 +2904,7 @@ pub(crate) fn static_condition_uses_unspent_mana(condition: &StaticCondition) ->
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }
@@ -6175,38 +6177,51 @@ fn resolve_ref_exact(
         // the `crate::game::filter::object_shared_quality_values` extractor,
         // keeping the count-expression and constraint vocabularies aligned.
         QuantityRef::ObjectCountDistinct { filter, qualities } => {
-            let zone = filter
-                .extract_in_zone()
-                .unwrap_or(crate::types::zones::Zone::Battlefield);
+            // CR 608.2c + CR 701.20b: a set an earlier instruction published
+            // names its own members, whatever zone they are in; revealed cards
+            // stay in their zone.
+            let population: Vec<ObjectId> = match filter {
+                TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. } => {
+                    object_count_matching_ids(state, filter, &filter_ctx, source_id)
+                }
+                _ => {
+                    let zone = filter
+                        .extract_in_zone()
+                        .unwrap_or(crate::types::zones::Zone::Battlefield);
+                    // CR 108.2 + CR 109.1: distinct qualities among the cards in the
+                    // zone when the filter names cards; generic queries see every object.
+                    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+                    let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
+                    let filter_ctx = filter_ctx.scoped_to(&pile);
+                    zone_population_ids(state, zone, filter)
+                        .into_iter()
+                        // CR 400.3 + CR 109.5 + CR 108.4a: graveyard/hand/library
+                        // membership is owner-scoped, not controller-scoped, so a
+                        // stale `obj.controller` left by a control-change effect
+                        // (e.g. a stolen creature that dies into its owner's
+                        // graveyard) must not exclude the object from its owner's
+                        // "your graveyard" query. Route through the zone-aware
+                        // authority rather than the plain controller-scoped
+                        // `matches_target_filter`.
+                        .filter(|id| {
+                            crate::game::filter::matches_target_filter_for_zone(
+                                state,
+                                *id,
+                                zone,
+                                filter,
+                                &filter_ctx,
+                            )
+                        })
+                        .collect()
+                }
+            };
             // Per-object signature: for each quality, a sorted Vec<String> of
             // the object's values for that quality. Empty values get a
             // per-object sentinel so unnamed/unstatted objects each count as
             // distinct on that axis (preserving the legacy invariant).
             let mut signatures: std::collections::HashSet<Vec<Vec<String>>> =
                 std::collections::HashSet::new();
-            // CR 108.2 + CR 109.1: distinct qualities among the cards in the
-            // zone when the filter names cards; generic queries see every object.
-            // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
-            let pile = crate::game::filter::scan_linked_pile(state, filter, &filter_ctx);
-            let filter_ctx = filter_ctx.scoped_to(&pile);
-            for id in zone_population_ids(state, zone, filter) {
-                // CR 400.3 + CR 109.5 + CR 108.4a: graveyard/hand/library
-                // membership is owner-scoped, not controller-scoped, so a
-                // stale `obj.controller` left by a control-change effect
-                // (e.g. a stolen creature that dies into its owner's
-                // graveyard) must not exclude the object from its owner's
-                // "your graveyard" query. Route through the zone-aware
-                // authority rather than the plain controller-scoped
-                // `matches_target_filter`.
-                if !crate::game::filter::matches_target_filter_for_zone(
-                    state,
-                    id,
-                    zone,
-                    filter,
-                    &filter_ctx,
-                ) {
-                    continue;
-                }
+            for id in population {
                 let Some(obj) = state.objects.get(&id) else {
                     continue;
                 };
@@ -6244,7 +6259,28 @@ fn resolve_ref_exact(
             aggregate,
         } => {
             let mut buckets: HashMap<String, HashSet<ObjectId>> = HashMap::new();
+            // CR 701.9c: a card discarded into a hidden zone unrevealed has
+            // undefined characteristics, so it shares no quality.
+            let discard_receipt = state
+                .settled_discards_this_way
+                .as_deref()
+                .filter(|receipt| {
+                    receipt.ledger_binding == DiscardLedgerBinding::Current
+                        && crate::game::filter::filter_contains_last_zone_changed(filter)
+                });
             for id in object_count_matching_ids(state, filter, &filter_ctx, source_id) {
+                let undefined = discard_receipt.is_some_and(|receipt| {
+                    state.last_zone_changed_ids.contains(&id)
+                        && !receipt.discards.iter().any(|discard| {
+                            discard
+                                .public_departure
+                                .as_deref()
+                                .is_some_and(|departure| departure.object_id == id)
+                        })
+                });
+                if undefined {
+                    continue;
+                }
                 let Some(obj) = state.objects.get(&id) else {
                     continue;
                 };
@@ -17192,6 +17228,61 @@ mod tests {
             0,
             "colorless milled pairs produce no shared-color bucket (Max 0)"
         );
+    }
+
+    /// CR 608.2c + CR 701.20b: a distinct count over a tracked set reads the
+    /// set's members in whatever zone they are, and nothing outside the set.
+    #[test]
+    fn distinct_count_over_a_tracked_set_follows_its_members_zone() {
+        let mut state = GameState::new_two_player(46);
+        let mut card = |zone, mana_value| {
+            let id = create_object(
+                &mut state,
+                CardId(405),
+                PlayerId(0),
+                "Card".to_string(),
+                zone,
+            );
+            state.objects.get_mut(&id).unwrap().mana_cost = ManaCost::generic(mana_value);
+            id
+        };
+        let members = vec![
+            card(Zone::Hand, 2),
+            card(Zone::Hand, 2),
+            card(Zone::Hand, 3),
+        ];
+        card(Zone::Hand, 4);
+        card(Zone::Battlefield, 5);
+        state.tracked_object_sets.insert(TrackedSetId(1), members);
+        state.chain_tracked_set_id = Some(TrackedSetId(1));
+
+        let count = |state: &GameState, filter| {
+            let expr = QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCountDistinct {
+                    filter,
+                    qualities: vec![SharedQuality::ManaValue],
+                },
+            };
+            resolve_quantity(state, &expr, PlayerId(0), ObjectId(0))
+        };
+        let tracked = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let filtered = TargetFilter::TrackedSetFiltered {
+            id: TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::card())),
+            caused_by: None,
+        };
+        assert_eq!(count(&state, tracked.clone()), 2);
+        assert_eq!(count(&state, filtered.clone()), 2);
+
+        // An empty current set counts nothing, even with an older non-empty one.
+        state
+            .tracked_object_sets
+            .insert(TrackedSetId(2), Vec::new());
+        state.chain_tracked_set_id = Some(TrackedSetId(2));
+        assert_eq!(count(&state, tracked), 0);
+        assert_eq!(count(&state, filtered), 0);
     }
 
     #[test]

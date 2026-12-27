@@ -901,6 +901,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         all_card_names,
         card_face_registry,
         meld_pair_registry,
+        outside_game_back_faces,
         card_db,
         card_identity_rules,
         copied_card_data,
@@ -1179,7 +1180,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired, assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn, mana_spent_on_spells_this_turn,
         modal_modes_chosen_this_turn, modal_modes_chosen_this_game, revealed_cards,
-        public_revealed_cards, card_face_registry, meld_pair_registry, player_actions_this_way,
+        public_revealed_cards, card_face_registry, meld_pair_registry, outside_game_back_faces,
+        player_actions_this_way,
         settled_discards_this_way,
         last_effect_counts_by_player, city_blessing, enduring_story, stack_trigger_event_batches,
         stack_trigger_firings, lki_cache, lki_copiable_values, lki_by_incarnation,
@@ -7246,7 +7248,13 @@ impl AdvanceOperands for GameEvent {
             Self::Unattached {
                 attachment_id,
                 old_target,
+                old_target_incarnation,
             } => {
+                if let (TargetRef::Object(id), Some(incarnation)) =
+                    (&*old_target, old_target_incarnation)
+                {
+                    f(Operand::Incarnation(*id, incarnation));
+                }
                 attachment_id.operands(f);
                 old_target.operands(f);
             }
