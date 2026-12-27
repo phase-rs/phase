@@ -25,7 +25,7 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
-use crate::types::events::{GameEvent, ManaTapState};
+use crate::types::events::{BoundActivationCost, GameEvent, ManaTapState};
 use crate::types::game_state::{
     CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
     WaitingFor,
@@ -321,6 +321,9 @@ impl ManaSourcePenalty {
     /// the resolution chain is pure `Effect::Mana`; every other chain shape
     /// routes to `HasIrreversibleContinuation` or a more specific harm
     /// variant. So this collapses cleanly into a single arm.
+    /// A cost component other than {T} (mana, energy, tapping another
+    /// permanent, counters, …) is a separate axis, refused by
+    /// `record_undoable_mana_tap` (CR 602.1a, CR 107.5).
     pub fn is_undoable(self) -> bool {
         matches!(self, Self::None)
     }
@@ -1611,14 +1614,19 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// resolves with the tap, and undo reverses neither ([`tap_sets_off_irreversible_triggered_mana`]).
 /// A tap that asks for a color first is recorded before it produces mana; the inline
 /// pass withdraws that record once a plane's trigger is set off.
-/// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
+/// CR 602.1a + CR 107.5: nor is a tap recorded whose activation cost has any
+/// component other than {T} — mana (CR 118.3a), energy, tapping another
+/// permanent, counters, … ([`undo_can_refund_activation_cost`]); undo refunds
+/// the produced mana and untaps the source, nothing else.
+/// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first; the
+/// cost axis is decided here from the bound activation cost.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
     events: &[GameEvent],
 ) {
-    let completed_unobserved = events.iter().any(|event| {
+    let completed_refundable_unobserved = events.iter().any(|event| {
         matches!(
             event,
             GameEvent::AbilityActivated {
@@ -1628,11 +1636,14 @@ pub(crate) fn record_undoable_mana_tap(
                 trigger_state: crate::types::events::ActivationTriggerState::CollectedAtActivation {
                     observers: crate::types::events::ActivationObservers::Unbound,
                 },
+                activation_cost,
                 ..
-            } if *player_id == player && *activated == source_id
+            } if *player_id == player
+                && *activated == source_id
+                && undo_can_refund_activation_cost(activation_cost)
         )
     });
-    if !completed_unobserved
+    if !completed_refundable_unobserved
         || state.pending_triggered_mana_resume.is_some()
         || state
             .deferred_triggers
@@ -1647,6 +1658,22 @@ pub(crate) fn record_undoable_mana_tap(
         .entry(player)
         .or_default()
         .push(source_id);
+}
+
+/// CR 602.1a + CR 605.3b: whether the engine's mana undo can refund every part
+/// of this activation's bound cost. Undo reverses only the source's tap and the
+/// mana it produced, so the activation is undoable only when its cost has no
+/// component other than {T} (CR 107.5): mana paid (CR 118.3a; Cabal Coffers'
+/// {2}, Sunken Ruins' {U/B}), energy paid (CR 107.14; Aether Hub), another
+/// permanent tapped (Survivors' Encampment), counters removed (CR 122.1), and
+/// every other cost are not refunded. `Costless` paid nothing; `Unknown` (no
+/// binding known) fails closed.
+fn undo_can_refund_activation_cost(cost: &BoundActivationCost) -> bool {
+    match cost {
+        BoundActivationCost::Unknown => false,
+        BoundActivationCost::Costless => true,
+        BoundActivationCost::Cost(cost) => cost_is_tap_only(cost),
+    }
 }
 
 /// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
@@ -1807,6 +1834,14 @@ fn count_leaf_components(cost: &AbilityCost, pred: &impl Fn(&AbilityCost) -> boo
             .sum(),
         leaf => usize::from(pred(leaf)),
     }
+}
+
+/// CR 107.5 + CR 602.1a: true when every flattened leaf of `cost` is `{T}`.
+/// Deny-by-default: `OneOf`, `PerCounter` and every other non-`Tap` leaf count
+/// as something more than tapping the source, so an unclassified cost is never
+/// treated as free.
+fn cost_is_tap_only(cost: &AbilityCost) -> bool {
+    count_leaf_components(cost, &|leaf| !matches!(leaf, AbilityCost::Tap)) == 0
 }
 
 /// True when every leaf of `cost` is visible at the top level: a non-`Composite`
@@ -2296,9 +2331,10 @@ pub(crate) fn mana_source_option_has_drawback(
         .get(&option.object_id)
         .and_then(|object| object.abilities.get(ability_index))
         .is_none_or(|ability| {
-            ability.cost.as_ref().is_some_and(|cost| {
-                count_leaf_components(cost, &|leaf| !matches!(leaf, AbilityCost::Tap)) > 0
-            })
+            ability
+                .cost
+                .as_ref()
+                .is_some_and(|cost| !cost_is_tap_only(cost))
         })
 }
 
@@ -9524,6 +9560,148 @@ mod tests {
             !source_is_snow(&state, ObjectId(0)),
             "the ObjectId(0) sentinel (and any absent object) is not a snow source",
         );
+    }
+
+    /// CR 107.5 + CR 602.1a: the engine's mana undo reverses only the source's
+    /// tap and the mana it produced, so an activation is undoable only when every
+    /// flattened leaf of its bound cost is `{T}` (or it paid nothing). Every other
+    /// leaf, `OneOf` included, is deny-by-default; an unknown binding fails closed.
+    #[test]
+    fn undo_refunds_only_activation_costs_whose_every_leaf_is_tap() {
+        use crate::parser::oracle_cost::parse_oracle_cost;
+
+        let bound = |cost: AbilityCost| BoundActivationCost::Cost(Box::new(cost));
+        let composite = |costs: Vec<AbilityCost>| AbilityCost::Composite { costs };
+        // Reach guard for the parsed rows: each parses to a `Composite` holding
+        // `{T}` beside the expected non-`{T}` leaf, so a refusal is the cost axis,
+        // not a parse failure.
+        let parsed_with = |text: &str, leaf: fn(&AbilityCost) -> bool| {
+            let cost = parse_oracle_cost(text);
+            let AbilityCost::Composite { costs } = &cost else {
+                panic!("{text:?} should parse to a Composite, got {cost:?}");
+            };
+            assert!(
+                costs.iter().any(|c| matches!(c, AbilityCost::Tap)) && costs.iter().any(leaf),
+                "{text:?} should hold {{T}} and the expected leaf, got {cost:?}"
+            );
+            bound(cost)
+        };
+
+        // CR 107.5: `{T}` alone is reversed by untapping the source (positive guard).
+        assert!(undo_can_refund_activation_cost(&bound(AbilityCost::Tap)));
+        assert!(undo_can_refund_activation_cost(
+            &BoundActivationCost::basic_land_intrinsic()
+        ));
+        // An engine-built costless activation paid nothing.
+        assert!(undo_can_refund_activation_cost(
+            &BoundActivationCost::Costless
+        ));
+        // Nested `Composite[Composite[Tap]]` flattens the way the payment path
+        // does: every leaf is `{T}`.
+        assert!(undo_can_refund_activation_cost(&bound(composite(vec![
+            composite(vec![AbilityCost::Tap])
+        ]))));
+
+        // No binding known: fail closed.
+        assert!(!undo_can_refund_activation_cost(
+            &BoundActivationCost::Unknown
+        ));
+
+        let refused = [
+            // CR 118.3a: Cabal Coffers' {2} is mana paid from the pool.
+            (
+                "Coffers {2}, {T}",
+                bound(composite(vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::generic(2),
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            (
+                "Coffers parsed",
+                parsed_with("{2}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
+            ),
+            // CR 118.3a: Sunken Ruins' hybrid {U/B} is a mana payment on either half.
+            (
+                "Ruins {U/B}, {T}",
+                bound(composite(vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::Cost {
+                            shards: vec![ManaCostShard::BlueBlack],
+                            generic: 0,
+                        },
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            (
+                "Ruins parsed",
+                parsed_with("{U/B}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
+            ),
+            (
+                "dynamic mana, {T}",
+                bound(composite(vec![
+                    AbilityCost::ManaDynamic {
+                        quantity: QuantityExpr::Fixed { value: 1 },
+                        printed: None,
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            (
+                "{T}, Sacrifice",
+                bound(composite(vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Sacrifice(SacrificeCost::new(
+                        TargetFilter::SelfRef,
+                        crate::types::ability::SacrificeRequirement::count(1),
+                    )),
+                ])),
+            ),
+            // CR 107.14: paying {E} removes an energy counter (Aether Hub).
+            (
+                "{T}, Pay {E}",
+                parsed_with("{T}, Pay {E}", |c| {
+                    matches!(c, AbilityCost::PayEnergy { .. })
+                }),
+            ),
+            // Tapping another creature is not {T} (Survivors' Encampment).
+            (
+                "{T}, Tap an untapped creature",
+                parsed_with("{T}, Tap an untapped creature you control", |c| {
+                    matches!(c, AbilityCost::TapCreatures { .. })
+                }),
+            ),
+            // CR 122.1: counters removed (Vivid Creek).
+            (
+                "{T}, Remove a charge counter",
+                parsed_with("{T}, Remove a charge counter from this land", |c| {
+                    matches!(c, AbilityCost::RemoveCounter { .. })
+                }),
+            ),
+            // CR 107.6: {Q} untaps; undo cannot reverse an untap.
+            ("{Q}", bound(AbilityCost::Untap)),
+            // CR 602.1a: `OneOf` stays opaque even when a branch is `{T}`.
+            (
+                "OneOf[Tap, Sacrifice]",
+                bound(AbilityCost::OneOf {
+                    costs: vec![
+                        AbilityCost::Tap,
+                        AbilityCost::Sacrifice(SacrificeCost::new(
+                            TargetFilter::SelfRef,
+                            crate::types::ability::SacrificeRequirement::count(1),
+                        )),
+                    ],
+                }),
+            ),
+        ];
+        for (label, cost) in refused {
+            assert!(
+                !undo_can_refund_activation_cost(&cost),
+                "{label}: {cost:?} must not be undoable"
+            );
+        }
     }
 }
 

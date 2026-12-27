@@ -1,0 +1,612 @@
+//! CR 602.1a + CR 107.5 + CR 605.3b: the engine's manual mana undo
+//! (`GameAction::UntapLandForMana`) is a convenience, not a rules action. It
+//! reverses exactly two things: the source's tap ({T}) and the mana that
+//! activation produced. So an activation is undoable only when every component
+//! of its activation cost is {T} (deny-by-default): mana paid (CR 118.3a),
+//! energy paid (CR 107.14), another permanent tapped, counters removed and every
+//! other cost are not refunded, so such an activation is never offered for undo
+//! and an undo of it is refused.
+//!
+//! - #12750, Cabal Coffers: "{2}, {T}: Add {B} for each Swamp you control."
+//!   Undo used to remove the {B} and untap Coffers while the lands that paid {2}
+//!   stayed tapped.
+//! - #10798, Sunken Ruins: "{T}: Add {C}.\n{U/B}, {T}: Add {U}{U}, {U}{B}, or
+//!   {B}{B}." Undo used to drop the floating {U} that paid {U/B}.
+//!
+//! Other cards (verbatim Oracle text):
+//! - Rakdos Signet: "{1}, {T}: Add {B}{R}."
+//! - Llanowar Elves: "{T}: Add {G}."
+//! - Aether Hub: "When this land enters, you get {E} (an energy counter).\n{T}:
+//!   Add {C}.\n{T}, Pay {E}: Add one mana of any color."
+//! - Survivors' Encampment: "{T}: Add {C}.\n{T}, Tap an untapped creature you
+//!   control: Add one mana of any color."
+//! - Basic lands: CR 305.6 intrinsic "{T}: Add [mana symbol]."
+//!
+//! https://github.com/phase-rs/phase/issues/12750
+//! https://github.com/phase-rs/phase/issues/10798
+
+use std::collections::BTreeMap;
+
+use crate::support::shared_card_db;
+use engine::ai_support::legal_actions_full;
+use engine::game::mana_abilities::is_mana_ability;
+use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::printed_cards::rehydrate_game_from_card_db;
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::AbilityCost;
+use engine::types::actions::GameAction;
+use engine::types::events::{BoundActivationCost, GameEvent};
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaType;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const B: ManaType = ManaType::Black;
+const C: ManaType = ManaType::Colorless;
+const G: ManaType = ManaType::Green;
+const R: ManaType = ManaType::Red;
+const U: ManaType = ManaType::Blue;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Builds a main-phase board of real fixture cards on P0's battlefield and
+/// returns the runner plus each card's id, in order. Creatures are marked as
+/// having been controlled since the turn began (harness setup) so their {T}
+/// abilities can be activated.
+fn board(names: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ids: Vec<ObjectId> = names
+        .iter()
+        .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+        .collect();
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    for id in &ids {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(id)
+            .expect("the card is on the battlefield")
+            .summoning_sick = false;
+    }
+    (runner, ids)
+}
+
+/// Every `TapLandForMana` row the engine offers for `land` now.
+fn offered_taps(runner: &GameRunner, land: ObjectId) -> Vec<GameAction> {
+    let (_, _, grouped) = legal_actions_full(runner.state());
+    grouped
+        .get(&land)
+        .into_iter()
+        .flatten()
+        .filter(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .cloned()
+        .collect()
+}
+
+/// The only engine-offered land tap for `land`.
+fn offered_tap(runner: &GameRunner, land: ObjectId) -> GameAction {
+    let taps = offered_taps(runner, land);
+    assert_eq!(taps.len(), 1, "one offered tap for the land: {taps:?}");
+    taps.into_iter().next().unwrap()
+}
+
+/// The first engine-offered land tap for `land` whose printed mana ability's
+/// cost satisfies `cost_matches`.
+fn offered_tap_with_cost(
+    runner: &GameRunner,
+    land: ObjectId,
+    cost_matches: impl Fn(&AbilityCost) -> bool,
+) -> GameAction {
+    let abilities = &runner.state().objects[&land].abilities;
+    offered_taps(runner, land)
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection
+                    .ability_index
+                    .and_then(|index| abilities.get(index))
+                    .and_then(|ability| ability.cost.as_ref())
+                    .is_some_and(&cost_matches))
+        })
+        .expect("reach guard: the engine offers a tap of the wanted mana ability")
+}
+
+fn is_tap_only(cost: &AbilityCost) -> bool {
+    matches!(cost, AbilityCost::Tap)
+}
+
+fn has_leaf(cost: &AbilityCost, leaf: fn(&AbilityCost) -> bool) -> bool {
+    match cost {
+        AbilityCost::Composite { costs } => costs.iter().any(|cost| has_leaf(cost, leaf)),
+        other => leaf(other),
+    }
+}
+
+/// The single `ActivateManaSource` row the engine offers for `source`.
+fn activate_mana_source(runner: &GameRunner, source: ObjectId) -> GameAction {
+    let rows: Vec<_> = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .filter(|selection| selection.source.object_id == source)
+        .collect();
+    assert_eq!(rows.len(), 1, "reach guard: one mana-source row: {rows:?}");
+    GameAction::ActivateManaSource {
+        selection: rows.into_iter().next().unwrap(),
+    }
+}
+
+fn act(runner: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
+    match runner.act(action.clone()) {
+        Ok(result) => result.events,
+        Err(error) => panic!(
+            "{action:?} rejected at {:?}: {error:?}",
+            runner.state().waiting_for
+        ),
+    }
+}
+
+/// Asserts the activation completed: priority is back with P0 and nothing is on
+/// the stack (CR 605.3b: mana abilities don't use the stack).
+fn assert_completed(runner: &GameRunner, context: &str) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "{context}: back at P0's priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty(), "{context}: empty stack");
+}
+
+fn undo(runner: &mut GameRunner, source: ObjectId) -> bool {
+    runner
+        .act(GameAction::UntapLandForMana { object_id: source })
+        .is_ok()
+}
+
+fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id].tapped
+}
+
+/// P0's floating mana, counted per type.
+fn pool(runner: &GameRunner) -> BTreeMap<ManaType, usize> {
+    let mut counts = BTreeMap::new();
+    for unit in runner.state().players[P0.0 as usize].mana_pool.units() {
+        *counts.entry(unit.color).or_default() += 1;
+    }
+    counts
+}
+
+fn mana(counts: &[(ManaType, usize)]) -> BTreeMap<ManaType, usize> {
+    counts.iter().copied().collect()
+}
+
+fn energy(runner: &GameRunner) -> u32 {
+    runner.state().players[P0.0 as usize].energy
+}
+
+/// The sources recorded as undoable for P0.
+fn tracked(runner: &GameRunner) -> Vec<ObjectId> {
+    runner
+        .state()
+        .lands_tapped_for_mana
+        .get(&P0)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The undo affordances the client is shown.
+fn published_undos(runner: &GameRunner, viewer: PlayerId) -> Vec<ObjectId> {
+    let state = runner.state();
+    let filtered = engine::game::visibility::filter_state_for_viewer(state, viewer);
+    engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
+        .undoable_mana_taps
+}
+
+/// The cost `source`'s mana activation bound in `events`.
+fn bound_cost(events: &[GameEvent], source: ObjectId) -> BoundActivationCost {
+    events
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::AbilityActivated {
+                source_id,
+                activation_cost,
+                ..
+            } if *source_id == source => Some(activation_cost.clone()),
+            _ => None,
+        })
+        .expect("reach guard: the source's activation completed")
+}
+
+/// Asserts `source`'s activation is neither recorded nor offered for undo, an
+/// undo of it is refused, and the refusal changed nothing.
+fn assert_refused(runner: &mut GameRunner, source: ObjectId, context: &str) {
+    // CR 602.1a + CR 605.3b: undo cannot refund a cost component other than {T}.
+    assert!(
+        !tracked(runner).contains(&source),
+        "{context}: not recorded as undoable"
+    );
+    assert!(
+        !published_undos(runner, P0).contains(&source),
+        "{context}: undo not offered"
+    );
+    let before_pool = pool(runner);
+    let before_energy = energy(runner);
+    assert!(!undo(runner, source), "{context}: undo refused");
+    assert_eq!(pool(runner), before_pool, "{context}: pool unchanged");
+    assert_eq!(energy(runner), before_energy, "{context}: energy unchanged");
+    assert!(tapped(runner, source), "{context}: source still tapped");
+}
+
+// ---------------------------------------------------------------------------
+// Cabal Coffers (#12750)
+// ---------------------------------------------------------------------------
+
+/// Activates Cabal Coffers with `action` on Coffers + Swamp + Mountain +
+/// Mountain, asserts the payment, and checks the undo refusal.
+fn coffers_case(route: &str, action: impl Fn(&GameRunner, ObjectId) -> GameAction) {
+    let (mut runner, ids) = board(&["Cabal Coffers", "Swamp", "Mountain", "Mountain"]);
+    let [coffers, swamp, mountain_a, mountain_b] = ids[..] else {
+        unreachable!()
+    };
+    let activation = action(&runner, coffers);
+    let events = act(&mut runner, activation);
+    assert_completed(&runner, route);
+
+    // Reach: CR 118.3a, the {2} was paid by tapping the Swamp and one Mountain;
+    // Coffers counts the one Swamp (still controlled while tapped).
+    assert!(matches!(
+        bound_cost(&events, coffers),
+        BoundActivationCost::Cost(cost)
+            if has_leaf(&cost, |c| matches!(c, AbilityCost::Mana { .. }))
+    ));
+    assert!(tapped(&runner, coffers), "{route}: Coffers tapped");
+    assert!(tapped(&runner, swamp), "{route}: the Swamp paid {{2}}");
+    assert_eq!(
+        [mountain_a, mountain_b]
+            .into_iter()
+            .filter(|&m| tapped(&runner, m))
+            .count(),
+        1,
+        "{route}: exactly one Mountain paid {{2}}"
+    );
+    assert_eq!(pool(&runner), mana(&[(B, 1)]), "{route}: one {{B}}");
+
+    // CR 602.1a + CR 118.3a: undo cannot return the {2}, so it is refused and
+    // the payers stay tapped.
+    assert_refused(&mut runner, coffers, route);
+    assert!(
+        published_undos(&runner, P0).is_empty(),
+        "{route}: no undo offered"
+    );
+    assert!(tapped(&runner, swamp), "{route}: the Swamp stays tapped");
+    for payer in [swamp, mountain_a, mountain_b] {
+        assert!(
+            !undo(&mut runner, payer),
+            "{route}: a payer cannot be undone"
+        );
+    }
+    assert_eq!(pool(&runner), mana(&[(B, 1)]), "{route}: the {{B}} stays");
+}
+
+/// R1: the offered `TapLandForMana` row.
+#[test]
+fn cabal_coffers_tap_land_for_mana_is_not_undoable() {
+    coffers_case("TapLandForMana", offered_tap);
+}
+
+/// R2: the `ActivateAbility` land arm, the record's second production caller.
+#[test]
+fn cabal_coffers_activate_ability_is_not_undoable() {
+    coffers_case("ActivateAbility", |runner, coffers| {
+        let ability_index = runner.state().objects[&coffers]
+            .abilities
+            .iter()
+            .position(is_mana_ability)
+            .expect("reach guard: Coffers has a mana ability");
+        GameAction::ActivateAbility {
+            source_id: coffers,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        }
+    });
+}
+
+/// R3: `ActivateManaSource`.
+#[test]
+fn cabal_coffers_activate_mana_source_is_not_undoable() {
+    coffers_case("ActivateManaSource", activate_mana_source);
+}
+
+/// R3b: a nonland mana rock, Rakdos Signet "{1}, {T}: Add {B}{R}.", is refused
+/// the same way on `ActivateManaSource`.
+#[test]
+fn rakdos_signet_activate_mana_source_is_not_undoable() {
+    let (mut runner, ids) = board(&["Rakdos Signet", "Swamp", "Mountain"]);
+    let [signet, swamp, mountain] = ids[..] else {
+        unreachable!()
+    };
+    let activation = activate_mana_source(&runner, signet);
+    act(&mut runner, activation);
+    assert_completed(&runner, "Signet");
+
+    // Reach: CR 118.3a, one land paid {1}; the Signet added {B}{R}.
+    assert!(tapped(&runner, signet));
+    assert_eq!(
+        [swamp, mountain]
+            .into_iter()
+            .filter(|&land| tapped(&runner, land))
+            .count(),
+        1,
+        "one land paid {{1}}"
+    );
+    assert_eq!(pool(&runner), mana(&[(B, 1), (R, 1)]));
+
+    assert_refused(&mut runner, signet, "Signet");
+}
+
+// ---------------------------------------------------------------------------
+// Sunken Ruins (#10798)
+// ---------------------------------------------------------------------------
+
+/// Sunken Ruins and an Island, with the Island tapped for {U} through its
+/// offered row first.
+fn ruins_with_floating_blue() -> (GameRunner, ObjectId, ObjectId) {
+    let (mut runner, ids) = board(&["Sunken Ruins", "Island"]);
+    let [ruins, island] = ids[..] else {
+        unreachable!()
+    };
+    let tap = offered_tap(&runner, island);
+    act(&mut runner, tap);
+    assert_eq!(
+        published_undos(&runner, P0),
+        vec![island],
+        "reach: Island undoable"
+    );
+    assert_eq!(pool(&runner), mana(&[(U, 1)]));
+    (runner, ruins, island)
+}
+
+/// R4: the hybrid {U/B} is a mana payment on either half (CR 118.3a); undo
+/// must never drop the floating {U} that paid it.
+#[test]
+fn sunken_ruins_filter_ability_is_not_undoable() {
+    let (mut runner, ruins, island) = ruins_with_floating_blue();
+    let tap = offered_taps(&runner, ruins)
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::TapLandForMana { selection, .. }
+                if selection.atomic_combination.as_deref() == Some(&[U, U][..]))
+        })
+        .expect("reach guard: the Ruins offer {U}{U}");
+    let events = act(&mut runner, tap);
+    assert_completed(&runner, "Ruins {U}{U}");
+
+    // Reach: the floating {U} paid {U/B}; the Ruins added {U}{U}.
+    assert!(matches!(
+        bound_cost(&events, ruins),
+        BoundActivationCost::Cost(cost)
+            if has_leaf(&cost, |c| matches!(c, AbilityCost::Mana { .. }))
+    ));
+    assert!(tapped(&runner, ruins));
+    assert_eq!(pool(&runner), mana(&[(U, 2)]));
+
+    // CR 602.1a + CR 118.3a: undo cannot return the {U} spent on {U/B}.
+    assert_refused(&mut runner, ruins, "Ruins {U}{U}");
+    assert!(published_undos(&runner, P0).is_empty(), "no undo offered");
+    // The Island's {U} was spent, so its undo stays refused too.
+    assert!(
+        !undo(&mut runner, island),
+        "the spent Island cannot be undone"
+    );
+    assert_eq!(pool(&runner), mana(&[(U, 2)]), "no mana lost");
+}
+
+/// R5b: the same Sunken Ruins object's "{T}: Add {C}" stays undoable. The
+/// decision keys on the activation's bound cost, not on the object.
+#[test]
+fn sunken_ruins_tap_only_ability_stays_undoable() {
+    let (mut runner, ruins, island) = ruins_with_floating_blue();
+    let tap = offered_tap_with_cost(&runner, ruins, is_tap_only);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Ruins {C}");
+    assert_eq!(pool(&runner), mana(&[(U, 1), (C, 1)]));
+    assert!(
+        published_undos(&runner, P0).contains(&ruins),
+        "undo offered"
+    );
+
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, ruins), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[(U, 1)]));
+    assert!(!tapped(&runner, ruins));
+    assert!(tapped(&runner, island), "the Island's own tap is untouched");
+}
+
+// ---------------------------------------------------------------------------
+// Cost-free controls
+// ---------------------------------------------------------------------------
+
+/// R5: a basic Swamp's intrinsic "{T}: Add {B}" (CR 305.6) stays undoable.
+#[test]
+fn basic_land_tap_stays_undoable() {
+    let (mut runner, ids) = board(&["Swamp"]);
+    let swamp = ids[0];
+    let tap = offered_tap(&runner, swamp);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Swamp");
+    assert_eq!(published_undos(&runner, P0), vec![swamp]);
+    assert_eq!(pool(&runner), mana(&[(B, 1)]));
+
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, swamp), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[]));
+    assert!(!tapped(&runner, swamp));
+    assert!(tracked(&runner).is_empty(), "record cleared");
+}
+
+/// R9: Llanowar Elves "{T}: Add {G}." through `ActivateManaSource` stays
+/// undoable.
+#[test]
+fn llanowar_elves_activate_mana_source_stays_undoable() {
+    let (mut runner, ids) = board(&["Llanowar Elves"]);
+    let elves = ids[0];
+    let activation = activate_mana_source(&runner, elves);
+    act(&mut runner, activation);
+    assert_completed(&runner, "Elves");
+    assert!(tapped(&runner, elves));
+    assert_eq!(pool(&runner), mana(&[(G, 1)]));
+    assert!(
+        published_undos(&runner, P0).contains(&elves),
+        "undo offered"
+    );
+
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, elves), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[]));
+    assert!(!tapped(&runner, elves));
+}
+
+/// R6: in the same turn, a cost-free tap keeps its undo after a refused Cabal
+/// Coffers activation, and the Coffers refusal survives that undo.
+#[test]
+fn cost_free_tap_keeps_undo_beside_refused_coffers() {
+    let (mut runner, ids) = board(&["Cabal Coffers", "Swamp", "Mountain", "Mountain", "Forest"]);
+    let [coffers, _, _, _, forest] = ids[..] else {
+        unreachable!()
+    };
+    let activation = offered_tap(&runner, coffers);
+    act(&mut runner, activation);
+    assert_completed(&runner, "Coffers");
+    assert!(tapped(&runner, coffers));
+    assert!(
+        !tapped(&runner, forest),
+        "reach: the Forest did not pay {{2}}"
+    );
+    assert_eq!(pool(&runner), mana(&[(B, 1)]));
+
+    let tap = offered_tap(&runner, forest);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Forest");
+    let offered = published_undos(&runner, P0);
+    assert!(offered.contains(&forest), "Forest undo offered");
+    // CR 602.1a + CR 118.3a: Coffers' {2} is not refundable.
+    assert!(!offered.contains(&coffers), "Coffers undo not offered");
+
+    assert!(undo(&mut runner, forest), "Forest undo accepted");
+    assert_eq!(pool(&runner), mana(&[(B, 1)]));
+    assert!(!tapped(&runner, forest));
+    assert!(!undo(&mut runner, coffers), "Coffers undo still refused");
+    assert_eq!(pool(&runner), mana(&[(B, 1)]));
+    assert!(tapped(&runner, coffers));
+}
+
+// ---------------------------------------------------------------------------
+// Other non-{T} costs
+// ---------------------------------------------------------------------------
+
+/// R10: Aether Hub "{T}, Pay {E}: Add one mana of any color." CR 107.14: paying
+/// {E} removes an energy counter, which undo cannot give back. Its "{T}: Add
+/// {C}" stays undoable with energy unchanged.
+#[test]
+fn aether_hub_energy_ability_is_not_undoable() {
+    let pays_energy =
+        |cost: &AbilityCost| has_leaf(cost, |c| matches!(c, AbilityCost::PayEnergy { .. }));
+
+    let (mut runner, ids) = board(&["Aether Hub"]);
+    let hub = ids[0];
+    runner.state_mut().players[P0.0 as usize].energy = 2;
+    let tap = offered_tap_with_cost(&runner, hub, pays_energy);
+    let events = act(&mut runner, tap);
+    assert_completed(&runner, "Hub {E}");
+
+    // Reach: the {E} was paid and one mana added.
+    assert!(matches!(
+        bound_cost(&events, hub),
+        BoundActivationCost::Cost(cost) if pays_energy(&cost)
+    ));
+    assert!(tapped(&runner, hub));
+    assert_eq!(pool(&runner).values().sum::<usize>(), 1);
+    assert_eq!(energy(&runner), 1);
+
+    // CR 107.14 + CR 602.1a: the energy is not refunded, so undo is refused.
+    assert_refused(&mut runner, hub, "Hub {E}");
+    assert!(published_undos(&runner, P0).is_empty(), "no undo offered");
+    assert_eq!(energy(&runner), 1);
+
+    // Identity sibling: the same Hub's "{T}: Add {C}" stays undoable.
+    let (mut runner, ids) = board(&["Aether Hub"]);
+    let hub = ids[0];
+    runner.state_mut().players[P0.0 as usize].energy = 2;
+    let tap = offered_tap_with_cost(&runner, hub, is_tap_only);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Hub {C}");
+    assert_eq!(pool(&runner), mana(&[(C, 1)]));
+    assert!(published_undos(&runner, P0).contains(&hub), "undo offered");
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, hub), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[]));
+    assert_eq!(energy(&runner), 2);
+    assert!(!tapped(&runner, hub));
+}
+
+/// R11: Survivors' Encampment "{T}, Tap an untapped creature you control: Add
+/// one mana of any color." Tapping the creature doesn't use {T}; undo would
+/// leave it tapped, so it is never undoable. Its "{T}: Add {C}" stays undoable.
+#[test]
+fn survivors_encampment_tap_creature_ability_is_not_undoable() {
+    let taps_creature =
+        |cost: &AbilityCost| has_leaf(cost, |c| matches!(c, AbilityCost::TapCreatures { .. }));
+
+    let (mut runner, ids) = board(&["Survivors' Encampment", "Llanowar Elves"]);
+    let [encampment, elves] = ids[..] else {
+        unreachable!()
+    };
+    let tap = offered_tap_with_cost(&runner, encampment, taps_creature);
+    act(&mut runner, tap);
+    // The tap-a-creature cost is chosen by the player.
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::PayCost { kind: PayCostKind::TapCreatures { .. }, choices, .. }
+                if choices.contains(&elves)
+        ),
+        "asks which creature to tap, got {:?}",
+        runner.state().waiting_for
+    );
+    let events = act(&mut runner, GameAction::SelectCards { cards: vec![elves] });
+    assert_completed(&runner, "Encampment");
+
+    // Reach: the creature was tapped for the cost and one mana added.
+    assert!(matches!(
+        bound_cost(&events, encampment),
+        BoundActivationCost::Cost(cost) if taps_creature(&cost)
+    ));
+    assert!(tapped(&runner, encampment));
+    assert!(tapped(&runner, elves));
+    assert_eq!(pool(&runner).values().sum::<usize>(), 1);
+
+    // CR 602.1a: undo would leave the Elves tapped, so it is refused.
+    assert_refused(&mut runner, encampment, "Encampment");
+    assert!(tapped(&runner, elves), "the Elves stay tapped");
+
+    // Identity sibling: the same Encampment's "{T}: Add {C}" stays undoable.
+    let (mut runner, ids) = board(&["Survivors' Encampment", "Llanowar Elves"]);
+    let encampment = ids[0];
+    let tap = offered_tap_with_cost(&runner, encampment, is_tap_only);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Encampment {C}");
+    assert!(
+        published_undos(&runner, P0).contains(&encampment),
+        "undo offered"
+    );
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, encampment), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[]));
+    assert!(!tapped(&runner, encampment));
+}
