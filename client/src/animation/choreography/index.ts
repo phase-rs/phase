@@ -8,7 +8,7 @@ import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.
 import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
-import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
+import { isBoardFlightEvent, isPileArrival, isPileArrivalOrigin, type BoardFlightTiming } from "../boardMotion.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
@@ -177,22 +177,27 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
+  const pileArrival = event.type === "ZoneChanged" && event.data.to === "Battlefield" && isPileArrivalOrigin(event.data.from);
+  if (pileArrival && !isPileArrival(event, post)) return false;
   if (isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;
     // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to
     // exist for an arrival's still highlight, which presentBoardFlight is the one to choose.
     const still = context.reduceMotion || skipsDrawMotion() || context.vfxQuality === "minimal";
+    const pace = context.pace * (still ? 1 : effect.boardFlightPacing ?? 1);
     const boardFlight = cardFlightSpecFor(event, {
-      pre, post,
-      pace: context.pace * (still ? 1 : effect.boardFlightPacing ?? 1),
+      pre, post, pace,
       snapshotSeq: context.snapshotSeq,
       owningStepMs: context.owningStepMs,
       stepEvents: stepEventsOf(context.stepEffects),
     });
-    if (!boardFlight) return false;
-    const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
-    const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
-    return presentBoardFlight(effect, { ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs } });
+    // Overflow keeps the ordinary route cap and Classic fallback.
+    if (!boardFlight && !(pileArrival && pace > 0)) return false;
+    if (boardFlight && !boardFlight.pileArrivalOverflow) {
+      const cue = stackExit ? counter?.get(event.data.object_id) : undefined;
+      const leaveAtMs = Math.max(performance.now() + boardFlight.delayMs, cue?.leaveAtMs ?? 0);
+      return presentBoardFlight(effect, { ...context, landings, boardFlight, boardTiming: { ...cue, leaveAtMs } });
+    }
   }
   const offeredAtMs = performance.now();
   const draw = drawPresentation(effect, context);

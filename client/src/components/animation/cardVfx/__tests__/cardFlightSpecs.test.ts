@@ -283,6 +283,22 @@ describe("cardFlightSpecFor", () => {
     expect(JSON.stringify(forOpponent)).not.toContain("Glacial Stalker");
   });
 
+  it.each([
+    { from: "Library", faceDown: false },
+    { from: "Exile", faceDown: true },
+  ] as const)("shows a back at departure from hidden $from and uses the committed front", ({ from, faceDown }) => {
+    const pre = stateWith(visible(card.params({ zone: from, face_down: faceDown }).build()));
+    const post = stateWith(visible(card.onBattlefield().params({ incarnation: 2 }).build()));
+    const entry = { type: "ZoneChanged", data: {
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    expect(cardFlightSpecFor(entry, context(pre, post))).toMatchObject({
+      startFace: null, endFace: { cardName: "Llanowar Elves", faceIndex: 0 },
+    });
+    expect(cardFlightSpecFor({ ...entry, data: { ...entry.data, record: { entered_incarnation: 1 } } }, context(pre, post)))
+      .toBeNull();
+  });
+
   it.each([["Library", true], ["Library", false], ["Graveyard", true]] as const)(
     "a card put onto the battlefield face down from the %s keeps its back on the way (seen before: %s)",
     (from, seen) => {
@@ -290,16 +306,16 @@ describe("cardFlightSpecFor", () => {
       const trickster = gameObjectFactory.withId(X).named("Coral Trickster").creature(2, 1);
       const before = trickster.params({ zone: from }).build();
       const pre = stateWith(seen ? visible(before) : hidden(before));
-      const landed = trickster.onBattlefield();
-      const manifested = cardFlightSpecFor(
-        zoneChanged(from, "Battlefield"),
-        context(pre, stateWith(visible(landed.params({ face_down: true }).build()))),
-      );
+      const landed = trickster.onBattlefield().params({ incarnation: 2 });
+      const entry = { type: "ZoneChanged", data: {
+        object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      const manifested = cardFlightSpecFor(entry, context(pre, stateWith(visible(landed.params({ face_down: true }).build()))));
       expect(manifested).toMatchObject({
         route: { from, to: "Battlefield", ownerId: 0 }, startFace: null, endFace: null, endColors: null,
       });
       expect(JSON.stringify(manifested)).not.toContain("Coral Trickster");
-      expect(cardFlightSpecFor(zoneChanged(from, "Battlefield"), context(pre, stateWith(visible(landed.build()))))?.endFace)
+      expect(cardFlightSpecFor(entry, context(pre, stateWith(visible(landed.build()))))?.endFace)
         .toMatchObject({ cardName: "Coral Trickster" });
     },
   );
@@ -592,12 +608,15 @@ describe("cardFlightSpecFor zone moves", () => {
     ["Battlefield", "Hand"],
     ["Battlefield", "Library"],
   ])("V11-1: a %s→%s move flies to its owner's zone", (from, to) => {
-    const post = stateWith(visible(card.params({ zone: to, owner: 1 }).build()));
-    const spec = cardFlightSpecFor(zoneChanged(from, to), context(null, post));
+    const post = stateWith(visible(card.params({ zone: to, owner: 1, incarnation: 2 }).build()));
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from, to, ...(to === "Battlefield" && { record: { entered_incarnation: 2 } }),
+    } } as const;
+    const spec = cardFlightSpecFor(event, context(null, post));
     expect(spec).toMatchObject({
       objectId: X,
       sourceId: X,
-      route: { from, to, ownerId: 1 },
+      route: { from, to, ownerId: 1, ...(from === "Library" && to === "Battlefield" && { libraryPileSeat: 1 }) },
     });
     expect(spec?.returnsCancelledCast).toBeUndefined();
   });

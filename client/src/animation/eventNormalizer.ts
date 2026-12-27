@@ -6,7 +6,7 @@ import {
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
-import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
+import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, isPileArrival, PILE_ARRIVAL_BATCH_MAX, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
@@ -1556,6 +1556,7 @@ export function normalizeEvents(
         )
       : undefined;
     const quiet = classifyQuietRemovals(stepEvents, departurePairs);
+    let pileArrivals = 0;
     for (const effect of step.effects) {
       if (isDrawEffect(effect)) {
         const slot = slots?.get(effect.event);
@@ -1563,6 +1564,10 @@ export function normalizeEvents(
         effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
       }
       if (effect.event.type !== "ZoneChanged") continue;
+      if (isPileArrival(effect.event, options?.postEventState) && ++pileArrivals > PILE_ARRIVAL_BATCH_MAX) {
+        delete effect.boardFlightPacing;
+        effect.duration = Math.round(EVENT_DURATIONS.ZoneChanged * pacingMultipliers.effects);
+      }
       const removal = quiet.get(effect.event);
       effect.quietRemoval = removal ?? null;
       if (!removal) continue;

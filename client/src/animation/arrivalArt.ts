@@ -42,7 +42,9 @@ export function startArrivalArtWarmup(): () => void {
     if (!game || !allowed()) return;
     for (const player of game.players) {
       for (const id of player.hand) warmCard(game.objects[id]);
+      for (const id of player.graveyard) warmCard(game.objects[id]);
     }
+    for (const id of game.exile) warmCard(game.objects[id]);
     for (const entry of game.stack) {
       if (entry.kind.type === "Spell") warmCard(game.objects[entry.id]);
     }
