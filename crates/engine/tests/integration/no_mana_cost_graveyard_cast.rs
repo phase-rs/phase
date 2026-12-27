@@ -111,9 +111,11 @@ fn assert_control(r: &GameRunner, card: ObjectId) -> (GameRunner, Vec<ObjectId>)
     (copy, paid)
 }
 
-/// `card` is cast from the graveyard, paid with the first cards a cost asks for, and
-/// resolves: Divination draws two cards, a permanent card enters. Returns those cards.
+/// `card` is cast from the graveyard, paid with its mana value from the pool and the first
+/// cards a cost asks for, and resolves: Divination draws two cards, a permanent card enters. Returns those cards.
 fn assert_resolves(r: &mut GameRunner, card: ObjectId) -> Vec<ObjectId> {
+    let mana = pool(r);
+    let mana_value = r.state().objects[&card].mana_cost.mana_value() as usize;
     assert_castable(r, card);
     let mut paid = vec![];
     if let WaitingFor::PayCost { choices, count, .. } = r.state().waiting_for.clone() {
@@ -124,6 +126,7 @@ fn assert_resolves(r: &mut GameRunner, card: ObjectId) -> Vec<ObjectId> {
     }
     let hand = r.state().players[0].hand.len();
     settle(r, None);
+    assert_eq!(pool(r), mana - mana_value);
     let object = &r.state().objects[&card];
     if object.name == DIVINATION {
         assert_eq!(object.zone, Zone::Exile);
@@ -317,6 +320,17 @@ fn a_free_alternative_cost_keeps_the_graveyard_cast() {
             Zone::Battlefield,
             "{other}"
         );
+
+        // A cast with a target is judged again when its cost is paid.
+        let (mut r, ids) = board(&[
+            (P0, "Kess, Dissident Mage", Zone::Battlefield),
+            (P0, other, Zone::Battlefield),
+            (P0, VISION, Zone::Graveyard),
+        ]);
+        assert_castable(&mut r, ids[2]);
+        settle(&mut r, Some(TargetRef::Player(P0)));
+        assert_eq!(r.state().players[0].hand.len(), 3, "{other}");
+        assert_eq!(r.state().objects[&ids[2]].zone, Zone::Exile);
     }
 }
 
