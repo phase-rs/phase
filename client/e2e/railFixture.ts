@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { GameObject, GameState, LegalActionsResult } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
-import { gameStateFactory, playerFactory } from "../src/test/factories/gameStateFactory.ts";
+import { buildCommanderFormatConfig, gameStateFactory, playerFactory } from "../src/test/factories/gameStateFactory.ts";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 export const desktop = { width: 1920, height: 1080 };
@@ -122,7 +122,10 @@ export async function loadRailBoard(page: Page, state: GameState) {
   const objects = Object.fromEntries(Object.values(state.objects).map((card) => [card.id, {
     ...objectDefaults, ...card, base_name: card.name, base_card_types: card.card_types, base_mana_cost: card.mana_cost,
   }]));
-  await page.getByRole("textbox").fill(JSON.stringify({ ...contract.data.state, ...state, objects }));
+  await page.getByRole("textbox").fill(JSON.stringify({
+    ...contract.data.state, ...state, objects,
+    format_config: buildCommanderFormatConfig({ sideboard_policy: { type: "Forbidden" } }),
+  }));
   await page.mouse.move(1, 1);
   await page.getByRole("button", { name: "Load", exact: true }).press("Enter");
   await waitForRailBoard(page);
