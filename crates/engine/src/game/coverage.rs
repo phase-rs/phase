@@ -32197,6 +32197,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .map(|gap| gap.handler)
                 .collect::<Vec<_>>()
         };
+        let reports = |face: &CardFace, name: &str| handlers(face).iter().any(|h| h == name);
         let required_cost =
             |parsed: crate::parser::oracle::ParsedAbilities| match parsed.additional_cost {
                 Some(AdditionalCost::Required(cost)) => cost,
@@ -32212,23 +32213,27 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             "Caller of the Hunt",
         ));
         for cost in [assault.clone(), hunt] {
-            let mut face = CardFace::default();
-            face.additional_cost = Some(AdditionalCost::Required(cost));
-            assert!(handlers(&face).contains(&GAP.to_string()));
+            let face = CardFace {
+                additional_cost: Some(AdditionalCost::Required(cost)),
+                ..Default::default()
+            };
+            assert!(reports(&face, GAP));
         }
 
         let mut face = CardFace::default();
         let mut ability = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
         ability.cost = Some(assault.clone());
         face.abilities.push(ability);
-        assert!(!handlers(&face).contains(&GAP.to_string()));
+        assert!(!reports(&face, GAP));
 
-        let mut face = CardFace::default();
-        face.casting_options = parse(
-            "If you have no land cards in hand, you may reveal your hand rather than pay this spell's mana cost.",
-            "Land Grant",
-        )
-        .casting_options;
+        let face = CardFace {
+            casting_options: parse(
+                "If you have no land cards in hand, you may reveal your hand rather than pay this spell's mana cost.",
+                "Land Grant",
+            )
+            .casting_options,
+            ..Default::default()
+        };
         assert!(!face.casting_options.is_empty());
         assert!(!handlers(&face)
             .iter()
@@ -32248,10 +32253,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         ] {
             let mut face = CardFace::default();
             face.keywords.push(Keyword::Escalate(cost.clone()));
-            assert_eq!(
-                handlers(&face).contains(&"Keyword:EscalateUnsupportedCost".to_string()),
-                reported
-            );
+            assert_eq!(reports(&face, "Keyword:EscalateUnsupportedCost"), reported);
 
             let mut face = CardFace::default();
             face.abilities.push(AbilityDefinition::new(
@@ -32270,7 +32272,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     cast_cost_modifier: None,
                 },
             ));
-            assert_eq!(handlers(&face).contains(&GAP.to_string()), reported);
+            assert_eq!(reports(&face, GAP), reported);
         }
     }
 }
