@@ -29760,9 +29760,9 @@ mod client_unread_journal_transport_tests {
 
     fn untrimmed_storm_count(raw: &GameState, viewer: Option<PlayerId>) -> Value {
         let filtered =
-            server_core::filter_state_for_player(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
-        serde_json::to_value(derive_filtered_views(raw, &filtered, viewer)).unwrap()["storm_count"]
-            .clone()
+            engine::game::filter_state_for_viewer(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
+        let derived = engine::game::derived_views::derive_filtered_views(raw, &filtered, viewer);
+        serde_json::to_value(derived).unwrap()["storm_count"].clone()
     }
 
     #[tokio::test]
