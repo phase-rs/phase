@@ -1464,7 +1464,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           MERGE_BASE: ${{ github.event.merge_group.base_sha }}
           MERGE_HEAD: ${{ github.event.merge_group.head_sha }}
-        run: node scripts/browser-gate.mjs plan
+        run: echo "tier=full" >> "$GITHUB_OUTPUT"
 
   browser-wasm:
     # Builds the wasm-e2e engines once for the browser test jobs and for
