@@ -1524,8 +1524,14 @@ it("bursts on the life total itself when no card flies to it", () => {
 describe("commit-owned spell landing", () => {
   it.each(["Graveyard", "Exile", "Library"] as const)("keeps the ordinary %s presentation for an unstamped arrival", (from) => {
     const before = boardObject(X, from);
-    seed(gameState(before), gameState({ ...before, zone: "Battlefield", incarnation: 2 }));
-    const effect = effectFor({ type: "ZoneChanged", data: { object_id: X, from, to: "Battlefield" } });
+    const pre = gameState(before);
+    const post = gameState({ ...before, zone: "Battlefield", incarnation: 2 });
+    seed(pre, post);
+    releasedElement().setAttribute(`data-${from.toLowerCase()}-pile`, "0");
+    const [step] = normalizeEvents([{ type: "ZoneChanged", data: { object_id: X, from, to: "Battlefield" } }],
+      { preEventState: pre, postEventState: post });
+    const [effect] = step.effects;
+    expect(effect.pileArrival).toBeUndefined();
     const { calls, specs } = run(effect, "decline");
     expect(specs).toMatchObject([{ kind: "flight", route: { from, to: "Battlefield" } }]);
     expect(calls).toContain("reveal");
@@ -1578,6 +1584,8 @@ describe("commit-owned spell landing", () => {
     expect(calls).toEqual([]);
     expect(layer.specs).toEqual([]);
     expect(spawnCastArc).not.toHaveBeenCalled();
+    if (from === "Exile") pile.remove();
+    if (from === "Graveyard") pile.getBoundingClientRect = () => new DOMRect(220, 100, 80, 112);
     const surface = document.createElement("div");
     surface.dataset.permanentCard = String(X);
     onTestFinished(() => surface.remove());
@@ -1591,10 +1599,10 @@ describe("commit-owned spell landing", () => {
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     const [startFace, mode, , board] = spawnCastArc.mock.calls[0];
     expect(mode).toBe("resolve-permanent");
-    if (!visible) expect(startFace).toBeNull();
+    if (!visible || faceDown) expect(startFace).toBeNull();
     else expect(startFace?.cardName).toBe(name);
     expect(board.endFace?.cardName).toBe(name);
-    expect(board.from).toMatchObject({ x: 165, y: 286 });
+    expect(board.from).toMatchObject(from === "Graveyard" ? { x: 260, y: 156 } : { x: 165, y: 286 });
     expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
   });
 
@@ -1625,6 +1633,7 @@ describe("commit-owned spell landing", () => {
         cardVfx: createCardVfxPresenter(() => null),
       });
       const surface = releasedElement();
+      surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
       const summary = variant === "group summary";
       const representative = variant === "group representative";
       if (summary) surface.dataset.creaturePileLauncher = "";
@@ -1637,7 +1646,8 @@ describe("commit-owned spell landing", () => {
       else takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
       expect(spawnCastArc).toHaveBeenCalledTimes(1);
       const [, , , board] = spawnCastArc.mock.calls[0];
-      expect(board.aim()).toMatchObject({ x: 165, y: 286 });
+      expect(board.from).toMatchObject({ x: 165, y: 286 });
+      expect(board.aim()).toMatchObject({ x: 370, y: 236 });
       expect(board.artAim).toBeUndefined();
     },
   );
@@ -1809,21 +1819,23 @@ describe("commit-owned spell landing", () => {
     else expect(board?.artAim).toEqual(expect.any(Function));
   });
 
-  it("launches a dragged land from the release pose, not its old hand slot", () => {
-    // Forest — “{T}: Add {G}.”
-    const before = { ...boardObject(X, "Hand"), name: "Forest", incarnation: 1 };
-    const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
-    seed(gameState(before), gameState(after));
-    const released = document.createElement("div");
-    released.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
-    Object.defineProperty(released, "offsetWidth", { value: 80 });
-    Object.defineProperty(released, "offsetHeight", { value: 112 });
-    document.body.appendChild(released);
-    rememberReleaseFromElement(X, released);
+  it.each(["Hand", "Graveyard", "Exile", "Library"] as const)("launches a land played from %s at the drag release pose", (from) => {
+    const before = gameObjectFactory.land().withId(X).named("Forest").params({ zone: from, incarnation: 1 }).build();
+    const pre = gameState(before);
+    const post = gameState({ ...before, zone: "Battlefield", incarnation: 2, played_from_zone: from });
+    seed(pre, post);
+    if (from !== "Hand") {
+      const pile = releasedElement();
+      pile.setAttribute(`data-${from.toLowerCase()}-pile`, "0");
+      pile.getBoundingClientRect = () => new DOMRect(10, 20, 80, 112);
+    }
+    rememberReleaseFromElement(X, releasedElement());
     const event = { type: "ZoneChanged", data: {
-      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const effect = effectFor(event);
+    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [effect] = step.effects;
+    expect(effect.pileArrival).toBeUndefined();
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     presentEffect(effect, {
       stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
@@ -1843,6 +1855,58 @@ describe("commit-owned spell landing", () => {
     expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 165, y: 286 });
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(true);
     spawnCastArc.mock.calls[0]?.[3].onSettled?.();
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it.each(["Hand", "Graveyard", "Exile", "Library"] as const)("launches a clicked land played from %s from its source zone's element", (from) => {
+    const before = gameObjectFactory.land().withId(X).named("Forest").params({ zone: from, incarnation: 1 }).build();
+    const pre = gameState(before);
+    const post = gameState({ ...before, zone: "Battlefield", incarnation: 2, played_from_zone: from });
+    seed(pre, post);
+    // A click remembers no release origin: the flight leaves from the source
+    // zone's own surface — the hand card, or the pile holding the card.
+    const source = document.createElement("div");
+    if (from === "Hand") {
+      source.setAttribute("data-hand-card", "");
+      source.setAttribute("data-object-id", String(X));
+    } else {
+      source.setAttribute(`data-${from.toLowerCase()}-pile`, "0");
+      if (from === "Graveyard") source.setAttribute("data-grouped-ids", String(X));
+    }
+    source.getBoundingClientRect = () => new DOMRect(10, 20, 80, 112);
+    Object.defineProperty(source, "offsetWidth", { value: 80 });
+    Object.defineProperty(source, "offsetHeight", { value: 112 });
+    document.body.appendChild(source);
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [effect] = step.effects;
+    expect(effect.pileArrival).toBeUndefined();
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = document.createElement("div");
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+    Object.defineProperty(surface, "offsetWidth", { value: 63 });
+    Object.defineProperty(surface, "offsetHeight", { value: 88 });
+    document.body.appendChild(surface);
+    useGameStore.getState().commitEngineSnapshot({
+      state: useAnimationStore.getState().animationNewState!, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    const [, mode, , board] = spawnCastArc.mock.calls[0];
+    expect(mode).toBe("resolve-permanent");
+    // Not the snapshotRect fallback at (41.5, 64), nor the landing surface.
+    expect(board.from).toMatchObject({ x: 50, y: 76, w: 80, h: 112, angleDeg: 0 });
+    expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
+    // No release origin, so the click play takes no release hold and lands unveiled.
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+    board.onSettled?.();
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 

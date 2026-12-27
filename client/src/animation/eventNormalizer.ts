@@ -1571,7 +1571,9 @@ export function normalizeEvents(
         effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
       }
       if (effect.event.type !== "ZoneChanged") continue;
-      if (after && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX && movedOnce?.get(effect.event.data.object_id)) {
+      // Played lands already own a board flight, including any drag release.
+      if (after && effect.boardFlightPacing === undefined && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX
+        && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after);
         if (pose) {
           effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };

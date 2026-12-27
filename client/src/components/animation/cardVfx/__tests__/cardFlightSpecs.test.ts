@@ -286,7 +286,7 @@ describe("cardFlightSpecFor", () => {
   it.each([
     { from: "Library", faceDown: false },
     { from: "Exile", faceDown: true },
-  ] as const)("shows only the viewer-visible departure face from $from and uses the committed front", ({ from, faceDown }) => {
+  ] as const)("leaves $from as a back if hidden or face down and uses the committed front", ({ from, faceDown }) => {
     const source = card.params({ zone: from, face_down: faceDown }).build();
     const post = stateWith(visible(card.onBattlefield().params({ incarnation: 2 }).build()));
     const entry = { type: "ZoneChanged", data: {
@@ -295,7 +295,7 @@ describe("cardFlightSpecFor", () => {
     for (const exposed of [false, true]) {
       const pre = stateWith(exposed ? visible(source) : hidden(source));
       expect(cardFlightSpecFor(entry, { ...context(pre, post), pileArrivalSlot: { index: 0, size: 1 } })).toMatchObject({
-        startFace: exposed ? { cardName: "Llanowar Elves", faceIndex: 0 } : null,
+        startFace: exposed && !faceDown ? { cardName: "Llanowar Elves", faceIndex: 0 } : null,
         endFace: { cardName: "Llanowar Elves", faceIndex: 0 },
       });
     }

@@ -207,7 +207,7 @@ async function load(page: Page, backend: Backend, scenario: Scenario = "hand") {
 }
 
 type Box = { x: number; y: number; w: number; h: number };
-type Sample = { flight: Box; art: Box; cropped: boolean };
+type Sample = { flight: Box; art: Box; cropped: boolean; aspect: number };
 type Probe = { sample?: Sample; released: boolean };
 type ProbeWindow = Window & {
   arrivalProbe?: () => Probe;
@@ -218,7 +218,7 @@ type ProbeWindow = Window & {
 /** Read the actual draw mesh or clipped DOM box after each stepped frame. */
 async function observe(page: Page, backend: Backend, objectId = HAND) {
   await page.evaluate(({ backend, objectId }) => {
-    type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number };
+    type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number }; rotation: { z: number };
       material: { uniforms: { uFrontCenter: { value: { y: number } } } } };
     type Controller = { canvas?: HTMLCanvasElement; scene?: { flights: Map<number, { card: Mesh }> } };
     type Hook = { memoizedState?: Controller; next?: Hook };
@@ -257,6 +257,12 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
         }
       }
     };
+    // Torrent Elemental enters tapped. Compare viewport bounds, but measure the press in card axes.
+    const bounds = (cx: number, cy: number, width: number, height: number, angle: number) => {
+      const cos = Math.abs(Math.cos(angle)), sin = Math.abs(Math.sin(angle));
+      const w = width * cos + height * sin, h = height * cos + width * sin;
+      return { x: cx - w / 2, y: cy - h / 2, w, h };
+    };
     observedWindow.arrivalProbe = () => {
       const tile = document.querySelector(`[data-permanent-card="${objectId}"]`);
       if (!tile) return { released: false };
@@ -269,7 +275,8 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
         const origin = canvas.getBoundingClientRect();
         const w = mesh.scale.x, h = mesh.scale.y;
         return { released: false, sample: { art: target,
-          flight: { x: origin.left + mesh.position.x - w / 2, y: origin.top - mesh.position.y - h / 2, w, h },
+          flight: bounds(origin.left + mesh.position.x, origin.top - mesh.position.y, w, h, mesh.rotation.z),
+          aspect: w / h,
           cropped: mesh.material.uniforms.uFrontCenter.value.y !== 0.5,
         } };
       }
@@ -279,11 +286,15 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
           const rect = node.getBoundingClientRect();
           const clip = node.style.clipPath.match(/^inset\((.*)\)$/)?.[1].split(" ").map(parseFloat);
           const [top, right, bottom, left] = clip ?? [0];
-          // CSS may serialize an inset with 1–4 sides. This fixture's card lands upright.
+          // CSS may serialize an inset with 1–4 sides.
           const r = right ?? top, b = bottom ?? top, l = left ?? r;
-          const sx = rect.width / parseFloat(node.style.width), sy = rect.height / parseFloat(node.style.height);
-          return { released: false, sample: { art: target, flight: { x: rect.x + l * sx, y: rect.y + top * sy,
-            w: rect.width - (l + r) * sx, h: rect.height - (top + b) * sy }, cropped: clip !== undefined } };
+          const matrix = new DOMMatrixReadOnly(getComputedStyle(node).transform);
+          const offset = matrix.transformPoint({ x: (l - r) / 2, y: (top - b) / 2, w: 0 });
+          const w = (parseFloat(node.style.width) - l - r) * Math.hypot(matrix.a, matrix.b);
+          const h = (parseFloat(node.style.height) - top - b) * Math.hypot(matrix.c, matrix.d);
+          return { released: false, sample: { art: target, aspect: w / h, cropped: clip !== undefined,
+            flight: bounds(rect.x + rect.width / 2 + offset.x, rect.y + rect.height / 2 + offset.y,
+              w, h, Math.atan2(matrix.b, matrix.a)) } };
         }
       }
       return { released: false };
@@ -291,12 +302,17 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
   }, { backend, objectId });
 }
 
-function alignsWithArt({ flight, art }: Sample) {
+function centeredOnArt({ flight, art }: Sample) {
+  return Math.abs(flight.x + flight.w / 2 - art.x - art.w / 2) < 2
+    && Math.abs(flight.y + flight.h / 2 - art.y - art.h / 2) < 2;
+}
+
+function alignsWithArt(sample: Sample) {
+  const { flight, art } = sample;
   // A frame can miss the last 16ms of the press release. On this light land
   // even at a 2x faster pace that's 4% * 16/40 = 1.6% residual squash.
-  return ([["x", "w"], ["y", "h"]] as const).every(([position, size]) =>
-    Math.abs(flight[size] - art[size]) < 1 + 0.02 * art[size]
-    && Math.abs(flight[position] + flight[size] / 2 - art[position] - art[size] / 2) < 2);
+  return centeredOnArt(sample) && (["w", "h"] as const).every((size) =>
+    Math.abs(flight[size] - art[size]) < 1 + 0.02 * art[size]);
 }
 
 async function expectArtPixels(page: Page, png: string, art: Box) {
@@ -417,6 +433,7 @@ for (const backend of ["classic", "webgl"] as const) {
 
       let first: Sample | undefined;
       let last: Sample | undefined;
+      let peakAspect = 0;
       await expect.poll(async () => {
         await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
         await page.clock.runFor(FRAME_MS);
@@ -424,6 +441,7 @@ for (const backend of ["classic", "webgl"] as const) {
         if (sample) {
           first ??= sample;
           last = sample;
+          if (sample.cropped && centeredOnArt(sample)) peakAspect = Math.max(peakAspect, sample.aspect);
         }
         return released;
       }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
@@ -432,6 +450,8 @@ for (const backend of ["classic", "webgl"] as const) {
       expect(Math.abs(first!.flight.x + first!.flight.w / 2 - source.x - source.width / 2)).toBeLessThan(8);
       expect(Math.abs(first!.flight.y + first!.flight.h / 2 - source.y - source.height / 2)).toBeLessThan(8);
       expect(last?.cropped, "the last veiled frame must show cropped art").toBe(true);
+      expect(alignsWithArt(last!), `last flight and tile art boxes: ${JSON.stringify(last)}`).toBe(true);
+      expect(peakAspect, "the crop must press at touchdown then relax before release").toBeGreaterThan(last!.aspect * 1.01);
       const tile = page.locator(`[data-permanent-card="${ARRIVAL}"]`);
       await expect(tile.locator("img[data-permanent-art]")).toBeVisible();
     });

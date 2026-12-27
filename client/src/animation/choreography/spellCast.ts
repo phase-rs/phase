@@ -1,6 +1,6 @@
 import {
   battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
-  opponentHandRow, permanentSurface, sourceElement,
+  opponentHandRow, permanentSurface, pileDeparturePose, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -121,7 +121,11 @@ export const presentBoardFlight = (
     let spawning = true;
     let declined = false;
     context.classic.spawnCastArc(startFace, mode, spec.pace, {
-      objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
+      objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime,
+      // The commit can move the pile or remove its last card.
+      from: pileArrival && event.type === "ZoneChanged" && post
+        ? pileDeparturePose(event, state.gameState, post) ?? from : from,
+      aim, startBack, endBack, endFace,
       flight: spec,
       artAim,
       timing,

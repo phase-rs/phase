@@ -407,7 +407,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     : entersFaceDown
       || (drawEvent && !endFace)
       || ((quiet || boardMode) && before?.zone !== from)
-      || (boardMode && (endObject?.face_down === true || (!pileArrivalSlot && before?.face_down === true)))
+      || (boardMode && (endObject?.face_down === true || before?.face_down === true))
       ? null
       : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
   const libraryPile = event.type === "ZoneChanged"
