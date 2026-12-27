@@ -93,6 +93,7 @@ function fly(
     startBack,
     endBack,
     front = null,
+    flip = "none",
     draw,
     drain,
     board,
@@ -109,6 +110,7 @@ function fly(
     startBack?: FlightBackImage;
     endBack?: FlightBackImage;
     front?: Texture | null;
+    flip?: CardFlightParams["flip"];
     draw?: CardFlightParams["draw"];
     drain?: CardFlightParams["drain"];
     board?: CardFlightParams["board"];
@@ -123,12 +125,12 @@ function fly(
   const flight = createCardFlight(effectHost, {
     objectId: X,
     route,
-    from: restingState(FROM, "none"),
+    from: restingState(FROM, flip, !board),
     front,
     back: effectHost.backTexture,
     startBack,
     endBack,
-    flip: "none",
+    flip,
     pace,
     delayMs,
     wash,
@@ -218,6 +220,34 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(complete).toHaveBeenCalledTimes(1);
   harness.flight.dispose(true);
   expect(complete).toHaveBeenCalledTimes(1);
+});
+
+it("WebGL closes after the front turn, keeps the weighted press and releases on the same frame", () => {
+  const front = new Texture(document.createElement("img"));
+  const art = { ...TO, x: TO.x - 7, w: TO.w - 12, h: TO.h - 30 };
+  const board = {
+    mode: "resolve-permanent" as const, signal: new AbortController().signal, complete: vi.fn(),
+    artAim: (image: HTMLImageElement | null | undefined) => image === front.image ? { pose: art, imageAspect: 1.37 } : null,
+  };
+  const flight = fly({ from: "Hand", to: "Battlefield", ownerId: 1 }, { aim: () => own(TO), front, flip: "toFront", board });
+  const mesh = card(flight.host);
+  flight.frame(0);
+  expect(flight.flight.currentState().flip).toBe(Math.PI);
+  flight.frame(BOARD_LAND_MS * 0.7);
+  expect(flight.flight.currentState().flip).toBeGreaterThan(0);
+  expect(mesh.material.uniforms.uFrontCrop.value.toArray()).toEqual([1, 1]);
+  const last = BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 0.001;
+  expect(flight.frame(last)).toBe(true);
+  expect(flight.flight.currentState().flip).toBe(0);
+  expect(mesh.position.x).toBeCloseTo(art.x, 3);
+  expect(mesh.position.y).toBeCloseTo(-art.y, 3);
+  expect(mesh.scale.x).toBeCloseTo(art.w, 3);
+  expect(mesh.scale.y).toBeCloseTo(art.h, 3);
+  expect(mesh.material.uniforms.uFrontCrop.value.y).toBeLessThan(0.45);
+  expect(flight.releases).toEqual([]);
+  expect(flight.frame(last + 1)).toBe(false);
+  expect(flight.releases).toEqual(["land"]);
+  flight.flight.dispose();
 });
 
 it("fades a committed resolve-spell board flight to 0.7 scale with no press, touchdown or dust, releasing once at its duration", () => {

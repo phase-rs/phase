@@ -168,6 +168,43 @@ it("presses a 4:3 art-crop resolve-permanent tile at its own size and place, com
   expect(onComplete).toHaveBeenCalledTimes(1);
 });
 
+it("Classic closes only on the turned-up face, restores it if the tile disappears while waiting, and releases on schedule", () => {
+  const { advance } = frames();
+  const from = { x: 100, y: 200, w: 63, h: 88, angleDeg: 0 };
+  const to = { x: 360, y: 445, w: 120, h: 90, angleDeg: 0 };
+  const onComplete = vi.fn();
+  const face = { objectId: 7, cardName: "Plains", faceIndex: 0, isToken: false };
+  let tilePresent = true;
+  render(<CastArcAnimation snapshot={null} mode="resolve-permanent" onComplete={onComplete} board={{
+    objectId: 7, snapshotSeq: 1, from, aim: () => tilePresent ? to : null,
+    accepts: () => true, stillThere: () => true, endFace: face, waitForAim: () => true,
+    artAim: (image) => image ? {
+      pose: { ...to, y: to.y + 5, w: 100, h: 56 },
+      imageAspect: 1.37,
+    } : null,
+  }} />);
+  const shell = document.querySelector<HTMLElement>("[data-board-card-flight]")!;
+  const image = shell.querySelector("img")!;
+  Object.defineProperties(image, { naturalWidth: { value: 488 }, naturalHeight: { value: 680 } });
+  advance(0);
+  advance(0);
+  advance(BOARD_LAND_MS * 0.49);
+  expect(screen.getByText("Card back").closest<HTMLElement>("div")?.style.visibility).toBe("inherit");
+  expect(shell.style.clipPath).toBe("");
+  advance(BOARD_LAND_MS * 0.65);
+  expect(shell.style.clipPath).toBe("");
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 1);
+  expect(shell.style.clipPath).toBe("inset(22px 10px 12px 10px)");
+  expect(image.style.objectFit).toBe("fill");
+  expect(onComplete).not.toHaveBeenCalled();
+  tilePresent = false;
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS);
+  expect(shell.style.clipPath).toBe("");
+  expect(image.style.objectFit).toBe("cover");
+  advance(BOARD_LAND_MS + BOARD_LAND_PRESS_MS + 16);
+  expect(onComplete).toHaveBeenCalledOnce();
+});
+
 it("paces a permanent landing's touchdown, press and completion by timeScale", () => {
   // Colossal Dreadmaw — {4}{G}{G}: press 1.04 / 0.93.
   useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { 7: 6 } } }) });
