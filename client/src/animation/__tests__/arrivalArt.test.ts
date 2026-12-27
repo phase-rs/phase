@@ -128,24 +128,14 @@ it("reads a hidden hand card's printing only once its landing face is public", (
   }
 });
 
-it.each([
-  { zone: "Graveyard", visible: true, faceDown: false, reads: 1 },
-  { zone: "Exile", visible: true, faceDown: false, reads: 1 },
-  { zone: "Exile", visible: true, faceDown: true, reads: 0 },
-  { zone: "Exile", visible: false, faceDown: false, reads: 0 },
-  { zone: "Library", visible: true, faceDown: false, reads: 0 },
-] as const)("warms only public face-up pile metadata ($zone, visible: $visible, face down: $faceDown)", ({ zone, visible, faceDown, reads }) => {
-  const img = vi.fn();
-  vi.stubGlobal("Image", img);
-  const card = plains.ownedBy(0).params({ zone, display_visible_to_viewer: visible, face_down: faceDown }).build();
+it.each(["Graveyard", "Exile", "Library"] as const)("does not warm an exposed %s card", (zone) => {
+  const card = plains.ownedBy(0).params({ zone, display_visible_to_viewer: true }).build();
   const state = gameStateFactory
     .withPlayers({ id: 0, graveyard: zone === "Graveyard" ? [card.id] : [], library: zone === "Library" ? [card.id] : [] }, 1)
     .withObjects(card).params({ exile: zone === "Exile" ? [card.id] : [] }).build();
   useGameStore.setState({ gameState: state });
   startArrivalArtWarmup()();
-  expect(warmCardPrintingMetadata).toHaveBeenCalledTimes(reads);
-  if (reads) expect(warmCardPrintingMetadata).toHaveBeenCalledWith(ORACLE, expect.any(Function));
-  expect(img).not.toHaveBeenCalled();
+  expect(warmCardPrintingMetadata).not.toHaveBeenCalled();
 });
 
 it("Work Offline prevents reads and ends a crop already in progress", () => {

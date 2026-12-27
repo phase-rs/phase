@@ -1,4 +1,4 @@
-import type { GameState, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
+import type { GameEvent, GameState, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import { carryFace } from "../../../animation/cardCarry.ts";
 import { skipsDrawMotion } from "../../../animation/cardFlightTiming.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -26,7 +26,7 @@ import {
 } from "../../hand/handFanPresentation.ts";
 import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { CARD_SCROLLPORTS, hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
+import { CARD_SCROLLPORTS, hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, scrollportClip, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
 import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
@@ -467,6 +467,28 @@ export function onScreen(el: HTMLElement): boolean {
 export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;
+}
+
+/** Pile arrivals depart from the pile itself, never a fan card or an exile ghost. */
+export function pileDeparturePose(
+  { data: { from, to, object_id, record } }: Extract<GameEvent, { type: "ZoneChanged" }>,
+  pre: GameState | null | undefined, post: GameState,
+): CardPose | null {
+  if (to !== "Battlefield" || (from !== "Graveyard" && from !== "Exile" && from !== "Library")) return null;
+  const entrant = post.objects[object_id];
+  if (entrant?.zone !== to || entrant.attached_to != null
+    || record?.entered_incarnation == null || entrant.incarnation !== record.entered_incarnation) return null;
+  const seat = from === "Exile" ? entrant.owner
+    : from === "Graveyard" ? resolvePileSeat(pre, "graveyard", entrant.owner)
+    : record.library_pile_seat ?? resolvePileSeat(pre, "library", entrant.owner);
+  for (const pile of document.querySelectorAll<HTMLElement>(`[data-${from.toLowerCase()}-pile="${seat}"]`)) {
+    if (!visibleCardFraction(pile.getBoundingClientRect(), scrollportClip(pile))) continue;
+    const { visibility } = getComputedStyle(pile);
+    if (visibility === "hidden" || visibility === "collapse") continue;
+    const measured = measureCardSurface(pile, viewportOrigin, { kind: "onScreen" });
+    if (measured && measured.opacity > 0 && measured.pose.w > 0 && measured.pose.h > 0) return measured.pose;
+  }
+  return null;
 }
 
 /** The least of a card that must show inside its scrollports for a flight to use it. */

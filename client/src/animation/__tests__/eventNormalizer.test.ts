@@ -763,26 +763,6 @@ describe("normalizeEvents", () => {
     },
   );
 
-  it.each(["Library", "Graveyard", "Exile"] as const)(
-    "uses board pacing for an effect's %s arrival only on its matching incarnation",
-    (from) => {
-      const entry = { type: "ZoneChanged", data: {
-        object_id: 7, from, to: "Battlefield", record: { entered_incarnation: 3 },
-      } } as const;
-      const stale = { ...entry, data: { ...entry.data, record: { entered_incarnation: 1 } } };
-      const unstamped = { ...entry, data: { object_id: 7, from, to: "Battlefield" } } as const;
-      const card = buildGameObject({ id: 7, zone: "Battlefield", incarnation: 3 });
-      const effects = normalizeEvents([stale, unstamped, entry], {
-        postEventState: buildGameState({ objects: { 7: card } }),
-      }).flatMap((step) => step.effects);
-      expect(effects.find((effect) => effect.event === stale)).toMatchObject({ duration: 400 });
-      expect(effects.find((effect) => effect.event === stale)?.boardFlightPacing).toBeUndefined();
-      expect(effects.find((effect) => effect.event === unstamped)).toMatchObject({ duration: 400 });
-      expect(effects.find((effect) => effect.event === unstamped)?.boardFlightPacing).toBeUndefined();
-      expect(effects.find((effect) => effect.event === entry)).toMatchObject({ boardFlightPacing: 1, duration: 0 });
-    },
-  );
-
   it("does not add a quiet-removal beat before the last spell travels to exile", () => {
     const exile = { type: "ZoneChanged", data: { object_id: 1, from: "Stack", to: "Exile" } } as const;
     const before = buildGameState({ stack: [buildStackEntry({ id: 1 })] });

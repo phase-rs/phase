@@ -1,10 +1,9 @@
 import {
-  battlefieldSummary, boardFlightEndpoint, firstRendered, handLandingLayer, handReturnAwaitingDrawer, onScreen,
+  battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
   opponentHandRow, permanentSurface, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
-import { isPileArrival } from "../boardMotion.ts";
 import { arrivalArtAim } from "../arrivalArt.ts";
 import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardLanding.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
@@ -36,6 +35,8 @@ export const presentBoardFlight = (
   const { route, objectId, snapshotSeq, startFace, endFace, startBack, endBack } = spec;
   // Taken first, so a release origin is consumed even when no flight is shown; a cancelled cast has none.
   const released = effect.event.type === "SpellCastCancelled" ? null : takeRelease(objectId);
+  const pileArrival = effect.pileArrival;
+  const release = pileArrival ? null : released;
   const mode = boardFlightMode(route);
   if (!mode || !(spec.pace > 0)) return false;
   // No travel where motion is reduced or quality is minimal; an arriving permanent still gets a cue.
@@ -49,10 +50,6 @@ export const presentBoardFlight = (
   // pending cast hold), else from the stack entry/tab pose, when the stack is shown.
   const cancelling = event.type === "SpellCastCancelled";
   const post = useAnimationStore.getState().animationNewState;
-  const pileArrival = isPileArrival(event, post);
-  const fromOldZone = pileArrival && event.type === "ZoneChanged" && route.from !== event.data.from;
-  const release = fromOldZone ? null : released;
-  const battlefieldSurface = (id: number) => permanentSurface(id) ?? battlefieldSummary(id);
   const pending = event.type === "StackPushed";
   const incarnation = event.type === "ZoneChanged" ? event.data.record?.entered_incarnation
     : event.type === "SpellCast" ? event.data.cast_incarnation : undefined;
@@ -66,7 +63,7 @@ export const presentBoardFlight = (
     (holdElement !== null && drawnPendingCastHold(objectId) === null)
     || (held === null && stackEntryHidden(objectId))
   );
-  const source = cancelling ? null : pileArrival && route.from === "Battlefield" ? battlefieldSurface(objectId) : sourceElement(route, objectId);
+  const source = cancelling || pileArrival ? null : sourceElement(route, objectId);
   const measured = cancelling ? null : viewportCardPose(source);
   // A cast that starts in the drawer keeps its layer: the source card is gone
   // by the commit that launches the flight. A return instead resolves its
@@ -83,11 +80,11 @@ export const presentBoardFlight = (
     placement = { layer, ...(opponentRow && { opponentRow: true }) };
     return placement;
   };
-  const point = !cancelling && !measured && !held && !release && route.from !== "Stack"
+  const point = !cancelling && !pileArrival && !measured && !held && !release && route.from !== "Stack"
     ? context.classic.snapshotRect(objectId) : undefined;
   const from = cancelling
     ? held ?? stackCardPose(objectId)
-    : held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
+    : pileArrival?.from ?? held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
       ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
   // The flight owns the release pose from here until it settles: veil the
   // object at once, before its zone commit starts the hand card's exit fade,
@@ -143,10 +140,7 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
-    const attachment = post?.objects[objectId]?.attached_to;
-    const fallbackSurface = pileArrival ? () => battlefieldSurface(objectId)
-      ?? (attachment?.type === "Object" ? battlefieldSurface(attachment.data)
-        : attachment?.type === "Player" ? firstRendered(`[data-player-enchantments="${attachment.data}"]`) : null) : undefined;
+    const fallbackSurface = pileArrival ? () => permanentSurface(objectId) ?? battlefieldSummary(objectId) : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, committedAtMs) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
@@ -168,9 +162,9 @@ export const presentBoardFlight = (
         const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
           && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
         const usesFallback = pileArrival && surface.dataset.permanentCard !== String(objectId);
-        const sharedSurface = pileArrival && (usesFallback || attachment || surface.hasAttribute("data-grouped-ids"));
+        const sharedSurface = pileArrival && (usesFallback || surface.hasAttribute("data-grouped-ids"));
         const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
-          ? arrivalArtAim(surface, gameState?.objects[objectId], context.presentationLifetime) : undefined;
+          ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
         // Waiting for a surface and waiting for this card's turn run on the same clock.
         const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), committedAtMs + spec.delayMs) } : context.boardTiming;
         launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim, timing);

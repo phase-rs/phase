@@ -122,12 +122,16 @@ function stateWith(object: GameObject): GameState {
   return buildGameState({ objects: buildObjectMap({ ...object, display_visible_to_viewer: true }) });
 }
 
-function seed(event: AnimationStep["effects"][number]["event"], pre: GameObject, post: GameObject) {
+function seed(
+  event: AnimationStep["effects"][number]["event"], pre: GameObject, post: GameObject,
+  steps?: (before: GameState, after: GameState) => AnimationStep[],
+) {
   currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
+  const before = stateWith(pre), after = stateWith(post);
   act(() => {
-    useGameStore.setState({ gameState: stateWith(pre) });
-    useAnimationStore.getState().setAnimationNewState(stateWith(post));
-    useAnimationStore.getState().enqueueSteps([{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
+    useGameStore.setState({ gameState: before });
+    useAnimationStore.getState().setAnimationNewState(after);
+    useAnimationStore.getState().enqueueSteps(steps?.(before, after) ?? [{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
   });
 }
 
@@ -630,7 +634,9 @@ describe("commit-owned cast and arrival", () => {
     expect(castArcs()).toEqual([]);
   });
 
-  it.each(["classic", "webgl"] as const)("aims a committed graveyard arrival at its own art (%s)", (style) => {
+  it.each([
+    ["classic", true], ["classic", false], ["webgl", true], ["webgl", false],
+  ] as const)("launches a committed graveyard arrival without waiting for art (%s, ready: %s)", (style, ready) => {
     layer.supported = true;
     usePreferencesStore.setState({ cardAnimationStyle: style });
     const oracle = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
@@ -648,7 +654,8 @@ describe("commit-owned cast and arrival", () => {
     const { container } = render(<div />);
     const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
     pile.dataset.groupedIds = String(X);
-    seed(arrival, printed.inGraveyard().params({ incarnation: 1 }).build(), printed.onBattlefield().params({ incarnation: 2 }).build());
+    seed(arrival, printed.inGraveyard().params({ incarnation: 1 }).build(), printed.onBattlefield().params({ incarnation: 2 }).build(),
+      (preEventState, postEventState) => normalizeEvents([arrival], { preEventState, postEventState }));
     renderOverlay();
     expect(castArcs()).toEqual([]);
     expect(layer.present).not.toHaveBeenCalled();
@@ -662,7 +669,7 @@ describe("commit-owned cast and arrival", () => {
     const front = document.createElement("img");
     front.src = normal;
     for (const img of [front, crop]) {
-      Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 110 }, naturalHeight: { value: 62 } });
+      Object.defineProperties(img, { complete: { value: img !== front || ready }, naturalWidth: { value: 110 }, naturalHeight: { value: 62 } });
     }
     tile.append(crop);
     container.append(tile);
@@ -673,10 +680,13 @@ describe("commit-owned cast and arrival", () => {
       const board = style === "classic" ? castArcs()[0]?.board : spec?.kind === "flight" ? spec.board : undefined;
       expect(board?.from).toMatchObject({ x: 30, y: 48 });
       expect(board?.aim()).toMatchObject({ x: 361.5, y: 224 });
-      expect(board?.artAim?.(front)).toMatchObject({
+      const aim = board?.artAim?.(front);
+      if (ready) expect(aim).toMatchObject({
         pose: { x: 361.5, y: 220.5, w: 53, h: 43 },
         imageAspect: 110 / 62,
       });
+      else expect(aim).toBeNull();
+      expect(warm).not.toHaveBeenCalled();
     } finally {
       warm.mockRestore();
       resident.mockRestore();

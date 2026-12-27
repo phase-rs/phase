@@ -42,9 +42,7 @@ export function startArrivalArtWarmup(): () => void {
     if (!game || !allowed()) return;
     for (const player of game.players) {
       for (const id of player.hand) warmCard(game.objects[id]);
-      for (const id of player.graveyard) warmCard(game.objects[id]);
     }
-    for (const id of game.exile) warmCard(game.objects[id]);
     for (const entry of game.stack) {
       if (entry.kind.type === "Spell") warmCard(game.objects[entry.id]);
     }
@@ -60,11 +58,13 @@ interface ArtTarget { pose: CardPose; imageAspect: number }
 export type ArrivalArtAim = (front: HTMLImageElement | null | undefined) => ArtTarget | null;
 
 /** Use the committed public face, including when the flying card will turn up. */
-export function arrivalArtAim(surface: HTMLElement, obj: GameObject | undefined, signal?: AbortSignal): ArrivalArtAim | undefined {
+export function arrivalArtAim(surface: HTMLElement, obj: GameObject | undefined, warmUnlessAborted?: AbortSignal | false): ArrivalArtAim | undefined {
   if (!canCropArrival()) return;
   const oracleId = candidateOracleId(obj);
   if (!oracleId) return;
-  void warmCardPrintingMetadata(oracleId, () => !signal?.aborted && surface.isConnected && canCropArrival());
+  if (warmUnlessAborted !== false) {
+    void warmCardPrintingMetadata(oracleId, () => !warmUnlessAborted?.aborted && surface.isConnected && canCropArrival());
+  }
   let matched: { normal: string; art: string; image: HTMLImageElement } | null | undefined;
   return (front) => {
     if (matched === null || !canCropArrival() || !surface.isConnected

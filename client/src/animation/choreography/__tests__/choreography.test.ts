@@ -1536,6 +1536,7 @@ describe("commit-owned spell landing", () => {
     { from: "Library", anchor: "data-library-pile", key: "0", faceDown: false, visible: true },
     { from: "Graveyard", anchor: "data-graveyard-pile", key: "0", faceDown: false, visible: true },
     { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: false, visible: true },
+    { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: true, visible: false },
     { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: true, visible: true },
     { from: "Command", anchor: "data-command-card", key: String(X), faceDown: false, visible: true },
   ] as const)("flies from $from only after the matching commit (visible: $visible, face down: $faceDown)", ({ from, anchor, key, faceDown, visible }) => {
@@ -1553,22 +1554,13 @@ describe("commit-owned spell landing", () => {
       ...before, zone: "Battlefield", incarnation: 2, face_down: false, display_visible_to_viewer: true,
       ...(from === "Command" && { played_from_zone: from }),
     };
-    const egg = faceDown ? gameObjectFactory.artifact().creature(0, 4).withId(Y).named("Summoner's Egg").inGraveyard().params({
-      card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Egg"] },
-      printed_ref: { oracle_id: "2209ebd4-1131-4b8e-b0f5-aa9506dc0057", face_name: "Summoner's Egg" },
-    }).build() : undefined;
-    const pre = gameState(before, ...(egg ? [egg] : []));
-    if (from === "Exile") pre.exile = [X];
-    const post = gameState(after, ...(egg ? [egg] : []));
+    const pre = gameState(before);
+    const post = gameState(after);
     seed(pre, post);
-    const pile = document.createElement("div");
+    const pile = releasedElement();
     pile.setAttribute(anchor, key);
-    pile.dataset.groupedIds = String(X);
-    pile.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
-    Object.defineProperty(pile, "offsetWidth", { value: 80 });
-    Object.defineProperty(pile, "offsetHeight", { value: 112 });
-    document.body.appendChild(pile);
-    onTestFinished(() => pile.remove());
+    // No standalone card surface (a buried graveyard card or searched library card).
+    if (from === "Graveyard") pile.dataset.groupedIds = String(Y);
     const event = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
@@ -1582,12 +1574,6 @@ describe("commit-owned spell landing", () => {
       classic: { ...recordingClassic(calls), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => layer.handle),
     };
-    if (from !== "Command") {
-      const stale = { ...event, data: { ...event.data, record: { entered_incarnation: 0 } } };
-      expect(presentEffect(effectFor(stale), context)).toBe(false);
-      expect(layer.specs).toEqual([]);
-      expect(calls).toEqual([]);
-    }
     presentEffect(step.effects[0], context);
     expect(calls).toEqual([]);
     expect(layer.specs).toEqual([]);
@@ -1605,100 +1591,95 @@ describe("commit-owned spell landing", () => {
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     const [startFace, mode, , board] = spawnCastArc.mock.calls[0];
     expect(mode).toBe("resolve-permanent");
-    if (!visible || faceDown) expect(startFace).toBeNull();
+    if (!visible) expect(startFace).toBeNull();
     else expect(startFace?.cardName).toBe(name);
     expect(board.endFace?.cardName).toBe(name);
     expect(board.from).toMatchObject({ x: 165, y: 286 });
     expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
   });
 
-  it.each([
-    "face down", "back face", "group summary", "group representative",
-    "Replenish: Pacifism on its host fallback", "Replenish: mounted Pacifism", "player Aura",
-    "Flicker: Plains", "Living Death: public Llanowar Elves", "Living Death: hidden departure",
-  ] as const)(
-    "lands a pile arrival on the right surface without borrowing art (%s)",
-    (variant) => {
+  it.each(["face down", "back face", "group summary", "group representative"] as const)(
+    "lands a pile arrival without borrowing art (%s)", (variant) => {
       const prefs = usePreferencesStore.getState();
       usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
       onTestFinished(() => { usePreferencesStore.setState(prefs); });
-      const blink = variant === "Flicker: Plains";
-      const livingDeath = variant.startsWith("Living Death:");
-      const hidden = variant === "Living Death: hidden departure";
-      const pacifism = variant.startsWith("Replenish:");
-      const mounted = variant === "Replenish: mounted Pacifism";
-      const playerAura = variant === "player Aura";
-      const name = pacifism ? "Pacifism" : playerAura ? "Curse of Opulence" : livingDeath ? "Llanowar Elves" : "Plains";
-      const oracle = pacifism ? "5f5e0b10-c8cf-450c-bfd3-bcb0528ec330"
-        : playerAura ? "ba0d3df2-3acf-46d7-8d64-8d67d1579adc"
-        : livingDeath ? "68954295-54e3-4303-a6bc-fc4547a4e3a3" : "bc71ebf6-2056-41f7-be35-b2e5c34afa99";
-      const factory = pacifism || playerAura ? gameObjectFactory.enchantment()
-        : livingDeath ? gameObjectFactory.creature(1, 1) : gameObjectFactory.land();
-      const card = factory.withId(X).named(name).params({
-        display_visible_to_viewer: true,
-        printed_ref: { oracle_id: oracle, face_name: name },
-        ...((pacifism || playerAura) && { card_types: { subtypes: ["Aura"] } }),
+      const card = gameObjectFactory.land().withId(X).named("Plains").params({
+        display_visible_to_viewer: true, printed_ref: { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" },
       });
-      const intoExile = blink || livingDeath;
-      const from = pacifism || playerAura ? "Graveyard" : "Exile";
-      const oldZone = blink ? "Battlefield" : livingDeath ? "Graveyard" : from;
-      const before = card.params({ zone: oldZone, incarnation: 1, display_visible_to_viewer: !hidden }).build();
-      const incarnation = intoExile ? 3 : 2;
-      const after = card.onBattlefield().params({
-        incarnation,
-        face_down: variant === "face down",
-        transformed: variant === "back face",
-        ...(pacifism && { attached_to: { type: "Object" as const, data: Y } }),
-        ...(playerAura && { attached_to: { type: "Player" as const, data: 0 } }),
-      }).build();
+      const pre = gameState(card.params({ zone: "Exile", incarnation: 1 }).build());
+      const post = gameState(card.onBattlefield().params({
+        incarnation: 2, face_down: variant === "face down", transformed: variant === "back face",
+      }).build());
+      seed(pre, post);
+      const pile = releasedElement();
+      pile.dataset.exilePile = "0";
       const event = { type: "ZoneChanged", data: {
-        object_id: X, from, to: "Battlefield", record: { entered_incarnation: incarnation },
-      } } satisfies GameEvent;
-      const departure = { type: "ZoneChanged", data: { object_id: X, from: oldZone, to: "Exile" } } as const;
-      const post = gameState(after, ...(pacifism ? [{ ...boardObject(Y), attachments: [X] }] : []));
-      seed(gameState(before), post);
-      const old = releasedElement();
-      if (blink) old.dataset.permanentCard = String(X);
-      else if (oldZone === "Graveyard") {
-        old.dataset.graveyardPile = "0";
-        old.dataset.groupedIds = String(X);
-      } else old.dataset.exilePile = "0";
-      const effect = effectFor(event);
+        object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
       const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
-      presentEffect(effect, {
-        stepEffects: intoExile ? [effectFor(departure), effect] : [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      presentEffect(step.effects[0], {
+        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
         vfxQuality: "full", reduceMotion: false,
         classic: { ...recordingClassic([]), spawnCastArc },
         cardVfx: createCardVfxPresenter(() => null),
       });
-      old.remove();
       const surface = releasedElement();
-      surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
       const summary = variant === "group summary";
+      const representative = variant === "group representative";
       if (summary) surface.dataset.creaturePileLauncher = "";
-      else if (playerAura) surface.dataset.playerEnchantments = "0";
-      else surface.dataset.permanentCard = String(pacifism && !mounted ? Y : X);
-      if (summary || variant === "group representative") surface.dataset.groupedIds = `${X} ${Y}`;
-      if (mounted) {
-        const host = releasedElement();
-        host.dataset.permanentCard = String(Y);
-        host.append(surface);
-      }
+      else surface.dataset.permanentCard = String(representative ? Y : X);
+      if (summary || representative) surface.dataset.groupedIds = `${X} ${Y}`;
       useGameStore.getState().commitEngineSnapshot({
         state: post, seq: 5, legalResult: buildLegalActionsResult(),
-      }, { presentedEvents: intoExile ? [departure, event] : [event] });
-      if (summary || playerAura || (pacifism && !mounted)) vi.advanceTimersByTime(160);
-      else takeCardLanding(X, incarnation, useGameStore.getState().gameSessionGeneration, 5, surface);
+      }, { presentedEvents: [event] });
+      if (summary || representative) vi.advanceTimersByTime(160);
+      else takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
       expect(spawnCastArc).toHaveBeenCalledTimes(1);
-      const [startFace, , , board] = spawnCastArc.mock.calls[0];
-      expect(board.from).toMatchObject({ x: 165, y: 286 });
-      expect(board.flight?.route.from).toBe(oldZone);
-      expect(board.aim()).toMatchObject({ x: 370, y: 236 });
-      if (hidden) expect(startFace).toBeNull();
-      if (blink || (livingDeath && !hidden)) expect(startFace?.cardName).toBe(name);
-      if (!blink && !livingDeath) expect(board.artAim).toBeUndefined();
+      const [, , , board] = spawnCastArc.mock.calls[0];
+      expect(board.aim()).toMatchObject({ x: 165, y: 286 });
+      expect(board.artAim).toBeUndefined();
     },
   );
+
+  it.each([
+    "no pile", "off-screen pile", "hidden pile", "clipped pile", "stale incarnation", "object attachment",
+    "player attachment", "blink", "Living Death", "Esper Origins",
+  ] as const)("keeps the ordinary offer and reveal for a rejected pile arrival (%s)", (reason) => {
+    const from = "Exile";
+    const previous = reason === "blink" ? "Battlefield" : reason === "Living Death" ? "Graveyard" : reason === "Esper Origins" ? "Stack" : null;
+    const pre = gameState(boardObject(X, previous ?? from));
+    const post = gameState({ ...boardObject(X), incarnation: 3,
+      ...(reason === "object attachment" && { attached_to: { type: "Object", data: Y } as const }),
+      ...(reason === "player attachment" && { attached_to: { type: "Player", data: 0 } as const }),
+    });
+    seed(pre, post);
+    if (reason !== "no pile") {
+      const pile = releasedElement();
+      pile.setAttribute(`data-${from.toLowerCase()}-pile`, "0");
+      if (reason === "off-screen pile") pile.getBoundingClientRect = () => new DOMRect(-200, 230, 80, 112);
+      if (reason === "hidden pile") pile.style.visibility = "hidden";
+      if (reason === "clipped pile") {
+        const port = releasedElement();
+        port.dataset.boardScrollport = "";
+        port.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+        port.appendChild(pile);
+      }
+    }
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: reason === "stale incarnation" ? 2 : 3 },
+    } } as const;
+    const departure = previous && ({ type: "ZoneChanged", data: { object_id: X, from: previous, to: from } } as const);
+    const events: GameEvent[] = departure
+      ? [departure, { type: "PhaseChanged", data: { phase: "PostCombatMain" } }, event]
+      : [event];
+    const effect = normalizeEvents(events, { preEventState: pre, postEventState: post })
+      .flatMap(({ effects }) => effects).find((effect) => effect.event === event)!;
+    expect(effect.duration).toBe(400);
+    const { calls, specs } = run(effect, "decline");
+    expect(specs).toMatchObject([{ kind: "flight", route: { from, to: "Battlefield" } }]);
+    expect(calls).toContain("reveal");
+  });
 
   it.each([1, 2])("counts fallback surface wait toward the board flight stagger (pace: %s)", (pace) => {
     vi.useRealTimers();
@@ -1714,7 +1695,7 @@ describe("commit-owned spell landing", () => {
     const events = [X, Y].map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
       object_id, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } }));
-    const stepEffects = events.map(effectFor);
+    const [{ effects: stepEffects }] = normalizeEvents(events, { preEventState: pre, postEventState: post });
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     presentEffect(stepEffects[1], {
       stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion: false,
@@ -1748,6 +1729,7 @@ describe("commit-owned spell landing", () => {
       type: "ZoneChanged",
       data: { object_id: card.id, from: card.zone, to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
+    for (const from of origins) releasedElement().setAttribute(`data-${from.toLowerCase()}-pile`, "0");
     const [step] = normalizeEvents(events, { preEventState: pre, postEventState: post });
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     expect(step.effects.filter(({ boardFlightPacing }) => boardFlightPacing === 1)).toHaveLength(12);
@@ -1784,24 +1766,28 @@ describe("commit-owned spell landing", () => {
     expect(calls.filter((call) => call === "reveal")).toHaveLength(4);
   });
 
-  it.each([false, true])("only offers an own-art close for a lone public arrival (second entrant: %s)", (otherArrives) => {
+  it.each([
+    ["Hand", false], ["Hand", true], ["Library", false], ["Library", true],
+  ] as const)("only offers an own-art close for a lone public %s arrival (second entrant: %s)", (from, otherArrives) => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
-    const before = gameObjectFactory.land().withId(X).inHand().named("Plains").params({
-      display_visible_to_viewer: false, incarnation: 1,
+    const before = gameObjectFactory.land().withId(X).named("Plains").params({
+      zone: from, display_visible_to_viewer: false, incarnation: 1,
     }).build();
     const after: GameObject = { ...before, zone: "Battlefield", incarnation: 2, display_visible_to_viewer: true,
       printed_ref: { oracle_id: "fixture-no-shard", face_name: before.name } };
     const event = { type: "ZoneChanged", data: {
-      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+      object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
     const second = { ...event, data: { ...event.data, object_id: Y } };
+    const pre = gameState(before);
     const post = gameState(after, ...(otherArrives ? [{ ...after, id: Y }] : []));
-    // A hidden hand does not expose startFace, even though the release pose is known.
-    seed(gameState(before), post);
-    rememberReleaseFromElement(X, releasedElement());
-    const effect = effectFor(event);
+    seed(pre, post);
+    if (from === "Library") releasedElement().dataset.libraryPile = "0";
+    else rememberReleaseFromElement(X, releasedElement());
+    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const effect = step.effects[0];
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     presentEffect(effect, {
       stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
@@ -1810,6 +1796,7 @@ describe("commit-owned spell landing", () => {
       cardVfx: createCardVfxPresenter(() => null),
     });
     const surface = releasedElement();
+    surface.dataset.permanentCard = String(X);
     useGameStore.getState().commitEngineSnapshot({
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: otherArrives ? [event, second] : [event] });

@@ -5,10 +5,10 @@
 
 import { audioManager } from "../../audio/AudioManager.ts";
 import { cardVfxSpecFor } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
-import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, pileArrivalSlot, rippleLookFor } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
+import { cardFlightSpecFor, COUNTER_RIPPLE_MS, COUNTER_WASH_MS, rippleLookFor } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { drawAnchors, type CardPose } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots } from "../cardDrawFlights.ts";
-import { isBoardFlightEvent, isPileArrival, isPileArrivalOrigin, type BoardFlightTiming } from "../boardMotion.ts";
+import { isBoardFlightEvent, type BoardFlightTiming } from "../boardMotion.ts";
 import { resolvingSourceOf } from "../damageCause.ts";
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
@@ -177,12 +177,8 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
-  const pileArrival = event.type === "ZoneChanged" && event.data.to === "Battlefield"
-    && isPileArrivalOrigin(event.data.from) && event.data.record?.entered_incarnation != null;
-  if (pileArrival && (!post || !isPileArrival(event, post))) return false;
   const stepEvents = stepEventsOf(context.stepEffects);
-  // Overflow goes straight to the ordinary route cap and Classic fallback.
-  if ((!pileArrival || (post && pileArrivalSlot(event, stepEvents, post))) && isBoardFlightEvent(event, post)) {
+  if (effect.pileArrival || isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;
     // Reduced motion zeroes the dispatcher's board pacing so nothing travels; the spec still has to
     // exist for an arrival's still highlight, which presentBoardFlight is the one to choose.
@@ -193,6 +189,7 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
       snapshotSeq: context.snapshotSeq,
       owningStepMs: context.owningStepMs,
       stepEvents,
+      pileArrivalSlot: effect.pileArrival,
     });
     if (!boardFlight) return false;
     const cue = stackExit ? counter?.get(event.data.object_id) : undefined;

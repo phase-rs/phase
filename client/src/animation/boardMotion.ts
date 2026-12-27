@@ -1,4 +1,4 @@
-import type { GameState, Zone } from "../adapter/types.ts";
+import type { GameState } from "../adapter/types.ts";
 import type { AnimationEvent, AnimationStep, StepEffect } from "./types.ts";
 import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
 import type { LandingSpec } from "./landingSpec.ts";
@@ -68,18 +68,6 @@ export function boardFlightMs(mode: BoardFlightMode): number {
   }
 }
 
-export function isPileArrivalOrigin(zone: Zone | null): boolean {
-  return zone === "Graveyard" || zone === "Exile" || zone === "Library";
-}
-
-export function isPileArrival(event: AnimationEvent, post?: GameState | null): boolean {
-  if (event.type !== "ZoneChanged") return false;
-  const { from, to, object_id, record } = event.data;
-  const entrant = post?.objects[object_id];
-  return isPileArrivalOrigin(from) && to === "Battlefield" && entrant?.zone === to
-    && record?.entered_incarnation != null && entrant.incarnation === record.entered_incarnation;
-}
-
 export function isBoardFlightEvent(event: AnimationEvent, post?: GameState | null): boolean {
   if (event.type === "SpellCast" || event.type === "StackPushed" || event.type === "SpellCastCancelled") return true;
   if (event.type !== "ZoneChanged") return false;
@@ -88,7 +76,6 @@ export function isBoardFlightEvent(event: AnimationEvent, post?: GameState | nul
   if (from === null || to !== "Battlefield") return false;
   // Hand arrivals use the same set-down even when an effect put the card there.
   if (from === "Hand") return true;
-  if (isPileArrivalOrigin(from)) return isPileArrival(event, post);
   // The move record describes departure; the engine stamps a played land on arrival.
   const entrant = post?.objects[object_id];
   return entrant?.zone === to && entrant.played_from_zone === from

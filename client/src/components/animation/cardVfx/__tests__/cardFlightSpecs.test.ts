@@ -286,18 +286,19 @@ describe("cardFlightSpecFor", () => {
   it.each([
     { from: "Library", faceDown: false },
     { from: "Exile", faceDown: true },
-  ] as const)("shows a back at departure from hidden $from and uses the committed front", ({ from, faceDown }) => {
+  ] as const)("shows only the viewer-visible departure face from $from and uses the committed front", ({ from, faceDown }) => {
     const source = card.params({ zone: from, face_down: faceDown }).build();
-    const pre = stateWith(from === "Library" ? hidden(source) : visible(source));
     const post = stateWith(visible(card.onBattlefield().params({ incarnation: 2 }).build()));
     const entry = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    expect(cardFlightSpecFor(entry, context(pre, post))).toMatchObject({
-      startFace: null, endFace: { cardName: "Llanowar Elves", faceIndex: 0 },
-    });
-    expect(cardFlightSpecFor({ ...entry, data: { ...entry.data, record: { entered_incarnation: 1 } } }, context(pre, post)))
-      .toBeNull();
+    for (const exposed of [false, true]) {
+      const pre = stateWith(exposed ? visible(source) : hidden(source));
+      expect(cardFlightSpecFor(entry, { ...context(pre, post), pileArrivalSlot: { index: 0, size: 1 } })).toMatchObject({
+        startFace: exposed ? { cardName: "Llanowar Elves", faceIndex: 0 } : null,
+        endFace: { cardName: "Llanowar Elves", faceIndex: 0 },
+      });
+    }
   });
 
   it.each([["Library", true], ["Library", false], ["Graveyard", true]] as const)(
@@ -617,7 +618,7 @@ describe("cardFlightSpecFor zone moves", () => {
     expect(spec).toMatchObject({
       objectId: X,
       sourceId: X,
-      route: { from, to, ownerId: 1, ...(from === "Library" && to === "Battlefield" && { libraryPileSeat: 1 }) },
+      route: { from, to, ownerId: 1 },
     });
     expect(spec?.returnsCancelledCast).toBeUndefined();
   });

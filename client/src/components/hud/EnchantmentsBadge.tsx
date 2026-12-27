@@ -118,7 +118,6 @@ export function EnchantmentsBadge({ playerId }: Props) {
         // Enter and Space activate this button; the global shortcuts (Enter
         // toggles auto-pass and cancels the keydown's default) must not take them.
         onKeyDown={keepActivationKeysLocal}
-        data-player-enchantments={playerId}
         data-actionable={hasActionableAura || undefined}
         className={`relative inline-flex h-6 min-w-6 shrink-0 cursor-pointer items-center justify-center gap-0.5 rounded-full px-1.5 text-[11px] font-bold leading-none text-violet-50 bg-gradient-to-b from-violet-500 to-violet-700 transition-all duration-150 hover:from-violet-400 hover:to-violet-600 hover:shadow-[0_0_18px_rgba(167,139,250,0.7)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-200 ${
           hasActionableAura

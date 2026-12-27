@@ -1,12 +1,13 @@
 import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
-import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
+import type { GameEvent, GameState, ObjectId, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
-import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, isPileArrival, PILE_ARRIVAL_BATCH_MAX, stackSlideCue } from "./boardMotion.ts";
+import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, PILE_ARRIVAL_BATCH_MAX, stackSlideCue } from "./boardMotion.ts";
+import { pileDeparturePose } from "../components/animation/cardVfx/cardAnchors.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
@@ -1300,9 +1301,15 @@ export function normalizeEvents(
   // report the state after the update does not bear out has nothing to show.
   const before = options?.preEventState;
   const after = options?.postEventState;
+  // Count across the update, not just the beat containing the arrival.
+  const movedOnce = after && typeof document !== "undefined" ? new Map<ObjectId, boolean>() : undefined;
   const forged = new Set<number>();
   const refuted = new Set<number>();
   events.forEach((event, index) => {
+    if (movedOnce && event.type === "ZoneChanged") {
+      const id = event.data.object_id;
+      movedOnce.set(id, !movedOnce.has(id));
+    }
     if (event.type !== "Melded") return;
     // Refuted first: a meld gone again in this update leaves its cards' moves to show.
     if (after && !isMeldedPermanent(after, event.data.object_id)) refuted.add(index);
@@ -1556,7 +1563,7 @@ export function normalizeEvents(
         )
       : undefined;
     const quiet = classifyQuietRemovals(stepEvents, departurePairs);
-    let pileArrivals = 0;
+    const pileArrivals: NonNullable<StepEffect["pileArrival"]>[] = [];
     for (const effect of step.effects) {
       if (isDrawEffect(effect)) {
         const slot = slots?.get(effect.event);
@@ -1564,9 +1571,14 @@ export function normalizeEvents(
         effect.duration = Math.round(CLASSIC_DRAW_FLIGHT_MS * drawPace) + (effect.drawFlight?.delayMs ?? 0);
       }
       if (effect.event.type !== "ZoneChanged") continue;
-      if (isPileArrival(effect.event, options?.postEventState) && ++pileArrivals > PILE_ARRIVAL_BATCH_MAX) {
-        delete effect.boardFlightPacing;
-        effect.duration = Math.round(EVENT_DURATIONS.ZoneChanged * pacingMultipliers.effects);
+      if (after && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX && movedOnce?.get(effect.event.data.object_id)) {
+        const pose = pileDeparturePose(effect.event, before, after);
+        if (pose) {
+          effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };
+          pileArrivals.push(effect.pileArrival);
+          effect.boardFlightPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
+          effect.duration = 0;
+        }
       }
       const removal = quiet.get(effect.event);
       effect.quietRemoval = removal ?? null;
@@ -1579,6 +1591,7 @@ export function normalizeEvents(
       effect.quietRemovalPacing = pacing;
       effect.duration = Math.round((length + removal.staggerMs) * pacing);
     }
+    for (const slot of pileArrivals) slot.size = pileArrivals.length;
     step.duration = stepDuration(step.effects);
   }
   // Last: it reads when each step starts.

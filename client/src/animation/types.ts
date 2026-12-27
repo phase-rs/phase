@@ -2,6 +2,7 @@ import type { GameEvent, GameState, Zone } from "../adapter/types";
 import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
 import type { QuietRemovalTiming } from "./quietRemoval.ts";
+import type { CardPose } from "../components/animation/cardVfx/cardAnchors.ts";
 import { damageCauseOf } from "./damageCause";
 
 /** Visual effects tier.
@@ -86,6 +87,8 @@ export interface StepEffect {
   quietRemovalPacing?: number;
   /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
   boardFlightPacing?: number;
+  /** The on-screen pile at admission, and this arrival's slot across pile routes. */
+  pileArrival?: { from: CardPose; index: number; size: number };
   /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
   targetsIllegalPacing?: number;
   /** Presentation-only pace of an activated permanent's copy to the stack. */

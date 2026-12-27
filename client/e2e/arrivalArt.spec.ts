@@ -17,6 +17,7 @@ type PrintedCard = Json & {
   card_type: { supertypes: string[]; core_types: string[]; subtypes: string[] };
   color_identity: string[];
   mana_cost: { shards?: string[] };
+  abilities: { kind: string; effect: Json; description?: string }[];
   power: { value: number } | null;
   toughness: { value: number } | null;
 };
@@ -45,13 +46,16 @@ function assets(card: PrintedCard) {
 }
 const plains = assets(printed("plains"));
 const elves = assets(printed("llanowar elves"));
-const pacifism = assets(printed("pacifism"));
-const livingDeath = assets(printed("living death"));
-const replenish = assets(printed("replenish"));
+const rise = assets(printed("rise of the dark realms"));
+const lore = assets(printed("nature's lore"));
+const forest = assets(printed("forest"));
+const torrent = assets(printed("torrent elemental"));
 const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 const HAND = 10;
 const ARRIVAL = 11;
-const HOST = 12;
+const PILE_TOP = 12;
+const READY_FACE = 13;
+const ACTIVATION = 14;
 const FRAME_MS = 16;
 const ART_WIDTH = 410;
 const ART_HEIGHT = 299;
@@ -64,10 +68,15 @@ const LANDMARKS = [
 ];
 
 const scenarios = {
-  hand: { hand: plains, arrival: plains, cards: [plains], mana: [] },
-  "Living Death": { hand: livingDeath, arrival: elves, cards: [livingDeath, elves], mana: ["Black", "Black", "Black", "Black", "Black"] },
-  Replenish: { hand: replenish, arrival: pacifism, cards: [replenish, elves, pacifism], mana: ["White", "White", "White", "White"] },
-};
+  hand: { zone: "Hand", hand: plains, arrival: plains, cards: [plains], mana: [] },
+  "buried graveyard card reanimated": {
+    zone: "Graveyard", hand: rise, arrival: elves, cards: [rise, elves, plains], mana: Array<string>(9).fill("Black"),
+  },
+  "land searched from the library": {
+    zone: "Library", hand: lore, arrival: forest, cards: [lore, forest], mana: ["Green", "Green"],
+  },
+  "return from exile": { zone: "Exile", hand: torrent, arrival: torrent, cards: [torrent], mana: [] },
+} as const;
 type Scenario = keyof typeof scenarios;
 
 function state(scenario: Scenario) {
@@ -77,7 +86,7 @@ function state(scenario: Scenario) {
     const color = [...new Set(card.mana_cost.shards ?? [])];
     const power = card.power?.value ?? null, toughness = card.toughness?.value ?? null;
     return {
-      ...template, id, card_id: id, owner: 0, controller: 0, zone,
+      ...template, id, card_id: id, owner: 0, controller: 0, zone, incarnation: 1,
       name: card.name, base_name: card.name, timestamp: id, entered_battlefield_turn: zone === "Battlefield" ? 1 : null,
       card_types: card.card_type, base_card_types: card.card_type, power, toughness, base_power: power, base_toughness: toughness,
       mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
@@ -90,18 +99,32 @@ function state(scenario: Scenario) {
   };
   const fixture = scenarios[scenario];
   const hand = object(fixture.hand.card, HAND, "Hand");
-  const graveyard = scenario === "hand" ? null : object(fixture.arrival.card, ARRIVAL, "Graveyard");
-  const host = scenario === "Replenish" ? object(elves.card, HOST, "Battlefield") : null;
+  const { zone, arrival } = fixture;
+  const source = zone === "Hand" ? null : object(arrival.card, ARRIVAL, zone);
+  const buried = zone === "Graveyard" ? object(plains.card, PILE_TOP, "Graveyard") : null;
+  // Have the printing resident through normal hand rendering, not a production pile prefetch.
+  const readyFace = zone === "Graveyard" || zone === "Library" ? object(arrival.card, READY_FACE, "Hand") : null;
+  const activated = torrent.card.abilities.find(({ kind }) => kind === "Activated")!;
+  const stack = zone === "Exile" ? [{
+    id: ACTIVATION, source_id: ARRIVAL, controller: 0,
+    kind: { type: "ActivatedAbility", data: { source_id: ARRIVAL, ability: {
+      ...activated, source_id: ARRIVAL, source_incarnation: 1, controller: 0, targets: [],
+    } } },
+  }] : [];
   const mana = fixture.mana.map((color, i) => ({ color, source_id: 0, pip_id: i + 1, snow: false, restrictions: [] }));
   return {
     ...native, ability_onset_record: "Recorded", rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
     format_config: { ...(native.format_config as Json), min_players: 2, max_players: 2 },
     players: [0, 1].map((seat) => ({
-      ...player, id: seat, hand: seat === 0 ? [HAND] : [], library: [],
-      graveyard: seat === 0 && graveyard ? [ARRIVAL] : [], mana_pool: { mana: seat === 0 ? mana : [] },
+      ...player, id: seat, hand: seat === 0 ? readyFace ? [HAND, READY_FACE] : [HAND] : [],
+      library: seat === 0 && zone === "Library" ? [ARRIVAL] : [],
+      graveyard: seat === 0 && buried ? [ARRIVAL, PILE_TOP] : [], mana_pool: { mana: seat === 0 ? mana : [] },
     })),
-    seat_order: [0, 1], objects: { [HAND]: hand, ...(graveyard && { [ARRIVAL]: graveyard }), ...(host && { [HOST]: host }) },
-    battlefield: host ? [HOST] : [], stack: [], exile: [], command_zone: [], next_pip_id: mana.length + 1,
+    seat_order: [0, 1], objects: {
+      [HAND]: hand, ...(source && { [ARRIVAL]: source }), ...(buried && { [PILE_TOP]: buried }),
+      ...(readyFace && { [READY_FACE]: readyFace }),
+    },
+    battlefield: [], stack, exile: zone === "Exile" ? [ARRIVAL] : [], command_zone: [], next_pip_id: mana.length + 1,
     next_object_id: 20, next_timestamp: 20, priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
     waiting_for: { type: "Priority", data: { player: 0 } },
   };
@@ -239,9 +262,7 @@ async function observe(page: Page, backend: Backend, objectId = HAND) {
       if (!tile) return { released: false };
       if (getComputedStyle(tile).visibility === "visible") return { released: true };
       const artNode = tile.querySelector("img[data-permanent-art]");
-      if (!artNode) return { released: false };
-      const art = artNode.getBoundingClientRect();
-      if (!art.width || !art.height) return { released: false };
+      const art = artNode?.getBoundingClientRect() ?? new DOMRect();
       const target = { x: art.x, y: art.y, w: art.width, h: art.height };
       const mesh = flights?.flights.get(objectId)?.card;
       if (mesh && canvas) {
@@ -364,43 +385,55 @@ for (const backend of ["classic", "webgl"] as const) {
     await expectArtPixels(page, captured.png!, last.art);
   });
 
-  for (const scenario of ["Living Death", "Replenish"] as const) {
-    const attachment = scenario === "Replenish";
-    test(`${backend}: ${scenario} lands ${attachment ? "Pacifism without cropping" : "Llanowar Elves with a cropped flight frame"}`, async ({ page }) => {
+  for (const scenario of ["buried graveyard card reanimated", "land searched from the library", "return from exile"] as const) {
+    const { zone } = scenarios[scenario];
+    test(`${backend}: ${scenario} departs its pile, closes to art and touches down`, async ({ page }) => {
       await page.clock.install();
       const hand = await load(page, backend, scenario);
       await page.addStyleTag({ content: "[data-card-preview]{display:none!important}" });
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
-      await expect(async () => {
-        if (!await resolve.isVisible()) {
-          const { x, y } = await visibleHandCardPoint(hand);
-          await page.mouse.dblclick(x, y);
-          await page.mouse.move(2, 12);
-        }
-        await expect(resolve).toBeEnabled({ timeout: 2_000 });
-      }).toPass({ timeout: 15_000 });
+      if (zone !== "Exile") {
+        const { x, y } = await visibleHandCardPoint(hand);
+        await page.mouse.dblclick(x, y);
+        await page.mouse.move(2, 12);
+      }
+      await expect(resolve).toBeEnabled();
+      const pile = page.locator(`[data-${zone.toLowerCase()}-pile="0"]:visible`).first();
+      await expect(pile).toBeVisible();
+      if (zone === "Graveyard") await expect(pile.getByRole("img", { name: "Plains" })).toBeVisible();
       await observe(page, backend, ARRIVAL);
+      let proceed = resolve;
+      if (zone === "Library") {
+        await resolve.click();
+        const search = page.getByRole("dialog", { name: "Search Library" });
+        await search.getByRole("button").filter({ has: page.getByRole("img", { name: "Forest", exact: true }) }).click();
+        proceed = search.getByRole("button", { name: "Confirm", exact: true });
+      }
+      await expect(proceed).toBeEnabled();
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
       await page.evaluate(() => (window as ProbeWindow).stepArrivalAnimations!(0));
-      await resolve.click({ force: true });
+      const source = (await pile.boundingBox())!;
+      await proceed.click({ force: true });
 
-      let sawFlight = false;
-      let sawCrop = false;
+      let first: Sample | undefined;
+      let last: Sample | undefined;
       await expect.poll(async () => {
         await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
         await page.clock.runFor(FRAME_MS);
         const { sample, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
-        sawFlight ||= !!sample;
-        sawCrop ||= sample?.cropped === true;
+        if (sample) {
+          first ??= sample;
+          last = sample;
+        }
         return released;
       }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
-      expect(sawFlight, "the selected renderer must paint a flight before release").toBe(true);
-      expect(sawCrop).toBe(!attachment);
+      expect(first, "the selected renderer must paint a departure while the tile is veiled").toBeDefined();
+      expect(first!.cropped).toBe(false);
+      expect(Math.abs(first!.flight.x + first!.flight.w / 2 - source.x - source.width / 2)).toBeLessThan(8);
+      expect(Math.abs(first!.flight.y + first!.flight.h / 2 - source.y - source.height / 2)).toBeLessThan(8);
+      expect(last?.cropped, "the last veiled frame must show cropped art").toBe(true);
       const tile = page.locator(`[data-permanent-card="${ARRIVAL}"]`);
       await expect(tile.locator("img[data-permanent-art]")).toBeVisible();
-      if (attachment) {
-        await expect(page.locator(`[data-permanent-card="${HOST}"] [data-attach-peek] [data-permanent-card="${ARRIVAL}"]`)).toBeVisible();
-      }
     });
   }
 }
