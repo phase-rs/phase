@@ -27840,8 +27840,10 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
-        // CR 702.138a: the exile of an escape cost waits for the mana.
-        || (prepared.casting_variant != CastingVariant::Escape
+        // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
+        // (Terror of the Peaks), can have a required cost that waits for the mana.
+        || (prepared.origin_zone == Zone::Hand
+            && !static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
             && tap_cost_with_symbols_left_to_life(
                 state,
                 player,
@@ -29628,6 +29630,8 @@ pub fn can_pay_cost_after_auto_tap_with_probe(
 /// manual route makes the mana by hand first, as before. It doesn't cover:
 /// - a cast with other costs that wait for the mana: that payment always makes mana for the
 ///   whole cost first (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
+///   [`prepared_price_is_payable`] therefore asks only for a spell in hand, and only while no
+///   card imposes additional costs that aren't mana (Terror of the Peaks).
 /// - a cost that a minimum (Trinisphere) raises once life pays its symbols.
 /// - a player whose life can pay for ordinary mana as well (K'rrik, Son of Yawgmoth).
 /// - a player who can activate a mana ability that sacrifices something without making mana

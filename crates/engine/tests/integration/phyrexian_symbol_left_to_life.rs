@@ -33,19 +33,29 @@ struct Board {
 /// P0's main phase with `permanents` untapped and `spell` in hand; P1 has two
 /// Grizzly Bears, so that a target is asked for before the payment.
 fn board(spell: &str, permanents: &[&str], life: i32) -> Board {
-    board_with_spell_in(Zone::Hand, spell, permanents, life)
+    let bears = ["Grizzly Bears", "Grizzly Bears"];
+    board_against(&bears, Zone::Hand, spell, permanents, life)
 }
 
-/// As [`board`], with `spell` in `zone` and three Islands in P0's graveyard.
-fn board_with_spell_in(zone: Zone, spell: &str, permanents: &[&str], life: i32) -> Board {
+/// As [`board`], with these `creatures` for P1, `spell` in `zone`, and three Islands in P0's
+/// graveyard.
+fn board_against(
+    creatures: &[&str],
+    zone: Zone,
+    spell: &str,
+    permanents: &[&str],
+    life: i32,
+) -> Board {
     let db = shared_card_db().expect("the card fixture is committed");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain).with_life(P0, life);
     for name in permanents {
         scenario.add_real_card(P0, name, Zone::Battlefield, db);
     }
-    let creature = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let creatures: Vec<_> = creatures
+        .iter()
+        .map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db))
+        .collect();
     for _ in 0..3 {
         scenario.add_real_card(P0, "Island", Zone::Graveyard, db);
     }
@@ -63,7 +73,7 @@ fn board_with_spell_in(zone: Zone, spell: &str, permanents: &[&str], life: i32) 
     Board {
         runner,
         spell,
-        creature,
+        creature: creatures[0],
     }
 }
 
@@ -434,19 +444,60 @@ fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
             ],
             20,
         ),
-        // The exile of the escape cost waits for the mana.
+        // A required cost that waits for the mana. Escape: exile three cards.
         (
             Zone::Graveyard,
             "Phyrexian Metamorph",
             &["Underworld Breach", "Mana Crypt", "Talon Gates of Madara"],
             20,
         ),
+        // Festival of Embers: "During your turn, you may cast instant and sorcery spells from
+        // your graveyard by paying 1 life in addition to their other costs."
+        (
+            Zone::Graveyard,
+            "Dismember",
+            &["Festival of Embers", "Prismatic Lens"],
+            20,
+        ),
+        // Maestros Ascendancy: "[...] by sacrificing a creature in addition to paying its
+        // other costs."
+        (
+            Zone::Graveyard,
+            "Dismember",
+            &["Maestros Ascendancy", "Memnite", "Prismatic Lens"],
+            20,
+        ),
     ] {
-        let board = board_with_spell_in(zone, spell, permanents, life);
+        let board = board_against(&["Grizzly Bears"], zone, spell, permanents, life);
         assert!(
             board.offer().is_none() || board.least_life().is_some(),
             "{spell}: {permanents:?}"
         );
+    }
+}
+
+#[test]
+fn a_target_that_costs_life_is_not_refused() {
+    // Terror of the Peaks: "Spells your opponents cast that target this creature cost an
+    // additional 3 life to cast." The rules allow both casts, but the engine finds only the one
+    // with Wastes. Should the other be offered one day, this target must be accepted too.
+    for source in ["Wastes", "Prismatic Lens"] {
+        let creatures = ["Terror of the Peaks", "Grizzly Bears"];
+        let mut board = board_against(&creatures, Zone::Hand, "Dismember", &[source], 20);
+        let offer = board.offer();
+        assert!(offer.is_some() || source != "Wastes");
+        if let Some(offer) = offer {
+            board.runner.act(offer).expect("the offer is legal");
+            board.answer(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(board.creature)),
+            });
+            // The 3 life are paid before the prompt for the symbols.
+            board.answer(GameAction::SubmitPhyrexianChoices {
+                choices: vec![PayLife, PayLife],
+            });
+            assert_eq!(board.count(Zone::Stack, "Dismember"), 1, "{source}");
+            assert_eq!(board.runner.life(P0), 20 - 3 - 4, "{source}");
+        }
     }
 }
 
@@ -508,7 +559,8 @@ fn an_escaped_spell_is_paid_as_before() {
             other,
         ];
         let spell = "Phyrexian Metamorph";
-        let mut board = board_with_spell_in(Zone::Graveyard, spell, &permanents, life);
+        let bears = ["Grizzly Bears"];
+        let mut board = board_against(&bears, Zone::Graveyard, spell, &permanents, life);
         for _ in 0..2 {
             board.tap_for_mana("Wastes");
         }
