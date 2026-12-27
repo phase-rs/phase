@@ -24083,7 +24083,6 @@ mod tests {
             amount: 1,
             applied: Default::default(),
             damage_source: Default::default(),
-            dealer: Default::default(),
         }];
         assert!(
             crate::game::replacement::proposed_event_prompt_cause(

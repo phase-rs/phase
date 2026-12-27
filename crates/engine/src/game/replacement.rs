@@ -10,10 +10,10 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
@@ -4195,7 +4195,6 @@ fn prevention_shield_route(
 
 /// CR 614.5 + CR 614.9: split an exact, validated share after marking the
 /// replacement. Both portions inherit the entire history of this occurrence.
-/// The child retains the parent's source incarnation and its recorded name for loss attribution.
 fn split_redirect(
     event: &mut ProposedEvent,
     destination: TargetRef,
@@ -7267,7 +7266,6 @@ fn lose_life_applier(
             amount,
             applied,
             damage_source,
-            dealer,
         } = event
         else {
             return ApplyResult::Modified(event);
@@ -7287,7 +7285,6 @@ fn lose_life_applier(
             amount: new_amount,
             applied,
             damage_source,
-            dealer,
         });
     }
 
@@ -7301,7 +7298,6 @@ fn lose_life_applier(
                 amount,
                 applied,
                 damage_source,
-                dealer,
             },
             Effect::LoseLife {
                 amount: replacement_amount,
@@ -7315,7 +7311,6 @@ fn lose_life_applier(
                     amount: new_amount,
                     applied: applied.clone(),
                     damage_source: *damage_source,
-                    dealer: *dealer,
                 });
             }
         }
@@ -25199,6 +25194,7 @@ fn append_combat_split_portions(
     use super::combat::DamageTarget;
     let entry = pass.entries.get(parent).cloned();
     for portion in take_combat_split_portions(state) {
+        pass.split = DamageBatchSplit::Split;
         let target = match portion.target {
             TargetRef::Object(object) => DamageTarget::Object(object),
             TargetRef::Player(player) => DamageTarget::Player(player),
@@ -25285,6 +25281,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -25611,6 +25609,9 @@ impl CombatOrders {
                 same_combat_credit(&pass.entries, &self.slots, a, b)
             })
             .expect("the combat decision was checked against these offers");
+        if !lineage.is_empty() {
+            pass.split = DamageBatchSplit::Split;
+        }
         let mut children = HashMap::new();
         for (parent, child) in lineage {
             let slot = self.slots[&parent];
@@ -27808,9 +27809,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -29219,7 +29223,6 @@ mod tests {
                     amount: 1,
                     applied: HashSet::new(),
                     damage_source: Default::default(),
-                    dealer: Default::default(),
                 },
                 vec![
                     ReplacementEvent::LoseLife,
@@ -31303,7 +31306,6 @@ mod tests {
             amount,
             applied: HashSet::new(),
             damage_source: Default::default(),
-            dealer: Default::default(),
         }
     }
 
@@ -42816,7 +42818,6 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
-            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);
@@ -42885,7 +42886,6 @@ mod tests {
                         amount: 3,
                         applied: HashSet::new(),
                         damage_source: Default::default(),
-                        dealer: Default::default(),
                     },
                     &mut events,
                 );
@@ -42922,7 +42922,6 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
-                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42954,7 +42953,6 @@ mod tests {
                 amount: 3,
                 applied: HashSet::new(),
                 damage_source: Default::default(),
-                dealer: Default::default(),
             },
             &mut events,
         );
@@ -42999,7 +42997,6 @@ mod tests {
             amount: 3,
             applied: HashSet::new(),
             damage_source: Default::default(),
-            dealer: Default::default(),
         };
         let mut events = Vec::new();
         let result = replace_event(&mut state, proposed, &mut events);

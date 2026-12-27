@@ -4,7 +4,7 @@
 //! `game::game_record`, and public: every viewer receives the same record. Only
 //! [`DamageTally`] and [`LossNotes`] are never sent; what they lead to is published in the record.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -40,7 +40,7 @@ pub struct DepartedPlayer {
     pub player: PlayerId,
     /// CR 104.3: every reason that applied, as `GameEvent::PlayerLost` reported them.
     pub reasons: BTreeSet<LossReason>,
-    /// CR 810.8a: the player left only because a teammate they share life with lost;
+    /// CR 810.8a / CR 810.8b: the player left only because a teammate they share life with lost;
     /// `reasons` are then the teammate's.
     pub with_teammate: bool,
     /// The place the player has now that they are out. Absent while a teammate is still
@@ -61,7 +61,7 @@ pub struct DepartedPlayer {
     pub final_blow: Option<FinalBlow>,
 }
 
-/// CR 704.5a + CR 903.10a: the one source that brought a player from above the limit to a loss
+/// CR 704.5a / CR 704.6a / CR 903.10a: the one source that took a player from above the limit to a loss
 /// since the check before. Teammates who leave together have the same one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FinalBlow {
@@ -221,41 +221,6 @@ pub struct SeenCommanderHit {
 pub struct LossNotes {
     #[serde(default)]
     pub notes: Vec<LossNote>,
-    /// Each source's name when its first hit entered delivery, including unknown names.
-    #[serde(default, with = "first_name_entries")]
-    pub first_names: BTreeMap<ObjectIncarnationRef, Option<String>>,
-}
-
-// Keep the sequence of source/name records used by saved games, in source order.
-mod first_name_entries {
-    use super::{BTreeMap, ObjectIncarnationRef};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    struct FirstName<Name> {
-        source: ObjectIncarnationRef,
-        name: Option<Name>,
-    }
-
-    pub(super) fn serialize<S: Serializer>(
-        names: &BTreeMap<ObjectIncarnationRef, Option<String>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(names.iter().map(|(&source, name)| FirstName {
-            source,
-            name: name.as_deref(),
-        }))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<BTreeMap<ObjectIncarnationRef, Option<String>>, D::Error> {
-        let mut names = BTreeMap::new();
-        for FirstName { source, name } in Vec::<FirstName<String>>::deserialize(deserializer)? {
-            names.entry(source).or_insert(name);
-        }
-        Ok(names)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,8 +258,8 @@ pub enum NotedSource {
     Alone {
         source: ObjectIncarnationRef,
         controller: PlayerId,
-        /// What every player saw of it. Absent if one of its hits was hidden from someone.
-        card: Option<Arc<ShownCard>>,
+        /// What every player saw of it at delivery.
+        card: Arc<ShownCard>,
         cause: BlowCause,
         amount: u32,
         /// Absent when several teammates took it.
@@ -302,31 +267,6 @@ pub enum NotedSource {
     },
     /// More than one source, or one nobody named.
     SeveralOrUnknown,
-}
-
-/// The damage behind a life loss, carried by the proposed loss for [`LossNotes`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DamageDealer {
-    pub source: ObjectIncarnationRef,
-    pub controller: PlayerId,
-    /// The damage dealt, before anything changed the life loss.
-    pub damage: u32,
-}
-
-impl DamageDealer {
-    /// `None` without an incarnation: the id may belong to a later object (CR 400.7).
-    pub fn new(
-        source_id: ObjectId,
-        incarnation: Option<u64>,
-        controller: PlayerId,
-        damage: u32,
-    ) -> Option<Self> {
-        Some(Self {
-            source: ObjectIncarnationRef::of(source_id, incarnation?),
-            controller,
-            damage,
-        })
-    }
 }
 
 /// One life total's place in a finished game.

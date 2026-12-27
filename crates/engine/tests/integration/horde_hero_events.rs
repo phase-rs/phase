@@ -2327,7 +2327,6 @@ fn start_rampage_and_wait_for_replacement(runner: &mut GameRunner) -> Vec<GameEv
 #[test]
 fn partial_redirect_rampage_resumes_before_running_later_steps() {
     use engine::types::game_state::PersistedGameState;
-    use engine::types::identifiers::ObjectIncarnationRef;
     use engine::types::proposed_event::ProposedEvent;
 
     let mut state = hero_event_game();
@@ -2363,22 +2362,6 @@ fn partial_redirect_rampage_resumes_before_running_later_steps() {
         other => panic!("expected Rampage damage, got {other:?}"),
     };
     assert_eq!(event_target(&runner), 1);
-    let source = &runner.state().objects[&rampage];
-    let reference = ObjectIncarnationRef::of(rampage, source.incarnation);
-    let notes = runner
-        .state()
-        .loss_notes
-        .get()
-        .as_ref()
-        .expect("live loss notes");
-    assert_eq!(
-        notes
-            .first_names
-            .get(&reference)
-            .and_then(|name| name.as_deref()),
-        Some("Event: Bebop's Rampage"),
-        "the first proposed damage captured Rampage's name before the batch paused"
-    );
     assert_eq!(
         runner.state().objects[&nomads].damage_marked(Reader::Outside),
         0
@@ -2878,7 +2861,7 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
 /// CR 614.9 + CR 120.3a + CR 810.8c: the redirected point is still Rampage's
 /// damage, and it takes the heroes' last shared life.
 #[test]
-fn rampage_redirect_to_hero_records_final_blow() {
+fn split_rampage_damage_kills_a_hero_without_naming_a_card() {
     use engine::game::deck_loading::{create_object_from_card_face, load_horde_library};
     use engine::game::derived_views::derive_views;
     use engine::game::functioning_abilities::active_replacements;
@@ -2886,7 +2869,6 @@ fn rampage_redirect_to_hero_records_final_blow() {
     use engine::game::zones::move_to_zone;
     use engine::types::ability::{DamageRedirectTarget, PreventionAmount, ShieldKind};
     use engine::types::events::LossReason;
-    use engine::types::game_record::BlowCause;
     use engine::types::mana::{ManaType, ManaUnit};
 
     let db = crate::support::shared_card_db().expect("integration card database");
@@ -3029,22 +3011,7 @@ fn rampage_redirect_to_hero_records_final_blow() {
         .find(|player| player.player == HERO1)
         .expect("reach guard: the hero left the game");
     assert!(departed.reasons.contains(&LossReason::LifeTotal));
-    assert_eq!(
-        departed.final_blow.as_ref().map(|blow| (
-            blow.card.name.as_str(),
-            blow.controller,
-            blow.cause,
-            blow.amount,
-            blow.taken_by,
-        )),
-        Some((
-            "Event: Bebop's Rampage",
-            HORDE,
-            BlowCause::Damage,
-            1,
-            Some(HERO1)
-        )),
-    );
+    assert!(departed.final_blow.is_none());
 }
 
 /// CR 608.2c + CR 615.12: the actual Rampage instruction deals both

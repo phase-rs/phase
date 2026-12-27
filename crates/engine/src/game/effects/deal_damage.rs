@@ -1,3 +1,4 @@
+use crate::game::game_record::DamageAttribution;
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -37,7 +38,6 @@ use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
-use crate::types::game_record::DamageDealer;
 use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
     DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
@@ -422,16 +422,6 @@ fn no_damage_source_resolved(ability: &ResolvedAbility, events: &mut Vec<GameEve
 }
 
 impl DamageContext {
-    pub(crate) fn record_source_name(&self, state: &mut GameState) {
-        if let Some(incarnation) = self.source_incarnation {
-            crate::game::game_record::record_damage_source_name(
-                state,
-                ObjectIncarnationRef::of(self.source_id, incarnation),
-                self.source_name.as_deref(),
-            );
-        }
-    }
-
     fn named_source(&self) -> NamedDamageSource {
         NamedDamageSource {
             snapshot: DamageContextSnapshot::from(self),
@@ -795,15 +785,39 @@ pub(crate) fn apply_damage_to_target(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageResult, EffectError> {
+    apply_damage_to_target_naming(
+        state,
+        ctx,
+        target,
+        amount,
+        is_combat,
+        DamageAttribution::Unnamed,
+        events,
+    )
+}
+
+fn apply_damage_to_target_naming(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    target: TargetRef,
+    amount: u32,
+    is_combat: bool,
+    attribution: DamageAttribution,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageResult, EffectError> {
     let proposed = match pre_replacement_damage_gate(state, ctx, &target, amount, is_combat) {
         DamageGateOutcome::Proposed(proposed) => proposed,
         DamageGateOutcome::Gated => return Ok(DamageResult::Applied(0)),
     };
 
-    ctx.record_source_name(state);
     match replacement::replace_event(state, proposed, events) {
-        ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement(
-            state, ctx, event, is_combat, events,
+        ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement_naming(
+            state,
+            ctx,
+            event,
+            is_combat,
+            attribution,
+            events,
         )),
         ReplacementResult::Prevented => {
             // CR 615.5: A prevention effect's additional effect (e.g.
@@ -860,16 +874,6 @@ fn park_damage_context(state: &mut GameState, ctx: &DamageContext) {
     }
 }
 
-/// CR 120.3 + CR 120.4b: Apply a post-replacement `ProposedEvent::Damage` to the game state.
-///
-/// Extracted from `apply_damage_to_target`'s Execute arm so the same logic can be
-/// invoked by `handle_replacement_choice` when a player accepts a damage replacement
-/// choice. Handles wither/infect (CR 702.80 / CR 702.90), planeswalker loyalty
-/// (CR 120.3c / CR 306.8), creature damage marking (CR 120.3e), poison
-/// (CR 702.90 / CR 702.164c),
-/// life loss (CR 120.3a), excess damage (CR 120.10), damage record tracking, and
-/// lifelink (CR 702.15b / CR 120.3f).
-///
 /// CR 120.10: Compute excess damage beyond lethal/loyalty/defense for one
 /// damage leg. If a permanent has multiple card types among creature,
 /// planeswalker, and battle, its excess damage is the greatest calculated
@@ -994,6 +998,26 @@ pub(crate) fn apply_damage_after_replacement(
     ctx: &DamageContext,
     event: ProposedEvent,
     is_combat: bool,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
+    apply_damage_after_replacement_naming(
+        state,
+        ctx,
+        event,
+        is_combat,
+        DamageAttribution::Unnamed,
+        events,
+    )
+}
+
+/// CR 120.4c: process the results of post-replacement damage.
+/// The caller may opt in to naming a source only on an uninterrupted delivery.
+pub(in crate::game) fn apply_damage_after_replacement_naming(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: ProposedEvent,
+    is_combat: bool,
+    attribution: DamageAttribution,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
     let ProposedEvent::Damage {
@@ -1264,12 +1288,7 @@ pub(crate) fn apply_damage_after_replacement(
                     state,
                     *player_id,
                     ctx.source_id,
-                    DamageDealer::new(
-                        ctx.source_id,
-                        ctx.source_incarnation,
-                        ctx.controller,
-                        actual_amount,
-                    ),
+                    attribution.dealer(&event, ctx.controller, actual_amount),
                     actual_amount,
                     events,
                 )
@@ -3287,38 +3306,11 @@ impl BatchPortion {
 /// survivor is delivered and processed into its results, and the instruction's
 /// `EffectResolved` (`kind`) follows the last. When a player's answer is needed (a rider's
 /// prompt or a CR 616.1 order choice in replacement, a choice in delivery) the rest of the batch
-/// is parked as one `Effect::ResumeDamageBatch` that resumes in `run_damage_batch`, so the phases
-/// keep their order through every pause.
+/// is parked as one `Effect::ResumeDamageBatch` that resumes here, so the phases keep their
+/// order through every pause.
 ///
 /// CR 608.2c: reports who places the instruction's tail (`DamageTail`): the park decides it,
 /// and completion leaves it to the chain.
-fn start_damage_batch(
-    state: &mut GameState,
-    ability: &ResolvedAbility,
-    kind: EffectKind,
-    portions: Vec<BatchPortion>,
-    parked: ParkedDamageBatch,
-    events: &mut Vec<GameEvent>,
-) -> Result<DamageTail, EffectError> {
-    // Capture all opening sources before any leg can pause. A legacy continuation
-    // portion belongs to an instruction that has already started.
-    if !legacy_damage_portion(ability) {
-        for portion in &portions {
-            let (ctx, deals_damage) = match portion {
-                BatchPortion::Gated { ctx, event } => (
-                    ctx,
-                    matches!(event, ProposedEvent::Damage { amount: 1.., .. }),
-                ),
-                BatchPortion::Ungated { ctx, amount, .. } => (ctx, *amount > 0),
-            };
-            if deals_damage {
-                ctx.record_source_name(state);
-            }
-        }
-    }
-    run_damage_batch(state, ability, kind, Vec::new(), portions, parked, events)
-}
-
 fn run_damage_batch(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -4068,6 +4060,14 @@ fn run_damage_batch_phases(
     {
         lifelink = Some(commit_split_damage(state, &mut replaced, legacy_credit));
     }
+    let attribution = if matches!(schedule.origin, DamageBatchOrigin::InternalDamage { .. })
+        || legacy_damage_portion(ability)
+        || matches!(ability.effect, Effect::ResumeDamageBatch { .. })
+    {
+        DamageAttribution::Unnamed
+    } else {
+        DamageAttribution::for_resolution(state, ability)
+    };
     for (index, (ctx, event)) in replaced.iter().enumerate() {
         let delivered = if let Some(results) = &mut lifelink {
             let remaining = &replaced[index..];
@@ -4099,7 +4099,14 @@ fn run_damage_batch_phases(
                     continue;
                 }
             }
-            apply_damage_after_replacement(state, ctx, event.clone(), false, events)
+            apply_damage_after_replacement_naming(
+                state,
+                ctx,
+                event.clone(),
+                false,
+                attribution,
+                events,
+            )
         };
         // CR 104.1: a delivery that ended the game ends the batch.
         if state.game_end.is_some() {
@@ -5272,10 +5279,11 @@ pub(crate) fn run_object_damage_batch(
             amount,
         })
         .collect();
-    start_damage_batch(
+    run_damage_batch(
         state,
         ability,
         kind,
+        Vec::new(),
         portions,
         ParkedDamageBatch {
             schedule,
@@ -5374,10 +5382,11 @@ fn run_internal_damage_batch(
         })
         .collect();
     replacement::with_damage_batch(state, &ability, |state| {
-        start_damage_batch(
+        run_damage_batch(
             state,
             &ability,
             EffectKind::DealDamage,
+            Vec::new(),
             portions,
             ParkedDamageBatch {
                 schedule: DamageBatchSchedule {
@@ -7632,9 +7641,23 @@ fn resolve_with_splice(
     // recipients behind its answer (`park_recipients_behind_paused_rider`).
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution =
+        if legacy_damage_portion(ability) || splice == RemainingDamageSplice::BeforeContinuation {
+            DamageAttribution::Unnamed
+        } else {
+            DamageAttribution::for_resolution(state, ability)
+        };
     if let Some(distribution) = &ability.distribution {
         for (i, (target, amount)) in distribution.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), *amount, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *amount,
+                false,
+                attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -7668,7 +7691,15 @@ fn resolve_with_splice(
         }
     } else {
         for (i, target) in effective_targets.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), num_dmg, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                num_dmg,
+                false,
+                attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -8956,10 +8987,11 @@ fn resolve_each_target_power_damage(
             event,
         })
         .collect();
-    start_damage_batch(
+    run_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
+        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -9034,8 +9066,17 @@ fn resolve_all_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution = DamageAttribution::for_resolution(state, ability);
     for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
-        match apply_damage_to_target(state, &ctx, target.clone(), *num_dmg, false, events)? {
+        match apply_damage_to_target_naming(
+            state,
+            &ctx,
+            target.clone(),
+            *num_dmg,
+            false,
+            attribution,
+            events,
+        )? {
             // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
             // sacrifice) holds the remaining recipients behind its answer.
             DamageResult::Applied(_)
@@ -9650,9 +9691,18 @@ fn resolve_each_player_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution = DamageAttribution::for_resolution(state, ability);
     for (i, (_, target, dmg)) in portions.iter().enumerate() {
         if *dmg > 0 {
-            let result = apply_damage_to_target(state, &ctx, target.clone(), *dmg, false, events)?;
+            let result = apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *dmg,
+                false,
+                attribution,
+                events,
+            )?;
             let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
             if matches!(result, DamageResult::NeedsChoice) || rider_paused {
                 // CR 120.3 + CR 616.1e: Remaining players must resume after the
@@ -10145,10 +10195,11 @@ fn resolve_each_deals_equal_to_power_portions(
             })
         })
         .collect();
-    start_damage_batch(
+    run_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
+        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,
@@ -10353,10 +10404,11 @@ fn resolve_each_source_deals_damage_portions(
             amount,
         })
         .collect();
-    start_damage_batch(
+    run_damage_batch(
         state,
         ability,
         EffectKind::from(&ability.effect),
+        Vec::new(),
         portions,
         ParkedDamageBatch::default(),
         events,

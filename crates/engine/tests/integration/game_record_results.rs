@@ -3580,81 +3580,6 @@ fn blow(
     Some((name.to_owned(), controller, cause, amount, taken_by))
 }
 
-/// A saved batch's remaining raw portion reads the live source name at delivery.
-/// Resuming it must neither replace the first name nor invent one for an older save.
-#[test]
-fn resumed_damage_batch_does_not_capture_a_changed_source_name() {
-    use engine::game::effects::resolve_ability_chain;
-    use engine::types::ability::{EffectKind, RawDamagePortion, ResolvedAbility};
-    use engine::types::identifiers::ObjectIncarnationRef;
-
-    for first_name_saved in [true, false] {
-        let mut scenario = GameScenario::new();
-        let source = scenario.add_creature(P0, "Original name", 2, 2).id();
-        let mut runner = scenario.build();
-        let state = runner.state_mut();
-        let before = state.players[1].life;
-        let reference = ObjectIncarnationRef::of(source, state.objects[&source].incarnation);
-        let carrier = ResolvedAbility::new(
-            Effect::ResumeDamageBatch {
-                kind: EffectKind::DamageAll,
-                replaced: Vec::new(),
-                remaining: vec![RawDamagePortion {
-                    source,
-                    target: TargetRef::Player(P1),
-                    amount: 1,
-                }],
-                awaiting: None,
-            },
-            Vec::new(),
-            source,
-            P0,
-        );
-        let saved_name = first_name_saved.then(|| Some("Original name".to_owned()));
-        if let Some(name) = &saved_name {
-            Arc::make_mut(
-                state
-                    .loss_notes
-                    .get_mut()
-                    .as_mut()
-                    .expect("live loss notes"),
-            )
-            .first_names
-            .insert(reference, name.clone());
-        }
-
-        let dealer = state
-            .objects
-            .get_mut(&source)
-            .expect("the same source is live");
-        dealer.name = "Changed name".to_owned();
-        dealer.base_name.clone_from(&dealer.name);
-        resolve_ability_chain(state, &carrier, &mut Vec::new(), 0).expect("resume the saved batch");
-
-        assert_eq!(state.players[1].life, before - 1);
-        assert_eq!(
-            state.damage_dealt_this_turn.iter().next().map(|hit| (
-                hit.source_id,
-                hit.source_incarnation,
-                hit.source_name.as_str(),
-                hit.amount,
-            )),
-            Some((source, Some(reference.incarnation), "Changed name", 1)),
-            "reach guard: the same incarnation dealt the pending portion under its live name"
-        );
-        assert_eq!(
-            state
-                .loss_notes
-                .get()
-                .as_ref()
-                .expect("live loss notes")
-                .first_names
-                .get(&reference),
-            saved_name.as_ref(),
-        );
-    }
-}
-
 /// This turn's damage `source` dealt to `player`, as amounts.
 fn hit_amounts(state: &GameState, source: ObjectId, player: PlayerId) -> Vec<u32> {
     state
@@ -4333,7 +4258,7 @@ fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
             &note.by,
             NotedSource::Alone {
                 controller: P0,
-                card: Some(card),
+                card,
                 amount: 12,
                 taken_by: Some(P1),
                 ..
@@ -4597,10 +4522,9 @@ fn two_players_out_in_one_check_each_name_their_own_card() {
     }
 }
 
-/// Mogg Fanatic sacrifices itself for its damage, so it has left by the time P1 loses; the source
-/// is named without its printing.
+/// Mogg Fanatic sacrifices itself for its damage, so the loss names no card.
 #[test]
-fn a_source_that_left_is_named_without_a_printing() {
+fn a_source_that_left_before_its_hit_is_not_named() {
     let mut scenario = duel();
     let mogg = on_board(&mut scenario, P0, "Mogg Fanatic");
     let mut runner = scenario.build();
@@ -4618,17 +4542,154 @@ fn a_source_that_left_is_named_without_a_printing() {
     let left = departed_player(state, P1);
     assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
     assert_eq!(left.life, Some(0));
-    let named = left.final_blow.expect("Mogg Fanatic is named");
-    assert_eq!(named.card.name, "Mogg Fanatic");
-    assert_eq!(named.card.printed_ref, printed);
-    assert_eq!(
-        named.card.printing, None,
-        "a source that left keeps no printing"
+    assert_eq!(final_blow(state, P1), None);
+}
+
+/// CR 510.1 + CR 510.2: the player takes lethal trample damage after the assignment answer.
+#[test]
+fn lethal_damage_after_a_combat_assignment_is_unnamed() {
+    let mut scenario = duel();
+    let dreadmaw = on_board(&mut scenario, P0, "Colossal Dreadmaw");
+    let wall = on_board(&mut scenario, P1, "Wall of Omens");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    declare_attack(&mut runner, &[dreadmaw]);
+    play_until(&mut runner, "declare blockers", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P1, .. }
+        )
+    });
+    runner
+        .declare_blockers(&[(wall, dreadmaw)])
+        .expect("block Dreadmaw");
+    play_until(&mut runner, "assign trample damage", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AssignCombatDamage { player: P0, attacker_id, total_damage: 6, .. }
+                if attacker_id == dreadmaw
+        )
+    });
+    assert_eq!(runner.life(P1), 2);
+    runner
+        .act(GameAction::AssignCombatDamage {
+            mode: Default::default(),
+            assignments: vec![(wall, 4)],
+            trample_damage: 2,
+            controller_damage: 0,
+        })
+        .expect("assign four to the Wall and two to P1");
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    assert_eq!(hit_amounts(runner.state(), dreadmaw, P1), [2]);
+    assert_eq!(departed_player(runner.state(), P1).life, Some(0));
+    assert_eq!(final_blow(runner.state(), P1), None);
+}
+
+/// CR 730.2a: Gemrazer merges underneath the copied Bears. Their current face is
+/// Colossapede, but the printed reference on the merge still names Grizzly Bears.
+#[test]
+fn lethal_damage_from_a_merge_with_a_mismatched_printed_face_is_unnamed() {
+    let mut scenario = duel();
+    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+    let colossapede = on_board(&mut scenario, P1, "Colossapede");
+    let alteration = in_hand(&mut scenario, P0, "Metamorphic Alteration");
+    let gemrazer = in_hand(&mut scenario, P0, "Gemrazer");
+    let mut runner = scenario.build();
+    ready(&mut runner, P0, &[BLUE, ManaType::Colorless]);
+    runner
+        .cast(alteration)
+        .target_object(bears)
+        .copy_target(colossapede)
+        .resolve();
+    assert_eq!(runner.state().objects[&bears].name, "Colossapede");
+    ready(&mut runner, P0, &[GREEN; 3]);
+    runner
+        .cast(gemrazer)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(bears)
+        .resolve();
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Bottom,
+        })
+        .expect("merge below the copy");
+    runner.advance_until_stack_empty();
+
+    let merged = &runner.state().objects[&bears];
+    assert_eq!(merged.merged_components.len(), 2);
+    assert_eq!(merged.name, "Colossapede");
+    assert_ne!(
+        merged
+            .printed_ref
+            .as_ref()
+            .expect("merged printing")
+            .face_name,
+        merged.name
     );
-    assert_eq!(
-        (named.controller, named.cause, named.amount, named.taken_by),
-        (P0, BlowCause::Damage, 1, Some(P1))
-    );
+    set_life(&mut runner, &[P1], 5);
+    attack(&mut runner, &[bears]);
+    assert_over(&runner, false);
+    assert_eq!(hit_amounts(runner.state(), bears, P1), [5]);
+    assert_eq!(departed_player(runner.state(), P1).life, Some(0));
+    assert_eq!(final_blow(runner.state(), P1), None);
+}
+
+/// CR 112.2 + CR 615.5: the borrowed spell's prevention rider deals damage after the
+/// spell has left the stack. Its owner isn't the controller who cast the spell.
+#[test]
+fn a_borrowed_deflecting_palm_names_nobody() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let palm = scenario.add_real_card(P2, "Deflecting Palm", Zone::Library, db());
+    let grasp = in_hand(&mut scenario, P0, "Praetor's Grasp");
+    let bears = on_board(&mut scenario, P1, "Grizzly Bears");
+    for seat in [P0, P1] {
+        scenario.add_real_card(seat, "Mountain", Zone::Library, db());
+    }
+    let mut runner = scenario.build();
+    ready(&mut runner, P0, &[BLACK; 3]);
+    runner
+        .cast(grasp)
+        .target_player(P2)
+        .search_first_legal()
+        .accept_optional()
+        .resolve();
+    assert_eq!(runner.state().objects[&palm].zone, Zone::Exile);
+
+    next_turn_of(&mut runner, P1);
+    set_life(&mut runner, &[P1], 2);
+    ready(&mut runner, P0, &[RED, WHITE]);
+    runner.cast(palm).commit();
+    let state = runner.state();
+    assert_eq!(state.objects[&palm].owner, P2);
+    assert!(state
+        .stack
+        .back()
+        .is_some_and(|entry| entry.id == palm && entry.controller == P0));
+    play_until(&mut runner, "Palm asks for a source", |runner| {
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::DamageSourceChoice { player: P0, options, .. } if options.contains(&bears)
+        )
+    });
+    runner
+        .act(GameAction::ChooseDamageSource { source: bears })
+        .expect("P0 shields against the Bears");
+    assert_eq!(runner.state().objects[&palm].zone, Zone::Graveyard);
+
+    declare_attack_on(&mut runner, &[bears], P0);
+    play_until(&mut runner, "the Palm's rider kills P1", |runner| {
+        runner.state().players[1].is_eliminated
+    });
+    let state = runner.state();
+    assert!(hit_amounts(state, bears, P0).is_empty());
+    assert_eq!(hit_amounts(state, palm, P1), [2]);
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
 }
 
 /// Conceding at 1 life after the hit has been checked, losing by drawing from an empty library
@@ -5012,17 +5073,14 @@ fn choose_replacement_first(runner: &mut GameRunner, player: PlayerId, source: O
         .expect("choose the replacement order");
 }
 
-/// Metamorphic Alteration ({1}{U}: "Enchant creature / As this Aura enters, choose a creature. /
-/// Enchanted creature is a copy of the chosen creature.") makes P0's Grizzly Bears a copy of
-/// Colossapede, and it deals the last damage as Colossapede. Its hit is noted after the other
-/// attacker's: Boggart Ram-Gang (wither) leaves counters on its blocker, and P1 orders P0's
-/// Vorinclex and their own Winding Constrictor for them. When P2, who owns the Aura, gives up at
-/// that choice (CR 800.4a), the attacker is Grizzly Bears again before its hit is noted. That is
-/// not what dealt the damage (CR 510.2), so nobody is named.
+/// Metamorphic Alteration makes Grizzly Bears a copy of Colossapede. Boggart Ram-Gang's
+/// blocker asks for a counter order before the hit is recorded. Whether the Aura stays
+/// or leaves with its owner (CR 800.4a), the resumed hit names no card.
 #[test]
-fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
-    for aura_owner_leaves in [false, true] {
+fn a_copy_whose_hit_resumes_after_a_counter_order_is_not_named() {
+    for (aura_owner_leaves, with_opening_hit) in [(false, false), (true, false), (false, true)] {
         let mut scenario = card_game(FormatConfig::free_for_all(), 3);
+        let opening = with_opening_hit.then(|| on_board(&mut scenario, P0, "Grizzly Bears"));
         let ram_gang = on_board(&mut scenario, P0, "Boggart Ram-Gang");
         let bears = on_board(&mut scenario, P0, "Grizzly Bears");
         on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
@@ -5046,9 +5104,10 @@ fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
             "reach guard: the Bears are a copy"
         );
         next_turn_of(&mut runner, P0);
-        set_life(&mut runner, &[P1], 5);
+        set_life(&mut runner, &[P1], if with_opening_hit { 7 } else { 5 });
+        let attackers: Vec<_> = opening.into_iter().chain([ram_gang, bears]).collect();
 
-        declare_attack_on(&mut runner, &[ram_gang, bears], P1);
+        declare_attack_on(&mut runner, &attackers, P1);
         play_until(&mut runner, "the blockers", |runner| {
             matches!(
                 runner.state().waiting_for,
@@ -5069,6 +5128,22 @@ fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
             5,
             "reach guard: the copy's hit comes after the choice"
         );
+        if let Some(opening) = opening {
+            let state = runner.state();
+            assert_eq!(hit_amounts(state, opening, P1), [2]);
+            let notes = &state
+                .loss_notes
+                .get()
+                .as_ref()
+                .expect("live loss notes")
+                .notes;
+            assert!(matches!(
+                notes.as_slice(),
+                [note] if note.total == LossTotal::Life(P1)
+                    && matches!(&note.by, NotedSource::Alone { card, amount: 2, .. }
+                        if card.name == "Grizzly Bears")
+            ));
+        }
         if aura_owner_leaves {
             concede(&mut runner, P2);
             assert_eq!(
@@ -5087,11 +5162,10 @@ fn a_copy_is_named_as_it_was_when_it_dealt_the_damage() {
         assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
         assert_eq!(left.life, Some(0));
         assert_eq!(hit_amounts(state, bears, P1), [5]);
-        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
         assert_eq!(
             final_blow(state, P1),
-            named.filter(|_| !aura_owner_leaves),
-            "the Aura's owner left: {aura_owner_leaves}"
+            None,
+            "the resumed hit counts even when an earlier hit was named"
         );
     }
 }
@@ -5170,12 +5244,8 @@ fn a_copy_whose_aura_is_sacrificed_before_its_hit_is_not_named() {
         let left = departed_player(state, P1);
         assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
         assert_eq!(hit_amounts(state, bears, P1), [5]);
-        let named = blow("Colossapede", P0, BlowCause::Damage, 5, Some(P1));
-        assert_eq!(
-            final_blow(state, P1),
-            named.filter(|_| !aura_is_sacrificed),
-            "the Aura was sacrificed: {aura_is_sacrificed}"
-        );
+        assert_eq!(left.life, Some(0));
+        assert_eq!(final_blow(state, P1), None);
     }
 }
 
@@ -5269,12 +5339,8 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_its_hits() {
             [(P1, "Lightning-Rig Crew", 4), (P2, last_name, dealt)],
             "reach guard: the two hits record the source's name when dealt"
         );
-        let named = blow("Lightning-Rig Crew", P0, BlowCause::Damage, 4, Some(P2));
-        assert_eq!(
-            final_blow(state, P2),
-            named.filter(|_| !aura_owner_leaves),
-            "the Aura's owner left: {aura_owner_leaves}"
-        );
+        assert_eq!(left.life, Some(2 - dealt as i32));
+        assert_eq!(final_blow(state, P2), None);
     }
 }
 
@@ -5351,17 +5417,13 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_damage_clauses() {
         let left = departed_player(state, P0);
         assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
         assert_eq!(left.life, Some(0));
-        assert_eq!(
-            final_blow(state, P0),
-            blow("Orcish Artillery", P0, BlowCause::Damage, 3, Some(P0))
-                .filter(|_| !aura_owner_leaves),
-        );
+        assert_eq!(final_blow(state, P0), None);
     }
 }
 
 /// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
-/// order prompt, while P2 has taken one hit and waits on the second; P2's final blow keeps both
-/// hits.
+/// order prompt, while P2 has taken one hit and waits on the second. Both hits are recorded
+/// for P2, but neither can name a card.
 #[test]
 fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
     let mut scenario = card_game(FormatConfig::free_for_all(), 3);
@@ -5427,10 +5489,7 @@ fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
     assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
     assert_eq!(left.life, Some(-4));
     assert_eq!(hit_amounts(state, confluence, P2), [6, 6]);
-    assert_eq!(
-        final_blow(state, P2),
-        blow("Fiery Confluence", P0, BlowCause::Damage, 12, Some(P2))
-    );
+    assert_eq!(final_blow(state, P2), None);
 
     // A save without the notes doesn't know of the first hit, so the second is not alone.
     let mut loaded = GameRunner::from_state(restore(older));
@@ -5440,12 +5499,9 @@ fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
     assert_eq!(final_blow(loaded.state(), P2), None);
 }
 
-/// A life loss that itself waits for a choice keeps its source through a save, and only the engine
-/// knows it. No printed cards make the engine ask for an order here: the nearest, Bloodletter of
-/// Aclazotz, doubles a life loss, and two doublings give the same result in either order. So these
-/// two replacements are made up.
+/// A life loss that waits for its own replacement order attributes no final blow after the answer.
 #[test]
-fn a_waiting_life_loss_keeps_its_source_to_itself() {
+fn a_waiting_life_loss_names_nobody_after_restore() {
     let mut scenario = duel();
     let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
     // No two printed cards in the test data need an order for one life loss.
@@ -5472,20 +5528,14 @@ fn a_waiting_life_loss_keeps_its_source_to_itself() {
     });
     assert_eq!(runner.life(P1), 3, "reach guard: the loss itself waits");
 
-    let names_its_dealer = |state: &GameState| {
-        state.pending_replacement.as_ref().map(|pending| {
-            let ProposedEvent::LifeLoss { dealer, .. } = &pending.proposed else {
-                panic!("reach guard: a life loss waits: {:?}", pending.proposed);
-            };
-            dealer.get().is_some()
-        })
-    };
     let state = runner.state();
-    assert_eq!(names_its_dealer(state), Some(true));
-    let sent = [P0, P1].map(|viewer| names_its_dealer(&filter_state_for_viewer(state, viewer)));
-    assert_eq!(sent, [None, Some(false)], "only P1 orders them");
-    let unseated = filter_state_for_unseated_viewer(state);
-    assert_eq!(names_its_dealer(&unseated), None);
+    assert!(matches!(
+        state
+            .pending_replacement
+            .as_ref()
+            .map(|pending| &pending.proposed),
+        Some(ProposedEvent::LifeLoss { player_id: P1, .. })
+    ));
 
     let mut loaded = GameRunner::from_state(restore(save(state)));
     choose_replacement_first(&mut loaded, P1, modifiers);
@@ -5495,10 +5545,8 @@ fn a_waiting_life_loss_keeps_its_source_to_itself() {
         departed_player(loaded.state(), P1).life < Some(-3),
         "more than the Bolt's 3"
     );
-    assert_eq!(
-        final_blow(loaded.state(), P1),
-        blow("Lightning Bolt", P0, BlowCause::Damage, 3, Some(P1))
-    );
+    assert_eq!(hit_amounts(loaded.state(), bolt, P1), [3]);
+    assert_eq!(final_blow(loaded.state(), P1), None);
 }
 
 /// P0 casts Chandra's Fury at P1, who controls a Hill Giant and a Winding Constrictor. When
@@ -5525,10 +5573,9 @@ fn fury_counter_order(
 }
 
 /// P1 loses to Chandra's Fury's 4 damage while its 1 damage to each creature waits on the
-/// `-1/-1` counter order: nobody is named for the unfinished spell, and the same board's order is
-/// offered while P1 survives.
+/// `-1/-1` counter order. The already recorded player hit is named, regardless of the later choice.
 #[test]
-fn a_player_out_while_a_counter_order_waits_names_nobody() {
+fn a_counter_order_after_the_lethal_hit_does_not_hide_the_card() {
     let (mut runner, fury, giant, doubling, constrictor) = fury_counter_order(5, true);
     play_until(&mut runner, "the counter order", |runner| {
         matches!(
@@ -5578,11 +5625,10 @@ fn a_player_out_while_a_counter_order_waits_names_nobody() {
     assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
     assert_eq!(left.life, Some(0));
     assert_eq!(hit_amounts(state, fury, P1), [4]);
-    assert_eq!(final_blow(state, P1), None);
-    for viewer in [None, Some(P0), Some(P1)] {
-        let wire = record_wire(&runner, viewer);
-        assert!(!wire.contains("final_blow"), "viewer {viewer:?}: {wire}");
-    }
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Chandra's Fury", P0, BlowCause::Damage, 4, Some(P1))
+    );
 
     let (mut runner, fury, ..) = fury_counter_order(4, false);
     play_until(&mut runner, "the game over", |runner| {
@@ -6038,10 +6084,9 @@ fn ready_team(runner: &mut GameRunner, representative: PlayerId, mana: &[ManaTyp
 /// and/or permanents you control this turn is dealt to any target instead."), cast by
 /// P2 and aimed at its teammate P3, sends 2 of Ghalta's 12 damage to P3: P2 takes 10
 /// (reaching 22 commander damage), P3 takes 2, and the shared total falls from 8 to
-/// -4. Both opponents leave with the same final blow: Ghalta, cause CommanderDamage,
-/// the 10 that reached P2's commander total, taken by P2; the 2 on P3 is not in it.
+/// -4. The split damage still causes both losses, but names no final blow.
 #[test]
-fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
+fn a_split_commander_hit_leaves_no_final_blow_for_a_shared_life_loss() {
     let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
     let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
     let mut runner = scenario.build();
@@ -6147,13 +6192,6 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
         2,
         "the redirected 2"
     );
-    let both = blow(
-        "Ghalta, Primal Hunger",
-        P0,
-        BlowCause::CommanderDamage,
-        10,
-        Some(P2),
-    );
     for player in [P2, P3] {
         let left = departed_player(state, player);
         assert_eq!(
@@ -6162,7 +6200,7 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
             "player {player:?}"
         );
         assert_eq!(left.life, Some(-4), "player {player:?}");
-        assert_eq!(final_blow(state, player), both, "player {player:?}");
+        assert_eq!(final_blow(state, player), None, "player {player:?}");
     }
     assert_eq!(
         departed_player(state, P2).commander,
@@ -6171,10 +6209,10 @@ fn one_commander_behind_a_shared_life_and_a_commander_loss_names_itself() {
     assert_eq!(departed_player(state, P3).commander, None);
 }
 
-/// CR 810.8a + CR 810.9 + CR 903.10a: two heads reach the commander limit in
-/// the same combat without running out of shared life. Both hits count in the final blow.
+/// CR 810.8a + CR 903.10a: two heads reach the commander limit in the same combat
+/// without running out of shared life. Their split hit names neither a final blow.
 #[test]
-fn both_heads_at_the_commander_limit_share_the_final_blow() {
+fn split_damage_can_take_both_heads_to_the_commander_limit() {
     let (mut scenario, ghalta) = two_headed_giant_commander_game("Ghalta, Primal Hunger");
     let harms_way = in_hand(&mut scenario, P2, "Harm's Way");
     let wall = in_hand(&mut scenario, P3, "Wall of Omens");
@@ -6313,13 +6351,6 @@ fn both_heads_at_the_commander_limit_share_the_final_blow() {
     attack_player(&mut runner, &[ghalta], P2);
     assert_over(&runner, false);
     let state = runner.state();
-    let both = blow(
-        "Ghalta, Primal Hunger",
-        P0,
-        BlowCause::CommanderDamage,
-        12,
-        None,
-    );
     for (player, amount) in [(P2, 10), (P3, 2)] {
         assert_eq!(hit_amounts(state, ghalta, player), [amount]);
         assert_eq!(commander_damage_on(state, player, ghalta), 22);
@@ -6327,7 +6358,7 @@ fn both_heads_at_the_commander_limit_share_the_final_blow() {
         assert!(!left.with_teammate, "{player:?} lost independently");
         assert_eq!(left.reasons, BTreeSet::from([LossReason::CommanderDamage]));
         assert_eq!(left.life, Some(16), "shared life at {player:?}'s departure");
-        assert_eq!(final_blow(state, player), both, "player {player:?}");
+        assert_eq!(final_blow(state, player), None, "player {player:?}");
     }
     assert_eq!(
         record(state).departures.len(),
@@ -6695,8 +6726,8 @@ fn settle_optional_hit(runner: &mut GameRunner, target: PlayerId) {
     panic!("the optional damage never settled");
 }
 
-/// Mana Confluence pays the {1} with 1 life in the same resolution as Embersmith's 1 damage;
-/// a Mountain pays it instead, leaving the hit alone.
+/// Mana Confluence pays with 1 life; a Mountain does not. Neither Embersmith hit is named
+/// because both are dealt after answering the optional payment.
 #[test]
 fn a_life_payment_inside_the_hit_names_nobody() {
     let mut scenario = duel();
@@ -6757,10 +6788,7 @@ fn a_life_payment_inside_the_hit_names_nobody() {
     let left = departed_player(state, P0);
     assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
     assert_eq!(left.life, Some(0));
-    assert_eq!(
-        final_blow(state, P0),
-        blow("Embersmith", P0, BlowCause::Damage, 1, Some(P0))
-    );
+    assert_eq!(final_blow(state, P0), None);
 }
 
 fn assert_embersmith_offer(runner: &GameRunner, player: PlayerId, embersmith: ObjectId) {
@@ -6877,7 +6905,7 @@ fn assert_embersmith_life_loss(runner: &GameRunner, embersmith: ObjectId, amount
 }
 
 /// Gaining out of an already unsafe total must not make the hit look like its first crossing.
-/// A gain from a safe total, even with the same protection in play, must not veto it.
+/// A gain from a safe total must not write the gain veto.
 #[test]
 fn embersmith_life_gain_loss_window() {
     #[derive(Debug)]
@@ -6914,6 +6942,19 @@ fn embersmith_life_gain_loss_window() {
         let before_gain = (before == 0).then(|| save(runner.state()));
         gain_at_embersmith_offer(&mut runner, P0, embersmith, talisman);
         assert_eq!(runner.life(P0), before + 1);
+        let notes = &runner
+            .state()
+            .loss_notes
+            .get()
+            .as_ref()
+            .expect("live loss notes")
+            .notes;
+        assert_eq!(
+            notes.iter().any(
+                |note| note.total == LossTotal::Life(P0) && note.before == TotalBefore::AtLimit
+            ),
+            before == 0
+        );
         let after_gain = (before == 0).then(|| save(runner.state()));
         if before == 0 {
             let mut declined = GameRunner::from_state(runner.state().clone());
@@ -6924,12 +6965,7 @@ fn embersmith_life_gain_loss_window() {
         let after_concession = (before == 0).then(|| save(runner.state()));
         accept_embersmith_offer(&mut runner);
         assert_embersmith_life_loss(&runner, embersmith, hit);
-        let expected = if before == 0 {
-            None
-        } else {
-            blow("Embersmith", P0, BlowCause::Damage, hit, Some(P0))
-        };
-        assert_eq!(final_blow(runner.state(), P0), expected);
+        assert_eq!(final_blow(runner.state(), P0), None);
 
         for (checkpoint, saved) in [
             (Checkpoint::BeforeGain, before_gain),
@@ -6957,7 +6993,7 @@ fn embersmith_life_gain_loss_window() {
 }
 
 /// With no earlier hit, the first offer writes only the gain veto. Declining
-/// settles the window; that veto must not suppress the later offer's lethal hit.
+/// settles the window and clears the veto.
 #[test]
 fn embersmith_life_gain_veto_expires_at_completed_check() {
     let mut scenario = card_game(FormatConfig::free_for_all(), 3);
@@ -6994,6 +7030,14 @@ fn embersmith_life_gain_veto_expires_at_completed_check() {
         "reach guard: the open offer has the gain veto, got {notes:?}"
     );
     decline_embersmith_offer(&mut runner, first, embersmith);
+    assert!(runner
+        .state()
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("live loss notes")
+        .notes
+        .is_empty());
 
     play_out_combat(&mut runner);
     assert_eq!(runner.state().phase, Phase::PostCombatMain);
@@ -7017,10 +7061,7 @@ fn embersmith_life_gain_veto_expires_at_completed_check() {
     );
     accept_embersmith_offer(&mut runner);
     assert_embersmith_life_loss(&runner, embersmith, 1);
-    assert_eq!(
-        final_blow(runner.state(), P0),
-        blow("Embersmith", P0, BlowCause::Damage, 1, Some(P0))
-    );
+    assert_eq!(final_blow(runner.state(), P0), None);
 }
 
 /// The gain happens to P1 but the team total is keyed by P0, who takes both hits.
