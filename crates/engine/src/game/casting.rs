@@ -3462,27 +3462,51 @@ pub(super) fn granted_spell_alternative_cost_for(
     fused: bool,
     timing: Option<CastTimingPermission>,
 ) -> Option<GrantedSpellAlternativeCost> {
-    let spell_obj = state.objects.get(&object_id)?;
-    // CR 601.2a: same origin chain as the keyword-grant walkers, so a re-ask
-    // after finalize (cast_from_zone stamped, pending cleared) still sees the
-    // true origin instead of Zone::Stack.
-    let origin_zone = spell_cast_origin_zone(state, spell_obj);
+    granted_spell_alternative_costs(state, caster, object_id, fused, timing).next()
+}
+
+/// CR 118.6a + CR 118.9: whether `obj` is a card with no mana cost cast from a
+/// graveyard. Only an alternative cost casts it, so the spell's own option and every
+/// permanent's grant reach it there as they reach a cast from the hand.
+pub(super) fn graveyard_cast_lacks_mana_cost(obj: &GameObject, origin: Zone) -> bool {
+    origin == Zone::Graveyard && matches!(obj.mana_cost, ManaCost::NoCost)
+}
+
+/// Every grant that [`granted_spell_alternative_cost_for`] takes the first of.
+pub(super) fn granted_spell_alternative_costs(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+    fused: bool,
+    timing: Option<CastTimingPermission>,
+) -> impl Iterator<Item = GrantedSpellAlternativeCost> + '_ {
+    let spell = state.objects.get(&object_id).map(|spell_obj| {
+        // CR 601.2a: same origin chain as the keyword-grant walkers, so a re-ask
+        // after finalize (cast_from_zone stamped, pending cleared) still sees the
+        // true origin instead of Zone::Stack.
+        (spell_obj, spell_cast_origin_zone(state, spell_obj))
+    });
+    // CR 601.2a: a filter reads the proposed spell, which `caster` controls even if the
+    // card in the graveyard is another player's (Maskwood Nexus makes it a Samurai only
+    // then).
+    let proposed = OnceCell::new();
 
     // CR 604.1: Functioning gate owned by `game_active_statics`.
-    for (source_obj, def) in super::functioning_abilities::game_active_statics(state) {
+    super::functioning_abilities::game_active_statics(state).filter_map(move |(source_obj, def)| {
+        let (spell_obj, origin_zone) = spell?;
         let StaticMode::CastWithAlternativeCost {
             cost,
             timing_permission,
             frequency,
         } = &def.mode
         else {
-            continue;
+            return None;
         };
 
         // CR 601.3c: only a grant carrying the asked-for timing, whichever grant this cast
         // would apply and whether or not it can be paid.
         if timing.is_some() && *timing_permission != timing {
-            continue;
+            return None;
         }
 
         // CR 118.9 + CR 601.2b: a once-per-turn grant already applied this turn
@@ -3492,7 +3516,7 @@ pub(super) fn granted_spell_alternative_cost_for(
                 .alt_cost_grant_permissions_used
                 .contains(&source_obj.id)
         {
-            continue;
+            return None;
         }
 
         // CR 118.9 + CR 601.2a (#7575): the offer's default reach is hand
@@ -3501,7 +3525,8 @@ pub(super) fn granted_spell_alternative_cost_for(
         // spell you cast from exile") — a mixed `Or` whose unscoped branch
         // matched must not unlock the non-hand reach, and a filterless grant
         // ("spells you cast") is zone-less by definition. Zone-less grants
-        // (Rooftop Storm class) therefore keep their hand-only reach.
+        // (Rooftop Storm class) therefore keep their hand-only reach, except for a
+        // graveyard card with no mana cost.
         let matches = if origin_zone == Zone::Hand {
             def.affected.as_ref().is_none_or(|filter| {
                 super::filter::spell_object_matches_filter_from_state_for(
@@ -3514,6 +3539,24 @@ pub(super) fn granted_spell_alternative_cost_for(
                     &state.all_creature_types,
                     fused,
                 )
+            })
+        } else if graveyard_cast_lacks_mana_cost(spell_obj, origin_zone) {
+            def.affected.as_ref().is_none_or(|filter| {
+                proposed
+                    .get_or_init(|| project_spell_on_stack(state, caster, object_id, None))
+                    .as_ref()
+                    .is_some_and(|(view, _)| {
+                        super::filter::spell_object_matches_filter_from_state_for(
+                            view,
+                            &view.objects[&object_id],
+                            origin_zone,
+                            caster,
+                            filter,
+                            source_obj.id,
+                            &view.all_creature_types,
+                            fused,
+                        )
+                    })
             })
         } else {
             def.affected.as_ref().is_some_and(|filter| {
@@ -3528,22 +3571,18 @@ pub(super) fn granted_spell_alternative_cost_for(
                 )
             })
         };
-        if matches {
-            return Some(GrantedSpellAlternativeCost {
-                // CR 107.3c + CR 118.9: A static's alternative cost can bind X
-                // to the affected spell's mana value (Kentaro). Concretize the
-                // typed placeholder before affordability or payment; the mana
-                // payment layer otherwise treats unresolved placeholders as a
-                // zero mana component.
-                cost: super::keywords::resolve_self_mana_in_ability_cost(state, object_id, cost),
-                timing_permission: *timing_permission,
-                once_per_turn_source: (*frequency == CastFrequency::OncePerTurn)
-                    .then_some(source_obj.id),
-            });
-        }
-    }
-
-    None
+        matches.then(|| GrantedSpellAlternativeCost {
+            // CR 107.3c + CR 118.9: A static's alternative cost can bind X
+            // to the affected spell's mana value (Kentaro). Concretize the
+            // typed placeholder before affordability or payment; the mana
+            // payment layer otherwise treats unresolved placeholders as a
+            // zero mana component.
+            cost: super::keywords::resolve_self_mana_in_ability_cost(state, object_id, cost),
+            timing_permission: *timing_permission,
+            once_per_turn_source: (*frequency == CastFrequency::OncePerTurn)
+                .then_some(source_obj.id),
+        })
+    })
 }
 
 /// CR 118.9 + CR 601.2a: Whether this cast matches the grant's `affected`
@@ -4945,40 +4984,30 @@ pub(super) fn cast_has_elected_alternative_cost(
     })
 }
 
-/// CR 118.6a: whether `obj`, cast from a graveyard, could be cast for nothing
-/// instead of for its missing mana cost: As Foretold's {0}, Kentaro's {X} with X its
-/// mana value of 0 (CR 202.3a), or a free cast from any zone (Fires of Invention).
-/// The engine offers none of them from a graveyard, so refusing that cast would lose
-/// one that is legal and free. A cost with something to pay (Fist of Suns) doesn't
-/// count: this cast would pay nothing.
-/// The cast isn't recorded as a once-per-turn grant's use of the turn (As Foretold).
-fn graveyard_cast_has_free_alternative(
+/// CR 118.6a: whether a permission to cast a spell from any zone without paying its mana
+/// cost (Fires of Invention) covers `obj`, cast from a graveyard. The engine offers no
+/// such cast there, so it stands in for the missing mana cost.
+/// The cast isn't recorded as a once-per-turn permission's use of the turn.
+fn graveyard_cast_is_free(
     state: &GameState,
     player: PlayerId,
     obj: &GameObject,
     casting_variant: CastingVariant,
 ) -> bool {
     // CR 601.2a: the filters read the proposed spell, which `player` controls even if
-    // the card is another player's (Maskwood Nexus makes it a Samurai only then).
+    // the card is another player's.
     let proposed = OnceCell::new();
     super::functioning_abilities::game_active_statics(state).any(|(source, def)| {
-        let (frequency, used) = match &def.mode {
-            StaticMode::CastWithAlternativeCost {
-                cost: AbilityCost::Mana { cost },
-                frequency,
-                ..
-            } if super::keywords::resolve_keyword_mana_cost(state, obj.id, cost)
-                .is_without_paying_mana() =>
-            {
-                (frequency, &state.alt_cost_grant_permissions_used)
-            }
-            StaticMode::CastFromHandFree {
-                frequency,
-                origin: CastFreeOrigin::DefaultCastPermission,
-            } if source.controller == player => (frequency, &state.hand_cast_free_permissions_used),
-            _ => return false,
+        let StaticMode::CastFromHandFree {
+            frequency,
+            origin: CastFreeOrigin::DefaultCastPermission,
+        } = &def.mode
+        else {
+            return false;
         };
-        (frequency.is_unlimited() || !used.contains(&source.id))
+        source.controller == player
+            && (frequency.is_unlimited()
+                || !state.hand_cast_free_permissions_used.contains(&source.id))
             && def.affected.as_ref().is_none_or(|filter| {
                 proposed
                     .get_or_init(|| {
@@ -5001,6 +5030,19 @@ fn graveyard_cast_has_free_alternative(
     })
 }
 
+/// Whether `variant` leaves the spell's mana cost in place: a plain cast, or one from a
+/// graveyard with a permission (CR 601.2f), retrace (CR 702.81a) or jump-start
+/// (CR 702.133a).
+fn method_keeps_mana_cost(variant: CastingVariant) -> bool {
+    matches!(
+        variant,
+        CastingVariant::Normal
+            | CastingVariant::GraveyardPermission { .. }
+            | CastingVariant::Retrace
+            | CastingVariant::JumpStart
+    )
+}
+
 /// CR 118.6 + CR 601.2h: whether this cast would pay a mana cost the card
 /// doesn't have. A normal-cost grant (`NormalCost` provenance, or a stored
 /// `SelfManaCost`) restates the card's printed cost, which for a card with no
@@ -5009,10 +5051,6 @@ fn graveyard_cast_has_free_alternative(
 /// mana cost" grant never has this provenance, and a pending next-spell one is
 /// excluded here. Methods with their own alternative cost never elect this
 /// slot (`selected_object_cast_permission_index`).
-///
-/// From a graveyard, a permission (CR 601.2f), retrace (CR 702.81a) and
-/// jump-start (CR 702.133a) replace no mana cost, so their casts pay the printed
-/// one.
 pub(super) fn cast_pays_nonexistent_printed_cost(
     state: &GameState,
     player: PlayerId,
@@ -5022,20 +5060,13 @@ pub(super) fn cast_pays_nonexistent_printed_cost(
     origin: Zone,
 ) -> bool {
     let method_pays_printed_cost = match origin {
-        Zone::Hand | Zone::Command => casting_variant == CastingVariant::Normal,
-        Zone::Graveyard => matches!(
-            casting_variant,
-            CastingVariant::Normal
-                | CastingVariant::GraveyardPermission { .. }
-                | CastingVariant::Retrace
-                | CastingVariant::JumpStart
-        ),
+        Zone::Hand | Zone::Command | Zone::Graveyard => method_keeps_mana_cost(casting_variant),
         Zone::Library | Zone::Battlefield | Zone::Stack | Zone::Exile => false,
     };
     let pays_missing_cost = method_pays_printed_cost
         && matches!(obj.mana_cost, ManaCost::NoCost)
         && !(origin == Zone::Graveyard
-            && graveyard_cast_has_free_alternative(state, player, obj, casting_variant));
+            && graveyard_cast_is_free(state, player, obj, casting_variant));
     if casting_permission_index.is_none() && pays_missing_cost {
         return !unlimited_hand_cast_free_applies(state, player, obj, casting_variant)
             && !next_spell_without_paying_applies(state, player, obj.id, casting_variant);
@@ -12871,7 +12902,7 @@ fn prepare_spell_cast_announced_inner(
         casting_variant,
         obj.zone,
     ) {
-        let alternative = (casting_variant == CastingVariant::Normal)
+        let alternative = method_keeps_mana_cost(casting_variant)
             .then(|| {
                 casting_costs::payable_spell_alternative_cost_details_at_index(
                     state,

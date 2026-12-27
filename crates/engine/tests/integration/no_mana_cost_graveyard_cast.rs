@@ -7,11 +7,13 @@ use crate::support::{restore, save, shared_card_db};
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
 use engine::game::keywords::effective_keyword_instances;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AdditionalCost, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{FlashbackCost, Keyword, KeywordKind};
@@ -26,6 +28,7 @@ const VISION: &str = "Ancestral Vision";
 const LOTUS: &str = "Black Lotus";
 const DIVINATION: &str = "Divination";
 const ASMOR: &str = "Asmoranomardicadaistinaculdacar";
+const LURRUS: &str = "Lurrus of the Dream-Den";
 
 /// P0's precombat main phase with the named real cards added, each player with
 /// a five-card library below them, and no mana in the pools.
@@ -167,6 +170,9 @@ fn settle(r: &mut GameRunner, target: Option<TargetRef>) {
                     target: target.clone(),
                 }
             }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
             // CR 702.180a: no creature is tapped for harmonize.
             WaitingFor::HarmonizeTapChoice { .. } => GameAction::HarmonizeTap { creature_id: None },
             other => panic!("unexpected prompt {other:?}"),
@@ -174,6 +180,33 @@ fn settle(r: &mut GameRunner, target: Option<TargetRef>) {
         r.act(action).expect("the answer is accepted");
     }
     panic!("the stack didn't empty");
+}
+
+/// Yawgmoth's Will is cast for its mana and resolves.
+fn open_the_graveyard(r: &mut GameRunner, will: ObjectId) {
+    fund(r, "BCC");
+    cast(r, will).expect("Yawgmoth's Will is cast");
+    settle(r, None);
+    assert_eq!(pool(r), 0);
+}
+
+/// `card` is chosen for the cost that is being paid.
+fn pay_with(r: &mut GameRunner, card: ObjectId) {
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::PayCost { choices, .. }
+        if choices.contains(&card))
+    );
+    r.act(GameAction::SelectCards { cards: vec![card] })
+        .expect("the cost is paid");
+}
+
+/// Of `count` alternative costs, the one at `index` is chosen.
+fn choose_cost(r: &mut GameRunner, count: usize, index: usize) {
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::OptionalCostChoice { player: P0, cost: AdditionalCost::Choice(costs), .. }
+            if costs.len() == count));
+    r.act(GameAction::DecideOptionalCost { index })
+        .expect("the cost is chosen");
 }
 
 /// Careful Study is cast and `cards` are discarded to it.
@@ -436,27 +469,26 @@ fn kentaro_keeps_the_cast_from_an_opponents_graveyard() {
     }
 }
 
-/// CR 118.6a: an alternative cost with something to pay, for a cast from the
-/// hand, or for another player's cast doesn't make this cast free. P0's cards do cast
-/// another Lotus Bloom from the hand.
+/// CR 118.6a: an alternative cost for a cast from the hand, or for another player's cast,
+/// doesn't cast it from the graveyard. P0's cards do cast another Lotus Bloom from the
+/// hand.
 #[test]
-fn another_alternative_cost_makes_no_graveyard_cast_free() {
+fn an_alternative_cost_for_another_cast_opens_no_graveyard_cast() {
     for (player, other) in [
-        (P0, "Fist of Suns"),
         (P0, "Omniscience"),
         (P0, "Darksteel Monolith"),
         (P1, "As Foretold"),
+        (P1, "Fist of Suns"),
         (P1, "Fires of Invention"),
     ] {
         let (mut r, ids) = board(&[
-            (P0, "Lurrus of the Dream-Den", Zone::Battlefield),
+            (P0, LURRUS, Zone::Battlefield),
             (player, other, Zone::Battlefield),
             (P0, BLOOM, Zone::Graveyard),
             (P0, BLOOM, Zone::Hand),
         ]);
         assert_refused(&mut r, ids[2]);
-        let to_pay = other == "Fist of Suns";
-        if to_pay {
+        if other == "Fist of Suns" {
             fund(&mut r, "WUBRG");
             assert_refused(&mut r, ids[2]);
         }
@@ -465,8 +497,132 @@ fn another_alternative_cost_makes_no_graveyard_cast_free() {
         if player == P0 {
             settle(&mut r, None);
             assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
-            assert_eq!(pool(&r), 0, "{other}");
         }
+    }
+}
+
+/// CR 118.6a: Chainer's "You may cast a creature spell from your graveyard this turn" casts
+/// Asmoranomardicadaistinaculdacar for its own {B/R}, with the card discarded to Chainer.
+/// Nothing casts it without that mana, or for {B/R} with nothing discarded.
+#[test]
+fn chainer_casts_asmoranomardicadaistinaculdacar_for_its_own_cost() {
+    let (mut r, ids) = board(&[
+        (P0, "Chainer, Nightmare Adept", Zone::Battlefield),
+        (P0, "Ornithopter", Zone::Hand),
+        (P0, ASMOR, Zone::Graveyard),
+    ]);
+    fund(&mut r, "G");
+    r.act(GameAction::ActivateAbility {
+        source_id: ids[0],
+        ability_index: 0,
+        payment_mode: Default::default(),
+    })
+    .expect("Chainer is activated");
+    if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
+        pay_with(&mut r, ids[1]);
+    }
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&ids[1]].zone, Zone::Graveyard);
+    assert_refused(&mut r, ids[2]);
+    fund(&mut r, "R");
+    assert_castable(&mut r, ids[2]);
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&ids[2]].zone, Zone::Battlefield);
+    assert_eq!(pool(&r), 1, "{{B/R}} is paid");
+
+    let (mut r, ids) = board(&[
+        (P0, LURRUS, Zone::Battlefield),
+        (P0, ASMOR, Zone::Graveyard),
+    ]);
+    fund(&mut r, "BR");
+    assert_refused(&mut r, ids[1]);
+}
+
+/// CR 118.6a + CR 601.2f: Jodah's {W}{U}{B}{R}{G} casts a card with no mana cost from the
+/// graveyard, and Morophon, with Human chosen, reduces it to {0}.
+#[test]
+fn jodahs_cost_is_paid_and_reduced_by_morophon() {
+    for morophon in [true, false] {
+        let (mut r, ids) = board(&[
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, "Jodah, Archmage Eternal", Zone::Battlefield),
+            (P0, "Morophon, the Boundless", Zone::Hand),
+            (P0, ASMOR, Zone::Graveyard),
+        ]);
+        if morophon {
+            fund(&mut r, "CCCCCCC");
+            cast(&mut r, ids[2]).expect("Morophon is cast");
+            while !matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }) {
+                r.act(GameAction::PassPriority).expect("priority passes");
+            }
+            let choice = "Human".to_string();
+            r.act(GameAction::ChooseOption { choice })
+                .expect("Human is chosen");
+            settle(&mut r, None);
+        } else {
+            fund(&mut r, "WUBR");
+            assert_refused(&mut r, ids[3]);
+            fund(&mut r, "G");
+        }
+        assert_eq!(pool(&r), if morophon { 0 } else { 5 });
+        assert_castable(&mut r, ids[3]);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
+        assert_eq!(pool(&r), 0);
+    }
+}
+
+/// CR 202.3a + CR 118.6a: Demon of Fate's Design casts an enchantment spell for life equal to
+/// its mana value, 0 for Lotus Bloom, "once during each of your turns". Secret Arcade makes
+/// the spell an enchantment.
+#[test]
+fn demon_of_fates_design_casts_lotus_bloom_for_no_life() {
+    for arcade in [true, false] {
+        let (mut r, ids) = board(&[
+            (P0, "Yawgmoth's Will", Zone::Hand),
+            (P0, "Demon of Fate's Design", Zone::Battlefield),
+            (P0, "Secret Arcade", Zone::Hand),
+            (P0, BLOOM, Zone::Graveyard),
+            (P0, BLOOM, Zone::Graveyard),
+        ]);
+        open_the_graveyard(&mut r, ids[0]);
+        if arcade {
+            fund(&mut r, "WCCCC");
+            cast(&mut r, ids[2]).expect("Secret Arcade is cast");
+            r.act(GameAction::ChooseModalFace { back_face: false })
+                .expect("Secret Arcade's half is chosen");
+            choose_cost(&mut r, 2, 1);
+            settle(&mut r, None);
+            assert_castable(&mut r, ids[3]);
+            settle(&mut r, None);
+            assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
+            assert_eq!(r.state().players[0].life, 20);
+        } else {
+            assert_refused(&mut r, ids[3]);
+        }
+        assert_refused(&mut r, ids[4]);
+    }
+}
+
+/// CR 118.9a: with two ways to pay, the player chooses one, and pays only that one.
+#[test]
+fn the_player_chooses_between_two_alternative_costs() {
+    for (index, mana_left) in [(0, 5), (1, 0)] {
+        let (mut r, ids) = board(&[
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, "As Foretold", Zone::Battlefield),
+            (P0, "Fist of Suns", Zone::Battlefield),
+            (P0, BLOOM, Zone::Graveyard),
+            (P0, VISION, Zone::Hand),
+        ]);
+        fund(&mut r, "WUBRG");
+        assert_castable(&mut r, ids[3]);
+        choose_cost(&mut r, 2, index);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
+        assert_eq!(pool(&r), mana_left);
+        r.state_mut().players[0].mana_pool.clear();
+        assert_eq!(offered(&r, ids[4]), index == 1, "As Foretold's use");
     }
 }
 
@@ -475,7 +631,7 @@ fn another_alternative_cost_makes_no_graveyard_cast_free() {
 #[test]
 fn as_foretold_used_this_turn_changes_nothing() {
     let (mut r, ids) = board(&[
-        (P0, "Lurrus of the Dream-Den", Zone::Battlefield),
+        (P0, LURRUS, Zone::Battlefield),
         (P0, "As Foretold", Zone::Battlefield),
         (P0, BLOOM, Zone::Graveyard),
         (P0, VISION, Zone::Hand),
@@ -485,6 +641,161 @@ fn as_foretold_used_this_turn_changes_nothing() {
     settle(&mut r, Some(TargetRef::Player(P0)));
     assert_eq!(r.state().objects[&ids[3]].zone, Zone::Graveyard);
     assert_refused(&mut r, ids[2]);
+}
+
+/// CR 118.9a + CR 601.2i: a graveyard cast is As Foretold's one use of the turn as soon as
+/// the spell is cast, before it resolves. A canceled cast is no use.
+#[test]
+fn a_graveyard_cast_uses_as_foretold_up() {
+    let (mut r, ids) = board(&[
+        (P0, "Yawgmoth's Will", Zone::Hand),
+        (P0, "As Foretold", Zone::Battlefield),
+        (P0, VISION, Zone::Graveyard),
+        (P0, BLOOM, Zone::Graveyard),
+        (P0, VISION, Zone::Hand),
+    ]);
+    open_the_graveyard(&mut r, ids[0]);
+    assert_castable(&mut r, ids[2]);
+    r.act(GameAction::CancelCast).expect("the cast is canceled");
+    assert!(r.state().stack.is_empty());
+    assert_castable(&mut r, ids[2]);
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P0)),
+    })
+    .expect("Ancestral Vision is cast");
+    let foretold = ids[1];
+    let used = |r: &GameRunner| {
+        let used = &r.state().alt_cost_grant_permissions_used;
+        used.contains(&foretold)
+    };
+    assert_eq!(r.state().stack.len(), 1);
+    assert!(used(&r), "the use is spent while the spell is on the stack");
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&ids[2]].zone, Zone::Exile);
+    assert_refused(&mut r, ids[3]);
+    assert!(!offered(&r, ids[4]), "spent for the hand as well");
+}
+
+/// CR 118.9d + CR 702.81a: with Six's retrace, the land is discarded beside the alternative
+/// cost, also when the player chooses between two.
+#[test]
+fn retrace_discards_a_land_beside_the_alternative_cost() {
+    for two_costs in [false, true] {
+        let (mut r, ids) = board(&[
+            (P0, "Six", Zone::Battlefield),
+            (P0, "As Foretold", Zone::Battlefield),
+            (P0, "Fist of Suns", Zone::Battlefield),
+            (P0, "Forest", Zone::Hand),
+            (P0, "Ornithopter", Zone::Hand),
+            (P0, BLOOM, Zone::Graveyard),
+        ]);
+        if two_costs {
+            fund(&mut r, "WUBRG");
+        }
+        assert_castable(&mut r, ids[5]);
+        if two_costs {
+            choose_cost(&mut r, 2, 1);
+        }
+        pay_with(&mut r, ids[3]);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&ids[3]].zone, Zone::Graveyard);
+        assert_eq!(r.state().objects[&ids[4]].zone, Zone::Hand);
+        assert_eq!(r.state().objects[&ids[5]].zone, Zone::Battlefield);
+        assert_eq!(pool(&r), 0);
+    }
+}
+
+/// CR 118.6a: Emry lets the chosen card be cast for its mana cost. Lotus Bloom has none, so
+/// only As Foretold's {0} casts it, once each turn.
+#[test]
+fn as_foretold_pays_for_a_card_chosen_by_emry() {
+    for foretold in [true, false] {
+        let other = if foretold {
+            "As Foretold"
+        } else {
+            "Ornithopter"
+        };
+        let (mut r, ids) = board(&[
+            (P0, "Emry, Lurker of the Loch", Zone::Battlefield),
+            (P0, other, Zone::Battlefield),
+            (P0, BLOOM, Zone::Graveyard),
+            (P0, VISION, Zone::Hand),
+        ]);
+        r.activate(ids[0], 0).target_object(ids[2]).resolve();
+        assert_eq!(offered(&r, ids[3]), foretold);
+        if foretold {
+            assert_castable(&mut r, ids[2]);
+            settle(&mut r, None);
+            assert_eq!(r.state().objects[&ids[2]].zone, Zone::Battlefield);
+            r.state_mut().players[0].mana_pool.clear();
+            assert!(!offered(&r, ids[3]), "As Foretold's use is spent");
+        } else {
+            assert_refused(&mut r, ids[2]);
+        }
+    }
+}
+
+/// CR 118.9a: of two As Foretolds, the player chooses which one's use of the turn a graveyard
+/// cast spends. The one with two time counters can also pay for Grizzly Bears.
+#[test]
+fn the_player_chooses_which_as_foretold_pays() {
+    for (index, bears) in [(0, false), (1, true)] {
+        let (mut r, ids) = board(&[
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, "As Foretold", Zone::Battlefield),
+            (P0, "As Foretold", Zone::Battlefield),
+            (P0, ASMOR, Zone::Graveyard),
+            (P0, "Grizzly Bears", Zone::Hand),
+        ]);
+        let older = r.state_mut().objects.get_mut(&ids[1]).expect("As Foretold");
+        older
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Time, 2);
+        assert!(offered(&r, ids[4]));
+        assert_castable(&mut r, ids[3]);
+        choose_cost(&mut r, 2, index);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
+        assert_eq!(offered(&r, ids[4]), bears);
+    }
+}
+
+/// CR 400.7 + CR 601.2h: As Foretold, a creature through Opalescence, is sacrificed to Maestros
+/// Ascendancy for the very cast its {0} pays for. Replenish returns it as a new object, which
+/// hasn't been used this turn. An As Foretold that stayed has been.
+#[test]
+fn as_foretold_sacrificed_for_its_cast_returns_unused() {
+    for foretold_leaves in [true, false] {
+        let (mut r, ids) = board(&[
+            (P0, "Maestros Ascendancy", Zone::Battlefield),
+            (P0, "Opalescence", Zone::Battlefield),
+            (P0, "As Foretold", Zone::Battlefield),
+            (P0, "Grizzly Bears", Zone::Battlefield),
+            (P0, VISION, Zone::Graveyard),
+            (P0, VISION, Zone::Hand),
+            (P0, "Replenish", Zone::Hand),
+        ]);
+        let [_, _, foretold, bears, vision, in_hand, replenish] = ids[..] else {
+            unreachable!()
+        };
+        assert!(offered(&r, in_hand));
+        let sacrificed = if foretold_leaves { foretold } else { bears };
+        assert_castable(&mut r, vision);
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("the target is chosen");
+        pay_with(&mut r, sacrificed);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&vision].zone, Zone::Exile);
+        assert_eq!(r.state().objects[&sacrificed].zone, Zone::Graveyard);
+        assert!(!offered(&r, in_hand));
+        fund(&mut r, "WCCC");
+        cast(&mut r, replenish).expect("Replenish is cast");
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&foretold].zone, Zone::Battlefield);
+        assert_eq!(offered(&r, in_hand), foretold_leaves);
+    }
 }
 
 /// CR 702.34a: the granted flashback cost is the card's mana cost.

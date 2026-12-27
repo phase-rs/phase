@@ -2718,6 +2718,9 @@ pub(super) fn spell_alternative_costs_matching(
     let printed_library_cast = origin_zone == Zone::Library
         && casting_permission_index.is_none()
         && super::casting::library_cast_pays_printed_mana_cost(state, player, object_id);
+    // CR 118.6a: only an alternative cost casts a graveyard card with no mana cost.
+    let no_mana_cost_graveyard_cast =
+        super::casting::graveyard_cast_lacks_mana_cost(obj, origin_zone);
     let self_option_reaches_cast = (own_card
         && (origin_zone == Zone::Hand
             || (origin_zone == Zone::Command
@@ -2725,7 +2728,8 @@ pub(super) fn spell_alternative_costs_matching(
                 && state.format_config.command_zone
                 && obj.owner == player)))
         || impulse_exile_cast
-        || printed_library_cast;
+        || printed_library_cast
+        || no_mana_cost_graveyard_cast;
     let self_option = self_option_reaches_cast
         .then(|| obj.casting_options.iter())
         .into_iter()
@@ -2808,9 +2812,16 @@ pub(super) fn spell_alternative_costs_matching(
     // Storm, Fist of Suns, Jodah), offered after the spell's own options.
     // CR 118.9 + CR 601.2a (#7575): zone reach is decided INSIDE
     // `granted_spell_alternative_cost` — hand casts match normally, a non-hand
-    // origin only through an origin-scoped filter branch.
+    // origin only through an origin-scoped filter branch, unless it is a graveyard
+    // card with no mana cost. Its cast can't fall back on the printed cost, so it
+    // lists every grant.
     offered.extend(
-        super::casting::granted_spell_alternative_cost(state, player, object_id)
+        super::casting::granted_spell_alternative_costs(state, player, object_id, false, None)
+            .take(if no_mana_cost_graveyard_cast {
+                usize::MAX
+            } else {
+                1
+            })
             .filter(|granted| include_cost(&granted.cost))
             .map(|granted| PayableSpellAlternativeCost {
                 cost: granted.cost,
@@ -15404,15 +15415,14 @@ pub(super) fn finish_pending_cast_cost_or_pay(
         if skip_redetection {
             return choose_required_alternative(state, player, pending, events);
         }
-        if pending.casting_variant != CastingVariant::Normal
-            || payable_spell_alternative_cost_details_at_index_with(
-                state,
-                player,
-                pending.object_id,
-                pending.casting_permission_index,
-                AltCostTerms::announced(&pending.accepted_cost_reductions),
-            )
-            .is_none()
+        if payable_spell_alternative_cost_details_at_index_with(
+            state,
+            player,
+            pending.object_id,
+            pending.casting_permission_index,
+            AltCostTerms::announced(&pending.accepted_cost_reductions),
+        )
+        .is_none()
         {
             return Err(EngineError::SpellCastReversed {
                 player,
@@ -16580,6 +16590,15 @@ fn check_additional_cost_or_pay_with_kept_cost(
         // CR 601.2h: apply the only payable alternative when the printed
         // price is absent, or the grant whose timing the cast requires.
         let printed_cost_nonexistent = pending_requires_alternative(state, player, &pending);
+        // CR 118.9d: retrace's or jump-start's discard is owed beside the alternative.
+        let variant_residual = cast_variant_cost_residual(
+            state,
+            player,
+            object_id,
+            casting_variant,
+            lock.alternative_cost_keyword.as_ref(),
+        )?;
+        owe_required_cost(&mut pending, variant_residual);
         if alt_cost_required_for_timing || (printed_cost_nonexistent && only_alternative) {
             return apply_required_alternative_cost(state, player, pending, alt_cost, events);
         }
@@ -17204,6 +17223,18 @@ enum DeclarationExit {
     Prompt(AdditionalCost),
 }
 
+/// CR 601.2f + CR 601.2h: adds `cost`, if any, to the required costs `pending` still owes
+/// once its declarations are settled.
+fn owe_required_cost(pending: &mut PendingCast, cost: Option<AbilityCost>) {
+    if let Some(cost) = cost {
+        pending.deferred_required_additional_cost =
+            Some(match pending.deferred_required_additional_cost.take() {
+                Some(deferred) => merge_required_cost(deferred, Some(cost)),
+                None => cost,
+            });
+    }
+}
+
 /// CR 601.2b + CR 601.2f + CR 601.2h + CR 118.9d: the single tail every
 /// declaration route of a cast's additional-cost authority goes through.
 ///
@@ -17228,13 +17259,7 @@ fn continue_cost_declarations(
     exit: DeclarationExit,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if let Some(residual) = residual {
-        pending.deferred_required_additional_cost =
-            Some(match pending.deferred_required_additional_cost.take() {
-                Some(deferred) => merge_required_cost(deferred, Some(residual)),
-                None => residual,
-            });
-    }
+    owe_required_cost(&mut pending, residual);
     let flow_required = match &pending.additional_cost_flow {
         Some(AdditionalCost::Required(cost)) => Some(cost),
         _ => None,
@@ -23192,7 +23217,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // `handle_cancel_cast` reverts before finalize — never spends the slot, matching
     // every sibling permission. As Foretold's grant rides `CastingVariant::Normal`,
     // so the `match casting_variant` above never covers it — this is a separate block.
-    if let Some(src) = alt_cost_grant_source {
+    // CR 400.7: a grant that left while its cast was paid for (As Foretold, a creature
+    // through Opalescence, sacrificed to Maestros Ascendancy) took its slot along; if it
+    // returns, it is a new object with its own.
+    if let Some(src) = alt_cost_grant_source.filter(|src| {
+        state
+            .objects
+            .get(src)
+            .is_some_and(|source| matches!(source.zone, Zone::Battlefield | Zone::Command))
+    }) {
         crate::game::ledger::consume_once_per_turn_permission(
             state,
             src,
