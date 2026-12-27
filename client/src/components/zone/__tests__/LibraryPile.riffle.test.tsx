@@ -121,20 +121,27 @@ it("covers the stale searched face before the hidden top commits", () => {
   expect(screen.queryByRole("img", { name: "Forest" })).not.toBeInTheDocument();
 });
 
-it("retires a running riffle when a later commit reveals the library top", () => {
-  start();
+it.each([
+  { count: 3, faceUp: true },
+  { count: 1, faceUp: false },
+  { count: 0, faceUp: false },
+])("retires a riffle after a later commit ($count cards, face up: $faceUp)", ({ count, faceUp }) => {
+  const { container } = start();
   const legalResult = buildLegalActionsResult();
-  const commit = (faceUp: boolean, snapshotSeq: number) => act(() => {
-    useGameStore.getState().commitEngineSnapshot({ state: boardState(faceUp, 3), legalResult, seq: snapshotSeq });
+  const commit = (snapshotSeq: number, visible = false, cards = 3) => act(() => {
+    useGameStore.getState().commitEngineSnapshot({ state: boardState(visible, cards), legalResult, seq: snapshotSeq });
   });
 
-  commit(false, seq);
+  commit(seq);
   expect(riffle()).toBeInTheDocument();
   now += 100;
-  commit(true, seq + 1);
+  commit(seq + 1, faceUp, count);
   expect(riffle()).toBeNull();
-  expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
-  commit(false, seq + 2);
+  if (faceUp) expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
+
+  now += 100;
+  commit(seq + 2);
+  expect(container.querySelector("[data-pile-count]")).toHaveTextContent("3");
   expect(riffle()).toBeNull();
 });
 
