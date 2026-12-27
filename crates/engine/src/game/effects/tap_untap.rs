@@ -1080,6 +1080,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: Some(state.objects[&tapped].incarnation),
+            origin: None,
         });
         let ability = ResolvedAbility::new(
             Effect::SetTapState {

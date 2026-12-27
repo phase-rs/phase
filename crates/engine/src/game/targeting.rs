@@ -6006,6 +6006,7 @@ mod tests {
                     player: None,
                     caused_by: None,
                     incarnation: Some(state.objects[&id].incarnation),
+                    origin: None,
                 }
             }
         });
@@ -6142,6 +6143,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             GameEvent::TurnedFaceUp {
                 object_id: named,
@@ -6464,6 +6466,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
 
         assert_eq!(extract_source_from_event(&milled), Some(ObjectId(7)));
@@ -6526,6 +6529,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }),
             None
         );
