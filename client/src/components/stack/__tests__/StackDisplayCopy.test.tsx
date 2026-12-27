@@ -839,8 +839,23 @@ describe("a copy replacing its resolving spell", () => {
       for (let elapsed = 0; !cardAt(arriving) && elapsed < 2000; elapsed += 16) {
         await act(async () => { await vi.advanceTimersByTimeAsync(16); });
       }
-      expect(cardAt(resolving)).toHaveAttribute("data-stack-departing");
-      expect(cardAt(arriving)).toHaveAttribute("data-copy-peel", "waiting");
+      const departing = cardAt(resolving);
+      const copy = cardAt(arriving);
+      expect(departing).toHaveAttribute("data-stack-departing");
+      expect(copy).toHaveAttribute("data-copy-peel", "waiting");
+      // Capture the boundary synchronously: by the next poll both rows can have finished.
+      const exits: boolean[] = [];
+      const remove = copy.removeAttribute.bind(copy);
+      vi.spyOn(copy, "removeAttribute").mockImplementation((name) => {
+        if (name === "data-copy-peel" && copy.getAttribute(name) === "waiting") exits.push(departing.isConnected);
+        remove(name);
+      });
+      const copiedOpt = events.find((event) => event.type === "SpellCopied" && event.data.object_id === arriving);
+      if (copiedOpt?.type !== "SpellCopied") throw new Error("Missing Opt copy event");
+      const source = cardAt(copiedOpt.data.original_id);
+      // Give the real source a distinct origin in the layoutless DOM.
+      vi.spyOn(source, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 90, 80, 120));
+      vi.spyOn(copy, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 10, 80, 120));
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(useGameStore.getState().lastCommittedSeq).toBe(next.seq);
       const outcome = await run!;
@@ -852,8 +867,12 @@ describe("a copy replacing its resolving spell", () => {
       vi.useRealTimers();
       await waitFor(() => {
         expect(cardAt(resolving)).not.toBeInTheDocument();
-        expect(cardAt(arriving)).not.toHaveAttribute("data-copy-peel", "waiting");
+        expect(cardAt(arriving)).toHaveAttribute("data-copy-peel", "flying");
       });
+      expect(exits, "Reverberate was gone when the copy left waiting").toEqual([false]);
+      expect(peelFlights).toHaveLength(1);
+      expect(peelFlights[0].target).toBe(copy);
+      expect(peelFlights[0].frames[0].translate).toBe("0px 80px");
       expect(cardAt(arriving).style.top).toBe(slotTop);
       expect(Number.parseFloat(panel.style.height)).toBe(panelHeight);
       expect(within(cardAt(arriving)).getByTestId("stack-next-badge")).toBeInTheDocument();

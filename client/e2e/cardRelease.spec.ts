@@ -610,7 +610,25 @@ const detours = (page: Page) => page.evaluate(() => {
 /** Observe just this drop, pairing the worker's result with the exact request on that worker. */
 async function watchReorder(page: Page) {
   const reply = await page.evaluateHandle(() => {
-    const seen: { order: number[]; status: string } = { order: [], status: "not sent" };
+    const seen: { order: number[]; status: string; published: number[] | null } = {
+      order: [], status: "not sent", published: null,
+    };
+    // The production bundle exposes no store global. Observe Zustand's merge of an
+    // accepted engine pair, not the worker snapshot or PlayerHand's optimistic state.
+    type Position = { installation: string; position: string };
+    let applied: Position | undefined;
+    const assign = Object.assign;
+    Object.assign = new Proxy(assign, {
+      apply(target, receiver, args) {
+        const state = Reflect.apply(target, receiver, args);
+        if (applied && state?.commitEngineSnapshot && state.engineCommitEpoch > args[1]?.engineCommitEpoch
+          && state.localPosition?.installation === applied.installation && state.localPosition.position === applied.position) {
+          seen.published = state.gameState.players[0].hand;
+          Object.assign = assign;
+        }
+        return state;
+      },
+    });
     const send = Worker.prototype.postMessage;
     Worker.prototype.postMessage = new Proxy(send, {
       apply(target, worker: Worker, args) {
@@ -623,13 +641,15 @@ async function watchReorder(page: Page) {
           seen.order = command.action.data.order;
           seen.status = "pending";
           const receive = ({ data }: MessageEvent<{
-            id: number; type: string; data?: { kind: string; outcome: { status: string } };
+            id: number; type: string; data?: { kind: string; outcome: { status: string }; after?: Position };
           }>) => {
             if (data?.id !== message.id || (data.type !== "result" && data.type !== "error")) return;
-            worker.removeEventListener("message", receive);
+            worker.removeEventListener("message", receive, true);
             seen.status = data.data?.kind === "completed" ? data.data.outcome.status : data.type;
+            if (seen.status === "applied") applied = data.data?.after;
           };
-          worker.addEventListener("message", receive);
+          // Capture before the worker client's onmessage can resume the publishing dispatch.
+          worker.addEventListener("message", receive, true);
         }
         return Reflect.apply(target, worker, args);
       },
@@ -637,7 +657,7 @@ async function watchReorder(page: Page) {
     return seen;
   });
   return async (order: number[]) => {
-    await expect.poll(() => reply.jsonValue(), { timeout: 15_000 }).toEqual({ order, status: "applied" });
+    await expect.poll(() => reply.jsonValue(), { timeout: 15_000 }).toEqual({ order, status: "applied", published: order });
     await reply.dispose();
   };
 }

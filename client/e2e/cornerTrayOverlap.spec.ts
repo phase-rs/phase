@@ -5,6 +5,7 @@ import { expect, test, type Page, type Locator } from "@playwright/test";
 import { dblclickVisibleHandCard } from "./handCardClick.ts";
 import { expectReach44 } from "./hitTargetReach";
 import { openOnlineFixture } from "./onlineGameFixture";
+import { watchLayoutSettle } from "./layoutSettle";
 
 interface SavedCard {
   id: number;
@@ -685,13 +686,15 @@ test("moving the lands and support divider adds the row's room for the rail and 
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   };
-  // The split moves first. Require it, the reserve and clearance together, including
-  // a second identical layout after useRailFootprintReserve's 450 ms settle pass.
+  const reserve = await watchLayoutSettle(page, 450);
+  // The split moves first. A new pass during the geometry read invalidates the sample.
   const settled = async (wide: boolean, padded: boolean) => {
     let last = "";
     let since = 0;
     await expect.poll(async () => {
-      const { split, railOverlaps } = await geometry(page, true);
+      const layout = await reserve.sample(() => geometry(page, true));
+      if (!layout) return "waiting for the rail reserve frame";
+      const { split, railOverlaps } = layout;
       const sample = JSON.stringify(split);
       if (last !== sample || railOverlaps.length) since = Date.now();
       last = sample;
@@ -726,6 +729,7 @@ test("moving the lands and support divider adds the row's room for the rail and 
     await drag(x);
     await settled(x < 683, padded);
   }
+  await reserve.stop();
 });
 
 test("a rail dragged to the left half is cleared there, and a card to its right keeps its place", async ({ page }) => {

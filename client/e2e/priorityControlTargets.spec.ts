@@ -160,6 +160,11 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
       }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
+      await expect(menu).toBeVisible();
+      // strip-pop-in scales both the menu and its icons; reduced motion has no entrance.
+      await menu.evaluate(async (node) => {
+        await Promise.all(node.getAnimations().map((animation) => animation.finished));
+      });
       await expect(menu).toBeInViewport({ ratio: 1 });
       const rows = menu.getByRole("menuitemradio");
       await expect(rows).toHaveCount(4);
