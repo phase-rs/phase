@@ -501,6 +501,33 @@ fn burn_at_the_stake_taps_the_chosen_creatures_and_counts_them() {
     }
 }
 
+/// CR 107.1c: on a wide board the AI is still offered every number of creatures,
+/// from none to all of them.
+#[test]
+fn the_ai_is_offered_every_tap_count_on_a_wide_board() {
+    let mut scenario = main_phase();
+    let spell = burn_at_the_stake(&mut scenario);
+    let creatures: Vec<ObjectId> = (0..14).map(|_| scenario.add_vanilla(P0, 1, 1)).collect();
+    let mut runner = scenario.build();
+
+    announce(&mut runner, spell, Some(TargetRef::Player(P1)));
+    assert_tap_prompt(&runner, &creatures);
+    let offered: Vec<Vec<ObjectId>> = candidate_actions(runner.state())
+        .into_iter()
+        .filter_map(|candidate| match candidate.action {
+            GameAction::SelectCards { cards } => Some(cards),
+            _ => None,
+        })
+        .collect();
+    for size in 0..=creatures.len() {
+        assert!(offered.iter().any(|cards| cards.len() == size), "{size}");
+    }
+
+    runner.act(select(&creatures)).unwrap();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P1), 20 - 3 * 14);
+}
+
 /// CR 107.1c: zero creatures is a legal number to tap, so no prompt is needed.
 #[test]
 fn burn_at_the_stake_with_no_creatures_deals_no_damage() {

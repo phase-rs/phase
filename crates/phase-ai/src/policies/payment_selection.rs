@@ -485,7 +485,19 @@ fn payment_cost(
             CounterType::Minus1Minus1 => {
                 super::blight_value::blight_cost(state, obj_id, *count, penalties)
             }
-            _ => 0.0,
+            CounterType::Plus1Plus1
+            | CounterType::PowerToughness { .. }
+            | CounterType::Loyalty
+            | CounterType::Defense
+            | CounterType::Stun
+            | CounterType::Lore
+            | CounterType::Time
+            | CounterType::Fade
+            | CounterType::Age
+            | CounterType::Shield
+            | CounterType::Finality
+            | CounterType::Keyword(_)
+            | CounterType::Generic(_) => 0.0,
         },
         // CR 701.26a/b: tapping a permanent costs its board value; untapping a
         // permanent you control restores value (reward higher-value own targets

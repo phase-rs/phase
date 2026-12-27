@@ -2714,7 +2714,14 @@ pub fn candidate_actions_broad_with_probe(
                         || !crate::game::restrictions::payment_tap_reserved(state, id)
                 })
                 .collect();
-            bounded_select_card_candidates(*player, &choices, *min_count..=*count)
+            // CR 107.1c: every legal number of creatures shares the candidate cap,
+            // the largest first, so a wide board can't crowd out the large payments.
+            let largest = (*count).min(choices.len());
+            let sizes = (largest >= *min_count)
+                .then_some(largest)
+                .into_iter()
+                .chain(*min_count..largest);
+            filtered_select_card_candidates(*player, &choices, sizes, |_| true)
         }
         // CR 117.1 + CR 601.2b: Aggregate-threshold "exile any number" cost
         // (Baron Helmut Zemo's Boast). The threshold is satisfied by ANY chosen
