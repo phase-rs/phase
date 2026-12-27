@@ -1,6 +1,6 @@
 import {
   battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
-  opponentHandRow, permanentSurface, pileDeparturePose, shownOpponent, sourceElement,
+  opponentHandRow, permanentSurface, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -12,7 +12,6 @@ import { takeRelease } from "../releaseOrigin.ts";
 import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose, stackEntryHidden } from "../stackAnchor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { getPlayerZoneIds } from "../../viewmodel/gameStateView.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
 import type { BoardArcRequest, BoardLaunchPlacement, Choreography } from "../presenters/types.ts";
 
@@ -83,9 +82,9 @@ export const presentBoardFlight = (
   };
   const point = !cancelling && !pileArrival && !measured && !held && !release && route.from !== "Stack"
     ? context.classic.snapshotRect(objectId) : undefined;
-  let from = cancelling
+  const from = cancelling
     ? held ?? stackCardPose(objectId)
-    : held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
+    : pileArrival?.from ?? held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
       ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
   // The flight owns the release pose from here until it settles: veil the
   // object at once, before its zone commit starts the hand card's exit fade,
@@ -142,21 +141,12 @@ export const presentBoardFlight = (
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
     const fallbackSurface = pileArrival ? () => permanentSurface(objectId) ?? battlefieldSummary(objectId) : undefined;
-    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, committedAtMs) => {
+    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, staggerStartMs) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
         releaseVeil?.();
         return;
-      }
-      // The commit can move the pile or remove its last card.
-      if (!still && pileArrival && event.type === "ZoneChanged" && post) {
-        from = pileDeparturePose(event, state.gameState, post);
-        if (!from && pileArrival.width === window.innerWidth && pileArrival.height === window.innerHeight
-          && pileArrival.opponent === shownOpponent()) {
-          const zone = route.from === "Library" ? "library" : route.from === "Graveyard" ? "graveyard" : "exile";
-          if (!getPlayerZoneIds(post, zone, route.libraryPileSeat ?? route.ownerId).length) from = pileArrival.from;
-        }
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
@@ -175,8 +165,7 @@ export const presentBoardFlight = (
         const sharedSurface = pileArrival && (usesFallback || surface.hasAttribute("data-grouped-ids"));
         const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
-        // Waiting for a surface and waiting for this card's turn run on the same clock.
-        const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), committedAtMs + spec.delayMs) } : context.boardTiming;
+        const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), staggerStartMs + spec.delayMs) } : context.boardTiming;
         launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim, timing);
       }
     }, releaseVeil, fallbackSurface);

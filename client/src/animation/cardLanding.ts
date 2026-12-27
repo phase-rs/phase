@@ -9,12 +9,13 @@ interface Landing {
   generation: number;
   seq: number;
   arrived: boolean;
-  committedAtMs?: number;
+  staggerStartMs?: number;
   cancel: () => void;
-  arrive: (surface: HTMLElement, committedAtMs: number) => void;
+  arrive: (surface: HTMLElement, staggerStartMs: number) => void;
   onDropped?: () => void;
 }
 const landings = new Map<ObjectId, Landing>();
+const LANDING_FALLBACK_MS = 160;
 
 /** Only the event's engine-stamped entry authorizes a landing. The renderer
  *  must not infer it from the final object or from a reused id. This is a
@@ -43,13 +44,16 @@ export function rememberCardLanding(
   const unsubscribe = useGameStore.subscribe((game) => {
     if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
-      landing.committedAtMs = performance.now();
+      const committedAtMs = performance.now();
+      landing.staggerStartMs = committedAtMs;
       // A grouped or offscreen seat may never mount this object.
       timeout = setTimeout(() => {
         const surface = fallbackSurface?.();
-        if (surface) takeCardLanding(id, landing.incarnation, generation, seq, surface);
-        else cancel();
-      }, 160);
+        if (!surface) return cancel();
+        // The fallback wait precedes the batch, not each card's slot delay.
+        landing.staggerStartMs = committedAtMs + LANDING_FALLBACK_MS;
+        takeCardLanding(id, landing.incarnation, generation, seq, surface);
+      }, LANDING_FALLBACK_MS);
     }
   });
   landings.set(id, landing);
@@ -62,7 +66,7 @@ export function takeCardLanding(
   const landing = landings.get(id);
   if (!landing || landing.arrived || landing.generation !== generation || landing.seq !== committedSeq || landing.incarnation !== incarnation) return;
   landing.arrived = true;
-  try { landing.arrive(surface, landing.committedAtMs ?? performance.now()); }
+  try { landing.arrive(surface, landing.staggerStartMs ?? performance.now()); }
   finally { landing.cancel(); }
 }
 

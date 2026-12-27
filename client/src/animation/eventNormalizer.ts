@@ -7,7 +7,7 @@ import {
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, PILE_ARRIVAL_BATCH_MAX, stackSlideCue } from "./boardMotion.ts";
-import { pileDeparturePose, shownOpponent } from "../components/animation/cardVfx/cardAnchors.ts";
+import { pileDeparturePose } from "../components/animation/cardVfx/cardAnchors.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
 import {
@@ -1576,10 +1576,7 @@ export function normalizeEvents(
         && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after);
         if (pose) {
-          effect.pileArrival = {
-            from: pose, width: window.innerWidth, height: window.innerHeight,
-            opponent: pileArrivals.length ? pileArrivals[0].opponent : shownOpponent(), index: pileArrivals.length, size: 0,
-          };
+          effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };
           pileArrivals.push(effect.pileArrival);
           effect.boardFlightPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
           effect.duration = 0;

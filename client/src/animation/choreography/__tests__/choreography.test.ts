@@ -1618,24 +1618,23 @@ describe("commit-owned spell landing", () => {
     if (!visible) expect(startFace).toBeNull();
     else expect(startFace?.cardName).toBe(name);
     expect(board.endFace?.cardName).toBe(name);
-    expect(board.from).toMatchObject(from === "Graveyard" ? { x: 260, y: 156 } : { x: 165, y: 286 });
+    expect(board.from).toMatchObject({ x: 165, y: 286 });
     expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
   });
 
-  it.each(["innerWidth", "innerHeight", "non-empty pile", "opponent switch"] as const)("presses without flying from a vanished pile (%s)", (reason) => {
+  it.each(["innerWidth", "innerHeight", "non-empty pile", "opponent switch"] as const)("flies from the pre-update position of a vanished graveyard (%s)", (reason) => {
     const { focusedOpponent, setFocusedOpponent } = useUiStore.getState();
     setFocusedOpponent(1);
     onTestFinished(() => { setFocusedOpponent(focusedOpponent); vi.unstubAllGlobals(); });
     const table = gameStateFactory.withPlayers(0, 1, 2);
-    const remaining = reason === "non-empty pile" ? [{ ...boardObject(Y, "Exile"), owner: 1 }] : [];
-    const exile = remaining.map(({ id }) => id);
-    const pre = table.withObjects({ ...boardObject(X, "Exile"), owner: 1 }, ...remaining).build({ exile: [X, ...exile] });
-    const post = table.withObjects({ ...boardObject(X), owner: 1, incarnation: 2 }, ...remaining).build({ exile });
+    const remaining = reason === "non-empty pile" ? [{ ...boardObject(Y, "Graveyard"), owner: 1 }] : [];
+    const pre = table.withObjects({ ...boardObject(X, "Graveyard"), owner: 1 }, ...remaining).build();
+    const post = table.withObjects({ ...boardObject(X), owner: 1, incarnation: 2 }, ...remaining).build();
     seed(pre, post);
     const pile = releasedElement();
-    pile.dataset.exilePile = "1";
+    pile.dataset.graveyardPile = "1";
     const event = { type: "ZoneChanged", data: {
-      object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+      object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
     const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
     expect(step.effects[0].pileArrival).toBeDefined();
@@ -1651,14 +1650,12 @@ describe("commit-owned spell landing", () => {
     pile.remove();
     const surface = releasedElement();
     surface.dataset.permanentCard = String(X);
-    const animate = vi.fn(() => ({ cancel: vi.fn(), finished: Promise.resolve() }));
-    Object.defineProperty(surface, "animate", { value: animate });
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
     useGameStore.getState().commitEngineSnapshot({
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: [event] });
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
-    expect(spawnCastArc).not.toHaveBeenCalled();
-    expect(animate).toHaveBeenCalledTimes(1);
+    expect(spawnCastArc.mock.calls[0][3].from).toMatchObject({ x: 165, y: 286 });
   });
 
   it.each(["face down", "back face", "group summary", "group representative"] as const)(
@@ -1700,7 +1697,11 @@ describe("commit-owned spell landing", () => {
       if (summary || representative) vi.advanceTimersByTime(160);
       else takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
       expect(spawnCastArc).toHaveBeenCalledTimes(1);
-      const [, , , board] = spawnCastArc.mock.calls[0];
+      const [startFace, , , board] = spawnCastArc.mock.calls[0];
+      if (variant === "face down") {
+        expect(startFace).toBeNull();
+        expect(board.endFace).toBeNull();
+      }
       expect(board.from).toMatchObject({ x: 165, y: 286 });
       expect(board.aim()).toMatchObject({ x: 370, y: 236 });
       expect(board.artAim).toBeUndefined();
@@ -1746,23 +1747,24 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
-  it.each([1, 2])("counts fallback surface wait toward the board flight stagger (pace: %s)", (pace) => {
+  it.each([1, 2])("staggers three returns to one group after the fallback wait (pace: %s)", (pace) => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const pre = gameState(boardObject(X, "Exile"), boardObject(Y, "Exile"));
-    const post = gameState({ ...boardObject(X), incarnation: 2 }, { ...boardObject(Y), incarnation: 2 });
+    const ids = [40, 41, 42];
+    const pre = gameState(...ids.map(id => boardObject(id, "Exile")));
+    const post = gameState(...ids.map(id => ({ ...boardObject(id), incarnation: 2 })));
     seed(pre, post);
     const pile = releasedElement();
     pile.dataset.exilePile = "0";
     const group = releasedElement();
     group.dataset.creaturePileLauncher = "";
-    group.dataset.groupedIds = String(Y);
-    const events = [X, Y].map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
+    group.dataset.groupedIds = ids.join(" ");
+    const events = ids.map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
       object_id, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } }));
     const [{ effects: stepEffects }] = normalizeEvents(events, { preEventState: pre, postEventState: post });
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
-    presentEffect(stepEffects[1], {
+    for (const effect of stepEffects) presentEffect(effect, {
       stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion: false,
       classic: { ...recordingClassic([]), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
@@ -1775,8 +1777,8 @@ describe("commit-owned spell landing", () => {
     vi.advanceTimersByTime(159);
     expect(spawnCastArc).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
-    expect(spawnCastArc).toHaveBeenCalledTimes(1);
-    expect(spawnCastArc.mock.calls[0]?.[3].timing?.leaveAtMs).toBe(committedAt + Math.max(160, FLIGHT_STAGGER_MS * pace));
+    expect(spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing?.leaveAtMs]))
+      .toEqual(ids.map((id, index) => [id, committedAt + 160 + index * FLIGHT_STAGGER_MS * pace]));
   });
 
   it("shares the twelve-flight budget and stagger across returns split by CounterAdded", () => {
