@@ -4,6 +4,7 @@
  */
 import type { GameEvent, GameState, ObjectId, ViewerInteraction } from "../adapter/types.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { useUiStore } from "../stores/uiStore.ts";
 import { tileEffectPace } from "./cardTurn.ts";
 import type { TileBox } from "./tilePose.ts";
 import { roundedBoxPath, type Shape } from "./tileShape.ts";
@@ -61,7 +62,7 @@ const plannedMotion = new WeakMap<GameEvent, boolean>();
 export function planAttachMotion(events: readonly GameEvent[]): boolean {
   const attach = events.find((event) => event.type === "Attached");
   if (!attach) return false;
-  const move = attachMotionPace() !== null;
+  const move = !useUiStore.getState().mobileHandOpen && attachMotionPace() !== null;
   plannedMotion.set(attach, move);
   return move;
 }

@@ -54,6 +54,7 @@ import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
 import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { scrollportClip, visibleCardFraction } from "../../utils/visibleRect.ts";
 import { samePT } from "../../viewmodel/cardProps.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
@@ -644,10 +645,11 @@ export function AttachLayer() {
             || (object.incarnation ?? 0) !== move.incarnation || faceKey(object) !== move.face
             || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move, false);
         }
-        // Another change to the creature supersedes both the hold and its cue.
+        // Marked damage changes the display, not the attachment's P/T gain.
         for (const payoff of payoffs.values()) {
+          const committed = payoff.hold?.committed;
           const now = after?.objects[payoff.id];
-          if (payoff.hold && !(now && samePT(now, payoff.hold.committed))) pay(payoff, false);
+          if (committed && (!now || now.power !== committed.power || now.toughness !== committed.toughness)) pay(payoff, false);
         }
       }
       if (!before || !after || !attachment) return;
@@ -655,7 +657,7 @@ export function AttachLayer() {
       if (planned === false) return;
       const pace = attachMotionPace();
       const { id, host, left, byHost } = attachment;
-      // A switch to Minimal after normalization leaves the deferred readings
+      // Opening the drawer or switching to Minimal after normalization leaves the deferred readings
       // to pay at commit, without holding the old numbers or starting a flight.
       if (planned === true) {
         for (const [hostId, events] of byHost) {
@@ -663,7 +665,7 @@ export function AttachLayer() {
           payoffs.set(hostId, { id: hostId, effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), pace: pace ?? 1 });
         }
       }
-      if (pace === null) return;
+      if (pace === null || useUiStore.getState().mobileHandOpen) return;
 
       const tile = findTurnTile({ id, incarnation: before.objects[id].incarnation ?? 0 });
       // A second effect on a held tile ends the first and just shows the card.
@@ -698,12 +700,16 @@ export function AttachLayer() {
       else if (next.battlefieldCardDisplay !== previous.battlefieldCardDisplay) releaseAll();
       else stopIfStill();
     });
+    const unsubscribeUi = useUiStore.subscribe((next, previous) => {
+      if (next.mobileHandOpen && !previous.mobileHandOpen) releaseAll(true);
+    });
     const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
     document.addEventListener("visibilitychange", stopIfStill);
 
     return () => {
       unsubscribeGame();
       unsubscribePreferences();
+      unsubscribeUi();
       unsubscribeMotion();
       document.removeEventListener("visibilitychange", stopIfStill);
       releaseAll();

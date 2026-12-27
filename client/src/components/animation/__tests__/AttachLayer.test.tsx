@@ -16,6 +16,7 @@ import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
@@ -441,6 +442,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useUiStore.getState().setMobileHandOpen(false);
   clearCardLandings();
   useGameStore.getState().reset();
   for (const { target, key, descriptor } of originals) {
@@ -1133,6 +1135,36 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual([]);
   });
 
+  it("keeps the reading in the ordinary step with the hand drawer open", async () => {
+    await board(loose());
+    act(() => useUiStore.getState().setMobileHandOpen(true));
+    const after = equipped();
+    const change = reading(BEARS, 2, 0);
+    const events = [attached(BEARS), change];
+    expect(stepReadings(attachSteps(after, events, planAttachMotion(events)))).toEqual([change]);
+    commit(after, events);
+    expectAtRest();
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual([]);
+  });
+
+  it.each(["before commit", "in flight"])("pays the deferred reading when the drawer opens %s", async (when) => {
+    await board(loose());
+    const events = [attached(BEARS), reading(BEARS, 2, 0)];
+    expect(planAttachMotion(events)).toBe(true);
+    if (when === "before commit") act(() => useUiStore.getState().setMobileHandOpen(true));
+    act(() => useGameStore.setState({ gameState: equipped(), events, eventsPresented: true }));
+    if (when === "in flight") {
+      await loadImages();
+      await pass(100);
+      expect(drawn()).toHaveLength(1);
+      act(() => useUiStore.getState().setMobileHandOpen(true));
+    }
+    expectAtRest();
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
+  });
+
   it("shows the deferred reading without a flight if quality drops before commit", async () => {
     await board(loose());
     const after = equipped();
@@ -1431,6 +1463,21 @@ describe("AttachLayer", () => {
     expect(box(BEARS)).toBe("2/2");
     await pass(900);
     expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
+  });
+
+  it("still shows the attachment gain at landing after damage is marked", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(100);
+
+    const damaged = equipped();
+    damaged.objects[BEARS] = { ...damaged.objects[BEARS], damage_marked: 1 };
+    commit(damaged);
+    expect(numbers()).toEqual([]);
+    await pass(900);
+    expect(box(BEARS)).toBe("4/1");
     expect(numbers()).toEqual(["+2/+0"]);
   });
 
