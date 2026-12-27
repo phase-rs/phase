@@ -10239,6 +10239,31 @@ fn damage_target_filter_to_prevent_target(
     }
 }
 
+/// CR 115.1 + CR 115.10a: the recipient of a "the next time ... would deal
+/// damage [to X] this turn" prevention: a declared target, "you", or, with no
+/// recipient printed, everything the source would damage. `None` when a
+/// recipient is printed but not carried by either form.
+fn read_next_time_recipient(
+    declared: Option<&TargetFilter>,
+    scope: Option<&DamageTargetFilter>,
+    would_clause: &str,
+) -> Option<(TargetFilter, EffectScope)> {
+    if let Some(declared) = declared {
+        return Some((declared.clone(), EffectScope::Single));
+    }
+    if scope.is_some() {
+        return damage_target_filter_to_prevent_target(scope)
+            .filter(|target| *target == TargetFilter::Controller)
+            .map(|target| (target, EffectScope::Single));
+    }
+    nom_primitives::scan_at_word_boundaries(
+        would_clause,
+        tag::<_, _, OracleError<'_>>("damage to "),
+    )
+    .is_none()
+    .then_some((TargetFilter::Any, EffectScope::All))
+}
+
 /// CR 614.9 + CR 614.1a + CR 615: Parse a one-shot "the next time [source]
 /// would deal [combat] damage [to X] this turn, [modify/redirect] instead"
 /// damage-replacement effect into `Effect::CreateDamageReplacement`.
@@ -10458,10 +10483,9 @@ fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
     }
 
     // CR 615: prevention sibling ("the next time [source] would deal damage this
-    // turn, prevent that damage" — Desperate Gambit lose-branch). The existing
-    // `PreventDamage` resolver builds a one-shot `ShieldKind::Prevention` shield;
-    // route the source-scoped one-shot prevention through it rather than
-    // duplicating the shield-creation flow.
+    // turn, prevent that damage" — Desperate Gambit lose-branch). Route it through
+    // the existing `PreventDamage` resolver rather than duplicating the
+    // shield-creation flow.
     if has_event_relative_prevention_amount(result_clause) {
         return Some(Effect::unimplemented("prevent", result_clause));
     }
@@ -10482,11 +10506,24 @@ fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
         // restriction) in `target`, which is the engine's single authority for a
         // declared `Single` recipient slot; dropping it to `Any` would prevent
         // the chosen source's damage to EVERY recipient.
-        let target = match recipient_object_filter {
-            Some(declared) => declared,
-            None => damage_target_filter_to_prevent_target(target_filter.as_ref())
-                .filter(|target| *target == TargetFilter::Controller)
-                .unwrap_or(TargetFilter::Any),
+        let recipient = read_next_time_recipient(
+            recipient_object_filter.as_ref(),
+            target_filter.as_ref(),
+            would_clause,
+        );
+        let (target, recipient_scope, lifetime) = match (recipient, &source_filter) {
+            // CR 615.8: source and recipient are both understood, so the shield is
+            // spent by the source's next instance of damage.
+            (Some((target, recipient_scope)), Some(_)) => {
+                (target, recipient_scope, RedirectionLifetime::OneOpportunity)
+            }
+            // A source or recipient this grammar does not read keeps its wider,
+            // turn-long shield: spending that on an unrelated event would be worse.
+            (recipient, _) => (
+                recipient.map_or(TargetFilter::Any, |(target, _)| target),
+                EffectScope::Single,
+                RedirectionLifetime::Continuous,
+            ),
         };
         return Some(Effect::PreventDamage {
             amount: PreventionAmount::All,
@@ -10498,12 +10535,13 @@ fn parse_other_oneshot_damage_replacement(norm_lower: &str) -> Option<Effect> {
             // The `recipient_object_filter` object-slot path ("to target
             // creature") is carried in `target` above as a declared recipient.
             target,
-            recipient_scope: crate::types::ability::EffectScope::Single,
+            recipient_scope,
             scope: combat_scope
                 .map(|_| crate::types::ability::PreventionScope::CombatDamage)
                 .unwrap_or(crate::types::ability::PreventionScope::AllDamage),
             damage_source_filter: source_filter,
             prevention_duration: None,
+            lifetime,
         });
     }
 
@@ -10753,6 +10791,10 @@ fn parse_oneshot_target_source_prevent_with_subject(
                 ],
             }),
             prevention_duration: duration,
+            // CR 615.8: this shape's single use is read from its source filter
+            // (`is_oneshot_target_source_prevent_shape`), which also covers
+            // abilities saved before `lifetime` existed.
+            lifetime: RedirectionLifetime::Continuous,
         },
         Some(subject_kind),
     ))
@@ -40309,13 +40351,12 @@ mod snapshot_tests {
         );
     }
 
-    /// Reverse Damage vs Awe Strike, full verbatim texts: the bare
-    /// "damage prevented this way" rider folds into the shield ONLY for the
-    /// one-shot target-source prevention (Awe Strike → ContinuationStep);
-    /// Reverse Damage's `ChosenDamageSource` root keeps the rider as a
-    /// SequentialSibling.
+    /// CR 615.5 + CR 615.8, full verbatim texts: the bare "damage prevented this
+    /// way" rider folds into a shield spent by one damage event, whether its source
+    /// is a target (Awe Strike) or a choice (Reverse Damage). Honorable Passage's
+    /// rider has its own color condition, so it must not fold as a bare one.
     #[test]
-    fn bare_prevented_this_way_rider_folds_only_for_target_source_prevent() {
+    fn bare_prevented_this_way_rider_folds_for_one_opportunity_prevents() {
         use crate::types::ability::SubAbilityLink;
 
         let awe_strike = parse_oracle_text(
@@ -40354,8 +40395,26 @@ mod snapshot_tests {
         );
         assert_eq!(
             reverse_ability.sub_ability.as_ref().map(|s| s.sub_link),
-            Some(SubAbilityLink::SequentialSibling),
-            "Reverse Damage's ChosenDamageSource root must keep the bare rider a SequentialSibling"
+            Some(SubAbilityLink::ContinuationStep),
+            "Reverse Damage's bare rider must fold into its one-opportunity shield"
+        );
+
+        let honorable_passage = parse_oracle_text(
+            "The next time a source of your choice would deal damage to any target this turn, prevent that damage. If damage from a red source is prevented this way, Honorable Passage deals that much damage to the source's controller.",
+            "Honorable Passage",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        let passage_ability = &honorable_passage.abilities[0];
+        assert!(
+            matches!(&*passage_ability.effect, Effect::PreventDamage { .. }),
+            "Honorable Passage must parse to PreventDamage (reach guard)"
+        );
+        assert_ne!(
+            passage_ability.sub_ability.as_ref().map(|s| s.sub_link),
+            Some(SubAbilityLink::ContinuationStep),
+            "a rider with an unread color condition must not fold as a bare rider"
         );
     }
 

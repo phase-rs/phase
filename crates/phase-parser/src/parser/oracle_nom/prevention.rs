@@ -4,8 +4,8 @@
 use std::num::NonZeroU32;
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till1};
-use nom::combinator::{map, map_opt, opt, rest, value};
+use nom::bytes::complete::{tag, tag_no_case, take_till1};
+use nom::combinator::{map, map_opt, not, opt, rest, value};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
@@ -105,6 +105,23 @@ pub fn scan_original_case_prevented_this_way_back_reference(input: &str) -> bool
         tag::<_, _, crate::parser::oracle_nom::error::OracleError<'_>>("prevented this way"),
     )
     .is_some()
+}
+
+/// CR 615.5: a prevention rider printed as a plain sentence ("You gain life equal
+/// to the damage prevented this way"). A sentence that opens with its own condition
+/// is refused here: `oracle_replacement::prevented_this_way_rider_source_gate` owns
+/// those, and folding one it could not read would drop the condition.
+///
+/// ORIGINAL-CASE input, as for `scan_original_case_prevented_this_way_back_reference`.
+pub fn is_bare_prevented_this_way_rider(input: &str) -> bool {
+    not(alt((
+        tag_no_case::<_, _, crate::parser::oracle_nom::error::OracleError<'_>>("when "),
+        tag_no_case("whenever "),
+        tag_no_case("if "),
+    )))
+    .parse(input.trim_start())
+    .is_ok()
+        && scan_original_case_prevented_this_way_back_reference(input)
 }
 
 /// CR 615.5: parse the LEADING distributive quantifier of a prevention rider —
@@ -282,6 +299,25 @@ mod tests {
         assert!(!scan_original_case_prevented_this_way_back_reference(
             "Prevented this way"
         ));
+    }
+
+    /// CR 615.5: a plain sentence is a bare rider; one with its own condition is not.
+    #[test]
+    fn bare_prevented_this_way_rider_refuses_a_conditional_sentence() {
+        for bare in [
+            "You gain life equal to the damage prevented this way.",
+            "Exile cards from the top of your library equal to the damage prevented this way.",
+        ] {
+            assert!(is_bare_prevented_this_way_rider(bare), "{bare}");
+        }
+        for refused in [
+            "If damage from a red source is prevented this way, you gain that much life.",
+            "When damage is prevented this way, draw a card.",
+            "Whenever damage is prevented this way, draw a card.",
+            "You gain 3 life.",
+        ] {
+            assert!(!is_bare_prevented_this_way_rider(refused), "{refused}");
+        }
     }
 
     /// #8849 (M-3, M-9): the leading distributive quantifier combinator's
