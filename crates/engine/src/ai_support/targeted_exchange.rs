@@ -273,14 +273,11 @@ pub fn is_targeted_exchange_root(action: &GameAction) -> bool {
 ///
 /// (c) CR 123.5 INSTALL ROUTES — rail active. CR 123.5 says stickers "are
 /// retained as that object moves to a public zone and continue to apply to the
-/// new object it becomes in that zone." Two install sites now close the
-/// zone-exit/rehydration gap during a cast:
-///   - `layers::restore_remote_ability_recipient_on_zone_exit` calls
-///     `stickers::apply_ability_stickers` when a tracked origin-zone ability
-///     recipient moves to a public destination such as Stack;
-///   - `printed_cards::apply_card_face_to_object` re-applies name and ability
-///     stickers after card-face rehydration.
-/// Both can install an ability sticker's granted abilities into `abilities`
+/// new object it becomes in that zone." One install site runs during a cast:
+/// `layers::restore_remote_ability_recipient_on_zone_exit` calls
+/// `stickers::apply_ability_stickers` when a tracked origin-zone ability
+/// recipient moves to a public destination such as Stack.
+/// It can install an ability sticker's granted abilities into `abilities`
 /// after this predicate has read the object, i.e. during the cast's own move to
 /// the stack, from a payload (`obj.stickers`, Oracle TEXT) that no traversal
 /// arm can reach without re-running the parser. The fall-open rail immediately
@@ -340,8 +337,8 @@ pub fn root_may_yield_adverse_exchange(state: &GameState, action: &GameAction) -
     }
     // CR 123.5 + CR 123.7 + CR 613.1f: an ability sticker can be installed
     // into live `abilities` during the cast's own move to Stack (zone-exit
-    // sticker reapplication) or printed-face rehydration, after this predicate
-    // has read `source.abilities`. Fall open.
+    // sticker reapplication), after this predicate has read
+    // `source.abilities`. Fall open.
     if crate::game::stickers::object_has_sticker_kind(
         source,
         crate::types::stickers::StickerKind::Ability,
@@ -1279,8 +1276,7 @@ mod tests {
     }
 
     /// H2b — CR 123.5: an ability sticker can be installed into `abilities`
-    /// during a cast's own move to Stack or face rehydration, after this guard
-    /// reads the source, so a sticker-carrying cast root must fall open. The
+    /// during a cast's own move to Stack, after this guard reads the source, so a sticker-carrying cast root must fall open. The
     /// same Clean-lattice fixture without a sticker still answers `false`.
     #[test]
     fn cast_source_carrying_an_ability_sticker_falls_open() {
