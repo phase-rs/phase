@@ -30176,6 +30176,8 @@ pub(super) fn total_with_life_announced(
 /// is then chosen during the payment. So it is with {X} (another path determines that total),
 /// compleated (it counts the symbols paid with life in the payment) and K'rrik, Son of Yawgmoth
 /// (life pays for {B}, which the minimum counts as mana).
+///
+/// A caller without a pending payment asks about casting `spell_id`.
 pub(crate) fn life_payments_under_minimum(
     state: &GameState,
     player: PlayerId,
@@ -30187,8 +30189,8 @@ pub(crate) fn life_payments_under_minimum(
     let least = total_with_life_announced(state, player, spell_id, cost, symbols);
     let all_mana = total_with_life_announced(state, player, spell_id, cost, 0);
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
-    // CR 602.2b + CR 702.170b: The pending payment can be that of an ability (scavenge) or a
-    // special action (plot) of the card instead. A minimum for spells doesn't raise that cost.
+    // CR 602.2b + CR 702.170b: `None` too where the pending payment is that of an ability
+    // (scavenge) or a special action (plot) of the card. No spell is cast there.
     let is_activation = state.pending_cast.as_deref().is_some_and(|pending| {
         pending.object_id == spell_id && pending.activation_ability_index.is_some()
     });

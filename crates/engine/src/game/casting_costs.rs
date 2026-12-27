@@ -21828,20 +21828,35 @@ fn pay_with_life_announced(
     // The total is final: nothing recomputes it from the cost with its Phyrexian symbols.
     pending.base_cost = None;
     pending.accepted_cost_reductions.clear();
+    let resume_at_resolution_depth = state.resolution_stack.len();
+    if let Some(remaining_life_payments) = super::casting::pay_life_components(
+        state,
+        player,
+        &vec![2; by_life],
+        events,
+        super::life_costs::pay_life_as_cast_or_activation_cost,
+    )? {
+        // What life auto-tap would leave can't be known yet: the player taps.
+        pending.payment_mode = CastPaymentMode::Manual;
+        state.pending_deferred_life_cost_resume =
+            Some(crate::types::game_state::DeferredLifeCostResume::Cast {
+                player,
+                pending: Some(Box::new(pending)),
+                remaining_life_payments,
+                resume_at_resolution_depth,
+            });
+        return Ok(state.waiting_for.clone());
+    }
     if pending.payment_mode != CastPaymentMode::Manual {
-        // Decided before the life is paid, because a replacement effect can interrupt that.
-        let life = super::casting::PaymentReservation::life(2 * by_life as u32);
-        let paid = super::casting::reserved_payment_state(state, player, &life);
-        let paid = paid.as_ref().unwrap_or(state);
         let (cost, none) = (&pending.cost, HashSet::new());
-        let life = super::players::team_life_total(paid, player);
-        match super::casting::life_after_auto_tap(paid, player, spell_id, cost, &none) {
+        let life = super::players::team_life_total(state, player);
+        match super::casting::life_after_auto_tap(state, player, spell_id, cost, &none) {
             // Auto-tap would take the player's last life, or finds no way: the player taps.
             Some(left) if by_life > 0 && left <= 0 && left < life => {
                 pending.payment_mode = CastPaymentMode::Manual;
             }
             None if !super::casting::can_feasibly_pay_mana_cost(
-                paid,
+                state,
                 player,
                 Some(spell_id),
                 cost,
@@ -21852,30 +21867,13 @@ fn pay_with_life_announced(
             // The offer chose the mode for less mana than the minimum. A source that is
             // sacrificed may be needed now, and the player chooses that one.
             _ if by_life > 0 => {
-                let sources = mana_sources::activatable_mana_source_selections(paid, player);
+                let sources = mana_sources::activatable_mana_source_selections(state, player);
                 pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
-                    paid, player, spell_id, cost, &sources,
+                    state, player, spell_id, cost, &sources,
                 );
             }
             _ => {}
         }
-    }
-    let resume_at_resolution_depth = state.resolution_stack.len();
-    if let Some(remaining_life_payments) = super::casting::pay_life_components(
-        state,
-        player,
-        &vec![2; by_life],
-        events,
-        super::life_costs::pay_life_as_cast_or_activation_cost,
-    )? {
-        state.pending_deferred_life_cost_resume =
-            Some(crate::types::game_state::DeferredLifeCostResume::Cast {
-                player,
-                pending: Some(Box::new(pending)),
-                remaining_life_payments,
-                resume_at_resolution_depth,
-            });
-        return Ok(state.waiting_for.clone());
     }
     finish_pending_cost_or_cast(state, player, pending, events)
 }

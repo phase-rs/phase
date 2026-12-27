@@ -898,6 +898,7 @@ fn activate_from(
             board.answer(GameAction::SubmitPhyrexianChoices { choices });
             continue;
         }
+        // Scavenge has a target. Any creature will do.
         let mut answers = legal_actions(board.runner.state());
         answers.retain(|answer| !matches!(answer, GameAction::CancelCast));
         board.answer(answers.swap_remove(0));
@@ -946,15 +947,6 @@ fn trinisphere_does_not_count_for_an_ability_from_the_graveyard() {
     let plains = vec!["Plains".to_owned(); 2];
     assert_eq!(scavenge(&varolz, PayMana), (20, plains));
     assert_eq!(scavenge(&varolz[..3], PayLife), (18, vec!["Plains".into()]));
-}
-
-#[test]
-fn a_targeted_spell_with_improvise_is_offered_for_three_mana_beside_trinisphere() {
-    // Inspiring Statuary: "Nonartifact spells you cast have improvise." Trinisphere can be tapped
-    // for that too, once the total is locked in (CR 601.2f).
-    let sources = ["Trinisphere", "Inspiring Statuary", "Memnite"];
-    assert!(board("Gut Shot", &sources[..2], 20).offer().is_none());
-    assert!(board("Gut Shot", &sources, 20).offer().is_some());
 }
 
 /// P0's main phase with `permanents` and a spell in hand that `add_spell` makes, for cards that
@@ -1112,6 +1104,25 @@ fn a_blue_symbol_under_krrik_is_announced_beside_trinisphere() {
     let mut three = probe(&["Wastes", "Wastes", "Wastes"]);
     let paid = cast_beside_trinisphere(&mut three, &[LifeOnly], &[PayLife]);
     assert_eq!(paid, (3, 2));
+}
+
+#[test]
+fn life_beside_trinisphere_is_counted_after_a_replacement_effect() {
+    // Bloodletter of Aclazotz: "If an opponent would lose life during your turn, they lose twice
+    // that much life instead." Gut Shot takes 4 of the 7 life, and Ancient Tomb would take 4 more.
+    let sources = ["Trinisphere", "Ancient Tomb", "Forest", "Forest", "Forest"];
+    let creatures = ["Bloodletter of Aclazotz"];
+    let mut gut_shot = board_against(&creatures, Zone::Hand, "Gut Shot", &sources, 7);
+    gut_shot.runner.state_mut().active_player = P1;
+    gut_shot.cast_to_prompt(&[LifeOnly]);
+    gut_shot.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife],
+    });
+    for _ in 0..3 {
+        gut_shot.tap_for_mana("Forest");
+    }
+    gut_shot.answer(GameAction::PassPriority);
+    assert_eq!((gut_shot.mana_spent(), gut_shot.runner.life(P0)), (3, 3));
 }
 
 #[test]

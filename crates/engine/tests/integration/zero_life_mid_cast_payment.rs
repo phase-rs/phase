@@ -853,6 +853,8 @@ fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
             .expect("gain 1 life");
     }
     assert_eq!(runner.life(P0), 8);
+    // After an interruption, the player confirms the mana payment.
+    runner.act(GameAction::PassPriority).expect("three mana");
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&spell].mana_spent_to_cast_amount, 3);
     // The target was chosen before the pause.
@@ -862,7 +864,7 @@ fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
 }
 
 /// At 3 life, Ancient Tomb would take the last life after Gut Shot's 2 life is paid, so the player
-/// taps. A replacement rider that interrupts the life payment changes nothing about that.
+/// taps, also where a replacement rider interrupts the life payment.
 #[test]
 fn the_player_taps_after_an_interrupted_life_payment_beside_trinisphere() {
     for interrupted in [false, true] {
