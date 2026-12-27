@@ -165,28 +165,30 @@ function pilePrompt(state: BoardState): WaitingFor {
   };
 }
 
-test.describe("phone 320x568, 5 players", () => {
-  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
-
-  test("a tap below the partially visible leftmost tab opens its badge list", async ({ page }) => {
-    await openOnlineFixture(page, dungeonState(5), {
-      database, playerCount: 5, preferences: { multiplayerBoardLayout: "focused" },
-    });
-    const tab = page.locator("[data-opponent-strip] button[data-player-hud]").first();
-    await expect(tab).toBeInViewport();
-    const box = (await tab.boundingBox())!;
-    expect(box.x).toBeLessThan(0);
-    const row = tab.locator("..").getByTestId("tab-more-badges");
-    await expect(row).toBeInViewport({ ratio: 1 });
-    const badge = (await row.boundingBox())!;
-    expect(badge.x + badge.width).toBeLessThanOrEqual(box.x + box.width);
-    await tapRow(page, row);
-    await expect(page.getByRole("dialog", { name: await badgeListName(tab), exact: true })).toBeVisible();
-  });
-});
-
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
+
+  test("scrolling the dungeon button out of the badge list closes only the map", async ({ page }) => {
+    const state = crowdedState(4, 9);
+    state.derived = dungeonState(4).derived;
+    await openOnlineFixture(page, state, {
+      database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tab = await onScreenTab(page);
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    await tapRow(page, tab.locator("..").getByTestId("tab-more-badges"));
+    const name = /^Venturing in Tomb of Annihilation, /;
+    const button = list.getByRole("button", { name });
+    await button.tap();
+    const map = page.getByRole("dialog", { name });
+    await expect(map).toBeVisible();
+
+    await list.evaluate((panel) => panel.scrollTo(0, panel.scrollHeight));
+    await expect(button).not.toBeInViewport();
+    await expect(map).toHaveCount(0);
+    await expect(list).toBeVisible();
+    await expect(button).toHaveAttribute("aria-expanded", "false");
+  });
 
   test("Escape declines an arriving takeback without dismissing the open badge list", async ({ page }) => {
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -335,6 +337,7 @@ for (const { width, height, seats } of [
       const row = tab.locator("..").getByTestId("tab-more-badges");
       const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
       await expect(row).toBeVisible();
+      await expectInside(row.getByText("\u{1F3F0}", { exact: true }), row.locator('[role="img"]'), true);
       await tapRow(page, row);
 
       const dungeonName = /^Venturing in Tomb of Annihilation, /;
