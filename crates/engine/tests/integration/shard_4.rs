@@ -271,11 +271,8 @@ mod kicker_target_selection;
 mod kicker_x_cap_search_termination;
 mod kid_loki_counter_hexproof_static;
 mod kili_the_resourceful;
-<<<<<<< HEAD
 mod killian_target_zone_costs;
-=======
 mod kind_gate_referents;
->>>>>>> cdc92e7074264a0c6f1c3354454cf47371d6c2b7
 mod kiora_self_library_peek_cast;
 mod klaw_play_from_exile_trigger_msh_wave1;
 mod knighthood_first_strike_grant;
