@@ -973,6 +973,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::Token => parts.push("token".into()),
             FilterProp::NonToken => parts.push("nontoken".into()),
             FilterProp::RepresentedByCard => parts.push("represented by a card".into()),
+            FilterProp::TopmostInGraveyard { .. } => parts.push("topmost in graveyard".into()),
             FilterProp::ControllerChoseLabel { label } => {
                 parts.push(format!("controlled by a player who last chose {label}"))
             }
