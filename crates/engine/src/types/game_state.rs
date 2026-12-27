@@ -11294,11 +11294,12 @@ impl PendingBatchDeliveries {
 
     /// CR 608.2c + CR 406.6: a ChangeZone population is one instruction performed
     /// by one player (`PendingChangeZoneIteration::performed_by`, a required
-    /// field), and the only writer of its member requests
-    /// (`change_zone_member_requests`) records that player on every request, so
-    /// each member of a population carrying the ChangeZone completion has a
-    /// performer. A current save that lacks it would restore and then silently
-    /// lose who exiled the card, so it is refused at the import boundary.
+    /// field), and every writer of its member requests
+    /// (`change_zone_member_requests`, `bounce::return_slot_requests`) records
+    /// that player on every request, so each member of a population carrying the
+    /// ChangeZone completion has a performer. A current save that lacks it would
+    /// restore and then silently lose who exiled the card, so it is refused at
+    /// the import boundary.
     /// Other staged families (the Destroy population) move objects no player
     /// performs and keep `performed_by: None`; they are not constrained.
     fn validate_change_zone_population_performer(
@@ -11421,9 +11422,11 @@ impl PendingBatchDeliveries {
         }
         if member.merged_departure.is_some()
             && (member.request.cause != PendingBatchZoneChangeCause::MergedComponentRouting
-                || member.request.destination != Zone::Library)
+                || !matches!(member.request.destination, Zone::Library | Zone::Hand))
         {
-            return Err("a staged merge departure requires a physical library request".into());
+            return Err(
+                "a staged merge departure requires a physical library or hand request".into(),
+            );
         }
         let approved_object = |event: &ProposedEvent| match event {
             ProposedEvent::ZoneChange {
