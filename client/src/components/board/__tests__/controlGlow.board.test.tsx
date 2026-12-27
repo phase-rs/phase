@@ -1,20 +1,25 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent, type GameState, type ManaColor } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type GameEvent, type GameState, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
 import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { undoLastAction } from "../../../game/dispatch.ts";
+import type * as Dispatch from "../../../game/dispatch.ts";
 import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory, type GameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildCommanderFormatConfig, buildLegalActionsResult, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 
-vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: vi.fn() }));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof Dispatch>(), dispatchAction: vi.fn(),
+}));
 vi.mock("../../../adapter/wasm-adapter", () => ({
   getSharedAdapter: () => ({ query: () => new Promise(() => {}) }),
 }));
@@ -135,9 +140,12 @@ it("does not queue a separate beat for a control report", () => {
   expect(normalizeEvents([change()])).toEqual([]);
 });
 
-it.each(["missing report", "history only"] as const)("does not glow for a %s publication", (kind) => {
+it.each([
+  { kind: "malformed presented update omitting ControllerChanged", reports: [leftStack(20)], present: true },
+  { kind: "history-only publication", reports: events, present: false },
+])("does not glow for a $kind", ({ reports, present }) => {
   show();
-  publish(afterTreason, kind === "history only" ? events : [leftStack(20)], kind !== "history only");
+  publish(afterTreason, reports, present);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
   expect(glow()).toBeNull();
 });
@@ -237,18 +245,44 @@ it.each(stillModes)("clears an active glow, including its seat picture, in %s", 
   expect(glow()).toBeNull();
 });
 
-it.each(["undo starts", "takeback or rewind commits", "session changes"] as const)("clears the pulse when %s", (trigger) => {
-  const view = show();
+it("clears the pulse as soon as local Undo starts rewinding an unrelated priority pass", async () => {
+  show();
   publish();
+  const passed = priorityPass(afterTreason, 2);
+  const restore = Promise.withResolvers<UndoOutcome>();
+  const adapter = buildEngineAdapterMock(afterTreason, { undoToCheckpoint: vi.fn(() => restore.promise) });
+  const position = mockLocalPosition(passed);
+  setGameStoreForTest({
+    gameState: passed, gameMode: "local", adapter, localPosition: position,
+    stateHistory: [{ state: afterTreason, scope: position.scope!, logSeq: 0 }],
+  });
   const mounted = tile();
   expect(glow()?.parentElement).toBe(mounted);
-  act(() => useGameStore.setState((s) => trigger === "undo starts" ? { pendingUndoId: 1 }
-    : trigger === "takeback or rewind commits" ? { rewindCount: s.rewindCount + 1 }
-    : { gameSessionGeneration: s.gameSessionGeneration + 1 }));
+
+  let undoing!: Promise<void>;
+  act(() => { undoing = undoLastAction(); });
+  expect(useGameStore.getState().gameState).toBe(passed);
   expect(tile()).toBe(mounted);
   expect(glow()).toBeNull();
-  view.rerender(<Rows revision={1} />);
-  expect(tile()).toBeInTheDocument();
+
+  await act(async () => {
+    restore.resolve({ status: "restored" });
+    await undoing;
+  });
+  expect(useGameStore.getState().waitingFor).toEqual(afterTreason.waiting_for);
+  expect(tile()).toBe(mounted);
+  expect(glow()).toBeNull();
+});
+
+it("does not replay a previous session's pulse after reset and a new board", () => {
+  show();
+  publish();
+  expect(glow()?.parentElement).toBe(tile());
+  act(() => useGameStore.getState().reset());
+  expect(tile()).not.toBeInTheDocument();
+
+  setGameStoreForTest({ gameState: afterTreason });
+  expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
   expect(glow()).toBeNull();
 });
 
