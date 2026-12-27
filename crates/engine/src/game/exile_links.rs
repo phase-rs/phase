@@ -200,8 +200,9 @@ pub(crate) fn link_search_look(
     );
 }
 
-/// Test-support count of flat link-store scans (`links_for_reader`, the one funnel behind both
-/// the live-link read and the trigger-bound pile read). Thread-local so parallel tests cannot
+/// Test-support count of flat link-store scans (`scanned_links`, the one funnel behind
+/// `links_for_reader` — the live-link read and the trigger-bound pile read — and
+/// `hideaway_counts`). Thread-local so parallel tests cannot
 /// charge one another; a test reads only its own thread's work.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

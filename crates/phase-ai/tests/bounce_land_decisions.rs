@@ -1198,11 +1198,11 @@ fn root_routes_agree_and_receipts_preserve_contracts() {
     }
 }
 
+/// The judged games themselves, from saved states that are not in the repository.
 #[test]
+#[ignore = "needs BOUNCE_CORPUS=<directory of the saved judged states>"]
 fn saved_positions() {
-    let Ok(dir) = std::env::var("BOUNCE_CORPUS") else {
-        return;
-    };
+    let dir = std::env::var("BOUNCE_CORPUS").expect("set BOUNCE_CORPUS");
     for (game, n, seat, id) in [(1101, 179, 2, 221), (1120, 564, 0, 12), (1168, 359, 3, 321)] {
         let raw =
             std::fs::read_to_string(format!("{dir}/game-{game}-action-{n}-state.json")).unwrap();
