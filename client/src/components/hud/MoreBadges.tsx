@@ -1,8 +1,10 @@
 import { useContext, type ReactNode, type RefObject } from "react";
 
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { isHostDialogPrompt } from "../../viewmodel/dialogPrompts.ts";
 import { BoardInputGatedContext } from "../board/BoardInteractionContext.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { BadgeDisplayContext } from "./HudBadges.tsx";
@@ -30,7 +32,12 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
   const pickerOpen = useGameStore((s) =>
     pickerPlayer !== null && !!s.gameState?.derived?.auras_attached_to_player?.[String(pickerPlayer)]?.length,
   );
-  const dismissed = (!!tabRef && boardInputGated) || pickerOpen;
+  const canActForWaitingState = useCanActForWaitingState();
+  const blockingPrompt = useGameStore((s) =>
+    !!tabRef && canActForWaitingState && s.waitingFor != null
+      && isHostDialogPrompt(s.waitingFor, s.gameState?.objects),
+  );
+  const dismissed = (!!tabRef && boardInputGated) || pickerOpen || blockingPrompt;
 
   return (
     <PopoverMenu
@@ -39,7 +46,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       menuWidthPx={248}
       ownsActivationKeys
       matchTriggerScale
-      fadeOnClose
+      fadeOnClose={!blockingPrompt}
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}

@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import type { DungeonRoomView } from "../src/adapter/types";
+import type { DungeonRoomView, WaitingFor } from "../src/adapter/types";
 import { openOnlineFixture } from "./onlineGameFixture";
 import { database, openSave, sceneState } from "./phoneLayoutState";
 
@@ -121,6 +121,25 @@ async function expectInside(inner: Locator, outer: Locator, measureText = false)
   return box;
 }
 
+function dungeonState(seats: number): BoardState {
+  const state = bareState(seats);
+  const room = { index: 0, name: "Trapped Entry", text: "Each player loses 1 life." };
+  const dungeon: DungeonRoomView = {
+    dungeon: "TombOfAnnihilation",
+    dungeon_name: "Tomb of Annihilation",
+    room,
+    room_count: 5,
+    card: {
+      oracle_id: "d2ea2605-0ca0-4782-851d-e706bd0114e4",
+      scryfall_id: "70b284bd-7a8f-4b60-8238-f746bdc5b236",
+      face_name: "Tomb of Annihilation",
+    },
+    rooms: [{ ...room, next_rooms: [1, 2], marker: { x_permille: 500, y_permille: 220 } }],
+  };
+  state.derived = { dungeon_rooms: Object.fromEntries(opponentIds(seats).map((id) => [id, dungeon])) };
+  return state;
+}
+
 for (const { width, height, seats } of [
   { width: 390, height: 844, seats: 4 },
   { width: 320, height: 568, seats: 8 },
@@ -194,21 +213,7 @@ for (const { width, height, seats } of [
     });
 
     test("the dungeon map keeps the badge list open until reconnect gates both", async ({ page }) => {
-      const state = bareState(seats);
-      const room = { index: 0, name: "Trapped Entry", text: "Each player loses 1 life." };
-      const dungeon: DungeonRoomView = {
-        dungeon: "TombOfAnnihilation",
-        dungeon_name: "Tomb of Annihilation",
-        room,
-        room_count: 5,
-        card: {
-          oracle_id: "d2ea2605-0ca0-4782-851d-e706bd0114e4",
-          scryfall_id: "70b284bd-7a8f-4b60-8238-f746bdc5b236",
-          face_name: "Tomb of Annihilation",
-        },
-        rooms: [{ ...room, next_rooms: [1, 2], marker: { x_permille: 500, y_permille: 220 } }],
-      };
-      state.derived = { dungeon_rooms: Object.fromEntries(opponentIds(seats).map((id) => [id, dungeon])) };
+      const state = dungeonState(seats);
       const { promise: back, resolve: resume } = Promise.withResolvers<void>();
       await page.emulateMedia({ reducedMotion: "reduce" });
       const { sockets } = await openOnlineFixture(page, state, {
@@ -253,6 +258,44 @@ for (const { width, height, seats } of [
       await expect(map).toHaveCount(0);
       await row.press("Enter");
       await expect(list).toBeVisible();
+    });
+
+    test("a blocking prompt dismisses the badge list and dungeon map, unlike targeting", async ({ page }) => {
+      const state = dungeonState(seats);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const { deliver } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      const dungeonName = /^Venturing in Tomb of Annihilation, /;
+      const dungeonButton = list.getByRole("button", { name: dungeonName });
+      const map = page.getByRole("dialog", { name: dungeonName });
+
+      deliver({ ...state, waiting_for: sceneState("target", seats).waiting_for }, []);
+      await expect(page.getByRole("dialog", { name: /target/i })).toBeVisible();
+      await expect(row).toBeEnabled();
+      await tapRow(page, row);
+      await dungeonButton.tap();
+      await expect(map).toBeVisible();
+      await expect(list).toBeVisible();
+      await dungeonButton.focus();
+      await expect(dungeonButton).toBeFocused();
+
+      const [source_id, ...eligible] = state.battlefield.slice(0, 3);
+      const waitingFor: WaitingFor = {
+        type: "SeparatePilesPartition",
+        data: { player: 0, eligible, remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id },
+      };
+      deliver({ ...state, waiting_for: waitingFor }, []);
+      await expect(page.getByRole("dialog", { name: /^Separate into Two Piles/ })).toBeVisible();
+      await expect(row).toBeDisabled();
+      await expect(row).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+      await expect(tab).not.toBeFocused();
+      await expect(row).not.toBeFocused();
     });
 
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {
