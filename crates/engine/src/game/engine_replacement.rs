@@ -1477,6 +1477,26 @@ fn settle_replacement_after_departure_inner(
         state.set_waiting_for(waiting);
         return Ok(replacement_departure_settlement(state));
     }
+    // CR 800.4a + CR 614.12a: control of a spell can revert while its
+    // as-enters choice is pending. Ask the surviving entrant's controller
+    // before applying the replacement or delivering the spell.
+    if interrupted
+        .actor
+        .is_some_and(|actor| interrupted.leaving.contains(&actor))
+        && state.waiting_for.acting_player() == interrupted.actor
+        && !pending.may_cost_paid
+        && super::replacement::pending_entry_named_choice_is_live(state)
+        && super::replacement::projected_stack_entry_choice_controller(state, &pending.proposed)
+            .is_some_and(|player| super::players::is_alive(state, player))
+    {
+        let waiting = resolve_pending_replacement(
+            state,
+            events,
+            super::replacement::reraise_pending_entry_prompt,
+        )?;
+        state.set_waiting_for(waiting);
+        return Ok(replacement_departure_settlement(state));
+    }
     if interrupted.replacement_choice.is_none()
         || state
             .pending_replacement
