@@ -640,25 +640,7 @@ impl PendingTriggerContext {
 
     pub fn single(pending: PendingTrigger) -> Self {
         let trigger_events = pending.trigger_event.iter().cloned().collect();
-        // CR 603.2d: reflexive/delayed triggers (including GotchaSaid) are not
-        // triggered abilities the object has; trigger doublers do not apply.
-        let firing = if matches!(pending.trigger_event, Some(GameEvent::GotchaSaid { .. })) {
-            TriggerFiring::LegacyDelayed
-        } else {
-            TriggerFiring::Ordinary
-        };
-        Self {
-            pending,
-            trigger_events,
-            duration_events: Vec::new(),
-            dispatch_origin: PendingTriggerDispatchOrigin::Normal,
-            batch_origin: DeferredTriggerBatchOrigin::Ordinary,
-            firing,
-            causes: Vec::new(),
-            target_prompt_policy: TriggerTargetPromptPolicy::Auto,
-            placement_process: TriggerPlacementProcess::Fresh,
-            firing_cap: None,
-        }
+        Self::batched(pending, trigger_events, Vec::new())
     }
 
     /// CR 603.2 + CR 603.2c: a hand-built keyword trigger (firebending,
@@ -672,10 +654,11 @@ impl PendingTriggerContext {
     }
 
     fn batched(
-        pending: PendingTrigger,
-        trigger_events: Vec<GameEvent>,
+        mut pending: PendingTrigger,
+        mut trigger_events: Vec<GameEvent>,
         causes: Vec<GameEvent>,
     ) -> Self {
+        clear_trigger_damage_batch_ids(&mut pending.trigger_event, &mut trigger_events);
         // CR 603.2d: reflexive/delayed triggers (including GotchaSaid) are not
         // triggered abilities the object has; trigger doublers do not apply.
         let firing = if matches!(pending.trigger_event, Some(GameEvent::GotchaSaid { .. })) {
@@ -707,10 +690,13 @@ impl PendingTriggerContext {
     }
 
     fn delayed(
-        pending: PendingTrigger,
+        mut pending: PendingTrigger,
         identity: DelayedInstallIdentity,
         causes: Vec<GameEvent>,
     ) -> Self {
+        if let Some(event) = pending.trigger_event.as_mut() {
+            event.clear_damage_batch_id();
+        }
         let trigger_events = pending.trigger_event.iter().cloned().collect();
         Self {
             pending,
@@ -758,6 +744,13 @@ impl PendingTriggerContext {
             Vec::new(),
         )
     }
+}
+
+fn clear_trigger_damage_batch_ids(event: &mut Option<GameEvent>, batch: &mut [GameEvent]) {
+    event
+        .iter_mut()
+        .chain(batch)
+        .for_each(GameEvent::clear_damage_batch_id);
 }
 
 /// Read-only authority supplied while collecting triggers for an action that has
@@ -17040,12 +17033,13 @@ pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
 fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     state: &mut GameState,
     mut trigger: PendingTrigger,
-    trigger_events: Vec<GameEvent>,
+    mut trigger_events: Vec<GameEvent>,
     duration_events: Vec<DurationEvent>,
     events: &mut Vec<GameEvent>,
     firing: TriggerFiring,
     causes: Vec<GameEvent>,
 ) -> ObjectId {
+    clear_trigger_damage_batch_ids(&mut trigger.trigger_event, &mut trigger_events);
     for duration_event in duration_events {
         trigger
             .ability
@@ -23708,7 +23702,7 @@ fn false_gate_consumes_one_shot(condition: &DelayedTriggerCondition) -> bool {
 fn delayed_trigger_to_context(
     state: &GameState,
     trigger: DelayedTrigger,
-    trigger_events: Vec<GameEvent>,
+    mut trigger_events: Vec<GameEvent>,
     matched_alternative: usize,
     causes: Vec<GameEvent>,
     damage_total: Option<u32>,
@@ -23785,6 +23779,9 @@ fn delayed_trigger_to_context(
     );
     // CR 603.2c + CR 608.2c: the firing's whole narrowed group, on the Delayed
     // dispatch identity (not `PendingTriggerContext::batched`).
+    trigger_events
+        .iter_mut()
+        .for_each(GameEvent::clear_damage_batch_id);
     context.trigger_events = trigger_events;
     // CR 805.4d: a fanned phase occurrence rebinds its firing to its own
     // player (same authority as the printed per-group loop).
@@ -29178,6 +29175,7 @@ pub mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter,
                 prevention_duration: Some(Duration::UntilEndOfCombat),
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
         let source_scoped = prevent(
             EffectScope::All,
@@ -31521,6 +31519,7 @@ pub mod tests {
             state.objects.get(&watcher).expect("Watcher exists"),
         );
         let player_one_hit = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: hero,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -31533,6 +31532,7 @@ pub mod tests {
             player_one_hit.clone(),
             player_one_hit.clone(),
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -31542,6 +31542,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: other,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 3,
@@ -31551,6 +31552,7 @@ pub mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Object(damaged_object),
                 amount: 4,
@@ -31585,6 +31587,7 @@ pub mod tests {
         assert_eq!(
             batches[1],
             vec![GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: hero,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 2,
@@ -33982,6 +33985,7 @@ pub mod tests {
             std::sync::Arc::make_mut(&mut obj.base_trigger_definitions).push(trigger);
 
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: attacker,
                 target,
                 amount: 2,
@@ -42788,6 +42792,7 @@ pub mod tests {
         });
 
         let hit = |target: ObjectId| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: watcher,
             target: TargetRef::Object(target),
             amount: 2,
@@ -45349,6 +45354,7 @@ pub mod tests {
         process_triggers(
             &mut state,
             &[GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: froghemoth,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,
@@ -48352,6 +48358,7 @@ pub mod tests {
 
         // Creature owned by P0 deals combat damage to P0 (its owner) → true.
         let to_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -48370,6 +48377,7 @@ pub mod tests {
 
         // Same creature deals combat damage to P1 (not its owner) → false.
         let to_non_owner = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -48388,6 +48396,7 @@ pub mod tests {
 
         // Object recipient → false (owner is a player, never an object).
         let to_object = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: creature,
             target: TargetRef::Object(beast),
             amount: 2,
@@ -48777,6 +48786,7 @@ pub mod tests {
 
         // Trigger event: Maarika dealt damage to creature A (the event target).
         let event_a = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_a),
             amount: 2,
@@ -48826,6 +48836,7 @@ pub mod tests {
         // And the event-target binding is per-event: with the trigger event
         // pointing at creature B (which took excess), the same condition is TRUE.
         let event_b = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: maarika,
             target: TargetRef::Object(creature_b),
             amount: 5,
@@ -51151,6 +51162,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51171,6 +51183,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51190,6 +51203,7 @@ pub mod tests {
             scope: crate::types::ability::PreventionScope::CombatDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -67742,6 +67756,7 @@ pub mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         crate::game::engine::apply_as_current(
@@ -74370,11 +74385,16 @@ mod legacy_object_tap_tally_restore_tests {
                 source,
                 count: 1,
                 name: TALE.to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         type Plant = fn(&mut GameState, CardFace);
         let surfaces: [(&str, Plant); 5] = [
@@ -74411,11 +74431,16 @@ mod legacy_object_tap_tally_restore_tests {
                         },
                         count: 1,
                         name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     }],
                     count: 1,
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
                 };
             }),
             ("revealed companion choice", |state, card| {
@@ -74428,11 +74453,16 @@ mod legacy_object_tap_tally_restore_tests {
                         },
                         count: 1,
                         name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     }],
                     count: 1,
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
                 };
             }),
         ];

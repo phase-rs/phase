@@ -2452,6 +2452,7 @@ pub(super) fn matching_damage_done_events(
     )
     .into_iter()
     .map(|(src, amt)| GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: src,
         target: TargetRef::Player(*player_id),
         amount: amt,
@@ -4863,6 +4864,7 @@ pub(super) fn match_unattach(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             *attachment_id == source_id
                 && valid_card_matches(trigger, state, *attachment_id, source_context)
@@ -7803,6 +7805,7 @@ mod tests {
         let trigger = TriggerDefinition::new(TriggerMode::DamagePreventedOnce)
             .valid_target(TargetFilter::Controller);
         let event = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
@@ -7853,6 +7856,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
@@ -7871,6 +7875,7 @@ mod tests {
             assert!(
                 !match_damage_prevented(
                     &GameEvent::DamagePrevented {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         target: TargetRef::Player(other),
                         amount: 3,
@@ -7891,6 +7896,7 @@ mod tests {
             assert!(
                 !match_damage_prevented(
                     &GameEvent::DamagePrevented {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         target: TargetRef::Object(object),
                         amount: 3,
@@ -7912,6 +7918,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Object(source),
                     amount: 3,
@@ -7927,6 +7934,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
@@ -7942,6 +7950,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Object(bystander),
                     amount: 3,
@@ -7972,11 +7981,12 @@ mod tests {
             Zone::Battlefield,
         );
         let event = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
             // Filled in, and still nothing a qualifier may read.
-            hits: crate::types::events::PreventedHit::alone(source, 3),
+            hits: crate::types::events::PreventedHit::alone(source, 3, 0, true),
             is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);
@@ -8036,6 +8046,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 0,
@@ -8054,6 +8065,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 1,
@@ -8086,6 +8098,7 @@ mod tests {
 
         assert!(!match_damage_prevented(
             &GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 4,
@@ -9563,6 +9576,7 @@ mod tests {
         let event = GameEvent::Unattached {
             attachment_id: equipment,
             old_target: TargetRef::Object(creature),
+            old_target_incarnation: None,
         };
 
         assert!(match_unattach(
@@ -9604,6 +9618,7 @@ mod tests {
         let event = GameEvent::Unattached {
             attachment_id: equipment,
             old_target: TargetRef::Object(land),
+            old_target_incarnation: None,
         };
 
         assert!(!match_unattach(
@@ -12383,6 +12398,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::DamageDone);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: crate::types::ability::TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -12453,6 +12469,7 @@ mod tests {
         );
         let context = test_trigger_source_context(&state, source);
         let player_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12462,6 +12479,7 @@ mod tests {
             target_incarnation: None,
         };
         let blocker_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(blocker),
             amount: 1,
@@ -12471,6 +12489,7 @@ mod tests {
             target_incarnation: None,
         };
         let nonblocking_creature_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(nonblocking_creature),
             amount: 1,
@@ -12580,6 +12599,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::Any;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: pirate,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12647,6 +12667,7 @@ mod tests {
             .push(CoreType::Creature);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12705,6 +12726,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::Any;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12967,6 +12989,7 @@ mod tests {
         };
 
         let per_source_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: attacker_a,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13217,6 +13240,7 @@ mod tests {
 
         // Damage to a creature recipient fires.
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(damaged_creature),
             amount: 2,
@@ -13235,6 +13259,7 @@ mod tests {
         // Damage to a player must NOT fire (Step 0a: type-bearing filter rejects
         // a player recipient).
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13252,6 +13277,7 @@ mod tests {
 
         // Damage to a non-creature object must NOT fire (Object arm type gate).
         let to_noncreature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(noncreature),
             amount: 2,
@@ -13302,6 +13328,7 @@ mod tests {
         )));
 
         let to_pw = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(planeswalker),
             amount: 2,
@@ -13318,6 +13345,7 @@ mod tests {
         ));
 
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13393,6 +13421,7 @@ mod tests {
 
         // Damage to a battle object fires (TargetRef::Object arm, Or's Battle leg).
         let to_battle = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(battle),
             amount: 2,
@@ -13413,6 +13442,7 @@ mod tests {
 
         // Damage to a non-battle object must NOT fire (creature matches neither leg).
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(creature),
             amount: 2,
@@ -13433,6 +13463,7 @@ mod tests {
 
         // Damage to a player still fires via the Or's Player leg.
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13489,6 +13520,7 @@ mod tests {
         ));
 
         let to_opp = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -13505,6 +13537,7 @@ mod tests {
         ));
 
         let to_opp_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(opp_creature),
             amount: 1,
@@ -13564,6 +13597,7 @@ mod tests {
 
         // Combat damage to a player fires (Player leg of the disjunction).
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -13581,6 +13615,7 @@ mod tests {
 
         // Combat damage to a creature (not a planeswalker) does not fire.
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(creature),
             amount: 3,
@@ -17538,6 +17573,7 @@ mod tests {
 
         for is_combat in [true, false] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 3,
@@ -17562,6 +17598,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::CombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17585,6 +17622,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17608,6 +17646,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17639,6 +17678,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17671,6 +17711,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17706,6 +17747,7 @@ mod tests {
 
         // Damage to controller (self) — should NOT match
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17723,6 +17765,7 @@ mod tests {
 
         // Damage to opponent — should match
         let event_opp = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -17772,6 +17815,7 @@ mod tests {
 
         // Combat damage to the opponent's creature — must NOT match.
         let to_object = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(opp_creature),
             amount: 4,
@@ -17792,6 +17836,7 @@ mod tests {
 
         // Combat damage to the opponent *player* — must still match.
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,
@@ -17830,6 +17875,7 @@ mod tests {
         });
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
@@ -17858,6 +17904,7 @@ mod tests {
 
         for amount in [5, 7, 100] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -17886,6 +17933,7 @@ mod tests {
 
         for amount in [0, 1, 99] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -17929,6 +17977,7 @@ mod tests {
 
         for (amount, expect) in [(2u32, false), (3, true), (10, true)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(source_id),
                 amount,
@@ -17984,6 +18033,7 @@ mod tests {
         // failing and the negative would be vacuous.
         for (amount, expect) in [(2u32, false), (3, true)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(source_id),
                 amount,
@@ -18032,6 +18082,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::DamageReceived);
 
         let unrelated_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(other_creature),
             amount: 3,
@@ -18051,6 +18102,7 @@ mod tests {
         );
 
         let self_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(obliterator),
             amount: 3,
@@ -18105,6 +18157,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::Typed(TypedFilter::creature()));
 
         let creature_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(victim),
             amount: 2,
@@ -18124,6 +18177,7 @@ mod tests {
         );
 
         let pits_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(death_pits),
             amount: 1,
@@ -18173,6 +18227,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
         let unrelated = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(other),
             amount: 3,
@@ -18222,6 +18277,7 @@ mod tests {
 
         // Opponent's source (P1) deals damage to you (P0) — fires.
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18249,6 +18305,7 @@ mod tests {
             Zone::Battlefield,
         );
         let event2 = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: own_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18269,6 +18326,7 @@ mod tests {
 
         // Opponent source deals damage to opponent (P1) — must NOT fire (wrong player).
         let event3 = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -18360,6 +18418,7 @@ mod tests {
 
         let fires = |source_id: ObjectId| {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 3,
@@ -18499,6 +18558,7 @@ mod tests {
             (CoreType::Instant, ManaColor::Red),
         );
         let spell_damage = |source: ObjectId, incarnation: u64| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -18619,6 +18679,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
         let controller_damaged = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18638,6 +18699,7 @@ mod tests {
         );
 
         let self_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(vrondiss),
             amount: 1,
@@ -18673,6 +18735,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let object_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(stuffy_doll),
             amount: 3,
@@ -18692,6 +18755,7 @@ mod tests {
         );
 
         let player_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18744,6 +18808,7 @@ mod tests {
         ));
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Object(target),
             amount: 3,
@@ -18760,6 +18825,7 @@ mod tests {
         ));
 
         let own_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: own_source,
             target: TargetRef::Object(target),
             amount: 3,
@@ -18788,6 +18854,7 @@ mod tests {
 
         for (amount, expect) in [(2, false), (3, true), (4, false)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -19356,6 +19423,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19378,6 +19446,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(2),
             target: TargetRef::Object(ObjectId(3)),
             amount: 5,
@@ -19400,6 +19469,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Object(ObjectId(2)),
             amount: 2,
@@ -19422,6 +19492,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamageAll);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19444,6 +19515,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamageAll);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 2,
@@ -19467,6 +19539,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19520,6 +19593,7 @@ mod tests {
         ));
 
         let matching = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(opponent_creature),
             amount: 5,
@@ -19529,6 +19603,7 @@ mod tests {
             target_incarnation: None,
         };
         let non_matching = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(own_creature),
             amount: 5,
@@ -19595,6 +19670,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Typed(TypedFilter::creature()));
 
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(creature),
             amount: 2,
@@ -19604,6 +19680,7 @@ mod tests {
             target_incarnation: None,
         };
         let to_planeswalker = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(planeswalker),
             amount: 2,
@@ -19613,6 +19690,7 @@ mod tests {
             target_incarnation: None,
         };
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,

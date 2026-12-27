@@ -957,6 +957,7 @@ mod tests {
             is_cost_payment: false,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         finalize_rules_state(&mut state);
