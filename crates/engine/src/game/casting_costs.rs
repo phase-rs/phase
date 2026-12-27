@@ -21718,7 +21718,7 @@ fn pay_with_life_announced(
             });
         return Ok(state.waiting_for.clone());
     }
-    if pending.payment_mode == CastPaymentMode::Auto {
+    if pending.payment_mode != CastPaymentMode::Manual {
         let (cost, none) = (&pending.cost, HashSet::new());
         let life = super::players::team_life_total(state, player);
         match super::casting::life_after_auto_tap(state, player, spell_id, cost, &none) {

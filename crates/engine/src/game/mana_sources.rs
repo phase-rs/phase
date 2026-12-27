@@ -3391,6 +3391,36 @@ pub(super) fn usable_mana_coverage(
     }
 }
 
+/// Whether tapping each of `player`'s mana sources once is all the mana they can make for
+/// `spell`: each does no more than tap for a fixed amount, and no trigger waits for a condition
+/// (Barbflare Gremlin).
+pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
+    let spell_meta = super::casting::build_spell_meta(state, player, spell);
+    let context = spell_meta.as_ref().map(PaymentContext::Spell);
+    let waits = |object: &crate::game::game_object::GameObject| {
+        object.trigger_definitions.iter_all().any(|entry| {
+            let trigger = entry.definition();
+            trigger.condition.is_some()
+                && crate::types::triggers::trigger_mode_observes_mana_event(&trigger.mode)
+        })
+    };
+    super::casting::spell_tap_payment_mode(state, player, spell).is_none()
+        && !state.battlefield.iter().any(|id| waits(&state.objects[id]))
+        && super::casting::witness_mana_ability_candidates(state, player)
+            .iter()
+            .filter(|(id, ..)| *id != spell && !state.objects[id].tapped)
+            .all(|(id, index, ability)| {
+                let context = context.as_ref();
+                matches!(ability.cost, Some(AbilityCost::Tap))
+                    && ability.sub_ability.is_none()
+                    && ability.activation_restrictions.is_empty()
+                    && matches!(&*ability.effect, Effect::Mana { produced, .. } if adds_fixed_amount(produced))
+                    && state.objects[id].zone == Zone::Battlefield
+                    && mana_ability_usable_for_payment(state, player, *id, *index, ability, context)
+                    && !auto_tap_may_underuse_mana_ability(state, player, *id, *index, ability, context)
+            })
+}
+
 /// Mana that no count of `sources`' own abilities includes, `sources` being the mana
 /// abilities of `player`'s permanents and cards: a mana trigger one of them fires (CR 605.4a),
 /// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's

@@ -686,6 +686,15 @@ fn a_source_that_deals_damage_does_not_take_the_announced_life() {
         assert_eq!(dismember.mana_spent(), 3);
         assert_eq!(dismember.runner.life(P0), life - 4);
     }
+    // The same where Lotus Petal has to make the {B}: the two Forests pay the rest.
+    let sources = [
+        "Trinisphere",
+        "Ancient Tomb",
+        "Forest",
+        "Forest",
+        "Lotus Petal",
+    ];
+    assert_eq!(board("Dismember", &sources, 4).least_life(), Some(2));
 }
 
 #[test]
@@ -770,6 +779,15 @@ fn a_spell_that_trinisphere_makes_unpayable_is_not_offered() {
     assert!(board("Phyrexian Metamorph", &sources, 20).offer().is_some());
     let sources = [&["Trinisphere"], &sources[..]].concat();
     assert!(board("Phyrexian Metamorph", &sources, 20).offer().is_none());
+}
+
+#[test]
+fn mana_that_triggers_add_counts_beside_trinisphere() {
+    // Mana Flare: "Whenever a player taps a land for mana, that player adds one mana of any type
+    // that land produced." One Forest makes two mana, and Trinisphere asks for three.
+    let sources = ["Trinisphere", "Mana Flare", "Forest", "Forest"];
+    assert!(board("Gut Shot", &sources[..3], 20).offer().is_none());
+    assert_eq!(board("Gut Shot", &sources, 20).least_life(), Some(18));
 }
 
 #[test]
