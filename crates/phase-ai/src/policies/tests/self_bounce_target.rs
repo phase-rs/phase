@@ -224,6 +224,7 @@ fn eval(
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         },
         candidates: Vec::new(),
     };

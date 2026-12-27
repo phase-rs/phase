@@ -58,6 +58,9 @@ pub struct PersistedSession {
     pub ai_difficulties: HashMap<u8, AiDifficulty>,
     /// Whether the game has been started (all seats filled, engine initialized).
     pub game_started: bool,
+    /// Whether the started game's lobby required a password.
+    #[serde(default)]
+    pub password_protected: bool,
     /// Whether the room should auto-start when every configured seat is occupied.
     #[serde(default = "default_true")]
     pub start_when_full: bool,

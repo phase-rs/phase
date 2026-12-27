@@ -349,6 +349,8 @@
     "title": "{{action}}に失敗しました",
     "skipTarget": "対象をスキップ",
     "genericAction": "操作",
+    "stopUnconfirmed": "「パスを停止」を確認できませんでした",
+    "stopAgain": "再接続後も自動パスが有効な場合は、もう一度「パスを停止」を押してください。",
     "unknownEngineError": "不明なエンジンエラー"
   },
   "troubleshooting": {

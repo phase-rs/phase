@@ -70,7 +70,7 @@ use engine::game::commander::commander_tax;
 use engine::game::game_object::GameObject;
 use engine::game::keywords::has_flash;
 use engine::game::mana_abilities::is_mana_ability;
-use engine::game::turn_control::turn_decision_maker;
+use engine::game::turn_control::decides_turn;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, Effect, ManaProduction,
 };
@@ -238,7 +238,7 @@ fn hand_has_sink(ctx: &PolicyContext<'_>, ritual_id: ObjectId, reach: u32) -> bo
 /// CR 307.1: whether this is a main phase of the AI's own turn — the window in
 /// which sorcery-speed casts and activations are legal.
 fn own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    turn_decision_maker(ctx.state) == ctx.ai_player
+    decides_turn(ctx.state, ctx.ai_player)
         && matches!(
             ctx.state.phase,
             Phase::PreCombatMain | Phase::PostCombatMain
