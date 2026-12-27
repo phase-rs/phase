@@ -367,7 +367,7 @@ for (const choice of [false, true]) {
     const arrivalLine = lines.find((line) => line.includes(String(id)));
     expect(arrivalLine).toBeDefined();
     expect(lines.some((line) => line !== arrivalLine && line.includes("1080"))).toBe(true);
-    await sampleClearRail(page, { card, ghost, signal: `${card}[data-tap-angle]` });
+    await sampleClearRail(page, { arrival: { card, ghost, signal: `${card}[data-tap-angle]` } });
     deliver({ ...state, objects: { ...state.objects, [id]: { ...state.objects[id], tapped: true } } }, [
       { type: "PermanentTapped", data: { object_id: id } },
     ]);
