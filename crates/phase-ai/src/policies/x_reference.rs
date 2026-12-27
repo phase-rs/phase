@@ -38,10 +38,15 @@ use crate::ability_chain::{collect_scoped_nodes, AbilityScope, AbilityWalk};
 /// creature dying for revolt) can still be chosen.
 pub(crate) const X_ZERO_WASTE_PENALTY: f64 = -CRITICAL_MAX;
 
-/// Check the spell object's own definitions as well as its resolving abilities.
-/// Hydroid Krasis gains life and draws cards for half X (rounded down) on cast,
-/// then enters with X counters. The entry replacement reads `CostXPaid`
-/// (CR 107.3m), including inside expressions such as twice X.
+/// True when the spell-object-on-stack's printed triggers or replacement
+/// effects reference X. Covers X-cost creature spells whose X is consumed by
+/// cast triggers or ETB replacements rather than the resolving spell effect
+/// itself — Hydroid Krasis ("when you cast this spell, you gain X life and
+/// draw X cards" + "enters as an X/X"), Genesis Hydra ("when you cast … look
+/// at the top X cards"), Hooded Hydra / Hangarback Walker (ETB-with-X-counter
+/// replacement on the creature itself). Without this, the AI would still pick
+/// X=0 for the entire Hydra / X-counter-ETB class because their X reference
+/// is structurally outside the resolving spell ability.
 pub(crate) fn spell_object_references_x(state: &GameState, object_id: ObjectId) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -60,12 +65,12 @@ pub(crate) fn spell_object_references_x(state: &GameState, object_id: ObjectId) 
     }
     // ETB-X-counter and similar self-replacements stamped on the spell
     // object (consumed when the permanent enters the battlefield).
-    if obj
-        .replacement_definitions
-        .iter_unchecked()
-        .any(replacement_definition_references_x)
-    {
-        return true;
+    for replacement in obj.replacement_definitions.iter_unchecked() {
+        if let Some(exec) = &replacement.execute {
+            if ability_definition_references_x(exec) {
+                return true;
+            }
+        }
     }
     // The printed abilities themselves may reference X via repeat_for /
     // sub_ability chains (rare but cheap to scan).
@@ -259,16 +264,12 @@ fn quantity_ref_references_x(qty: &QuantityRef) -> bool {
     matches!(qty, QuantityRef::Variable { name } if name == "X")
 }
 
-/// Entry replacements can carry the announced X even inside a wrapped count.
-pub(super) fn chosen_x_counter_count(effect: &Effect) -> Option<&QuantityExpr> {
-    match effect {
-        Effect::PutCounter { count, .. } if expr_references_chosen_x(count) => Some(count),
-        _ => None,
-    }
-}
-
-/// Check effect quantities and filters for variable X, including the paid-X
-/// encoding in counter placements and granted statics.
+/// Walk every `QuantityExpr` reachable from `effect` and return true if any
+/// resolves through `QuantityRef::Variable { name: "X" }` (directly, wrapped,
+/// or — for granted statics — via `CostXPaid`) or through a subject/target
+/// filter whose `Cmc`/`Counters` threshold references X. Delegates the
+/// per-expression test to `QuantityExpr::contains_x`, the engine's single
+/// authority, so the AI scores X exactly as the engine evaluates it.
 pub(crate) fn effect_references_x(effect: &Effect) -> bool {
     match effect {
         Effect::DealDamage { amount, .. }
@@ -276,7 +277,6 @@ pub(crate) fn effect_references_x(effect: &Effect) -> bool {
         | Effect::DamageEachPlayer { amount, .. }
         | Effect::GainLife { amount, .. }
         | Effect::LoseLife { amount, .. } => amount.contains_x(),
-        Effect::PutCounter { .. } => chosen_x_counter_count(effect).is_some(),
         Effect::Draw { count, .. }
         | Effect::Mill { count, .. }
         | Effect::Discard { count, .. }
@@ -285,6 +285,7 @@ pub(crate) fn effect_references_x(effect: &Effect) -> bool {
         | Effect::Dig { count, .. }
         | Effect::ExileTop { count, .. }
         | Effect::PutAtLibraryPosition { count, .. }
+        | Effect::PutCounter { count, .. }
         | Effect::PutCounterAll { count, .. }
         | Effect::CopyTokenOf { count, .. }
         | Effect::SearchLibrary { count, .. } => count.contains_x(),
@@ -713,86 +714,6 @@ mod tests {
         AbilityKind, AggregateFunction, DamageChannel, SubAbilityLink, TypedFilter,
     };
     use engine::types::counter::CounterType;
-
-    #[test]
-    fn x_entry_counter_references_survive_quantity_wrappers() {
-        use crate::policies::context::{PolicyContext, SearchDepth};
-        use crate::policies::x_value::XValuePolicy;
-        use engine::database::CardDatabase;
-        use engine::game::scenario::{GameScenario, P0};
-        use engine::game::scenario_db::GameScenarioDbExt;
-        use engine::types::actions::GameAction;
-        use engine::types::game_state::WaitingFor;
-        use engine::types::phase::Phase;
-        use engine::types::zones::Zone;
-
-        let db = CardDatabase::from_integration_fixture_cached().unwrap();
-        let paid = QuantityExpr::Ref {
-            qty: QuantityRef::CostXPaid,
-        };
-        for (name, expected) in [
-            ("Walking Ballista", paid.clone()),
-            ("Chalice of the Void", paid.clone()),
-            (
-                "Primo, the Unbounded",
-                QuantityExpr::Multiply {
-                    factor: 2,
-                    inner: Box::new(paid),
-                },
-            ),
-        ] {
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            for land in ["Forest", "Forest", "Forest", "Forest", "Island"] {
-                scenario.add_real_card(P0, land, Zone::Battlefield, &db);
-            }
-            let id = scenario.add_real_card(P0, name, Zone::Hand, &db);
-            let mut runner = scenario.build();
-            let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
-                .find(|c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == id))
-                .expect("issued cast");
-            runner.act(cast.action).unwrap();
-            let state = runner.state();
-            let facts = crate::cast_facts::cast_facts_for_object(&state.objects[&id]);
-            let replacement = facts
-                .immediate_replacements
-                .first()
-                .expect("self-entry replacement");
-            let effect = &replacement.execute.as_ref().unwrap().effect;
-            assert_eq!(chosen_x_counter_count(effect), Some(&expected), "{name}");
-            assert!(replacement_definition_references_x(replacement));
-            assert!(spell_object_references_x(state, id));
-            let decision = engine::ai_support::build_decision_context(state);
-            assert!(matches!(&decision.waiting_for, WaitingFor::ChooseXValue {
-                player: P0, min: 0, max: 2, pending_cast, ..
-            } if pending_cast.object_id == id));
-            let config = crate::config::AiConfig::default();
-            let context = crate::context::AiContext::empty(&config.weights);
-            for value in 0..=2 {
-                let candidate = decision
-                    .candidates
-                    .iter()
-                    .find(|c| c.action == GameAction::ChooseX { value })
-                    .expect("issued X");
-                let score = XValuePolicy.score(&PolicyContext {
-                    state,
-                    decision: &decision,
-                    candidate,
-                    ai_player: P0,
-                    config: &config,
-                    context: &context,
-                    cast_facts: None,
-                    search_depth: SearchDepth::Root,
-                });
-                assert_eq!(score, f64::from(value) / 2.0, "{name}");
-            }
-        }
-        let placement = |count| last_created_placement(CounterType::Plus1Plus1, count);
-        assert!(effect_references_x(&placement(x_quantity())));
-        assert!(!effect_references_x(&placement(QuantityExpr::Fixed {
-            value: 1
-        })));
-    }
 
     fn chain_of(effects: Vec<Effect>) -> AbilityDefinition {
         effect_chain(

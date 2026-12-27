@@ -1886,14 +1886,6 @@ pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
 
-/// A scratch copy for a hypothetical action sequence. Pass automation is
-/// cleared, so only the actions the caller submits are applied.
-pub fn simulation_scratch(state: &GameState) -> GameState {
-    let mut scratch = state.clone();
-    crate::game::priority::clear_pass_automation_for_probe(&mut scratch);
-    scratch
-}
-
 /// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
 /// responder accepts, with the divergence latch cleared so a pass stays answerable there; `None`
 /// unless the take latches `seat` at its own priority.

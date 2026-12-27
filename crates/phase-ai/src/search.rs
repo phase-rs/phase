@@ -15823,22 +15823,12 @@ mod tests {
 
     #[test]
     fn x_heuristic_chooser_keeps_mana_draws_and_receipts() {
-        let db = CardDatabase::from_integration_fixture_cached().unwrap();
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        for _ in 0..4 {
-            scenario.add_real_card(P0, "Forest", Zone::Battlefield, &db);
-        }
-        let id = scenario.add_real_card(P0, "Walking Ballista", Zone::Hand, &db);
-        let mut runner = scenario.build();
-        let cast = engine::ai_support::candidate_actions(runner.state()).into_iter()
-            .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
-            .expect("issued Ballista cast");
-        runner.act(cast.action).unwrap();
+        // Fireball gives the heuristic tiers distinct scores for positive X values.
+        let runner = spell_x_prompt("Fireball");
         let state = runner.state();
         assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
-            player: P0, min: 0, max: 2, pending_cast, ..
-        } if pending_cast.object_id == id && pending_cast.cost.has_x()));
+            player: P0, min: 0, max: 3, pending_cast, ..
+        } if pending_cast.cost.has_x()));
         let contract = issue_chooser_contract(state, P0);
         for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
             let config =
