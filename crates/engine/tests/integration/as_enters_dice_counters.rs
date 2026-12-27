@@ -1402,7 +1402,7 @@ fn put_until_roll(runner: &mut GameRunner, spell: ObjectId, entrant: ObjectId) -
 
 /// R19. A non-cast entry (Through the Breach's put) is held and released once.
 #[test]
-fn an_unowned_put_onto_the_battlefield_is_collected_once() {
+fn a_lone_put_onto_the_battlefield_is_collected_once() {
     for wants_draw in [true, false] {
         let seed = find_seed("a Breach Imp tie", |seed| {
             let (mut runner, imp, breach) = breach_board(seed);
@@ -5101,7 +5101,7 @@ fn a_paused_single_pick_attacking_entry_is_seated_after_its_chain() {
 /// completed its entry, and stays parked while it asks. The entry is observed
 /// after the answer.
 #[test]
-fn a_seat_frame_asks_the_attack_target_after_the_entry() {
+fn the_owner_asks_the_attack_target_after_the_entry() {
     for pick in FirstPick::BOTH {
         let what = format!("{pick:?}");
         reset_triggers_seen();
@@ -6282,7 +6282,7 @@ fn an_owned_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once()
 /// R6c. Ilharg, the Raze-Boar + CR 508.4 + CR 603.2: the same, for Ilharg's put of
 /// the only creature card in hand.
 #[test]
-fn an_unowned_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once() {
+fn a_lone_ordered_attacking_entry_held_across_its_counter_pause_is_seen_once() {
     for first in DoublerPick::BOTH {
         for second in DoublerPick::BOTH {
             run_ordered_attacking_doubler_entry(Putter::Ilharg, 2, first, second);
