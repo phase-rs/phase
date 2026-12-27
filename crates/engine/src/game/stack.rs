@@ -3407,9 +3407,8 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
                 let delivery_start = events.len();
                 // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
                 // Aftermath, and Harmonize exile when leaving the stack
-                // for any reason, including fizzle. This is a STATIC
-                // destination rule (the spell exiles instead of going to
-                // any zone), not a replacement — it is selected here, before
+                // for any reason, including fizzle ("exile it instead",
+                // CR 614.1a). The engine picks that destination here, before
                 // the spell's face or zone changes. Escape
                 // (CR 702.138) has no such clause — escaped spells go to
                 // graveyard normally. The Invoke Calamity free-cast rider is

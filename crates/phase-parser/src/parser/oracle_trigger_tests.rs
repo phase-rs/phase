@@ -54747,6 +54747,11 @@ fn unread_spell_qualifiers_leave_the_trigger_unknown() {
         // CR 601.2a: text after a recognized origin, and an origin nobody knows.
         assert_unread_clause(&format!("{head} a spell from exile frob"));
         assert_unread_clause(&format!("{head} a spell from frob"));
+        // CR 400.1: `Zone::Hand` is the caster's own hand, so no other hand has a reading.
+        for hand in ["an opponent's hand", "a player's hand", "any hand"] {
+            assert_unread_clause(&format!("{head} a spell from {hand}"));
+            assert_unread_clause(&format!("{head} a spell from anywhere other than {hand}"));
+        }
         assert_unread_clause(&format!(
             "{head} a frobbing spell with mana value 3 or less"
         ));

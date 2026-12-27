@@ -46576,13 +46576,13 @@ impl OriginConstraint {
     }
 
     /// CR 601.2a + CR 400.11: Does a spell cast from `origin` satisfy this
-    /// cast-origin constraint? `origin = None` is a cast from OUTSIDE the game
-    /// (CR 707.13: the copy Garth One-Eye creates), where "outside the game is not
-    /// a zone" (CR 400.11). Unlike [`Self::matches_from`], where `None` is "no
-    /// prior zone" and fails every negative constraint, an outside-the-game cast
-    /// IS a cast from somewhere other than any named zone: it satisfies
-    /// `NotEquals(z)` ("from anywhere other than your hand") for every `z`, and
-    /// fails `Equals` and `OneOf`.
+    /// cast-origin constraint? `Zone::Hand` is the caster's own hand. `origin = None`
+    /// is a cast from another player's hand, or from OUTSIDE the game (CR 707.13: the
+    /// copy Garth One-Eye creates), where "outside the game is not a zone"
+    /// (CR 400.11). Unlike [`Self::matches_from`], where `None` is "no prior zone" and
+    /// fails every negative constraint, such a cast IS a cast from somewhere other
+    /// than any named zone: it satisfies `NotEquals(z)` ("from anywhere other than
+    /// your hand") for every `z`, and fails `Equals` and `OneOf`.
     pub fn matches_cast_origin(&self, origin: Option<Zone>) -> bool {
         match self {
             OriginConstraint::Any => true,

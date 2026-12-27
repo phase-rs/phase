@@ -184,8 +184,9 @@ fn a_graveyard_only_wheel_shuffles_every_library() {
 }
 
 /// CR 608.2c + CR 109.5: after every player shuffles, "you draw a card" is the controller's
-/// draw alone, while "then draws a card" is each player's. No printed card says the former, so
-/// the text is made up.
+/// draw alone, while "then draws a card" is each player's. Printed cards give the controller's
+/// draw its own sentence (Jace, the Living Guildpact: "You draw seven cards."). None joins it to
+/// the shuffle, so the text is made up.
 #[test]
 fn only_the_caster_draws_after_an_each_player_shuffle_that_says_you() {
     for zones in ["graveyard", "hand", "hand and graveyard"] {
@@ -193,6 +194,7 @@ fn only_the_caster_draws_after_an_each_player_shuffle_that_says_you() {
             (", then you draw a card.", [1, 0]),
             (" and you draw a card.", [1, 0]),
             (". Draw a card.", [1, 0]),
+            (". You draw a card.", [1, 0]),
             (", then draws a card.", [1, 1]),
         ] {
             let text = format!("Each player shuffles their {zones} into their library{tail}");

@@ -26869,10 +26869,10 @@ fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint), &str> {
     }
 }
 
-/// CR 601.2a + CR 400.1: Parse a cast-origin zone phrase, including the
-/// possessive forms ("your graveyard", "their hand", "an opponent's library",
-/// "a player's graveyard"), bare possessive-less forms ("exile", "the command
-/// zone", "a library", "any library"), and the bare "anywhere" leaf.
+/// CR 601.2a + CR 400.1: Parse a cast-origin zone phrase: the acting player's own
+/// hand ("your hand", "their hand"), the graveyard and library possessives ("your
+/// graveyard", "an opponent's library", "any library"), the shared zones ("exile",
+/// "the command zone"), and the bare "anywhere" leaf.
 ///
 /// Returns `Some(Zone)` for a constrained zone, `None` for the bare
 /// "anywhere" leaf. The valid_card filter on the trigger (already narrowed by
@@ -26881,14 +26881,11 @@ fn parse_cast_origin_zone(input: &str) -> OracleResult<'_, Option<Zone>> {
     alt((
         // CR 603.6c: bare "anywhere" → no origin restriction.
         value(None, tag("anywhere")),
-        // Hand — every possessive form maps to Zone::Hand. CR 608.2c:
-        // "their" names the caster introduced by the condition; the possessive
-        // does not narrow the zone selection itself.
+        // Hand — the acting player's own. CR 608.2c: "their" names the caster
+        // introduced by the condition. `Zone::Hand` can't say another player's
+        // hand, so "an opponent's hand" has no reading here.
         value(Some(Zone::Hand), tag("your hand")),
         value(Some(Zone::Hand), tag("their hand")),
-        value(Some(Zone::Hand), tag("an opponent's hand")),
-        value(Some(Zone::Hand), tag("a player's hand")),
-        value(Some(Zone::Hand), tag("any hand")),
         // Graveyard — Snapcaster-class "from your graveyard"; flashback-payoff
         // forms; opponent-graveyard payoffs.
         value(Some(Zone::Graveyard), tag("your graveyard")),

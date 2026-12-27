@@ -4,11 +4,14 @@
 //! Each test puts the printed permanent into play and casts real spells at it. The
 //! one invented watcher is marked SYNTHETIC.
 //! A spell that must not trigger it is cast in the same game as one that must,
-//! so an ability that never fires cannot pass. A test marked CONTROL passed
-//! before the qualifiers were read; every other one fails without them.
+//! so an ability that never fires cannot pass. The exception is Sapphire Collector,
+//! whose cast trigger is left unparsed on purpose: its test checks only that the
+//! trigger stays silent. A test marked CONTROL passed before the qualifiers were
+//! read; every other one fails without them.
 
 use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
+use engine::game::combat::AttackTarget;
 use engine::game::conspiracy::record_secret_agenda_choices;
 use engine::game::deck_loading::create_command_zone_card_from_card_face;
 use engine::game::game_object::LinkedColor;
@@ -41,6 +44,10 @@ const IMPETUOUS_LOOTMONGER: &str = "First strike\nWhen this creature enters, dis
 const HOSTAGE_TAKER: &str = "When this creature enters, exile another target creature or artifact until this creature leaves the battlefield. You may cast that card for as long as it remains exiled, and mana of any type can be spent to cast that spell.";
 const DIRE_FLEET_DAREDEVIL: &str = "First strike\nWhen this creature enters, exile target instant or sorcery card from an opponent's graveyard. You may cast it this turn, and mana of any type can be spent to cast that spell. If that spell would be put into a graveyard, exile it instead.";
 const AERIAL_EXTORTIONIST: &str = "Flying\nWhenever this creature enters or deals combat damage to a player, exile up to one target nonland permanent. For as long as that card remains exiled, its owner may cast it.\nWhenever another player casts a spell from anywhere other than their hand, draw a card.";
+const VEGA: &str =
+    "Flying\nWhenever you cast a spell from anywhere other than your hand, draw a card.";
+const INVOCATION_OF_THE_FOUNDERS: &str = "Whenever you cast an instant or sorcery spell from your hand, you may copy that spell. You may choose new targets for the copy.";
+const SILENT_BLADE_ONI: &str = "Ninjutsu {4}{U}{B} ({4}{U}{B}, Return an unblocked attacker you control to hand: Put this card onto the battlefield from your hand tapped and attacking.)\nWhenever this creature deals combat damage to a player, look at that player's hand. You may cast a spell from among those cards without paying its mana cost.";
 const ISOCHRON_SCEPTER: &str = "Imprint — When this artifact enters, you may exile an instant card with mana value 2 or less from your hand.\n{2}, {T}: You may copy the exiled card. If you do, you may cast the copy without paying its mana cost.";
 const LUCKY_CLOVER: &str = "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.";
 const SAPPHIRE_COLLECTOR: &str = "Prowess\nWhen you cast your second noncreature spell in a turn, conjure a card named Mox Sapphire into your hand. This ability triggers only once.\n{2}{U}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost.";
@@ -246,8 +253,9 @@ fn diamond_mare_counts_only_spells_of_the_chosen_color() {
 }
 
 /// CR 607.2d: with no colour chosen there is no chosen colour to match, and a
-/// colourless spell does not match "none". The colour is seeded here because no
-/// play leaves it unchosen.
+/// colourless spell does not match "none". This Mare starts on the battlefield, so
+/// it never made the choice; `chosen_color_cast_triggers` plays that out with Dress
+/// Down.
 #[test]
 fn diamond_mare_without_a_chosen_color_never_triggers() {
     let mut scenario = new_game();
@@ -636,6 +644,92 @@ fn aerial_extortionist_ignores_only_its_own_controller() {
         runner.state().players[0].hand.len(),
         3,
         "P0's own Think Twice and one card for each other player's"
+    );
+}
+
+/// CR 400.1 + CR 400.3: "your hand" and "their hand" are the caster's own. Silent-Blade
+/// Oni lets P0 cast a card from P1's hand, which is somewhere other than P0's hand.
+#[test]
+fn a_spell_cast_from_another_players_hand_is_not_from_the_casters_hand() {
+    let mut scenario = new_game();
+    let oni = scenario
+        .add_creature_from_oracle(P0, "Silent-Blade Oni", 6, 5, SILENT_BLADE_ONI)
+        .id();
+    let vega = scenario
+        .add_creature_from_oracle(P0, "Vega, the Watcher", 2, 2, VEGA)
+        .id();
+    let invocation = scenario
+        .add_enchantment_from_oracle(P0, "Invocation of the Founders", INVOCATION_OF_THE_FOUNDERS)
+        .id();
+    let extortionist = scenario
+        .add_creature_from_oracle(P1, "Aerial Extortionist", 4, 3, AERIAL_EXTORTIONIST)
+        .id();
+    let [own, theirs] = [P0, P1].map(|player| {
+        instant_card(
+            &mut scenario,
+            player,
+            "Reach Through Mists",
+            "{U}",
+            REACH_THROUGH_MISTS,
+        )
+    });
+    let mut runner = scenario.build();
+    let watchers = [vega, extortionist, invocation];
+    let hands = |runner: &GameRunner| [0, 1].map(|p| runner.state().players[p].hand.len());
+
+    cast(&mut runner, P0, own, &[], vega);
+    assert_eq!(
+        watchers.map(|watcher| triggered(&runner, watcher)),
+        [0, 0, 1],
+        "cast from P0's own hand"
+    );
+    resolve_all(&mut runner);
+    assert_eq!(hands(&runner), [2, 1], "P0's spell and its copy each draw");
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(oni, AttackTarget::Player(P1))])
+        .expect("attack with the Oni");
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ) {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("no blocks");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("expected the Oni's offer, got {other:?}"),
+        }
+    }
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("take the Oni's offer");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![theirs],
+        })
+        .expect("cast the card in P1's hand");
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == theirs)
+        .expect("the spell was cast");
+    assert_eq!(entry.controller, P0);
+    assert_eq!(runner.state().objects[&theirs].owner, P1);
+    assert_eq!(
+        watchers.map(|watcher| triggered(&runner, watcher)),
+        [1, 1, 0],
+        "cast from P1's hand"
+    );
+    resolve_all(&mut runner);
+    assert_eq!(
+        hands(&runner),
+        [4, 1],
+        "P0 draws for the spell and Vega, P1 for the Extortionist"
     );
 }
 
