@@ -389,6 +389,20 @@ export function battlefieldSummary(id: ObjectId): HTMLElement | null {
   return creaturePileButton(id) ?? firstRendered(`[data-zone-summary] > button[data-grouped-ids~="${id}"]`);
 }
 
+/** A refused arrival reveals the board tile, not a drawer copy or the whole row. */
+export function pileArrivalRect(id: ObjectId): DOMRect | undefined {
+  for (const selector of permanentSelectors(id)) {
+    for (const tile of document.querySelectorAll<HTMLElement>(selector)) {
+      if (!tile.offsetWidth || tile.closest('[role="dialog"], [data-battlefield-drawer]')) continue;
+      const rect = visibleRect(tile, undefined, undefined, CARD_SCROLLPORTS);
+      if (!rectOnScreen(rect)) continue;
+      const { visibility } = getComputedStyle(tile);
+      if (visibility !== "hidden" && visibility !== "collapse") return rect;
+    }
+  }
+  return battlefieldSummary(id)?.getBoundingClientRect();
+}
+
 /** Permanent `id`'s card in an open battlefield drawer, which covers the board's own copy of it. */
 export function drawerPermanentSurface(id: ObjectId): HTMLElement | null {
   return firstRenderedOf(permanentSelectors(id).map((selector) => `[role="dialog"] ${selector}`));
@@ -494,7 +508,9 @@ export function pileDeparturePose(
   pre: GameState | null | undefined, post: GameState, snapshot: PositionSnapshot,
 ): CardPose | null {
   if (to !== "Battlefield" || (from !== "Graveyard" && from !== "Exile" && from !== "Library")) return null;
-  if (from === "Exile" && pre?.objects[object_id]?.face_down) return null;
+  // A viewer may receive only the last hop of a multi-zone move.
+  const source = pre?.objects[object_id];
+  if (source?.zone !== from || (from === "Exile" && source.face_down)) return null;
   const entrant = post.objects[object_id];
   if (entrant?.zone !== to || entrant.attached_to != null || entrant.attachments.length > 0
     || record?.entered_incarnation == null || entrant.incarnation !== record.entered_incarnation) return null;

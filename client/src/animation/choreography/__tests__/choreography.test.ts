@@ -1717,7 +1717,7 @@ describe("commit-owned spell landing", () => {
     const back = gameObjectFactory.withId(X).named(backName).land().params({
       display_visible_to_viewer: true, printed_ref: { oracle_id: ORACLE, face_name: backName },
     }).build();
-    // The engine stores the face turned away in `back_face` (CR 712.16).
+    // The engine stores the face turned away in `back_face`.
     const storedFace = (card: GameObject): NonNullable<GameObject["back_face"]> => ({
       name: card.name, power: card.power, toughness: card.toughness, card_types: card.card_types,
       mana_cost: card.mana_cost, keywords: card.keywords, abilities: card.abilities, color: card.color,
@@ -1826,6 +1826,19 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
+  it.each(["Library", "absent"] as const)("rejects a lone Exile hop when the pre-action card was %s", (source) => {
+    const pre = source === "absent" ? gameState() : gameState(boardObject(X, source));
+    const post = gameState({ ...boardObject(X), incarnation: 3, face_down: true });
+    seed(pre, post);
+    releasedElement().dataset.exilePile = "0";
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 3 },
+    } } as const;
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
+    expect(step.effects[0].pileArrival).toBeUndefined();
+    expect(step.duration).toBe(400);
+  });
+
   it("keeps the ordinary offer and reveal for a stamped pile arrival at Instant effect pacing", () => {
     const pre = gameState(boardObject(X, "Exile"));
     const post = gameState({ ...boardObject(X), incarnation: 2 });
@@ -1846,6 +1859,7 @@ describe("commit-owned spell landing", () => {
     ["group", 1, false], ["summary", 2, false], ["summary", 1, true],
     ["summary after next commit", 1, false], ["group after next commit", 1, false], ["inline with drawer copy", 1, false],
     ["arriving representative", 1, false], ["arriving representative", 1, true],
+    ["group with launcher and drawer", 1, false], ["summary with drawer", 1, false],
   ] as const)(
     "shows a shared pile arrival (%s) without flight, press, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
     vi.useRealTimers();
@@ -1862,9 +1876,11 @@ describe("commit-owned spell landing", () => {
     const [{ effects: stepEffects }] = normalizeEvents(events, positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     const calls: string[] = [];
+    const classic = recordingClassic(calls);
+    const reveal = vi.spyOn(classic, "spawnReveal");
     for (const effect of stepEffects) presentEffect(effect, {
       stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion,
-      classic: { ...recordingClassic(calls), spawnCastArc },
+      classic: { ...classic, spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     });
     vi.advanceTimersByTime(200);
@@ -1872,18 +1888,20 @@ describe("commit-owned spell landing", () => {
     useGameStore.getState().commitEngineSnapshot({
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: events });
+    if (kind.includes("drawer")) {
+      const drawer = releasedElement();
+      drawer.setAttribute("role", "dialog");
+      drawer.dataset.battlefieldDrawer = "";
+      const copy = releasedElement();
+      copy.dataset.permanentCard = "41";
+      copy.getBoundingClientRect = () => new DOMRect(500, 100, 80, 112);
+      drawer.appendChild(copy);
+    }
     const group = releasedElement();
     group.animate = vi.fn<HTMLElement["animate"]>();
     if (kind === "arriving representative" || kind === "inline with drawer copy") {
       group.dataset.permanentCard = "41";
-      if (kind === "inline with drawer copy") {
-        const drawer = releasedElement();
-        drawer.setAttribute("role", "dialog");
-        drawer.dataset.battlefieldDrawer = "";
-        const copy = releasedElement();
-        copy.dataset.permanentCard = "41";
-        drawer.appendChild(copy);
-      } else group.dataset.groupedIds = "41 43";
+      if (kind === "arriving representative") group.dataset.groupedIds = "41 43";
       takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, group);
       expect(group.animate).not.toHaveBeenCalled();
       expect(group.querySelector("[data-arrival-flash]")).toBeNull();
@@ -1891,6 +1909,12 @@ describe("commit-owned spell landing", () => {
       if (kind.startsWith("summary")) group.dataset.creaturePileLauncher = "";
       else group.dataset.permanentCard = "43";
       group.dataset.groupedIds = "43 41";
+      if (kind === "group with launcher and drawer") {
+        const launcher = releasedElement();
+        launcher.dataset.creaturePileLauncher = "";
+        launcher.dataset.groupedIds = "43 41";
+        launcher.getBoundingClientRect = () => new DOMRect(300, 100, 80, 112);
+      }
     }
     for (const id of [40, 42]) {
       const tile = releasedElement();
@@ -1908,6 +1932,7 @@ describe("commit-owned spell landing", () => {
     }
     vi.advanceTimersByTime(1);
     expect(calls).toEqual(["reveal", "particles.summonBurst"]);
+    expect(reveal.mock.calls[0][0]).toEqual({ x: 165, y: 286 });
     vi.advanceTimersByTime(160);
     expect(calls).toEqual(["reveal", "particles.summonBurst"]);
     expect(group.querySelector("[data-arrival-flash]")).toBeNull();
