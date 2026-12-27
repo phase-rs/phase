@@ -706,11 +706,6 @@ pub(crate) fn parse_printed_color_choice_qualifier(input: &str) -> OracleResult<
     value(FilterProp::CHOSEN_COLOR, tag("of the color of your choice")).parse(input)
 }
 
-/// CR 607.2d + CR 105.2: "of the chosen color", linked to the source's own colour choice.
-pub(crate) fn parse_chosen_color_reference(input: &str) -> OracleResult<'_, FilterProp> {
-    value(FilterProp::CHOSEN_COLOR, tag("of the chosen color")).parse(input)
-}
-
 /// CR 607.2d + CR 608.2d: which KIND of chosen-colour reference a
 /// KEYWORD GRANT printed. CR 607.2d links only a reader saying "the chosen
 /// [value]", "the last chosen [value]", "or similar"; "the color of your choice"

@@ -697,7 +697,7 @@ mod tests {
         ManaProduction, ObjectScope, PlayerScope, PtValue, QuantityExpr, QuantityModification,
         QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode,
         ReplacementPlayerScope, SacrificeCost, StaticDefinition, TargetFilter, TypeFilter,
-        TypedFilter, EXILE_COST_ANY_NUMBER,
+        TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
     };
     use engine::types::card_type::CoreType;
     use engine::types::counter::{CounterMatch, CounterType};
@@ -1736,24 +1736,38 @@ mod tests {
     }
 
     #[test]
-    fn exile_any_number_prices_the_marginal_unit() {
-        // March of Otherworldly Light's exile-any-number cost must not price
-        // at its compact sentinel value (~4e9 cards): the count is chosen at
-        // payment time, so it prices one card — the marginal unit.
+    fn exile_count_sentinels_price_the_marginal_unit() {
+        // March of Otherworldly Light's exile-any-number cost and Necropolis
+        // Fiend's exile-X cost must not price at their compact sentinel values
+        // (~4e9 cards): the count is chosen after the decision priced here, so
+        // each prices one card — the marginal unit.
         let state = GameState::new_two_player(42);
         let penalties = crate::config::PolicyPenalties::default();
-        let price = real_self_cost(
-            &state,
-            AI,
-            ObjectId(7),
-            &AbilityCost::Exile {
-                count: EXILE_COST_ANY_NUMBER,
-                zone: Some(Zone::Hand),
-                filter: None,
-            },
-            &penalties,
-        );
-        assert_eq!(price, penalties.self_cost_discard_per_card);
+        for (count, zone, expected) in [
+            (
+                EXILE_COST_ANY_NUMBER,
+                Zone::Hand,
+                penalties.self_cost_discard_per_card,
+            ),
+            (
+                EXILE_COST_X,
+                Zone::Graveyard,
+                penalties.self_cost_exile_graveyard_per_card,
+            ),
+        ] {
+            let price = real_self_cost(
+                &state,
+                AI,
+                ObjectId(7),
+                &AbilityCost::Exile {
+                    count,
+                    zone: Some(zone),
+                    filter: None,
+                },
+                &penalties,
+            );
+            assert_eq!(price, expected, "{zone:?}");
+        }
     }
 
     // --- Row 8: ExilesCards siblings never fire the gate ------------------
@@ -2422,6 +2436,44 @@ mod tests {
             *Arc::make_mut(&mut obj.abilities) = vec![ability];
         }
         assert_not_reject(&verdict_for(&state, source, plain_features()));
+    }
+
+    #[test]
+    fn parsed_necropolis_fiend_x_exile_not_rejected() {
+        use engine::parser::oracle::parse_oracle_text;
+
+        let mut state = GameState::new_two_player(42);
+        let parsed = parse_oracle_text(
+            "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nFlying\n{X}, {T}, Exile X cards from your graveyard: Target creature gets -X/-X until end of turn.",
+            "Necropolis Fiend",
+            &["Delve".to_string(), "Flying".to_string()],
+            &["Creature".to_string()],
+            &["Demon".to_string()],
+        );
+        let ability = parsed
+            .abilities
+            .into_iter()
+            .find(|ability| ability.cost.as_ref().is_some_and(self_cost_in_scope))
+            .expect("the graveyard-exile activation");
+        // Reach-guard: the cost carries the unannounced-X count the price reads.
+        let Some(AbilityCost::Composite { costs }) = &ability.cost else {
+            panic!("expected a composite cost: {:?}", ability.cost);
+        };
+        assert!(costs.contains(&AbilityCost::Exile {
+            count: EXILE_COST_X,
+            zone: Some(Zone::Graveyard),
+            filter: None,
+        }));
+        let source = source_with(
+            &mut state,
+            "Necropolis Fiend",
+            &[CoreType::Creature],
+            ability,
+        );
+        let verdict = verdict_for(&state, source, plain_features());
+        assert_not_reject(&verdict);
+        let (PolicyVerdict::Score { reason, .. } | PolicyVerdict::Reject { reason }) = &verdict;
+        assert_eq!(reason.kind, "self_cost_marginal");
     }
 
     #[test]
@@ -4404,6 +4456,7 @@ mod noncreature_removal_tests {
     use crate::context::AiContext;
     use crate::policies::context::{PolicyContext, SearchDepth};
     use crate::policies::registry::{PolicyId, PolicyRegistry, PolicyVerdict};
+    use crate::policies::strategy_helpers::removal_target_is_worthwhile;
     use crate::search::choose_action;
 
     const AI: PlayerId = PlayerId(0);
@@ -4472,6 +4525,13 @@ mod noncreature_removal_tests {
     );
     const PEAT_BOG: Land = Land::new("Peat Bog", &[], "This land enters tapped with two depletion counters on it.\n{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no depletion counters on this land, sacrifice it.");
     const URZAS_TOWER: Land = Land::new("Urza's Tower", &["Urza's", "Tower"], "{T}: Add {C}. If you control an Urza's Mine and an Urza's Power-Plant, add {C}{C}{C} instead.");
+    const URZAS_MINE: Land = Land::new("Urza's Mine", &["Urza's", "Mine"], "{T}: Add {C}. If you control an Urza's Power-Plant and an Urza's Tower, add {C}{C} instead.");
+    const URZAS_POWER_PLANT: Land = Land::new(
+        "Urza's Power Plant",
+        &["Urza's", "Power-Plant"],
+        "{T}: Add {C}. If you control an Urza's Mine and an Urza's Tower, add {C}{C} instead.",
+    );
+    const CAVERN_OF_SOULS: Land = Land::new("Cavern of Souls", &[], "As this land enters, choose a creature type.\n{T}: Add {C}.\n{T}: Add one mana of any color. Spend this mana only to cast a creature spell of the chosen type, and that spell can't be countered.");
 
     #[derive(Clone, Copy)]
     struct Land {
@@ -4714,6 +4774,53 @@ mod noncreature_removal_tests {
                 .any(|ability| ability.activation_zone == Some(Zone::Hand)),
             "reach: Zagoth Triome's cycling is one of its abilities"
         );
+    }
+
+    #[test]
+    fn each_assembled_urza_land_is_worth_a_wasteland() {
+        let lands = [URZAS_TOWER, URZAS_MINE, URZAS_POWER_PLANT];
+        let (scenario, wasteland) = wasteland_board(3, &lands);
+        let state = built(scenario);
+        assert_eq!(gate(&state, wasteland), Gate::Finite);
+        for land in lands {
+            assert!(
+                removal_target_is_worthwhile(&state, AI, named(&state, land.name)),
+                "{}",
+                land.name
+            );
+        }
+    }
+
+    #[test]
+    fn urza_lands_missing_a_piece_keep_the_veto() {
+        for (present, missing) in [
+            ([URZAS_TOWER, URZAS_MINE], URZAS_POWER_PLANT),
+            ([URZAS_TOWER, URZAS_POWER_PLANT], URZAS_MINE),
+            ([URZAS_MINE, URZAS_POWER_PLANT], URZAS_TOWER),
+        ] {
+            let (scenario, wasteland) = wasteland_board(3, &present);
+            assert_eq!(
+                gate(&built(scenario), wasteland),
+                TRIVIAL,
+                "no {}",
+                missing.name
+            );
+
+            let (mut scenario, wasteland) = wasteland_board(3, &present);
+            missing.add(&mut scenario, OPP);
+            assert_eq!(gate(&built(scenario), wasteland), Gate::Finite);
+        }
+    }
+
+    /// CR 109.5: "you" is the land's controller.
+    #[test]
+    fn the_ais_own_urza_lands_do_not_assemble_the_opponents_tower() {
+        for (owner, expected) in [(AI, TRIVIAL), (OPP, Gate::Finite)] {
+            let (mut scenario, wasteland) = wasteland_board(3, &[URZAS_TOWER]);
+            URZAS_MINE.add(&mut scenario, owner);
+            URZAS_POWER_PLANT.add(&mut scenario, owner);
+            assert_eq!(gate(&built(scenario), wasteland), expected, "{owner:?}");
+        }
     }
 
     #[test]
@@ -5125,6 +5232,19 @@ mod noncreature_removal_tests {
             let state = at_target(built(scenario), wasteland);
             assert_eq!(target_penalty(&state, named(&state, unread.name)), None);
         }
+    }
+
+    /// Cavern of Souls makes mana that keeps the spell from being countered.
+    #[test]
+    fn a_land_whose_mana_carries_a_grant_is_not_a_plain_land() {
+        let (scenario, wasteland) = wasteland_board(3, &[BAZAAR, CAVERN_OF_SOULS, TEMPLE_GARDEN]);
+        let state = at_target(built(scenario), wasteland);
+        let garden = target_penalty(&state, named(&state, TEMPLE_GARDEN.name));
+        assert!(garden.is_some_and(|delta| delta < 0.0), "{garden:?}");
+        assert_eq!(
+            target_penalty(&state, named(&state, CAVERN_OF_SOULS.name)),
+            None
+        );
     }
 
     #[test]

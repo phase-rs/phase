@@ -13,14 +13,18 @@ use engine::game::deck_validation::{
     evaluate_deck_compatibility, DeckCompatibilityRequest, DeckCoverage, UnsupportedCard,
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
-use engine::types::ability::{AbilityTag, ContinuousModification, TargetFilter};
+use engine::types::ability::{
+    AbilityTag, ContinuousModification, Effect, FilterProp, TargetChoiceTiming, TargetFilter,
+};
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::format::{GameFormat, SelectedFormat};
 use engine::types::keywords::Keyword;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 use serde_json::{Map, Value};
 use strum::IntoEnumIterator;
 
@@ -1168,6 +1172,72 @@ fn jaws_relentless_predator_census_row_is_retired() {
     assert_eq!(restored, raw);
 }
 
+/// Karn, Scion of Urza: "−1: Put a card you own with a silver counter on it from
+/// exile into your hand." The silver counter is a qualifier of the card
+/// (CR 109.2a), chosen as the ability resolves (CR 115.10a), and the put gives
+/// the card nothing (CR 122.2). "An opponent chooses one of them." chooses among
+/// the cards the +1 revealed, which are still in the library (CR 701.20b).
+/// Runtime evidence lives in `karn_scion_of_urza_silver_counters.rs`.
+#[test]
+fn karn_scion_of_urza_census_row_is_retired() {
+    const KEY: &str = "karn, scion of urza";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the census row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Karn, Scion of Urza fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let [_, minus_one, _] = face.abilities.as_slice() else {
+        panic!("expected three abilities, got {:?}", face.abilities);
+    };
+    assert_eq!(
+        minus_one.target_choice_timing,
+        TargetChoiceTiming::Resolution
+    );
+    let Effect::ChangeZone {
+        origin: Some(Zone::Exile),
+        destination: Zone::Hand,
+        target: TargetFilter::Typed(filter),
+        enter_with_counters,
+        ..
+    } = &*minus_one.effect
+    else {
+        panic!("expected the exile-to-hand put, got {:?}", minus_one.effect);
+    };
+    assert!(
+        filter.properties.iter().any(|prop| matches!(
+            prop,
+            FilterProp::Counters {
+                counters: CounterMatch::OfType(CounterType::Generic(name)),
+                ..
+            } if name == "silver"
+        )),
+        "{:?}",
+        filter.properties
+    );
+    assert!(enter_with_counters.is_empty(), "{enter_with_counters:?}");
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::WrongZone);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:wrong_zone"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
 /// Shared body of the additive-Equipment retired rows: the row is gone, the
 /// fixture face carries no marker and grants exactly one equip (CR 702.6a),
 /// the card is supported, and re-stamping the old `missing_effect` row marks
@@ -1239,6 +1309,57 @@ fn armed_with_proof_census_row_is_retired() {
 #[test]
 fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
+}
+
+fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(key),
+        None,
+        "{key} is still in the census"
+    );
+
+    let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(key).expect("fixture face");
+    assert_eq!(face.metadata.confirmed_misparse, None, "{key}");
+    let current = report(&db);
+    assert!(
+        current[key].supported,
+        "{key}: {:?}",
+        current[key].gap_details
+    );
+    assert!(current[key].gap_details.is_empty(), "{key}");
+
+    let marked = stamped_export(&raw, &one_row(key, class));
+    let before = report(&database(&marked));
+    assert!(!before[key].supported, "{key}");
+    assert_eq!(handlers(&before[key]), [class.handler()], "{key}");
+    assert_eq!(stamped_export(&marked, committed), raw, "{key}");
+}
+
+/// Runtime witnesses live in `census_release_counter_cards.rs`.
+#[test]
+fn counter_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("blue mana battery", MisparseClass::CostWrong),
+        ("brine seer", MisparseClass::DroppedQualifier),
+        ("bring the ending", MisparseClass::WrongObject),
+        ("death's presence", MisparseClass::WrongObject),
+        ("green mana battery", MisparseClass::WrongCount),
+        ("ravenloft adventurer", MisparseClass::WrongObject),
+        ("replicating ring", MisparseClass::DroppedQualifier),
+        ("rikala, homarid king", MisparseClass::DroppedQualifier),
+        ("smoldering egg", MisparseClass::DroppedQualifier),
+        ("strixhaven stadium", MisparseClass::DroppedQualifier),
+        ("syncopate", MisparseClass::WrongZone),
+        ("the knight of weeks", MisparseClass::WrongCount),
+        ("white mana battery", MisparseClass::WrongCount),
+    ] {
+        assert_counter_card_row_retired(key, class);
+    }
 }
 
 fn eligible_schemes(db: &CardDatabase) -> usize {
@@ -2444,4 +2565,127 @@ fn deck_compatibility_summary_only_still_skips_coverage() {
     assert!(evaluate_deck_compatibility(&db, &request)
         .coverage
         .is_none());
+}
+
+/// CR 905.2c + `DraftEffect::AdditionalPick`: Cogwork Librarian's draft clauses
+/// are recognized by `draft_effect_from_oracle_text` and executed by the draft
+/// reducer (`crates/draft-core/src/pick_pass.rs`), so its historical
+/// `missing_effect` census row is retired and deck/draft coverage reports no
+/// warning for it. Unimplemented draft-matters cards (Agent of Acquisitions)
+/// keep their census rows and continue to report their unsupported clauses.
+#[test]
+fn cogwork_librarian_implemented_draft_clauses_produce_no_warning_while_unsupported_draft_card_stays_flagged(
+) {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    use engine::parser::oracle::draft_effect_from_oracle_text;
+    use engine::types::card::DraftEffect;
+
+    const LIBRARIAN_KEY: &str = "cogwork librarian";
+    const LIBRARIAN_ORACLE: &str = "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.";
+    const AGENT_KEY: &str = "agent of acquisitions";
+
+    assert_eq!(
+        draft_effect_from_oracle_text(LIBRARIAN_ORACLE),
+        Some(DraftEffect::AdditionalPick),
+        "Cogwork Librarian's draft clauses are recognized as the implemented AdditionalPick effect"
+    );
+
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(
+        committed.class_of(LIBRARIAN_KEY),
+        None,
+        "Cogwork Librarian's stale census row must be retired"
+    );
+    let agent_entry = committed
+        .get(AGENT_KEY)
+        .expect("Agent of Acquisitions' unimplemented draft clauses stay in the committed census");
+    assert_eq!(agent_entry.class, MisparseClass::MissingEffect);
+
+    let librarian_atomic = AtomicCard {
+        name: "Cogwork Librarian".to_string(),
+        mana_cost: Some("{4}".to_string()),
+        colors: Vec::new(),
+        color_identity: Vec::new(),
+        power: Some("3".to_string()),
+        toughness: Some("3".to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(LIBRARIAN_ORACLE.to_string()),
+        layout: "normal".to_string(),
+        type_line: Some("Artifact Creature — Construct".to_string()),
+        types: vec!["Artifact".to_string(), "Creature".to_string()],
+        subtypes: vec!["Construct".to_string()],
+        supertypes: Vec::new(),
+        keywords: None,
+        side: None,
+        face_name: None,
+        mana_value: 4.0,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: Some("ec0d964e-ca2c-4252-8551-cf1916576653".to_string()),
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    let mut librarian_face =
+        engine::database::synthesis::build_oracle_face(&librarian_atomic, None);
+    assert_eq!(
+        committed
+            .stamp_all(std::iter::once((LIBRARIAN_KEY, &mut librarian_face)))
+            .marked,
+        0
+    );
+    let librarian_value =
+        serde_json::to_value(&librarian_face).expect("Cogwork Librarian face serializes");
+
+    let raw: Map<String, Value> = [
+        (LIBRARIAN_KEY.to_string(), librarian_value.clone()),
+        (AGENT_KEY.to_string(), fixture()[AGENT_KEY].clone()),
+    ]
+    .into_iter()
+    .collect();
+    let db = database(&stamped_export(&raw, committed));
+    let coverage = evaluate_deck_compatibility(
+        &db,
+        &DeckCompatibilityRequest {
+            main_deck: vec![
+                "Cogwork Librarian".to_string(),
+                "Agent of Acquisitions".to_string(),
+            ],
+            ..Default::default()
+        },
+    )
+    .coverage
+    .expect("deck compatibility reports coverage");
+
+    assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
+    assert_eq!(coverage.unsupported_cards.len(), 1);
+    let unsupported = &coverage.unsupported_cards[0];
+    assert_eq!(unsupported.name, "Agent of Acquisitions");
+    assert_eq!(unsupported.entry_names, ["Agent of Acquisitions"]);
+    assert_eq!(unsupported.gaps, ["Misparse:missing_effect"]);
+    assert_eq!(
+        unsupported.gap_details[0].source_text.as_deref(),
+        Some(agent_entry.clauses.join(" / ").as_str())
+    );
+
+    // Reach guard: stamping the retired row would have flagged Cogwork Librarian.
+    let old = one_row(LIBRARIAN_KEY, MisparseClass::MissingEffect);
+    let marked = stamped_export(
+        &[(LIBRARIAN_KEY.to_string(), librarian_value)]
+            .into_iter()
+            .collect(),
+        &old,
+    );
+    let before = report(&database(&marked));
+    assert!(!before[LIBRARIAN_KEY].supported);
+    assert_eq!(
+        handlers(&before[LIBRARIAN_KEY]),
+        ["Misparse:missing_effect"]
+    );
 }

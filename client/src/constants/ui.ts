@@ -59,6 +59,8 @@ export const GAME_Z_LAYER = {
   combatArrow: "z-30",
   hudRail: "z-30",
   boardChoiceGrid: "z-[35]",
+  /** Over the stack panel, whose cards the arrows start on. */
+  spellArrow: "z-[35]",
   boardOverlay: "z-[38]",
   dialogHost: "z-40",
   handDrag: "z-[45]",

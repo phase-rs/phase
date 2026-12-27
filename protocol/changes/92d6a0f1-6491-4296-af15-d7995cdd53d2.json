@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolution state wire version 31: an untargeted move of a resolution's own tracked set moves every member; a v30-or-earlier save paused at its one-card pick is refused at load."
+}

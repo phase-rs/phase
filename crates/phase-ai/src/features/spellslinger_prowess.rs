@@ -31,8 +31,8 @@
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, Effect, FilterProp, TargetFilter, TriggerConstraint,
-    TriggerDefinition, TypeFilter,
+    AbilityDefinition, AbilityKind, ChosenColorBy, Effect, FilterProp, TargetFilter,
+    TriggerConstraint, TriggerDefinition, TypeFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -360,7 +360,13 @@ fn filter_matches_instant_or_sorcery(filter: &TargetFilter) -> bool {
             tf.type_filters
                 .iter()
                 .any(|t| matches!(t, TypeFilter::Instant | TypeFilter::Sorcery))
-                || (!names_a_type(filter) && tf.properties == [FilterProp::CHOSEN_COLOR])
+                || (!names_a_type(filter)
+                    && matches!(
+                        tf.properties.as_slice(),
+                        [FilterProp::IsChosenColor {
+                            chosen_by: ChosenColorBy::SourceLinked
+                        }]
+                    ))
         }
         TargetFilter::Or { filters } => filters.iter().any(filter_matches_instant_or_sorcery),
         TargetFilter::And { filters } => {
@@ -634,7 +640,7 @@ mod tests {
         assert_eq!(count(vec![instant_or_sorcery_filter(), creature()]), 0);
     }
 
-    /// CR 105.2 + CR 601.2i: Diamond Mare prints "a spell of the chosen color", which an
+    /// CR 607.2d + CR 601.2i: Diamond Mare prints "a spell of the chosen color", which an
     /// instant or sorcery can be. No other property counts without a type.
     #[test]
     fn a_chosen_color_cast_payoff_counts_without_a_type() {
@@ -647,11 +653,14 @@ mod tests {
             detect(&[entry(c, 1)]).cast_payoff_count
         };
 
+        let linked = || FilterProp::IsChosenColor {
+            chosen_by: ChosenColorBy::SourceLinked,
+        };
         for untyped in [TypedFilter::default(), TypedFilter::card()] {
-            assert_eq!(count(untyped.clone(), FilterProp::CHOSEN_COLOR), 1);
+            assert_eq!(count(untyped.clone(), linked()), 1);
             assert_eq!(count(untyped, FilterProp::HasSingleTarget), 0);
         }
-        assert_eq!(count(TypedFilter::creature(), FilterProp::CHOSEN_COLOR), 0);
+        assert_eq!(count(TypedFilter::creature(), linked()), 0);
     }
 
     #[test]

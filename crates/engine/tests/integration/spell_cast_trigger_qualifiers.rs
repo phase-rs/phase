@@ -11,9 +11,10 @@ use engine::database::mtgjson::AtomicCard;
 use engine::database::synthesis::build_oracle_face;
 use engine::game::conspiracy::record_secret_agenda_choices;
 use engine::game::deck_loading::create_command_zone_card_from_card_face;
+use engine::game::game_object::LinkedColor;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ChoiceType, ChosenAttribute, TargetRef};
+use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -257,19 +258,24 @@ fn diamond_mare_without_a_chosen_color_never_triggers() {
     let colorless = creature_card(&mut scenario, P0, "Memnite", "{0}");
     let green = creature_card(&mut scenario, P0, "Llanowar Elves", "{G}");
     let mut runner = scenario.build();
-    assert!(runner.state().objects[&mare].chosen_attributes.is_empty());
+    assert_eq!(
+        runner.state().objects[&mare].linked_color,
+        LinkedColor::Undefined
+    );
 
     assert_eq!(cast(&mut runner, P0, colorless, &[], mare), 0);
     resolve_all(&mut runner);
     assert_eq!(runner.life(P0), 20);
 
-    runner
+    let object = runner
         .state_mut()
         .objects
         .get_mut(&mare)
-        .expect("Diamond Mare")
-        .chosen_attributes
-        .push(ChosenAttribute::Color(ManaColor::Green));
+        .expect("Diamond Mare");
+    object.linked_color = LinkedColor::Chosen {
+        color: ManaColor::Green,
+        set: object.characteristic_set(),
+    };
     assert_eq!(cast(&mut runner, P0, green, &[], mare), 1);
     resolve_all(&mut runner);
     assert_eq!(runner.life(P0), 21);

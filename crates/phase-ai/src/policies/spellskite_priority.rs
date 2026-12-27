@@ -162,7 +162,7 @@ mod tests {
             AbilityKind::Activated,
             Effect::ChangeTargets {
                 target: TargetFilter::Any,
-                scope: engine::types::game_state::RetargetScope::Single,
+                scope: engine::types::game_state::RetargetScope::OneOf,
                 forced_to: Some(TargetFilter::SelfRef),
             },
         ));

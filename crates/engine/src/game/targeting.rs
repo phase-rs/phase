@@ -12557,6 +12557,7 @@ mod counter_event_amount_tests {
 
         // CR 119.3: the amount of a life change is its magnitude.
         let life_changed = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: i32::MIN,
             new_total: Default::default(),

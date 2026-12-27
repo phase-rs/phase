@@ -6,7 +6,8 @@
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
   "animation": {
-    "hiddenCard": "非公開のカード"
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
   },
   "priorZoneChoices": {
     "heading": "これまでの選択",
@@ -44,6 +45,10 @@
     "confirm": "ショートカットを実行",
     "accept": "受け入れる",
     "shorten": "短縮",
+    "shortenExplain": "短縮すると、指定した場所が新しい終了地点になります。ショートカットがそこで終わった場合、提案とは異なるゲーム上の選択をしなければなりません。その選択を今決める必要はありません。",
+    "watchSubtitle": "{{proposer}}がループのショートカットを提案しました。{{responder}}が受け入れるか短縮するのを待っています。",
+    "shortenedBy": "{{player}}が短縮しました。",
+    "inFlight": "ゲームを更新しています…",
     "decline": "ショートカットを拒否",
     "withoutEnd": "終わりなく繰り返す。すべてのプレイヤーが受け入れた場合、ゲームは引き分けになる。",
     "fixedCount_one": "最大1回繰り返す。",
@@ -2768,6 +2773,12 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "payQuestion": "{{cost}}を支払いますか？",
+    "payPlayerQuestion": "{{player}}に{{cost}}を支払わせますか？",
+    "pay": "{{cost}}を支払う",
+    "dontPay": "支払わない",
+    "payPlayer": "{{player}}に{{cost}}を支払わせる",
+    "declinePlayer": "{{player}}に断らせる",
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",
       "lookAtTop_few": "上から{{count}}枚を見る",
@@ -2948,9 +2959,12 @@
     "title": "対象を変更",
     "scopeSingle": "呪文の新しい対象を1つ選択",
     "scopeMulti": "呪文の新しい対象を選択",
+    "scopeNamed": "{{target}}に変更する対象を1つ選択",
     "subtitle": "{{scope}}。現在：{{current}}",
     "confirm": "確認",
     "badgeNewTarget": "新しい対象",
+    "badgeReplaced": "{{target}}に変更",
+    "positionLabel": "対象{{index}}",
     "slotLabel": "対象{{index}}：{{current}} → {{chosen}}",
     "unselected": "変更なし",
     "keep": "維持"

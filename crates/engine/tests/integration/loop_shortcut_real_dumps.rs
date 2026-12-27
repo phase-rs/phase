@@ -22,6 +22,7 @@ use engine::game::scenario::GameRunner;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::events::GameEvent;
+use engine::types::game_record::{DamageCount, TopCard};
 use engine::types::game_state::{AutoPassRequest, GameState, PriorityPassingMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -32,6 +33,7 @@ use engine::types::zones::Zone;
 use crate::committed_dump_walk::restore_committed;
 use crate::fantastic_four_bounded_loop::MAX_SHORTCUT_CYCLES_MIRROR;
 use crate::loop_shortcut_drain_boards::{committed_document, drive_one_beat};
+use crate::mandatory_loop_draws::damage_rows;
 
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
@@ -277,6 +279,9 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
         record.cycles.len(),
         record.applied
     );
+    // CR 732.1b: a fold skips token creation, so the fold check refuses this Treasure-making take.
+    assert!(large.reappended > 0, "the fold check ran: {large:?}");
+    assert_eq!(large.folded, 0, "{large:?}");
 
     let counted = engine::game::perf_counters::period_batch_counters();
     let (batched, batched_events, _) = recorded_take(&offer, 6);
@@ -401,7 +406,8 @@ fn recorded_take(
 
 /// CR 732.1b + CR 732.2c: Niv's take of the offered 40 applies its certified stretches and reaches
 /// the board, the record and the winner its repetitions performed one by one reach; each
-/// opponent's departure is in a performed repetition, which records it.
+/// opponent's departure is in a performed repetition, which records it. Both count the same damage,
+/// every hit once.
 #[test]
 fn niv_take_batched_reaches_the_performed_take() {
     let mut offer = niv();
@@ -480,6 +486,62 @@ fn niv_take_batched_reaches_the_performed_take() {
         .collect();
     lost.sort_unstable();
     assert_eq!(lost, [P1, PlayerId(2), PlayerId(3)]);
+
+    // The dump has no count, so it starts at the restore; `damage_dealt_this_turn` holds every hit.
+    let restored = niv();
+    assert!(restored.damage_tally.is_none());
+    assert_eq!(performed.turn_number, restored.turn_number, "reach");
+    let mut expected: Vec<(PlayerId, &str, u32)> = Vec::new();
+    for hit in performed
+        .damage_dealt_this_turn
+        .iter()
+        .skip(restored.damage_dealt_this_turn.len())
+        .filter(|hit| matches!(hit.target, TargetRef::Player(player) if player != hit.source_controller))
+    {
+        let known = expected
+            .iter_mut()
+            .find(|(player, card, _)| (*player, *card) == (hit.source_controller, &hit.source_name));
+        match known {
+            Some((_, _, damage)) => *damage += hit.amount,
+            None => expected.push((hit.source_controller, &hit.source_name, hit.amount)),
+        }
+    }
+    let by_p0: u32 = expected
+        .iter()
+        .filter(|(player, ..)| *player == P0)
+        .map(|(_, _, damage)| damage)
+        .sum();
+    assert!(
+        by_p0 >= 40,
+        "reach: a hit for each repetition: {expected:?}"
+    );
+    assert_eq!(damage_rows(&performed), expected);
+    assert_eq!(damage_rows(&batched), expected);
+
+    let best_of = |player: PlayerId| {
+        expected
+            .iter()
+            .filter(|(of, ..)| *of == player)
+            .copied()
+            .reduce(|best, row| if row.2 > best.2 { row } else { best })
+    };
+    let top: Vec<(PlayerId, &str, u32)> =
+        [P0, P1, P2, P3].into_iter().filter_map(best_of).collect();
+    let record = batched.game_record.get().as_ref().expect("the game ended");
+    let game = record.finished.last().expect("the game ended");
+    let shown = |card: &TopCard| (card.player, card.card.name.clone(), card.damage);
+    assert_eq!(
+        game.top_cards.iter().map(shown).collect::<Vec<_>>(),
+        top.iter()
+            .map(|(player, card, damage)| (*player, card.to_string(), *damage))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(game.headline_card.as_ref(), game.top_cards.first());
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Partial,
+        "the dump is older than the count"
+    );
 }
 
 /// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at

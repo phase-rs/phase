@@ -116,6 +116,8 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
     // them, including one that paused for a replacement or copy choice.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2c: so does the chosen card name.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: so do the coin-flip results.
     state.coin_flips_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
@@ -216,6 +218,14 @@ pub(super) fn abandon_active_resolution_carrier(
             let _ = state
                 .take_active_change_zone_frame()
                 .expect("the checked ChangeZone owner is the active frame");
+        }
+        // CR 614.12a + CR 800.4a: so are the copy batch whose token asked for the
+        // choice, that token's projection, which has not entered, and the entry
+        // waiting to resume. A resume left behind would hold every cleanup step.
+        if state.active_copy_token().is_some() {
+            let _ = state.take_active_copy_token();
+            state.liminal_entries.clear();
+            state.pending_liminal_entry_resume = None;
         }
     }
     // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
@@ -1772,6 +1782,22 @@ pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) ->
         .map_or(entry.controller, |obj| obj.controller)
 }
 
+/// CR 707.10 + CR 707.12: whether a stack entry is a spell that no card
+/// represents — a copied spell (CR 707.10) or a cast copy of a card (CR 707.12).
+/// Asked of spells only; an ability of a token is no copy.
+///
+/// The single authority for the identity: [`group_key`] keeps two entries apart
+/// on it and `derived_views::stack_entry_detail` publishes it as `is_copy`, so a
+/// cast copy never coalesces with the card whose name, targets and payment it
+/// shares.
+pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
+    matches!(entry.kind, StackEntryKind::Spell { .. })
+        && state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|object| !object.is_represented_by_a_card())
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
@@ -2439,7 +2465,7 @@ pub(crate) fn stack_spell_casting_variant(
 /// Whether the spell's own static ability exiles it instead of putting it anywhere
 /// else any time it would leave the stack: CR 702.34a, CR 702.127a, CR 702.133a,
 /// CR 702.180a.
-pub(crate) fn spell_is_exiled_on_leaving_stack(
+pub fn spell_is_exiled_on_leaving_stack(
     state: &GameState,
     object_id: ObjectId,
     casting_variant: CastingVariant,
@@ -2995,6 +3021,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 706.4 + CR 608.2c: the individual die results a roll instruction
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
+    // chosen outside its own resolution.
+    state.named_card_name_this_resolution = None;
     // CR 705.2 + CR 608.2c: likewise the coin-flip results.
     state.coin_flips_this_resolution.clear();
 
@@ -7639,6 +7668,9 @@ struct StackGroupKey {
     target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
+    /// CR 707.10 + CR 707.12: a copy spell never coalesces with the card it
+    /// copies, even when every other display fact is identical.
+    is_copy: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
     /// CR 701.20a: the public names of the cards this entry keeps revealed.
     revealed: Vec<String>,
@@ -7702,6 +7734,7 @@ fn group_key(
         target_currency,
         paid,
         is_pending: effective_ability.is_pending,
+        is_copy: is_spell_copy(state, entry),
         provenance,
         revealed: revealed.get(&entry.id).cloned().unwrap_or_default(),
     }
@@ -11353,12 +11386,14 @@ mod tests {
         };
         for (idx, trigger_event) in [
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
                 damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -12841,6 +12876,7 @@ mod tests {
 
         fn life_event(player_id: PlayerId, amount: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -13558,6 +13594,7 @@ mod tests {
 
         fn reported_life_changed(amount: i32, total: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: crate::types::events::LifeChangePosition::Later,
                 player_id: PlayerId(0),
                 amount,
                 new_total: crate::types::events::LifeTotalReading(Some(
@@ -13627,6 +13664,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -13686,6 +13726,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(

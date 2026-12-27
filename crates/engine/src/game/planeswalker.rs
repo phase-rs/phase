@@ -144,7 +144,8 @@ fn can_activate_loyalty_ability_impl(
     if !obj.card_types.core_types.contains(&CoreType::Planeswalker) {
         return false;
     }
-    if obj.zone != crate::types::zones::Zone::Battlefield {
+    // CR 702.26b: a phased-out planeswalker is treated as though it does not exist.
+    if !obj.is_phased_in_permanent() {
         return false;
     }
     if obj.controller != player {

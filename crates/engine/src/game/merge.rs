@@ -48,13 +48,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::game::game_object::{DisplayIdentity, GameObject, ObjectIncarnationRefExt};
+use crate::game::game_object::{DisplayIdentity, GameObject, LinkedColor, ObjectIncarnationRefExt};
 use crate::game::printed_cards::intrinsic_copiable_values;
 use crate::game::targeting;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
-    ContinuousModification, CopiableValues, Duration, Effect, LibraryPosition, LibraryShuffleMode,
-    ResolvedAbility, TargetFilter, ThisWayCause,
+    CharacteristicSetRef, ContinuousModification, CopiableValues, CopyEffectInstanceRef, Duration,
+    Effect, LibraryPosition, LibraryShuffleMode, ResolvedAbility, TargetFilter, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -189,6 +189,10 @@ pub fn merge_object_onto(
     // Remove any previous mutate copy effect before deriving the new one, so a
     // re-merge where the survivor remains topmost reads the survivor's intrinsic
     // base values rather than the prior merged form.
+    let previous_merge = state
+        .objects
+        .get(&target_id)
+        .and_then(|survivor| survivor.merge_layer_effect_id);
     remove_merge_layer_effect(state, target_id);
 
     let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
@@ -226,6 +230,7 @@ pub fn merge_object_onto(
     }
 
     install_merge_layer_effect(state, target_id, controller, values, display);
+    move_linked_color_to_merge(state, target_id, previous_merge);
 
     // CR 702.140c-d: the mutation is observable. NO ETB (CR 730.2b/c).
     events.push(GameEvent::Mutated {
@@ -413,6 +418,34 @@ pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: Object
         obj.merge_layer_effect_id = None;
     }
     crate::game::layers::mark_layers_full(state);
+}
+
+/// CR 702.140e + CR 730.2c: the merged permanent keeps the abilities of its
+/// components and is the same object, so the color it chose stays linked to
+/// them. The merge effect is now the set that supplies those abilities. A record
+/// of any other copy effect is not one of the merged components' choices.
+fn move_linked_color_to_merge(
+    state: &mut GameState,
+    survivor_id: ObjectId,
+    previous_merge: Option<u64>,
+) {
+    let merged_set = |continuous_effect_id| {
+        CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        })
+    };
+    let Some(survivor) = state.objects.get_mut(&survivor_id) else {
+        return;
+    };
+    let Some(current_merge) = survivor.merge_layer_effect_id else {
+        return;
+    };
+    if let LinkedColor::Chosen { set, .. } = &mut survivor.linked_color {
+        if *set == CharacteristicSetRef::Own || previous_merge.map(merged_set) == Some(*set) {
+            *set = merged_set(current_merge);
+        }
+    }
 }
 
 pub(crate) fn install_merge_layer_effect(

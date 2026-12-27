@@ -493,7 +493,7 @@ export function travellingCard(id: number): CardPose | undefined {
 }
 
 /** Capture inherited type, badges and filters without borrowing live identities. */
-function combatCardCopy(source: HTMLElement): HTMLElement {
+export function combatCardCopy(source: HTMLElement): HTMLElement {
   const copy = source.cloneNode(true) as HTMLElement;
   const originals = [source, ...source.querySelectorAll<HTMLElement>("*")];
   const copies = [copy, ...copy.querySelectorAll<HTMLElement>("*")];

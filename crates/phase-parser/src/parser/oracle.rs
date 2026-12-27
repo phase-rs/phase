@@ -14714,8 +14714,7 @@ fn opponents_turn_activation_restriction() -> ActivationRestriction {
 
 /// CR 602.5b + CR 102.3 + CR 805.4a: "Activate only during an opponent's turn"
 /// gates activation to turns belonging to an opposing TEAM. Not
-/// `Not(IsYourTurn)`: under shared team turns that also admits a turn where a
-/// teammate holds `active_player`, which is the activator's own team's turn.
+/// `Not(IsYourTurn)`: that also admits a turn with no active player (CR 800.4j).
 fn opponents_turn_activation_condition() -> ParsedCondition {
     ParsedCondition::IsOpponentsTurn
 }
