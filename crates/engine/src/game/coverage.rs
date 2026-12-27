@@ -10041,8 +10041,9 @@ static DEFAULT_VALID_SUBTYPES: std::sync::LazyLock<HashSet<String>> =
     });
 
 /// CR 205.3: Default lexicon of valid subtypes across Magic, derived from
-/// `oracle-subtypes.json` (CR 205.3m creature types, including subtypes printed
-/// on no card face) and canonical noncreature tables in `card_type.rs`
+/// `oracle-subtypes.json` (every CR 205.3m creature type, including ones printed
+/// on no card face, plus the unofficial ones MTGJSON lists) and canonical
+/// noncreature tables in `card_type.rs`
 /// (CR 205.3g, CR 205.3h, CR 205.3i, CR 205.3j, CR 205.3k, CR 205.3q).
 pub fn default_valid_subtypes() -> &'static HashSet<String> {
     &DEFAULT_VALID_SUBTYPES
@@ -32096,7 +32097,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// CR 205.3: The report's subtype lexicon unions every subtype printed on a
     /// loaded face with `default_valid_subtypes()`: subtypes printed on another
     /// face and unprinted CR 205.3 subtypes (such as `Blinkmoth`, CR 205.3m)
-    /// are both valid, while non-CR subtypes (such as `"Die"`) remain flagged.
+    /// are both valid, while words in neither set (such as `"Die"`) remain flagged.
     /// Deck verdicts match the report when given the same database lexicon, and
     /// a caller-supplied lexicon is still honored verbatim.
     #[test]
@@ -32150,7 +32151,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert_eq!(
             report_gaps("Uses Invalid"),
             vec!["ParserMisfire:InvalidSubtype(Die)".to_string()],
-            "non-CR subtypes absent from loaded faces remain flagged"
+            "words in neither the default vocabulary nor a loaded face remain flagged"
         );
 
         // Deck verdicts with the database lexicon agree with the report.

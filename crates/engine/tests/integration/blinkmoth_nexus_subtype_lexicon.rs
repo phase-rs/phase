@@ -1,7 +1,7 @@
 //! Issue #12553: Unprinted CR 205.3 subtypes (such as `Blinkmoth`, `Llama`,
 //! `Balloon` per CR 205.3m and `Blood`, `Gold` per CR 205.3g) are valid in the
 //! database subtype lexicon used by `analyze_coverage` and
-//! `evaluate_deck_compatibility`, while non-CR subtypes remain rejected, and
+//! `evaluate_deck_compatibility`, while words outside the lexicon remain rejected, and
 //! Blinkmoth Nexus / Inkmoth Nexus animate and pump through the production
 //! activation pipeline.
 
@@ -320,19 +320,22 @@ fn unprinted_cr_subtypes_are_supported_in_report_and_deck_verdict() {
     // carry an InvalidSubtype gap for them.
     assert!(
         !report_gap_handlers("The Bloodbile Swarm")
-            .contains(&"ParserMisfire:InvalidSubtype(Blood)".to_string()),
+            .iter()
+            .any(|gap| gap == "ParserMisfire:InvalidSubtype(Blood)"),
         "CR 205.3g Blood must not be flagged as InvalidSubtype"
     );
     assert!(
         !report_gap_handlers("Kylem All-Star")
-            .contains(&"ParserMisfire:InvalidSubtype(Gold)".to_string()),
+            .iter()
+            .any(|gap| gap == "ParserMisfire:InvalidSubtype(Gold)"),
         "CR 205.3g Gold must not be flagged as InvalidSubtype"
     );
 
     // Non-CR subtypes ("Die" and English filler "Gets") remain rejected in both
     // the coverage report and deck compatibility verdicts.
     assert!(report_gap_handlers("Pippa, Duchess of Dice")
-        .contains(&"ParserMisfire:InvalidSubtype(Die)".to_string()));
+        .iter()
+        .any(|gap| gap == "ParserMisfire:InvalidSubtype(Die)"));
     assert_eq!(
         report_gap_handlers("Synthetic Gets Filler"),
         vec!["ParserMisfire:InvalidSubtype(Gets)".to_string()]
@@ -357,7 +360,8 @@ fn unprinted_cr_subtypes_are_supported_in_report_and_deck_verdict() {
         .expect("Pippa in unsupported_cards");
     assert!(pippa_deck
         .gaps
-        .contains(&"ParserMisfire:InvalidSubtype(Die)".to_string()));
+        .iter()
+        .any(|gap| gap == "ParserMisfire:InvalidSubtype(Die)"));
     let gets_deck = invalid_cov
         .unsupported_cards
         .iter()
