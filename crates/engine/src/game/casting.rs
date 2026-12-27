@@ -15109,6 +15109,10 @@ pub(super) fn recompute_pending_mana_total_with(
     x: Option<u32>,
     ctx: &CostFinalizeContext,
 ) -> ManaCost {
+    // CR 611.2f: a graveyard grant's type rider (The Tomb of Aclazotz) applies to the
+    // total from the announcement on, as it does to the printed cost's.
+    let terms_state = casting_costs::declaration_payment_terms_state(state, pending);
+    let state = terms_state.as_ref().unwrap_or(state);
     recompute_pending_mana_total_using(
         &SpellCostView::for_variant(
             state,

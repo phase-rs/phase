@@ -211,6 +211,19 @@ fn choose_cost(r: &mut GameRunner, count: usize, index: usize) {
         .expect("the cost is chosen");
 }
 
+/// Morophon, the Boundless is cast and enters with `chosen` as its creature type.
+fn cast_morophon(r: &mut GameRunner, morophon: ObjectId, chosen: &str) {
+    fund(r, "CCCCCCC");
+    cast(r, morophon).expect("Morophon is cast");
+    while !matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }) {
+        r.act(GameAction::PassPriority).expect("priority passes");
+    }
+    let choice = chosen.to_string();
+    r.act(GameAction::ChooseOption { choice })
+        .expect("the type is chosen");
+    settle(r, None);
+}
+
 /// Careful Study is cast and `cards` are discarded to it.
 fn discard_to_careful_study(r: &mut GameRunner, study: ObjectId, cards: &[ObjectId]) {
     fund(r, "U");
@@ -691,15 +704,7 @@ fn a_five_color_cost_is_paid_and_reduced_by_morophon() {
         ]);
         assert_refused(&mut r, ids[3]);
         if morophon {
-            fund(&mut r, "CCCCCCC");
-            cast(&mut r, ids[2]).expect("Morophon is cast");
-            while !matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }) {
-                r.act(GameAction::PassPriority).expect("priority passes");
-            }
-            let choice = "Human".to_string();
-            r.act(GameAction::ChooseOption { choice })
-                .expect("Human is chosen");
-            settle(&mut r, None);
+            cast_morophon(&mut r, ids[2], "Human");
         } else {
             fund(&mut r, "WUBR");
             assert_refused(&mut r, ids[3]);
@@ -710,6 +715,64 @@ fn a_five_color_cost_is_paid_and_reduced_by_morophon() {
         settle(&mut r, None);
         assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
         assert_eq!(pool(&r), 0);
+    }
+}
+
+/// CR 611.2f + CR 601.2f: a spell cast with The Tomb of Aclazotz "is a Vampire in addition to
+/// its other types" as its cost is determined, so Morophon with Vampire chosen makes each
+/// alternative cost's mana free. With Elf chosen, the whole cost is paid.
+#[test]
+fn the_tomb_of_aclazotz_makes_the_spell_a_vampire_for_morophon() {
+    const FIST: &str = "Fist of Suns";
+    const SPIDER: &str = "Amazing Spider-Man";
+    for (source, chosen, short, mana, spent) in [
+        (FIST, "Vampire", None, "", 0),
+        (FIST, "Vampire", None, "WUBRG", 0),
+        (FIST, "Elf", Some("WUBR"), "G", 5),
+        ("Ornithopter", "Vampire", None, "", 0),
+        ("Ornithopter", "Vampire", None, "B", 0),
+        ("Ornithopter", "Elf", Some("G"), "B", 1),
+        (SPIDER, "Vampire", None, "", 0),
+        (SPIDER, "Elf", Some("GW"), "U", 3),
+    ] {
+        let (mut r, ids) = board(&[
+            (P0, "The Tomb of Aclazotz", Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
+            (P0, "Grizzly Bears", Zone::Battlefield),
+            (P0, "Morophon, the Boundless", Zone::Hand),
+            (P0, "Careful Study", Zone::Hand),
+            (P0, "Forest", Zone::Hand),
+            (P0, "Forest", Zone::Hand),
+            (P0, ASMOR, Zone::Graveyard),
+        ]);
+        let [tomb, _, bears, morophon, study, forest, other_forest, asmor] = ids[..] else {
+            unreachable!()
+        };
+        cast_morophon(&mut r, morophon, chosen);
+        if source == "Ornithopter" {
+            discard_to_careful_study(&mut r, study, &[forest, other_forest]);
+        }
+        assert_refused(&mut r, asmor);
+        r.activate(tomb, 1).resolve();
+        if source == SPIDER {
+            attack(&mut r, bears, asmor);
+        }
+        if let Some(short) = short {
+            assert_refused(&mut r, asmor);
+            fund(&mut r, short);
+            assert_refused(&mut r, asmor);
+        }
+        fund(&mut r, mana);
+        let before = pool(&r);
+        assert_castable(&mut r, asmor);
+        if source == SPIDER {
+            pay_with(&mut r, bears);
+        }
+        settle(&mut r, None);
+        let object = &r.state().objects[&asmor];
+        assert_eq!(object.zone, Zone::Battlefield, "{source}, {chosen}");
+        assert!(object.card_types.subtypes.iter().any(|s| s == "Vampire"));
+        assert_eq!(before - pool(&r), spent, "{source}, {chosen}, {mana}");
     }
 }
 

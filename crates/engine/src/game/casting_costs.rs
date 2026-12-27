@@ -5833,7 +5833,10 @@ fn remaining_required_cast_energy(
         })
 }
 
-fn declaration_payment_terms_state(state: &GameState, pending: &PendingCast) -> Option<GameState> {
+pub(super) fn declaration_payment_terms_state(
+    state: &GameState,
+    pending: &PendingCast,
+) -> Option<GameState> {
     pending
         .ability
         .context
