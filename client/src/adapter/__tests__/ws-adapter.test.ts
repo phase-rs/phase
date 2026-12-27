@@ -8964,6 +8964,59 @@ describe("WebSocketAdapter — acquired socket ownership", () => {
       },
     );
 
+    it.each(["snapshot", "codec", "stalled"] as const)(
+      "bounds the wait for an initial spectate inflating at the deadline (%s)",
+      async (mode) => {
+        MockWebSocket.last = null;
+        const codec = scriptedCodec();
+        const adapter = new WebSocketAdapter(
+          "wss://localhost:9374/ws", "spectate", { main_deck: [], sideboard: [] }, "GAME01",
+          undefined, undefined, undefined,
+          { stateCodecSessionProvider: () => Promise.resolve(mode === "codec" ? codec.session : null) },
+        );
+        const init = observe(adapter.initialize());
+        await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+        const candidate = latestSocket();
+        const hello = JSON.parse(CODEC_SESSION_HELLO);
+        hello.data.wire_formats = ["GzipEnvelopeV1"];
+        const started = JSON.stringify(codecGameStarted(6, 6, { your_player: 255, player_token: undefined }));
+        const frame = await encodeJsonEnvelope(mode === "codec" ? fullFrame(started) : started);
+        expect(frame[0]).toBe(1);
+        let release!: () => void;
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        const read = Response.prototype.arrayBuffer;
+        const inflate = vi.spyOn(Response.prototype, "arrayBuffer").mockImplementationOnce(async function (this: Response) {
+          await held;
+          return read.call(this);
+        });
+        try {
+          candidate.dispatchSynthetic("message", JSON.stringify(hello));
+          await vi.advanceTimersByTimeAsync(0);
+          if (mode === "codec") candidate.dispatchSynthetic("message", CODEC_CONFIRMATION);
+          await vi.advanceTimersByTimeAsync(SETUP_CONFIRMATION_TIMEOUT_MS - 1);
+          expect(candidate.send.mock.calls.some(([data]) => typeof data !== "string")).toBe(true);
+          candidate.dispatchSynthetic("message", frame.buffer as unknown as string);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(inflate).toHaveBeenCalledOnce();
+          expect(init.settled).not.toHaveBeenCalled();
+          if (mode === "stalled") {
+            await vi.advanceTimersByTimeAsync(SETUP_CONFIRMATION_TIMEOUT_MS);
+            expect(init.value()).toMatchObject({ message: "Timed out waiting for the watched game" });
+            expect(candidate.close).toHaveBeenCalledOnce();
+          } else {
+            release();
+            await vi.waitFor(() => expect(init.value()).toEqual({ resolvedWith: undefined }));
+            expect((await adapter.getSnapshot()).state.turn_number).toBe(6);
+            expect(candidate.close).not.toHaveBeenCalled();
+          }
+        } finally {
+          release();
+          inflate.mockRestore();
+          adapter.dispose();
+        }
+      },
+    );
+
     it("rejects an initial spectate and closes its socket once at the deadline without a receipt or reply", async () => {
       MockWebSocket.last = null;
       const codec = scriptedCodec();

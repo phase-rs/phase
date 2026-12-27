@@ -25,6 +25,7 @@ import type { StateCodecDecodeResult, StateCodecSession } from "../adapter/state
 import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import type { PlayerId } from "../adapter/types";
 import type { FullSessionKey } from "./multiplayerSession";
+import { GzipEnvelopeSocket } from "./gzipEnvelopeSocket";
 import type { PhaseSocketTransport } from "./openPhaseSocket";
 
 /** The only codec this client advertises. */
@@ -780,13 +781,15 @@ export class StateCodecSocket implements PhaseSocketTransport {
   }
 
   /**
-   * The decode in flight on this socket, settling (never rejecting) when the
-   * decoder answers or its own deadline fails it; `null` when none is. Lets an
-   * owner's wait defer to the decoder's verdict instead of pre-empting it.
+   * Follow an in-flight envelope through the codec handoff. SetupConfirmation
+   * bounds both stages together, even if inflation never settles.
    */
   get decodeInFlight(): Promise<void> | null {
     const pending = this.decoding;
-    return pending === null ? null : pending.then(() => undefined, () => undefined);
+    if (pending !== null) return pending.then(() => undefined, () => undefined);
+    const inner = this.options.inner;
+    if (!(inner instanceof GzipEnvelopeSocket)) return null;
+    return inner.decodeInFlight?.then(() => this.decoding?.then(() => undefined, () => undefined)) ?? null;
   }
 
   private handleConfirmation(text: string): void {

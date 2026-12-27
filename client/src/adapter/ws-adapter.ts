@@ -2356,7 +2356,8 @@ export class WebSocketAdapter implements EngineAdapter {
 
         this.attachSocket(setupFrame, watching ? (transport, signal) => {
           watchDeadline = new SetupConfirmation(SETUP_CONFIRMATION_TIMEOUT_MS, () =>
-            transport instanceof StateCodecSocket ? transport.decodeInFlight : null);
+            transport instanceof StateCodecSocket || transport instanceof GzipEnvelopeSocket
+              ? transport.decodeInFlight : null);
           watchDeadline.watchAbort(signal);
           return watchDeadline.settled.then<false>((outcome) => {
             if (outcome === "timeout") {
