@@ -271,10 +271,10 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });
 
-  it("paints a line inside each drawn permanent, including the attachment peek but not the other attachment", async () => {
+  it("sweeps the attachment peek but opens the hidden Aura at rest mid-sweep", async () => {
     const host = gameObjectFactory.land().onBattlefield().withId(7).params({ attachments: [8, 9] }).build();
-    const attachment = (id: number) => gameObjectFactory.artifact().onBattlefield().withId(id)
-      .params({ attached_to: { type: "Object", data: 7 } }).build();
+    const attachment = (id: number) => gameObjectFactory.enchantment().onBattlefield().withId(id).named("Wild Growth")
+      .params({ card_types: { subtypes: ["Aura"] }, attached_to: { type: "Object", data: 7 } }).build();
     const objects = [host, attachment(8), attachment(9)];
     publish(objects, []);
     const { container } = render(<PermanentCard objectId={7} />);
@@ -291,6 +291,10 @@ describe("PermanentCard tap edges", () => {
       sweep.closest("[data-permanent-card]")?.getAttribute("data-permanent-card"));
     expect(owners.sort()).toEqual(["7", "8"]);
     expect(container.querySelector('[data-permanent-card="9"]')).toBeNull();
+    act(() => useUiStore.getState().selectObject(7)); // Expand the inline attachment fan.
+    const revealed = container.querySelector('[data-permanent-card="9"]');
+    expect(revealed?.querySelector("[data-phased-out]")).not.toBeNull();
+    expect(revealed?.querySelector("[data-phasing-sweep]")).toBeNull();
   });
 
   it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {

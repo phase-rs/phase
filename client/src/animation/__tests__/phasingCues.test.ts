@@ -7,7 +7,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { PHASING_SWEEP_MS, preparePhasingCues, usePhasingCues } from "../phasingCues.ts";
-import { cancelPresentationTails } from "../presentationTail.ts";
+import { cancelPresentationTails, commitPresentationTail, trackFlight } from "../presentationTail.ts";
 import { TURN_BANNER_FADE_MS, type PacingCategory } from "../types.ts";
 
 const OUT: GameEvent = { type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } };
@@ -77,6 +77,52 @@ describe("live phasing cues", () => {
     vi.advanceTimersByTime(PHASING_SWEEP_MS * 2 - 1);
     expect(usePhasingCues.getState().size).toBe(2);
     vi.advanceTimersByTime(1);
+    expect(usePhasingCues.getState().size).toBe(0);
+  });
+
+  it("starts the queued sweep after a replacement banner even if the publication watchdog fires", () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    usePreferencesStore.getState().setPacingMultiplier("banners", 2);
+    useGameStore.getState().commitEngineSnapshot(board(true));
+    useUiStore.getState().flashTurnBanner("Your Turn", 3, true);
+    const after = board(false);
+    const settle = preparePhasingCues(after, [IN]);
+    const cancelFlight = vi.fn();
+    trackFlight(after.seq, cancelFlight);
+    useGameStore.getState().commitEngineSnapshot(after);
+    settle?.();
+    commitPresentationTail(after.seq);
+
+    vi.advanceTimersByTime(3_000);
+    useUiStore.getState().flashTurnBanner("Opponent's Turn", 4, false);
+    vi.advanceTimersByTime(5_000);
+    expect(cancelFlight).toHaveBeenCalledOnce();
+    expect(usePhasingCues.getState().get(7)).toMatchObject({ startedAt: null });
+    vi.advanceTimersByTime(1_000 + TURN_BANNER_FADE_MS);
+    expect(usePhasingCues.getState().get(7)?.startedAt).toBe(performance.now());
+  });
+
+  it("retires both a running and a queued sweep when Effects is turned off", () => {
+    const other = card.withId(8).build();
+    useGameStore.getState().commitEngineSnapshot(board(true, 1, other));
+    const after = board(false, 1, other);
+    const startFirst = preparePhasingCues(after, [IN]);
+    useGameStore.getState().commitEngineSnapshot(after);
+    startFirst?.();
+    expect(usePhasingCues.getState().get(7)?.startedAt).toBe(performance.now());
+
+    useUiStore.setState({ showTurnBanner: true });
+    const next = board(false, 1, { ...other, phase_status: { status: "PhasedOut", cause: "Directly" } });
+    const startSecond = preparePhasingCues(next, [{ type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
+    useGameStore.getState().commitEngineSnapshot(next);
+    startSecond?.();
+    expect(usePhasingCues.getState().get(8)?.startedAt).toBeNull();
+
+    usePreferencesStore.getState().setPacingMultiplier("effects", 0);
+    expect(usePhasingCues.getState().size).toBe(0);
+    useUiStore.setState({ showTurnBanner: false });
+    vi.advanceTimersByTime(TURN_BANNER_FADE_MS);
+    usePreferencesStore.getState().setPacingMultiplier("effects", 1);
     expect(usePhasingCues.getState().size).toBe(0);
   });
 

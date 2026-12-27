@@ -5,7 +5,7 @@ import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { useUiStore } from "../stores/uiStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
-import { trackFlight } from "./presentationTail.ts";
+import { trackPresentationCue } from "./presentationTail.ts";
 import { TURN_BANNER_FADE_MS } from "./types.ts";
 
 export const PHASING_SWEEP_MS = 550;
@@ -112,29 +112,30 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
     }, true);
   }
   const unsubscribeBoard = useGameStore.subscribe((state, previous) => {
-    if (state.gameState === previous.gameState && state.rewindCount === rewind
-      && state.gameSessionGeneration === generation) return;
+    if (state.rewindCount !== rewind || state.gameSessionGeneration !== generation) {
+      stop();
+      return;
+    }
+    if (state.gameState === previous.gameState) return;
     remove((id, cue) => {
       const object = state.gameState?.objects[id];
-      return state.rewindCount !== rewind || state.gameSessionGeneration !== generation
-        || object?.zone !== "Battlefield" || (object.incarnation ?? 0) !== cue.incarnation
+      return object?.zone !== "Battlefield" || (object.incarnation ?? 0) !== cue.incarnation
         || (object.phase_status?.status === "PhasedOut") !== (cue.direction === "out");
     });
+  });
+  const unsubscribePreferences = usePreferencesStore.subscribe(({ pacingMultipliers }) => {
+    if (pacingMultipliers.effects <= 0) stop();
   });
   function stop(): void {
     clearTimeout(timer);
     unsubscribeBanner?.();
     unsubscribeBoard();
+    unsubscribePreferences();
+    finish();
     remove(() => true);
   }
-  const finish = trackFlight(seq, stop);
-  function scheduleSweepEnd(): void {
-    timer = setTimeout(() => {
-      stop();
-      finish();
-    }, durationMs);
-  }
-  if (!banner) scheduleSweepEnd();
+  const finish = trackPresentationCue(stop);
+  if (!banner) timer = setTimeout(stop, durationMs);
   usePhasingCues.setState((current) => {
     const next = new Map(current);
     for (const [id, cue] of cues) next.set(id, cue);
@@ -151,7 +152,7 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
       return;
     }
     unsubscribeBanner?.();
-    scheduleSweepEnd();
+    timer = setTimeout(stop, durationMs);
     usePhasingCues.setState((current) => {
       let next: Map<ObjectId, PhasingCue> | undefined;
       for (const [id, cue] of cues) {
