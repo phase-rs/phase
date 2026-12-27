@@ -10479,7 +10479,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
-                            true,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {
@@ -11086,7 +11086,7 @@ pub(super) fn handle_resolution_choice(
                             &ctx,
                             member,
                             owner,
-                            true,
+                            crate::game::layers::ExitLayersFlush::GroupAlreadyFlushed,
                             logical_zone_change_group.announced_members(),
                             events,
                         ) {

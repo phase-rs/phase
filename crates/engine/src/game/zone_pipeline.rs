@@ -8,6 +8,7 @@
 
 use crate::game::engine_replacement::OwedEntrySeat;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::layers::ExitLayersFlush;
 use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
@@ -1348,7 +1349,14 @@ pub(crate) fn move_object_with_prepared_exit_layers(
     req: ZoneMoveRequest,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveResult {
-    move_object_with_terminal_and_exit_layers(state, req, true, &[], events).into_zone_move_result()
+    move_object_with_terminal_and_exit_layers(
+        state,
+        req,
+        ExitLayersFlush::GroupAlreadyFlushed,
+        &[],
+        events,
+    )
+    .into_zone_move_result()
 }
 
 #[cfg(feature = "test-support")]
@@ -1502,7 +1510,7 @@ pub(crate) fn move_object_with_terminal(
 fn move_object_with_terminal_and_exit_layers(
     state: &mut GameState,
     req: ZoneMoveRequest,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
@@ -1512,7 +1520,7 @@ fn move_object_with_terminal_and_exit_layers(
         req,
         attack_seat,
         None,
-        exit_layers_prepared,
+        exit_layers,
         event_members,
         events,
     )
@@ -1525,7 +1533,15 @@ pub(crate) fn move_object_with_attack_seat(
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
-    move_batch_member_with_terminal(state, req, attack_seat, None, false, event_members, events)
+    move_batch_member_with_terminal(
+        state,
+        req,
+        attack_seat,
+        None,
+        ExitLayersFlush::BeforeExit,
+        event_members,
+        events,
+    )
 }
 
 /// CR 730.3 + CR 603.10a: the logical owner that announced one member's move —
@@ -1541,10 +1557,6 @@ pub(crate) struct MemberDeliveryOwner {
     /// Retained authority installed after the Aura-host consult.
     pub approved_post_replacement: Option<crate::types::game_state::PostReplacementDrainStack>,
     pub inherited_arrangements: Vec<StagedLibraryArrangement>,
-    /// CR 400.7 + CR 613.1f: this member's simultaneous batch already flushed
-    /// the real layers once before delivery, so the per-card zone movers must
-    /// not repeat a full pass when the group marks the layers dirty again.
-    pub exit_layers_prepared: bool,
 }
 
 fn move_batch_member_with_terminal(
@@ -1552,17 +1564,13 @@ fn move_batch_member_with_terminal(
     req: ZoneMoveRequest,
     attack_seat: PausedEntryAttackSeat,
     owner: Option<MemberDeliveryOwner>,
-    // CR 400.7 + CR 613.1f: the caller already flushed the real layers once for
-    // this group, including multi-card actions whose member never pauses.
-    exit_layers_prepared: bool,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     // CR 614.4 + CR 614.12: the announced members of the entry event this move belongs to.
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
-    let exit_layers_prepared = exit_layers_prepared
-        || owner
-            .as_ref()
-            .is_some_and(|owner| owner.exit_layers_prepared);
     let Some(object) = state.objects.get(&req.object_id) else {
         // The object no longer exists (already moved / ceased to exist); nothing
         // to do. The unconditional guards in `zones.rs` would no-op anyway.
@@ -1660,7 +1668,7 @@ fn move_batch_member_with_terminal(
                     req.object_id,
                     index,
                     events,
-                    exit_layers_prepared,
+                    exit_layers,
                 );
                 return ZoneMoveTerminalResult::Completed(zone_move_completion_from_delivery(
                     member,
@@ -1706,7 +1714,7 @@ fn move_batch_member_with_terminal(
                         attack_seat,
                         None,
                         owner,
-                        exit_layers_prepared,
+                        exit_layers,
                         DeliveryAttachView::Unchecked,
                         events,
                     ) {
@@ -1785,7 +1793,7 @@ fn move_batch_member_with_terminal(
                     attack_seat,
                     None,
                     owner,
-                    exit_layers_prepared,
+                    exit_layers,
                     DeliveryAttachView::Unchecked,
                     events,
                 ) {
@@ -1930,7 +1938,7 @@ fn move_batch_member_with_terminal(
                 drain: PostReplacementDrainOwner::DeliveryTail,
             },
             owner,
-            exit_layers_prepared,
+            exit_layers,
             events,
         ) {
             ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1977,7 +1985,7 @@ fn move_batch_member_with_terminal(
         },
         req.replacement_applied,
         owner,
-        exit_layers_prepared,
+        exit_layers,
         events,
     )
 }
@@ -2981,7 +2989,6 @@ fn deliver_batch(
                 population_devour_snapshot: None,
                 approved_post_replacement: None,
                 inherited_arrangements: Vec::new(),
-                exit_layers_prepared: true,
             });
         // CR 508.4: the batch owner resumes a paused member and takes its stamp.
         // CR 603.6a: the member is delivered as part of the batch's one event.
@@ -2991,7 +2998,7 @@ fn deliver_batch(
                 req,
                 PausedEntryAttackSeat::ResumingOwner,
                 owner,
-                false,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 logical_zone_change_group.announced_members(),
                 events,
             )
@@ -6495,7 +6502,6 @@ fn deliver_staged_members_inner(
             population_devour_snapshot,
             approved_post_replacement,
             inherited_arrangements,
-            exit_layers_prepared: true,
         });
         // CR 608.2f + CR 614.6: A sibling's shuffle must not retire
         // approved occurrences before their part of the simultaneous move.
@@ -6526,7 +6532,7 @@ fn deliver_staged_members_inner(
                 PausedEntryAttackSeat::ResumingOwner,
                 explicit_index,
                 delivery_owner,
-                true,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 events,
             )
         });
@@ -9297,7 +9303,14 @@ pub(crate) fn deliver(
     ctx: DeliveryCtx,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
-    deliver_batch_member(state, approved, ctx, None, false, events)
+    deliver_batch_member(
+        state,
+        approved,
+        ctx,
+        None,
+        ExitLayersFlush::BeforeExit,
+        events,
+    )
 }
 
 pub(crate) fn deliver_batch_member(
@@ -9305,7 +9318,7 @@ pub(crate) fn deliver_batch_member(
     approved: ApprovedZoneChange,
     ctx: DeliveryCtx,
     owner: Option<MemberDeliveryOwner>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
     let track_exiled_by_source = matches!(
@@ -9323,7 +9336,7 @@ pub(crate) fn deliver_batch_member(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         owner,
-        exit_layers_prepared,
+        exit_layers,
         DeliveryAttachView::Unchecked,
         events,
     )
@@ -9381,12 +9394,19 @@ pub(crate) fn deliver_resumed_zone_change(
             PausedEntryAttackSeat::DeliverySeat,
             None,
             owner,
-            false,
+            ExitLayersFlush::BeforeExit,
             events,
         );
     }
     let delivery_start = events.len();
-    match deliver_batch_member(state, approved, ctx, owner, false, events) {
+    match deliver_batch_member(
+        state,
+        approved,
+        ctx,
+        owner,
+        ExitLayersFlush::BeforeExit,
+        events,
+    ) {
         ZoneDeliveryResult::Done => AuraAwareZoneDelivery::Completed(
             member.map_or(ZoneMoveCompletion::Remained, |member| {
                 zone_move_completion_from_delivery(member, &events[delivery_start..])
@@ -10752,7 +10772,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
     attack_seat: PausedEntryAttackSeat,
     explicit_library_index: Option<usize>,
     mut owner: Option<MemberDeliveryOwner>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> AuraAwareZoneDelivery {
     let host = consult_aura_host_post_replace(state, &mut event, source_id);
@@ -10816,7 +10836,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
                     .with_replacement_applied(applied),
                 attack_seat,
                 owner,
-                exit_layers_prepared,
+                exit_layers,
                 &[],
                 events,
             ) {
@@ -10851,7 +10871,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         attack_seat,
         explicit_library_index,
         owner,
-        exit_layers_prepared,
+        exit_layers,
         DeliveryAttachView::HostChecked(judged),
         events,
     ) {
@@ -11679,9 +11699,8 @@ mod entering_aura_attachment_tests {
                     population_devour_snapshot: Some(hosts.iter().copied().collect()),
                     approved_post_replacement: Some(drains),
                     inherited_arrangements: Vec::new(),
-                    exit_layers_prepared: false,
                 }),
-                false,
+                ExitLayersFlush::BeforeExit,
                 &mut events,
             );
             if host_count == 0 {
@@ -12173,7 +12192,7 @@ mod entering_aura_attachment_tests {
             PausedEntryAttackSeat::DeliverySeat,
             None,
             None,
-            false,
+            ExitLayersFlush::BeforeExit,
             events,
         )
     }
@@ -12379,7 +12398,7 @@ mod entering_aura_attachment_tests {
             PausedEntryAttackSeat::DeliverySeat,
             None,
             None,
-            false,
+            ExitLayersFlush::BeforeExit,
             DeliveryAttachView::Unchecked,
             &mut events,
         );
@@ -12722,7 +12741,7 @@ mod entering_aura_attachment_tests {
                 PausedEntryAttackSeat::DeliverySeat,
                 None,
                 None,
-                false,
+                ExitLayersFlush::BeforeExit,
                 &mut Vec::new(),
             );
             if with_co_entrants {
@@ -13119,7 +13138,7 @@ pub(crate) fn deliver_replaced_zone_change(
         PausedEntryAttackSeat::DeliverySeat,
         None,
         None,
-        false,
+        ExitLayersFlush::BeforeExit,
         DeliveryAttachView::Unchecked,
         events,
     )
@@ -13138,7 +13157,7 @@ fn deliver_replaced_batch_member(
     // Exact insertion index for a grouped fixed-position library member.
     explicit_library_index: Option<usize>,
     owner: Option<MemberDeliveryOwner>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     attach_view: DeliveryAttachView,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
@@ -13154,10 +13173,6 @@ fn deliver_replaced_batch_member(
                     .get(object_id)
                     .is_some_and(|object| !object.merged_components.is_empty())
     );
-    let exit_layers_prepared = exit_layers_prepared
-        || owner
-            .as_ref()
-            .is_some_and(|owner| owner.exit_layers_prepared);
     let component_parent =
         owner
             .filter(|_| merged_permanent_leave)
@@ -13435,7 +13450,7 @@ fn deliver_replaced_batch_member(
                     object_id,
                     index,
                     events,
-                    exit_layers_prepared,
+                    exit_layers,
                 );
             }
             (None, _, _) => {
@@ -13467,7 +13482,7 @@ fn deliver_replaced_batch_member(
                     should_transform,
                     receiver,
                     merged_departure,
-                    exit_layers_prepared,
+                    exit_layers,
                 );
             }
         }
@@ -14295,7 +14310,7 @@ pub(crate) fn execute_zone_move_with_terminal(
         None,
         MoveActors::NONE,
         None,
-        false,
+        ExitLayersFlush::BeforeExit,
         events,
     )
 }
@@ -14329,9 +14344,9 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
     actors: MoveActors,
     // CR 730.3: the logical owner that announced this member's move, if any.
     owner: Option<MemberDeliveryOwner>,
-    // CR 400.7 + CR 613.1f: the caller already flushed the real layers once for
-    // this multi-member group.
-    exit_layers_prepared: bool,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     execute_zone_move_with_applied_terminal(
@@ -14361,7 +14376,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
         actors,
         HashSet::new(),
         owner,
-        exit_layers_prepared,
+        exit_layers,
         events,
     )
 }
@@ -14746,7 +14761,7 @@ fn execute_zone_move_with_applied_terminal(
     actors: MoveActors,
     replacement_applied: HashSet<AppliedReplacementKey>,
     owner: Option<MemberDeliveryOwner>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let Some(member) = state
@@ -14824,7 +14839,7 @@ fn execute_zone_move_with_applied_terminal(
                 attack_seat,
                 None,
                 owner,
-                exit_layers_prepared,
+                exit_layers,
                 events,
             ) {
                 AuraAwareZoneDelivery::Completed(completion) => {
@@ -15122,7 +15137,7 @@ mod w3_library_placement_tests {
                     None,
                     MoveActors::NONE,
                     None,
-                    false,
+                    ExitLayersFlush::BeforeExit,
                     &mut Vec::new(),
                 ),
                 ZoneMoveTerminalResult::NeedsChoice(PlayerId(0))

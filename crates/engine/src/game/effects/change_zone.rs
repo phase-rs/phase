@@ -3,6 +3,7 @@ use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
 use crate::game::game_object::{AttachTarget, GameObject};
+use crate::game::layers::ExitLayersFlush;
 #[cfg(test)]
 use crate::game::zones;
 use crate::types::ability::{
@@ -2901,7 +2902,7 @@ pub(super) fn resolve_with_arrivals(
             &ctx,
             member,
             owner,
-            true,
+            ExitLayersFlush::GroupAlreadyFlushed,
             logical_zone_change_group.announced_members(),
             events,
         ) {
@@ -3445,7 +3446,7 @@ pub(crate) fn process_one_zone_move(
         member,
         attack_seat,
         None,
-        false,
+        ExitLayersFlush::BeforeExit,
         &[],
         events,
     )
@@ -3466,7 +3467,6 @@ pub(crate) fn change_zone_member_owner(
         population_devour_snapshot: None,
         approved_post_replacement: None,
         inherited_arrangements: Vec::new(),
-        exit_layers_prepared: false,
     })
 }
 
@@ -3485,9 +3485,9 @@ pub(crate) fn process_one_zone_move_with_terminal(
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
-    // CR 400.7 + CR 613.1f: the caller already flushed the real layers once for
-    // this instruction's member group.
-    exit_layers_prepared: bool,
+    // CR 400.7 + CR 613.1f: whether this member still owes the real exit-layer
+    // flush or belongs to a group the caller already flushed once.
+    exit_layers: ExitLayersFlush,
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::ZoneMoveTerminalResult {
@@ -3498,7 +3498,7 @@ pub(crate) fn process_one_zone_move_with_terminal(
             member,
             crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
             owner,
-            exit_layers_prepared,
+            exit_layers,
             event_members,
             events,
         )
@@ -3512,7 +3512,7 @@ fn process_one_zone_move_with_attack_seat(
     member: &ChangeZoneMemberEntry,
     attack_seat: crate::game::zone_pipeline::PausedEntryAttackSeat,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
     // CR 614.4 + CR 614.12: the announced members of the entry event this member belongs to
     // (`LogicalZoneChangeGroup::announced_members`).
     event_members: &[ObjectIncarnationRef],
@@ -3578,7 +3578,7 @@ fn process_one_zone_move_with_attack_seat(
             ownership_actor: Some(ctx.controller),
         },
         owner,
-        exit_layers_prepared,
+        exit_layers,
         events,
     );
 
@@ -5283,7 +5283,7 @@ pub(super) fn resolve_all_with_arrivals(
                     ownership_actor: Some(ability.controller),
                 },
                 owner,
-                true,
+                ExitLayersFlush::GroupAlreadyFlushed,
                 events,
             )
         }) {
@@ -6528,7 +6528,7 @@ mod tests {
             &ctx,
             &member,
             None,
-            false,
+            ExitLayersFlush::BeforeExit,
             group.announced_members(),
             &mut Vec::new(),
         );

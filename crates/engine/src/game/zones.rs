@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::layers::ExitLayersFlush;
 use crate::types::ability::{EffectKind, InstructionJoin, StaticDefinition};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -1895,7 +1896,16 @@ pub fn move_to_zone(
     to: Zone,
     events: &mut Vec<GameEvent>,
 ) {
-    move_to_zone_with_entry_flags(state, object_id, to, events, false, None, None, false);
+    move_to_zone_with_entry_flags(
+        state,
+        object_id,
+        to,
+        events,
+        false,
+        None,
+        None,
+        ExitLayersFlush::BeforeExit,
+    );
 }
 
 /// CR 400.7: Move an object to a new zone. An object that moves to a new zone becomes a new object.
@@ -1934,10 +1944,10 @@ pub fn move_to_zone(
 ///
 /// `receiver` (see `zone_pipeline::entry_receiver`) takes effect on every
 /// destination but the command zone, so a CR 717.6 redirect never rebinds
-/// ownership. `exit_layers_prepared` is true only when the caller already
-/// flushed tracked departing recipients once for a whole zone-change group;
-/// a single move leaves it false so it brings the real layers up to date
-/// before snapshotting the zone-change record and LKI.
+/// ownership. `exit_layers` is `GroupAlreadyFlushed` only when the caller
+/// already flushed tracked departing recipients once for a whole zone-change
+/// group; a single move passes `BeforeExit` so it brings the real layers up to
+/// date before snapshotting the zone-change record and LKI.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn move_to_zone_with_entry_flags(
     state: &mut GameState,
@@ -1947,7 +1957,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     enter_transformed: bool,
     receiver: Option<PlayerId>,
     merged_departure: Option<ObjectIncarnationRef>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
 ) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // or come back onto the battlefield — "if such a token would change zones, it
@@ -2066,7 +2076,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     } else {
         to = boss_hand_redirect_destination(state, owner, to);
     }
-    if from != to && !exit_layers_prepared {
+    if from != to && exit_layers.flushes_before_exit() {
         crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
     }
     let obj = state.objects.get(&object_id).expect("object exists");
@@ -4106,7 +4116,13 @@ pub fn move_to_library_at_index(
     index: Option<usize>,
     events: &mut Vec<GameEvent>,
 ) {
-    move_to_library_at_index_with_exit_layers(state, object_id, index, events, false);
+    move_to_library_at_index_with_exit_layers(
+        state,
+        object_id,
+        index,
+        events,
+        ExitLayersFlush::BeforeExit,
+    );
 }
 
 pub(crate) fn move_to_library_at_index_with_exit_layers(
@@ -4114,7 +4130,7 @@ pub(crate) fn move_to_library_at_index_with_exit_layers(
     object_id: ObjectId,
     index: Option<usize>,
     events: &mut Vec<GameEvent>,
-    exit_layers_prepared: bool,
+    exit_layers: ExitLayersFlush,
 ) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // (Horde-deck tokens exempt — boss-deck loops move them by design).
@@ -4134,7 +4150,7 @@ pub(crate) fn move_to_library_at_index_with_exit_layers(
         return;
     }
 
-    if !exit_layers_prepared {
+    if exit_layers.flushes_before_exit() {
         crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
     }
     let obj = state.objects.get(&object_id).expect("object exists");
@@ -8102,7 +8118,7 @@ mod tests {
             true,
             None,
             None,
-            false,
+            ExitLayersFlush::BeforeExit,
         );
 
         assert_eq!(
@@ -8221,7 +8237,7 @@ mod tests {
             true,
             None,
             None,
-            false,
+            ExitLayersFlush::BeforeExit,
         );
 
         assert_eq!(

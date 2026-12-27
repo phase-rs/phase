@@ -4080,6 +4080,27 @@ fn reset_remote_layer_recipients(
     apply_prototype_characteristics(state, reset_ids);
 }
 
+/// CR 400.7 + CR 613.1f: whether a zone mover must flush tracked departing
+/// recipients' real Layer-6 state before snapshotting the zone-change record,
+/// or whether its enclosing instruction already flushed that group once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExitLayersFlush {
+    /// Single-card move or unprepared group: flush before the exit snapshot.
+    BeforeExit,
+    /// The caller already flushed the real layers once for this whole group;
+    /// per-card zone movers must not repeat a full pass when exits dirty layers.
+    GroupAlreadyFlushed,
+}
+
+impl ExitLayersFlush {
+    pub(crate) fn flushes_before_exit(self) -> bool {
+        match self {
+            Self::BeforeExit => true,
+            Self::GroupAlreadyFlushed => false,
+        }
+    }
+}
+
 /// CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: before one zone-change
 /// instruction moves its departing objects, bring the real Layer-6 ability
 /// state of tracked-zone recipients up to date once if pending layer work can
