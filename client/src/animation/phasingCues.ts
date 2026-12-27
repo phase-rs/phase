@@ -1,6 +1,6 @@
 import { create, createStore } from "zustand";
 
-import type { EngineSnapshot, GameEvent, ObjectId } from "../adapter/types.ts";
+import type { EngineSnapshot, GameEvent, GameObject, ObjectId } from "../adapter/types.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
@@ -23,6 +23,15 @@ export interface PhasingCue extends PhaseTarget {
 }
 
 export const usePhasingCues = create<ReadonlyMap<ObjectId, PhasingCue>>(() => new Map());
+
+export function useFacePhasing(obj: GameObject | undefined, enabled: boolean) {
+  const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
+  const cue = usePhasingCues((cues) => enabled && obj?.zone === "Battlefield" ? cues.get(obj.id) : undefined);
+  const phaseCue = cue && cue.incarnation === (obj?.incarnation ?? 0)
+    && isPhasedOut === (cue.direction === "out") ? cue : undefined;
+  const showPhasedOpacity = phaseCue?.startedAt === null ? phaseCue.direction === "in" : isPhasedOut;
+  return { isPhasedOut, phaseCue, showPhasedOpacity };
+}
 
 interface PhaseBatch {
   seq: number;

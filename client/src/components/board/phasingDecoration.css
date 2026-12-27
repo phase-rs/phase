@@ -12,7 +12,7 @@
 /* Copies shed the card identity and paint only the resting tint. Pseudo-elements
    also keep computed-style snapshots from freezing a partially painted sweep. */
 .permanent-phasing-tinted::before,
-[data-permanent-card] > div > :is([data-phasing-sweep], [data-phasing-waiting="in"])::before {
+:is([data-permanent-card], .attachment-fan-card) > div > :is([data-phasing-sweep], [data-phasing-waiting="in"])::before {
   content: "";
   position: absolute;
   inset: 0;
@@ -22,25 +22,25 @@
   border-radius: inherit;
 }
 
-[data-permanent-card] > div > [data-phasing-waiting="out"]::before {
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-waiting="out"]::before {
   content: none;
 }
 
-[data-permanent-card] > div > [data-phasing-sweep] {
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep] {
   animation-name: permanent-phasing-sweep;
   animation-timing-function: linear;
   animation-fill-mode: both;
 }
 
-[data-permanent-card] > div > [data-phasing-sweep="out"]::before {
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep="out"]::before {
   clip-path: inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0);
 }
 
-[data-permanent-card] > div > [data-phasing-sweep="in"]::before {
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep="in"]::before {
   clip-path: inset(var(--permanent-phasing-progress) 0 0 0);
 }
 
-[data-permanent-card] > div > [data-phasing-sweep]::after {
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep]::after {
   content: "";
   position: absolute;
   top: var(--permanent-phasing-progress);

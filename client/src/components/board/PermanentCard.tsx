@@ -34,7 +34,7 @@ import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
-import { usePhasingCues } from "../../animation/phasingCues.ts";
+import { useFacePhasing } from "../../animation/phasingCues.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -667,13 +667,10 @@ export const PermanentCard = memo(function PermanentCard({
   const tapped = obj?.tapped === true;
   const incarnation = obj?.incarnation;
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
-  const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
-  // Only the individual face sweeps, never a counted stand-in.
-  const cue = usePhasingCues((cues) => countBadge ? undefined : cues.get(objectId));
   const effectsEnabled = !reduceMotion && effectPace > 0;
   const canAnimateTap = tapVisible && effectsEnabled;
-  const phaseCue = effectsEnabled && cue && obj?.zone === "Battlefield"
-    && cue.incarnation === (incarnation ?? 0) && isPhasedOut === (cue.direction === "out") ? cue : undefined;
+  // Only the individual face sweeps, never a counted stand-in.
+  const { isPhasedOut, phaseCue, showPhasedOpacity } = useFacePhasing(obj, effectsEnabled && !countBadge);
   const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
@@ -1133,7 +1130,6 @@ export const PermanentCard = memo(function PermanentCard({
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
   // sky-blue tint reads as "ethereal" rather than overpowering the art.
-  const showPhasedOpacity = phaseCue?.startedAt === null ? phaseCue.direction === "in" : isPhasedOut;
   const tapOpacity = showPhasedOpacity ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
