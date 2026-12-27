@@ -4986,7 +4986,7 @@ fn certify_executed_library_departure(
         if current_obj.zone == Zone::Library || drawn_this_period.contains(id) {
             continue;
         }
-        // CR 701.23a: a found card arrives where its search put it, as a new object there.
+        // CR 701.23a + CR 400.7: a card its search found arrives where its instruction puts it, as a new object.
         if executed.is_some_and(|executed| executed.found.contains(id)) {
             found.insert(*id);
             departed.insert(*id);
@@ -31650,26 +31650,26 @@ mod tests {
         }
 
         /// A parent target's player reads the event first on one resolver path, so an
-        /// announcement leaves the read: Acolyte Hybrid's "destroy up to one target artifact. If
-        /// an artifact is destroyed this way, its controller draws a card." and Dinrova Horror's
-        /// "return target permanent to its owner's hand, then that player discards a card."
+        /// announcement leaves the read: Cavalier of Dawn's "destroy up to one target nonland
+        /// permanent. Its controller creates a 3/3 colorless Golem artifact creature token." and
+        /// Dinrova Horror's "return target permanent to its owner's hand, then that player
+        /// discards a card."
         #[test]
         fn a_parent_targets_player_keeps_the_event_read() {
             let db = shared_card_db();
             let mut thopter = ObjectId(0);
-            let (mut runner, acolyte) = board(|scenario| {
+            let (mut runner, cavalier) = board(|scenario| {
                 thopter = scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
-                scenario.add_real_card(P0, "Acolyte Hybrid", Zone::Battlefield, db)
+                scenario
+                    .with_mana_pool(P0, mana(&[(ManaType::White, 3), (ManaType::Colorless, 2)]));
+                scenario.add_real_card(P0, "Cavalier of Dawn", Zone::Hand, db)
             });
-            runner.advance_to_combat();
-            runner
-                .declare_attackers(&[(acolyte, AttackTarget::Player(P1))])
-                .expect("Acolyte Hybrid attacks");
-            stack_trigger(&mut runner, acolyte, Some(TargetRef::Object(thopter)));
+            drop(runner.cast(cavalier).commit());
+            stack_trigger(&mut runner, cavalier, Some(TargetRef::Object(thopter)));
             assert_eq!(
-                read(runner.state(), acolyte),
+                read(runner.state(), cavalier),
                 (1, true, true),
-                "Acolyte Hybrid"
+                "Cavalier of Dawn"
             );
 
             let mut horror = ObjectId(0);
