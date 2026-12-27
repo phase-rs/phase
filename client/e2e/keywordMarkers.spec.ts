@@ -652,11 +652,26 @@ test("the pointer crosses between Serra Angel's keywords and their list without 
   await expect(tooltip).toBeVisible();
   const from = (await trigger.boundingBox())!;
   const to = (await tooltip.boundingBox())!;
-  const x = Math.max(from.x, to.x) + 3;
+  // The marker's middle, clear of the list's rounded corner.
+  const x = from.x + from.width / 2;
   const onTrigger = from.y + 3;
   const onList = to.y + to.height - 3;
   const between = (to.y + to.height + from.y) / 2;
   expect(from.y - (to.y + to.height)).toBeGreaterThan(4);
+  const surfaceAt = (y: number) => page.evaluate(([px, py]) => {
+    const hit = document.elementFromPoint(px, py);
+    return hit?.closest("[data-marker-list]") ? "list" : hit?.closest("[data-keyword-badge]") ? "marker"
+      : hit?.closest("[data-permanent-card]") ? "face" : "elsewhere";
+  }, [x, y] as const);
+  // A preview that opens late is closed again within a second: look early and late.
+  const noPreviewFor = async (ms: number) => {
+    await page.clock.runFor(Math.min(ms, 300));
+    await expect(preview).toHaveCount(0);
+    if (ms > 300) {
+      await page.clock.runFor(ms - 300);
+      await expect(preview).toHaveCount(0);
+    }
+  };
   // Stop the page's clock: a slow runner cannot stretch a crossing past the list's closing
   // grace, and nothing can open after an assertion has looked. Plain mouse moves from here
   // on, as they do not wait for the page's frames.
@@ -665,25 +680,18 @@ test("the pointer crosses between Serra Angel's keywords and their list without 
   await expect(tooltip).toBeVisible();
   await expect(preview).toHaveCount(0);
 
+  expect([await surfaceAt(onTrigger), await surfaceAt(between), await surfaceAt(onList)]).toEqual(["marker", "face", "list"]);
   await page.mouse.move(x, onTrigger);
   await page.mouse.move(x, between);
-  expect(await page.evaluate(([px, py]) => {
-    const hit = document.elementFromPoint(px, py);
-    return hit?.closest("[data-permanent-card]") != null && hit.closest("[data-keyword-badge], [data-marker-list]") == null;
-  }, [x, between] as const), "the strip is the card's face").toBe(true);
-  await page.clock.runFor(60);
-  await expect(preview).toHaveCount(0);
+  await noPreviewFor(60);
   await page.mouse.move(x, onList);
-  await page.clock.runFor(1000);
-  await expect(preview).toHaveCount(0);
+  await noPreviewFor(1000);
   await expect(tooltip).toBeVisible();
 
   await page.mouse.move(x, between);
-  await page.clock.runFor(60);
-  await expect(preview).toHaveCount(0);
+  await noPreviewFor(60);
   await page.mouse.move(x, onTrigger);
-  await page.clock.runFor(1000);
-  await expect(preview).toHaveCount(0);
+  await noPreviewFor(1000);
   await expect(tooltip).toBeVisible();
 
   // Resting on the strip is hovering the card.

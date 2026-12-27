@@ -875,9 +875,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         !get().isPreviewShownOrPending()
           ? prefs.cardPreviewHoverDelayMs
           : 0;
+      // A request that asks to wait at least so long does so always: with a preview
+      // already open (which stays up meanwhile), in "shift" mode and without hover.
       const delay = Math.max(hoverDelay, typeof timing === "object" ? timing.atLeastMs : 0);
       if (delay > 0) {
-        set({ previewSource: source ?? null, previewOwner: owner ?? null });
+        // A preview still up keeps its own source and owner until this one shows.
+        if (get().inspectedObjectId == null && get().inspectedCardName == null) {
+          set({ previewSource: source ?? null, previewOwner: owner ?? null });
+        }
         const show: PendingPreviewShow = {
           timer: null,
           ready: false,
@@ -919,11 +924,18 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         pendingClearTimer = null;
         const leftShownCard = pendingLeaveIsShownCards;
         pendingLeaveIsShownCards = false;
+        // What is kept open below keeps only itself: a show still waiting goes with its pointer.
+        const dropWaitingShow = () => {
+          if (!pointerOverCardHover()) cancelPendingShow();
+        };
         // Alt PINS the preview (frozen in place — see CardPreview's cursor-follow
         // effect). While pinned, a mouseleave must not dismiss it, so the user can
         // traverse the gap from the card to the panel and click "Report a Problem"
         // or scroll rulings. Toggling Alt off (or a click outside) still dismisses.
-        if (get().altHeld) return;
+        if (get().altHeld) {
+          dropWaitingShow();
+          return;
+        }
         // While a finger holds a card, a pointer leaving something else (a second input
         // dragging another card) takes away neither its view nor a later deliberate one.
         // Another shown card's own leave still closes it; the held card's waits for the lift.
@@ -935,7 +947,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         }
         // A request a refusal held back outlasts the leave of any card (a leave names no card);
         // its own surface closes it by owner, and a later hover replaces it.
-        if (get().restoredInspection && get().previewSticky && !leftShownCard) return;
+        if (get().restoredInspection && get().previewSticky && !leftShownCard) {
+          dropWaitingShow();
+          return;
+        }
         // Keep the preview (and finish a delay that already elapsed) when the
         // pointer is still over an inspectable card. Ask the browser for its own
         // `:hover` element rather than sampling elementFromPoint() against a

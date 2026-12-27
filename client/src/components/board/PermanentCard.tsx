@@ -625,6 +625,7 @@ export const PermanentCard = memo(function PermanentCard({
     leaveInspect(objectId);
     if (nextObjectId != null && event.relatedTarget instanceof Element && elementInCardHover(event.relatedTarget)) {
       // The native event is the pointerout itself: its target is what the pointer was on.
+      // Off a marker, the card entered has already asked with the wait; asking at once here would replace that.
       const left = event.nativeEvent.target;
       const offMarker = left instanceof Element && !elementInCardHover(left);
       inspectObject(nextObjectId, undefined, offMarker ? OFF_A_MARKER : undefined);

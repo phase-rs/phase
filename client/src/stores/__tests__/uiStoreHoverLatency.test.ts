@@ -185,9 +185,46 @@ describe("uiStore inspectObject hover latency", () => {
     vi.spyOn(document, "querySelector").mockReturnValue(null);
     useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
     vi.advanceTimersByTime(60);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
     useUiStore.getState().inspectObject(null);
     vi.advanceTimersByTime(500);
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     expect(useUiStore.getState().isPreviewShownOrPending()).toBe(false);
+  });
+
+  it("drops a waiting show when the cursor leaves with Alt on and no preview open", () => {
+    vi.spyOn(document, "querySelector").mockReturnValue(null);
+    useUiStore.getState().setAltHeld(true);
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(60);
+    useUiStore.getState().inspectObject(null);
+    vi.advanceTimersByTime(500);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().isPreviewShownOrPending()).toBe(false);
+  });
+
+  it("leaves an Alt-pinned preview and its owner alone when a waiting show for another card is dropped", () => {
+    vi.spyOn(document, "querySelector").mockReturnValue(null);
+    useUiStore.getState().inspectObject(9, undefined, "hover", "cursor", undefined, "stack:9");
+    useUiStore.getState().setAltHeld(true);
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, previewOwner: "stack:9" });
+    vi.advanceTimersByTime(60);
+    useUiStore.getState().inspectObject(null);
+    vi.advanceTimersByTime(500);
+    expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 9, altHeld: true, previewOwner: "stack:9" });
+  });
+
+  it("still shows a waiting show for the card the cursor stays on while Alt pins another", () => {
+    const hoveredCard = document.createElement("div");
+    hoveredCard.dataset.cardHover = "true";
+    vi.spyOn(document, "querySelector").mockImplementation((sel) =>
+      sel === "[data-card-hover]:hover" ? hoveredCard : null,
+    );
+    useUiStore.getState().inspectObject(9);
+    useUiStore.getState().setAltHeld(true);
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(120);
+    expect(useUiStore.getState().inspectedObjectId).toBe(5);
   });
 });
