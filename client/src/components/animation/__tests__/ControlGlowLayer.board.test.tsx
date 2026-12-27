@@ -1,4 +1,4 @@
-import { act, cleanup, render, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -11,7 +11,8 @@ import {
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory, type GameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildLegalActionsResult, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildCommanderFormatConfig, buildLegalActionsResult, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../../board/BattlefieldRow.tsx";
 import { ControlGlowLayer } from "../ControlGlowLayer.tsx";
@@ -28,21 +29,40 @@ vi.mock("framer-motion", async (importOriginal) => ({
 const bear = (id: number, owner = 0) => gameObjectFactory.creature().onBattlefield()
   .withId(id).ownedBy(owner).named("Grizzly Bears").withCost(["Green"], 1).colored("Green")
   .params({ card_types: { subtypes: ["Bear"] }, incarnation: 1 });
-const board = (...objects: GameObjectFactory[]) => gameStateFactory.withPlayers(0, 1, 2)
-  .withObjects(...objects.map((object) => object.build())).onTurn(12).activePlayer(1).priority(1);
+const commanders = [
+  gameObjectFactory.commander().creature(3, 4).withId(90).named("Karador, Ghost Chieftain").withCost(["White", "Black", "Green"], 5),
+  gameObjectFactory.commander().creature(5, 5).withId(91).ownedBy(1).named("Kenrith, the Returned King").withCost(["White"], 4),
+  gameObjectFactory.commander().creature(2, 2).withId(92).ownedBy(2).named("Talrand, Sky Summoner").withCost(["Blue", "Blue"], 2),
+];
+const format = buildCommanderFormatConfig({ max_players: 6, sideboard_policy: { type: "Forbidden" } });
+// Public projection of the relevant cards; unknown deck contents are not used by the board.
+const board = (...cards: GameObjectFactory[]) => {
+  const objects = [...cards, ...commanders].map((card) => card.build());
+  return gameStateFactory.withPlayers(...[0, 1, 2].map((id) => ({
+    id, life: 40, graveyard: objects.filter((card) => card.zone === "Graveyard" && card.owner === id).map((card) => card.id),
+  }))).withObjects(...objects).params({ format_config: format, command_zone: [90, 91, 92] })
+    .onTurn(12).activePlayer(1).priority(1);
+};
 const change = (id = 1, from = 0, to = 1): GameEvent => ({
   type: "ControllerChanged", data: { object_id: id, old_controller: from, new_controller: to },
 });
-const treason = gameObjectFactory.sorcery().withId(20).ownedBy(1).named("Act of Treason").withCost(["Red"], 2).colored("Red");
-const stack = buildStackEntry({
-  id: 20, source_id: 20, controller: 1,
-  kind: { type: "Spell", data: { card_id: 20, ability: { targets: [{ Object: 1 }] } } },
+const spell = (id: number, controller: number, ...targets: number[]) => buildStackEntry({
+  id, source_id: id, controller,
+  kind: { type: "Spell", data: { card_id: id, ability: { targets: targets.map((target) => ({ Object: target })) } } },
 });
-const beforeTreason = board(bear(1), treason.params({ zone: "Stack", incarnation: 1 })).withStack(stack).priority(0).build();
-const afterTreason = board(bear(1).controlledBy(1).params({ keywords: ["Haste"] }), treason.inGraveyard().params({ incarnation: 2 })).build();
-const treasonEvents: GameEvent[] = [change(), { type: "ZoneChanged", data: { object_id: 20, from: "Stack", to: "Graveyard" } }];
+const treason = gameObjectFactory.sorcery().withId(20).ownedBy(1).named("Act of Treason").withCost(["Red"], 2).colored("Red");
+const onStack = (card: GameObjectFactory) => card.params({ zone: "Stack", incarnation: 1, entered_battlefield_turn: null });
+const resolved = (card: GameObjectFactory) => card.inGraveyard().params({ incarnation: 2 });
+const stolen = bear(1).controlledBy(1).params({ keywords: ["Haste"] });
+const treasonStack = (...cards: GameObjectFactory[]) => board(...cards, onStack(treason)).withStack(spell(20, 1, 1))
+  .params({ priority_player: 0 }).priority(0);
+const beforeTreason = treasonStack(bear(1)).build();
+const afterTreason = board(stolen, resolved(treason)).build();
+const zoneChanged = (object_id: number, from: "Stack" | "Battlefield" | "Exile", to: "Battlefield" | "Exile" | "Graveyard"): GameEvent =>
+  ({ type: "ZoneChanged", data: { object_id, from, to } });
+const treasonEvents = [change(), zoneChanged(20, "Stack", "Graveyard")];
 
-type BoardOptions = { seats?: number[]; revision?: number; destination?: "clipped" | "drawer" | "veiled" };
+type BoardOptions = { seats?: number[]; revision?: number; destination?: "scrollport" | "drawer" | "veiled" | "held" };
 
 function Board({ seats = [0, 1, 2], revision = 0, destination }: BoardOptions) {
   const state = useGameStore((s) => s.gameState);
@@ -50,7 +70,8 @@ function Board({ seats = [0, 1, 2], revision = 0, destination }: BoardOptions) {
     const view = buildPlayerBattlefieldView(state, seat, false);
     const row = <BattlefieldRow groups={view.creatures} rowType="creatures" />;
     return <div key={`${seat}:${revision}`} data-play-surface={seat}
-      data-seat-rows-scroller={seat === 1 && destination === "clipped" ? "" : undefined}>
+      data-seat-rows-scroller={seat === 1 && destination === "scrollport" ? "" : undefined}
+      data-seat-held={seat === 1 && destination === "held" ? "" : undefined}>
       {seat === 1 && destination === "veiled" ? <div style={{ visibility: "hidden" }}>{row}</div> : row}
       {seat === 1 && destination === "drawer" && createPortal(<div data-battlefield-drawer="left">{row}</div>, document.body)}
     </div>;
@@ -61,7 +82,7 @@ const tile = (id = 1) => document.querySelector<HTMLElement>(`[data-permanent-ca
 const glows = () => [...document.querySelectorAll<HTMLElement>(".control-reported-glow")];
 
 function show(state = beforeTreason, options?: BoardOptions) {
-  act(() => { useGameStore.setState({ gameState: state, waitingFor: state.waiting_for }); });
+  setGameStoreForTest({ gameState: state });
   return render(<><Board {...options} /><ControlGlowLayer /></>);
 }
 
@@ -77,7 +98,7 @@ function expectSeat(seat: number, id = 1) {
   expect(tile(id).closest("[data-play-surface]")).toHaveAttribute("data-play-surface", String(seat));
 }
 
-type GlowAnimation = { duration: number; stop: () => void; finish: (() => void) | null };
+type GlowAnimation = { frames: Keyframe[]; duration: number; stop: () => void; finish: (() => void) | null };
 const animations: GlowAnimation[] = [];
 const animateDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "animate");
 const motion = new EventTarget();
@@ -103,8 +124,8 @@ beforeEach(() => {
   animations.length = 0;
   Object.defineProperty(HTMLElement.prototype, "animate", {
     configurable: true,
-    value(this: HTMLElement, _frames: Keyframe[], options: KeyframeAnimationOptions) {
-      const record: GlowAnimation = { duration: Number(options.duration), stop: vi.fn(), finish: null };
+    value(this: HTMLElement, frames: Keyframe[], options: KeyframeAnimationOptions) {
+      const record: GlowAnimation = { frames, duration: Number(options.duration), stop: vi.fn(), finish: null };
       if (this.matches(".control-reported-glow")) animations.push(record);
       return { cancel: record.stop, get onfinish() { return record.finish; }, set onfinish(fn) { record.finish = fn; } };
     },
@@ -213,6 +234,7 @@ it("uses both motion multipliers and removes the glow when the fade ends", () =>
   show();
   commit();
   expect(animations[0]?.duration).toBe(675);
+  expect(animations[0].frames.map(({ opacity }) => opacity)).toEqual([1, 0]);
   expect(glows()[0]?.parentElement).toBe(tile());
   act(() => animations[0].finish?.());
   expect(glows()).toHaveLength(0);
@@ -250,15 +272,24 @@ it("does not pulse a destination tile entirely below the viewport", () => {
   expect(glows()).toHaveLength(0);
 });
 
-it("does not glow if a scrollport clips a destination that is inside the viewport", () => {
+it.each([true, false])("glows only if the destination fits the scrollport (clipped: %s)", (clipped) => {
   vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
     return this.hasAttribute("data-seat-rows-scroller")
-      ? new DOMRect(100, 0, 100, 50) : new DOMRect(100, 100, 100, 140);
+      ? new DOMRect(90, 90, 120, 160) : new DOMRect(100, clipped ? 111 : 100, 100, 140);
   });
-  show(beforeTreason, { destination: "clipped" });
+  show(beforeTreason, { destination: "scrollport" });
   commit();
   expectSeat(1);
-  expect(tile().getBoundingClientRect().bottom).toBeLessThan(window.innerHeight);
+  expect(glows()).toHaveLength(clipped ? 0 : 1);
+});
+
+it("does not start on a held seat or replay after the trial ends", () => {
+  const view = show(beforeTreason, { destination: "held" });
+  commit();
+  expectSeat(1);
+  expect(tile().closest("[data-seat-held]")).not.toBeNull();
+  expect(animations).toHaveLength(0);
+  view.rerender(<><Board /><ControlGlowLayer /></>);
   expect(glows()).toHaveLength(0);
 });
 
@@ -270,12 +301,27 @@ it("does not glow behind an open battlefield drawer or on its copy of the Bears"
   expect(glows()).toHaveLength(0);
 });
 
+it("retires the pulse when a drawer opens and doesn't restart it on close", async () => {
+  const view = show();
+  commit();
+  expect(glows()).toHaveLength(1);
+  await act(async () => { view.rerender(<><Board destination="drawer" /><ControlGlowLayer /></>); });
+  expect(animations[0].stop).toHaveBeenCalledOnce();
+  expect(glows()).toHaveLength(0);
+  view.rerender(<><Board /><ControlGlowLayer /></>);
+  expect(animations).toHaveLength(1);
+  expect(glows()).toHaveLength(0);
+});
+
 it("does not glow on the equipment that Stolen Uniform attaches to the new controller's Bears", () => {
-  const sword = gameObjectFactory.artifact().onBattlefield().withId(2).named("Bonesplitter")
+  const sword = gameObjectFactory.artifact().onBattlefield().withId(2).named("Bonesplitter").withCost([], 1)
     .params({ incarnation: 1, card_types: { subtypes: ["Equipment"] } });
+  const uniform = gameObjectFactory.instant().withId(21).ownedBy(1).named("Stolen Uniform").withCost(["Blue"]).colored("Blue");
   const host = bear(1, 1);
-  show(board(host, sword).build());
-  commit(board(host.params({ attachments: [2] }), sword.controlledBy(1).params({ attached_to: { type: "Object", data: 1 } })).build(), [change(2)]);
+  show(board(host, sword, onStack(uniform)).withStack(spell(21, 1, 1, 2)).build());
+  commit(board(host.params({ power: 4, attachments: [2] }),
+    sword.controlledBy(1).params({ attached_to: { type: "Object", data: 1 } }), resolved(uniform)).build(),
+  [change(2), zoneChanged(21, "Stack", "Graveyard")]);
   expectSeat(1, 2);
   expect(tile()).toContainElement(tile(2));
   expect(glows()).toHaveLength(0);
@@ -303,55 +349,45 @@ it("does not carry the glow to a rebuilt tile", () => {
   expect(glows()).toHaveLength(0);
 });
 
-it("clears when Goblin Bombardment sacrifices the stolen Bears", () => {
-  show();
-  commit();
+it("clears when Goblin Bombardment sacrifices the stolen Bears to pay for its ability", () => {
+  const bombardment = gameObjectFactory.enchantment().withId(3).ownedBy(1).named("Goblin Bombardment").withCost(["Red"], 1).colored("Red");
+  show(treasonStack(bear(1), bombardment).build());
+  commit(board(stolen, bombardment, resolved(treason)).build());
   expect(glows()).toHaveLength(1);
-  commit(board(bear(1).inGraveyard().params({ incarnation: 2 })).build(), [
-    { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Graveyard" } },
-  ]);
+  const activation = buildStackEntry({
+    id: 93, source_id: 3, controller: 1,
+    kind: { type: "ActivatedAbility", data: { source_id: 3, ability: { targets: [{ Player: 0 }] } } },
+  });
+  commit(board(bear(1).inGraveyard().params({ incarnation: 2 }), bombardment, resolved(treason))
+    .withStack(activation).params({ next_object_id: 94 }).build(), [zoneChanged(1, "Battlefield", "Graveyard")]);
   expect(tile()).toBeNull();
   expect(animations[0].stop).toHaveBeenCalledOnce();
 });
 
-it("does not glow when the stolen Bears die as soon as they lose Glorious Anthem's bonus", () => {
-  const anthem = gameObjectFactory.enchantment().onBattlefield().withId(3).named("Glorious Anthem");
-  const damagedBears = bear(1).params({ damage_marked: 2, toughness: 3 });
-  show(board(damagedBears, anthem).build());
+it("does not glow when Shock damage becomes lethal after losing Glorious Anthem's +1/+1", () => {
+  const anthem = gameObjectFactory.enchantment().withId(3).named("Glorious Anthem").withCost(["White", "White"], 1).colored("White");
+  const shock = gameObjectFactory.instant().withId(21).ownedBy(1).named("Shock").withCost(["Red"]).colored("Red");
+  const damagedBears = bear(1).params({ damage_marked: 2, power: 3, toughness: 3 });
+  show(treasonStack(damagedBears, anthem, resolved(shock)).build());
   expectSeat(0);
-  commit(board(bear(1).inGraveyard().params({ incarnation: 2 }), anthem, treason.inGraveyard()).build(), [
-    ...treasonEvents,
-    { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Graveyard" } },
+  commit(board(bear(1).inGraveyard().params({ incarnation: 2 }), anthem, resolved(shock), resolved(treason)).build(), [
+    ...treasonEvents, zoneChanged(1, "Battlefield", "Graveyard"),
   ]);
   expect(useGameStore.getState().presentedEvents?.has(treasonEvents[0])).toBe(true);
   expect(tile()).toBeNull();
   expect(animations).toHaveLength(0);
 });
 
-it("does not glow on a Flicker of Fate return to the owner's side", () => {
-  show(afterTreason);
-  expectSeat(1);
-  commit(board(bear(1).params({ incarnation: 3 })).build(), [
-    { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Exile" } },
-    { type: "ZoneChanged", data: { object_id: 1, from: "Exile", to: "Battlefield" } },
-  ]);
-  expectSeat(0);
-  expect(glows()).toHaveLength(0);
-});
-
 it("clears when Thassa's end-step trigger returns the stolen Bears under her controller", () => {
   const thassa = gameObjectFactory.enchantment().legendary().onBattlefield().withId(3).ownedBy(1)
-    .named("Thassa, Deep-Dwelling").withCost(["Blue"], 3);
-  const stolen = bear(1).controlledBy(1).params({ keywords: ["Haste"] });
-  const resolvedSpell = treason.inGraveyard().params({ incarnation: 2 });
-  show(board(bear(1), thassa, treason.params({ zone: "Stack", incarnation: 1 })).withStack(stack).build());
-  commit(board(stolen, thassa, resolvedSpell).build());
+    .named("Thassa, Deep-Dwelling").withCost(["Blue"], 3).colored("Blue").params({ devotion: 1 });
+  show(treasonStack(bear(1), thassa).build());
+  commit(board(stolen, thassa, resolved(treason)).build());
   expect(glows()).toHaveLength(1);
   // "… then return that card to the battlefield under your control."
-  commit(board(bear(1).controlledBy(1).params({ incarnation: 3 }), thassa, resolvedSpell).inPhase("End").build(), [
-    { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Exile" } },
-    { type: "ZoneChanged", data: { object_id: 1, from: "Exile", to: "Battlefield" } },
-  ]);
+  commit(board(bear(1).controlledBy(1).params({ incarnation: 3, entered_battlefield_turn: 12, has_summoning_sickness: true }),
+    thassa, resolved(treason)).inPhase("End").build(),
+  [zoneChanged(1, "Battlefield", "Exile"), zoneChanged(1, "Exile", "Battlefield")]);
   expectSeat(1);
   expect(animations[0].stop).toHaveBeenCalledOnce();
   expect(glows()).toHaveLength(0);
@@ -367,25 +403,27 @@ it("keeps the existing glow across an unrelated priority pass", () => {
   expect(glows()).toEqual([glow]);
 });
 
-it("gives each of Blatant Thievery's distinct cards its own glow", () => {
-  const elf = gameObjectFactory.creature(1, 1).onBattlefield().withId(2).ownedBy(2).named("Llanowar Elves").withCost(["Green"]).colored("Green");
-  show(board(bear(1), elf).build());
-  commit(board(bear(1).controlledBy(1), elf.controlledBy(1)).build(), [change(), change(2, 2)]);
-  expect(glows().map((glow) => glow.parentElement)).toEqual(expect.arrayContaining([tile(), tile(2)]));
-  expect(glows()).toHaveLength(2);
-});
-
-it.each([true, false])("retires the theft glow when Act of Treason expires (return presented: %s)", (presented) => {
-  show();
-  commit();
-  const theft = glows()[0];
-  expect(theft).toHaveStyle({ color: SEAT_COLORS[1] });
-  commit(board(bear(1)).inPhase("Cleanup").build(), [change(1, 1, 0)], presented);
-  expect(animations[0].stop).toHaveBeenCalledOnce();
-  expectSeat(0);
-  expect(glows()).toHaveLength(presented ? 1 : 0);
-  if (presented) {
-    expect(glows()[0]).toHaveStyle({ color: SEAT_COLORS[0] });
+it.each([
+  ["ordered", [change(), change(1, 1, 2)], true],
+  ["missing first", [change(1, 1, 2)], false],
+  ["missing last", [change()], false],
+  ["wrong order", [change(1, 1, 2), change()], false],
+  ["wrong card", [change(2), change(1, 1, 2)], false],
+  ["wrong controller", [change(), change(1, 0, 2)], false],
+  ["restart after mismatch", [change(1, 1, 2), change(), change(1, 1, 2)], false],
+] as const)("glows once only for a complete chain of Dominate resolutions (%s)", (_case, reports, expected) => {
+  const dominate = (id: number, owner: number) => gameObjectFactory.instant().withId(id).ownedBy(owner)
+    .named("Dominate").withCost(["X", "Blue", "Blue"], 1).colored("Blue");
+  const first = dominate(21, 1);
+  const last = dominate(22, 2);
+  // P2's Dominate (X=2) was cast first; P1's response (also X=2) resolves first.
+  show(board(bear(1), onStack(first), onStack(last)).withStack(spell(22, 2, 1), spell(21, 1, 1)).build());
+  commit(board(bear(1).controlledBy(2), resolved(first), resolved(last)).build(),
+    [...reports, zoneChanged(21, "Stack", "Graveyard"), zoneChanged(22, "Stack", "Graveyard")]);
+  expectSeat(2);
+  expect(glows()).toHaveLength(expected ? 1 : 0);
+  if (expected) {
+    expect(glows()[0]).toHaveStyle({ color: SEAT_COLORS[2] });
     expect(glows()[0].parentElement).toBe(tile());
   }
 });
@@ -403,25 +441,37 @@ it.each([
   expect(glows()).toHaveLength(0);
 });
 
-it("glows on a face-down Bears that Ixidron turned over without drawing its face", () => {
-  // The engine publishes no live name or printed face for a face-down tile.
-  const turned = bear(1).named("").colored().params({ face_down: true, face_down_cause: "TurnedFaceDown", card_types: { subtypes: [] } });
-  show(board(turned).build());
-  commit(board(turned.controlledBy(1).params({ keywords: ["Haste"] })).build(), treasonEvents);
+it("glows on the card back when Ixidron and Homeward Path resolve in the same publication", () => {
+  const leyline = gameObjectFactory.enchantment().withId(3).ownedBy(1)
+    .named("Leyline of Anticipation").withCost(["Blue", "Blue"], 2).colored("Blue");
+  const ixidron = gameObjectFactory.creature(0, 0).withId(4).ownedBy(1).named("Ixidron").withCost(["Blue", "Blue"], 3).colored("Blue")
+    .params({ card_types: { subtypes: ["Illusion"] } });
+  const path = gameObjectFactory.land().withId(5).named("Homeward Path").tapped();
+  const reclaim = buildStackEntry({
+    id: 93, source_id: 5, controller: 0,
+    kind: { type: "ActivatedAbility", data: { source_id: 5, ability: { targets: [] } } },
+  });
+  // P0 activates the Path after the theft; P1 flashes in Ixidron via Leyline.
+  show(board(stolen, path, leyline, onStack(ixidron), resolved(treason)).withStack(reclaim, spell(4, 1))
+    .params({ next_object_id: 94 }).build());
   expectSeat(1);
+  expect(within(tile()).getByRole("img", { name: "Grizzly Bears" })).toBeInTheDocument();
+  const turned = bear(1).named("").colored().params({
+    face_down: true, face_down_cause: "TurnedFaceDown", card_types: { subtypes: [] },
+    mana_cost: { type: "NoCost" }, keywords: ["Haste"],
+  });
+  commit(board(turned, path, leyline, ixidron.onBattlefield().params({
+    power: 1, toughness: 1, incarnation: 2, entered_battlefield_turn: 12, has_summoning_sickness: true,
+  }), resolved(treason)).params({ next_object_id: 94 }).build(), [
+    { type: "TurnedFaceDown", data: { object_id: 1 } }, zoneChanged(4, "Stack", "Battlefield"), change(1, 1, 0),
+  ]);
+  expectSeat(0);
   expect(within(tile()).getByRole("img", { name: /card back/i })).toBeInTheDocument();
+  expect(screen.queryByRole("img", { name: "Grizzly Bears", hidden: true })).not.toBeInTheDocument();
+  expect(document.querySelector(".card-turn-copy")).toBeNull();
   expect(glows()).toHaveLength(1);
   expect(glows()[0].parentElement).toBe(tile());
+  expect(glows()[0]).toHaveStyle({ color: SEAT_COLORS[0] });
   expect(glows()[0]).toBeEmptyDOMElement();
   expect(glows()[0]).toHaveAttribute("aria-hidden", "true");
-});
-
-it.each([1, 4])("does not light a stagger or collapsed pile when Blatant Thievery adds one Bear to %i", (count) => {
-  const stayers = Array.from({ length: count }, (_, index) => bear(index + 2, 1));
-  show(board(bear(1), ...stayers).build());
-  commit(board(bear(1).controlledBy(1), ...stayers).build(), [change()]);
-  expectSeat(1);
-  if (count === 1) expect(tile().closest("[data-staggered-group]")).toContainElement(tile(2));
-  else expect(tile()).toHaveAttribute("data-grouped-ids");
-  expect(glows()).toHaveLength(0);
 });

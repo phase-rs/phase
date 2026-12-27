@@ -78,6 +78,23 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
+  it("takes a still seat without its active control glow", async () => {
+    const { container, getByTestId } = render(<Seat strayLand />);
+    await pass(5000);
+    const live = getByTestId("content");
+    expect(live.style.zoom).not.toBe("");
+    const glow = document.createElement("span");
+    glow.className = "control-reported-glow";
+    live.querySelector("[data-permanent-card]")!.append(glow);
+    container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+    await pass(910);
+    const picture = container.querySelector("[data-seat-hold]");
+    expect(picture?.querySelector("[data-board-surface]")).toBeInTheDocument();
+    expect(live).toHaveAttribute("data-seat-held");
+    expect(picture?.querySelector(".control-reported-glow")).toBeNull();
+    expect(glow).not.toBeInTheDocument();
+  });
+
   it("keeps a lifted card's original hidden in the still seat", async () => {
     const { container } = render(<Seat strayLand />);
     await pass(5000);

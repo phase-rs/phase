@@ -6,10 +6,11 @@ import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { scrollportClip, visibleCardFraction } from "../../utils/visibleRect.ts";
+import { coveredSeats } from "../board/seatActivation.ts";
 import { ownPermanentSurface } from "./cardVfx/cardAnchors.ts";
 
 type Publication = { events: ReadonlySet<GameEvent>; before: GameState; after: GameState };
-type Glow = { tile: HTMLElement; controller: number; incarnation: number | undefined; stop: () => void };
+type Glow = { node: HTMLElement; controller: number; incarnation: number | undefined; stop: () => void };
 
 function glowPace() {
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
@@ -37,9 +38,15 @@ export function ControlGlowLayer() {
       }
       for (const [id, glow] of glows) {
         const object = next.gameState?.objects[id];
-        if (!glow.tile.isConnected || object?.controller !== glow.controller || object.incarnation !== glow.incarnation) glow.stop();
+        if (!glow.node.isConnected || object?.zone !== "Battlefield" || object.controller !== glow.controller || object.incarnation !== glow.incarnation) glow.stop();
       }
     });
+    const board = new MutationObserver(() => {
+      if (!glows.size) return;
+      if (document.querySelector("[data-battlefield-drawer]")) clear();
+      else for (const glow of glows.values()) if (!glow.node.isConnected) glow.stop();
+    });
+    board.observe(document.body, { childList: true, subtree: true });
     const stopIfStill = () => {
       if (glowPace() > 0) return;
       pending.current = null;
@@ -49,6 +56,7 @@ export function ControlGlowLayer() {
     const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
     document.addEventListener("visibilitychange", stopIfStill);
     return () => {
+      board.disconnect();
       unsubscribeGame();
       unsubscribePreferences();
       unsubscribeMotion();
@@ -66,23 +74,30 @@ export function ControlGlowLayer() {
     // The drawer is modal, even when the board still draws a second copy behind it.
     if (!(pace > 0) || document.querySelector("[data-battlefield-drawer]")) return;
 
+    const controllers = new Map<ObjectId, number | null>();
     for (const event of events) {
       if (event.type !== "ControllerChanged") continue;
       const { object_id: id, old_controller, new_controller } = event.data;
+      const last = controllers.get(id);
+      controllers.set(id, (last === undefined ? before.objects[id]?.controller : last) === old_controller ? new_controller : null);
+    }
+    const covered = controllers.size ? coveredSeats() : undefined;
+    for (const [id, controller] of controllers) {
       const previous = before.objects[id];
       const object = after.objects[id];
       // Only a transfer of the same settled permanent, not a new incarnation.
-      if (previous?.controller !== old_controller || object?.controller !== new_controller
-        || object.incarnation !== previous.incarnation || glows.has(id)) continue;
+      if (previous?.zone !== "Battlefield" || object?.zone !== "Battlefield" || object.controller !== controller
+        || previous.controller === controller || object.incarnation !== previous.incarnation || glows.has(id)) continue;
       const tile = ownPermanentSurface(id);
       // No effects on an attachment peek or a pile standing for several cards.
       if (!tile || tile.matches('[data-grouped-ids], [data-permanent-count-anchor="pile"]')
-        || tile.closest("[data-attach-peek], [data-staggered-group]") || getComputedStyle(tile).visibility === "hidden"
-        || !visibleCardFraction(tile.getBoundingClientRect(), scrollportClip(tile))) continue;
+        || tile.closest("[data-attach-peek], [data-staggered-group], [data-seat-held]") || getComputedStyle(tile).visibility === "hidden"
+        || covered?.some(({ content }) => content.contains(tile))
+        || visibleCardFraction(tile.getBoundingClientRect(), scrollportClip(tile)) !== 1) continue;
       const glow = document.createElement("span");
       glow.className = "control-reported-glow";
       glow.setAttribute("aria-hidden", "true");
-      glow.style.color = getSeatColor(new_controller, after.seat_order);
+      glow.style.color = getSeatColor(controller, after.seat_order);
       tile.append(glow);
       const animation = glow.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 450 * pace, easing: "ease-out", fill: "both" });
       const stop = () => {
@@ -91,7 +106,7 @@ export function ControlGlowLayer() {
         glow.remove();
         glows.delete(id);
       };
-      glows.set(id, { tile, controller: new_controller, incarnation: object.incarnation, stop });
+      glows.set(id, { node: glow, controller, incarnation: object.incarnation, stop });
       animation.onfinish = stop;
     }
   }, [events, glows]);

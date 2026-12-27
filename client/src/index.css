@@ -757,6 +757,7 @@ html.game-viewport-lock #root {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+  opacity: 0;
   box-shadow: 0 0 0 2px currentColor, 0 0 14px 5px currentColor;
 }
 

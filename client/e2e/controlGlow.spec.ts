@@ -6,7 +6,7 @@ import { openOnlineFixture } from "./onlineGameFixture";
 const BEARS = 101;
 const TREASON = 102;
 const nativeState = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")).data.state as
-  Record<string, unknown> & { players: Record<string, unknown>[] };
+  Record<string, unknown> & { players: Record<string, unknown>[]; format_config: Record<string, unknown> };
 const nativeObject = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8")) as Record<string, unknown>;
 
 function card(name: string, core: "Creature" | "Sorcery", subtypes: string[], generic: number, shard: "Green" | "Red",
@@ -52,13 +52,16 @@ function object(printed: typeof bears, id: number, owner: number, overrides: Rec
 
 function board(resolved: boolean) {
   return {
-    ...nativeState, rng_seed: 1, turn_number: 2, active_player: 0, phase: "PreCombatMain", seat_order: [0, 1],
+    ...nativeState, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain", seat_order: [0, 1],
+    format_config: { ...nativeState.format_config, format: "Legacy", poison_counter_threshold: 10,
+      sideboard_policy: { type: "Limited", data: 15 }, default_deck_copy_limit: { type: "UpTo", data: 4 } },
     players: nativeState.players.slice(0, 2).map((player, id) => ({
       ...player, id, name: id === 0 ? "You" : "Rowan", life: 20, hand: [], library: [],
       graveyard: id === 0 && resolved ? [TREASON] : [], mana_pool: { mana: [] },
     })),
     objects: {
-      [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, keywords: resolved ? ["Haste"] : [] }),
+      [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, incarnation: 1,
+        entered_battlefield_turn: 4, keywords: resolved ? ["Haste"] : [] }),
       [TREASON]: object(treason, TREASON, 0, { zone: resolved ? "Graveyard" : "Stack", incarnation: resolved ? 2 : 1, entered_battlefield_turn: null }),
     },
     derived: resolved ? {
@@ -69,12 +72,13 @@ function board(resolved: boolean) {
     stack: resolved ? [] : [{ id: TREASON, source_id: TREASON, controller: 0,
       kind: { type: "Spell", data: { card_id: TREASON, ability: { targets: [{ Object: BEARS }] } } },
     }],
-    exile: [], command_zone: [], next_object_id: 200, priority_player: 0,
-    waiting_for: { type: "Priority", data: { player: 0 } },
+    exile: [], command_zone: [], next_object_id: 200, priority_player: resolved ? 0 : 1,
+    waiting_for: { type: "Priority", data: { player: resolved ? 0 : 1 } },
   };
 }
 
 test("a reported Act of Treason glows once on the new controller's real tile", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => {
     const printing = cards.find(({ printingId }) => new URL(route.request().url()).pathname.endsWith(`/${printingId}.jpg`));
@@ -89,7 +93,7 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
     database, images, playerCount: 2,
     viewerInteraction: {
       waitingForKind: { code: "choose", terminal: false, simultaneous: null },
-      authorizedSubmitters: [0], canSubmit: false, autoPassRecommended: false,
+      authorizedSubmitters: [], canSubmit: false, autoPassRecommended: false,
       opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
     },
     preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
@@ -111,11 +115,31 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
   ]);
   const destination = page.getByTestId("player-area-0").locator(selector);
   const glow = destination.locator(":scope > .control-reported-glow");
-  await expect(glow).toHaveCSS("box-shadow", /rgb\(34, 211, 238\).*14px 5px/);
+  const sample = await glow.evaluate(async (node) => {
+    const [animation] = node.getAnimations();
+    animation.pause();
+    await animation.ready;
+    const duration = Number(animation.effect!.getTiming().duration);
+    animation.currentTime = 0;
+    const start = Number(getComputedStyle(node).opacity);
+    const shadow = getComputedStyle(node).boxShadow;
+    animation.currentTime = duration / 2;
+    const middle = Number(getComputedStyle(node).opacity);
+    animation.currentTime = duration * 0.99;
+    const end = Number(getComputedStyle(node).opacity);
+    animation.currentTime = 0;
+    return { start, shadow, middle, end };
+  });
+  expect(sample.shadow).toMatch(/rgb\(34, 211, 238\).*14px 5px/);
+  expect(sample.start).toBe(1);
+  expect(sample.middle).toBeGreaterThan(0);
+  expect(sample.middle).toBeLessThan(sample.start);
+  expect(sample.end).toBeLessThan(0.05);
   await expect(glow).toHaveCSS("position", "absolute");
   await expect(glow).toBeVisible();
   await expect(page.locator(".control-reported-glow")).toHaveCount(1);
   await expect(source).toHaveCount(0);
+  await glow.evaluate((node) => node.getAnimations()[0].play());
   await expect(glow).toHaveCount(0);
   await expect(destination).toBeInViewport();
 });
