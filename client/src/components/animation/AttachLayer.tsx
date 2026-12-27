@@ -1,6 +1,7 @@
 import { cancelFrame, frame as motionFrame, visualElementStore } from "framer-motion";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { shallow } from "zustand/shallow";
 
 import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../animation/boardMotion.ts";
@@ -51,7 +52,7 @@ import {
   type TilePart,
 } from "../../animation/tileShape.ts";
 import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
-import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -126,18 +127,24 @@ interface Whole {
 
 /** A creature's P/T reading, shown at the attachment's lift-off or landing. */
 interface Payoff {
-  id: ObjectId;
   effects: StepEffect[];
-  move?: Move;
   pace: number;
-  hold?: HeldPT;
   releaseHold?: () => void;
+}
+
+function hostChanged(before: GameState, after: GameState, id: ObjectId): boolean {
+  const a = before.objects[id];
+  const b = after.objects[id];
+  return a !== b && (!a || !b || a.zone !== b.zone || (a.incarnation ?? 0) !== (b.incarnation ?? 0)
+    || !samePT(a, b) || !shallow(a.counters, b.counters) || !shallow(a.attachments, b.attachments)
+    || !shallow(a.attached_to, b.attached_to));
 }
 
 interface Move extends TileOwner {
   id: ObjectId;
   incarnation: number;
   host: TurningObject;
+  left?: ObjectId;
   seat?: string;
   departureSeat?: string;
   /** Where the card visibly came from. Without it, it only rises at its host. */
@@ -253,7 +260,7 @@ export function AttachLayer() {
   useLayoutEffect(() => {
     const ready = pictured.current;
     const moves = new Map<ObjectId, Move>();
-    const payoffs = new Map<ObjectId, Payoff>();
+    const withoutFlight: Payoff[] = [];
     let numbers = new AbortController();
     let keys = 0;
 
@@ -272,18 +279,23 @@ export function AttachLayer() {
       }
       sync();
     };
-    /** Shows the creature's new P/T, with its number and glow unless the cue is out of date. */
-    const pay = (payoff: Payoff | undefined, timely = true) => {
-      if (!payoff || payoffs.get(payoff.id) !== payoff) return;
-      payoffs.delete(payoff.id);
+    const pay = (payoff: Payoff) => {
       payoff.releaseHold?.();
-      if (!timely) return;
       for (const effect of payoff.effects) {
         presentPowerToughnessChanged(effect, {
-          presentationLifetime: numbers.signal, stepEffects: payoff.effects, owningStepMs: PT_GLOW_STEP_MS,
+          fromAttach: true, presentationLifetime: numbers.signal, stepEffects: payoff.effects, owningStepMs: PT_GLOW_STEP_MS,
           pace: payoff.pace, reduceMotion: attachMotionPace() === null, vfxQuality: usePreferencesStore.getState().vfxQuality,
         });
       }
+    };
+    const settle = (move: Move) => {
+      if (move.leaves) pay(move.leaves);
+      if (move.arrives) pay(move.arrives);
+      move.leaves = move.arrives = undefined;
+    };
+    const payWithoutFlight = () => {
+      for (const payoff of withoutFlight) pay(payoff);
+      withoutFlight.length = 0;
     };
     /** An arriving wrapper changes which parts its ancestor tiles paint. */
     const setArriving = (peek: HTMLElement | undefined, arriving: boolean) => {
@@ -306,12 +318,10 @@ export function AttachLayer() {
       releaseTile(move);
       dropWhole(move);
     };
-    /** Ends a move, finished or not. `timely`: the update it belongs to still stands. */
-    const release = (move: Move, timely = true) => {
+    const release = (move: Move) => {
       if (moves.get(move.id) !== move) return;
       moves.delete(move.id);
-      pay(move.leaves, timely);
-      pay(move.arrives, timely);
+      settle(move);
       if (move.frame !== undefined) cancelAnimationFrame(move.frame);
       reveal(move);
     };
@@ -321,14 +331,9 @@ export function AttachLayer() {
         && !seatIsCovered(seat)
         && (move.departureSeat === undefined || move.departureSeat === seat || !seatIsCovered(move.departureSeat));
     };
-    const releaseAll = (timely = true) => {
-      // Stopping a flight doesn't invalidate numbers already on screen.
-      if (!timely) {
-        numbers.abort();
-        numbers = new AbortController();
-      }
-      for (const move of moves.values()) release(move, timely);
-      for (const payoff of payoffs.values()) pay(payoff, timely);
+    const releaseAll = () => {
+      for (const move of moves.values()) release(move);
+      payWithoutFlight();
     };
 
     /**
@@ -499,7 +504,8 @@ export function AttachLayer() {
           move.from = null;
         }
         if (!move.from) move.clock = ATTACH_BELOW_MS;
-        pay(move.leaves);
+        if (move.leaves) pay(move.leaves);
+        move.leaves = undefined;
       }
       advance(move, now);
 
@@ -581,8 +587,7 @@ export function AttachLayer() {
           watch(move);
         }
       }
-      // The normalizer deferred these, but the tile was busy and no card moves.
-      for (const payoff of payoffs.values()) if (!payoff.move) pay(payoff);
+      payWithoutFlight();
     };
 
     /** Takes the card's place and look from the board as it was. */
@@ -627,7 +632,9 @@ export function AttachLayer() {
       const covered = tilesCoveredBefore(next);
       if (next.gameSessionGeneration !== previous.gameSessionGeneration
         || next.rewindCount !== previous.rewindCount) {
-        releaseAll(false);
+        numbers.abort();
+        releaseAll();
+        numbers = new AbortController();
         return;
       }
       if (next.pendingUndoId !== previous.pendingUndoId && next.pendingUndoId !== null) {
@@ -647,24 +654,14 @@ export function AttachLayer() {
           const object = after?.objects[move.id];
           const reattached = attachment?.id === move.id;
           if (reattached) interrupted = true;
-          const host = after?.objects[move.host.id];
-          if (!after || object?.zone !== "Battlefield" || host?.zone !== "Battlefield"
+          if (!after || !object || reattached || !isAttachedTo(after, viewing, move.id, move.host.id)
             || (object.incarnation ?? 0) !== move.incarnation
-            || (host.incarnation ?? 0) !== move.host.incarnation) release(move, false);
-          else if (reattached || !isAttachedTo(after, viewing, move.id, move.host.id)
+            || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation
             || faceKey(object) !== move.face) release(move);
-        }
-        // Marked damage changes the display, not the attachment's P/T gain.
-        for (const payoff of payoffs.values()) {
-          const committed = payoff.hold?.committed;
-          const now = after?.objects[payoff.id];
-          if (!now) pay(payoff, false);
-          else if (committed && (now.power !== committed.power || now.toughness !== committed.toughness)) {
-            // The box is stale, but the attachment's delta still belongs to the flight.
-            payoff.releaseHold?.();
-            payoff.releaseHold = undefined;
-            payoff.hold = undefined;
-          }
+          else if ((move.leaves || move.arrives) && before && after !== before
+            && (hostChanged(before, after, move.host.id) || (move.left !== undefined && hostChanged(before, after, move.left))
+              || !shallow(before.objects[move.id].attached_to, object.attached_to)
+              || !shallow(before.objects[move.id].attachments, object.attachments))) settle(move);
         }
       }
       if (!before || !after || !attachment) return;
@@ -672,39 +669,32 @@ export function AttachLayer() {
       if (planned === false) return;
       const pace = attachMotionPace();
       const { id, host, left, byHost } = attachment;
-      // Opening the drawer or switching to Minimal after normalization leaves the deferred readings
-      // to pay at commit, without holding the old numbers or starting a flight.
-      if (planned === true) {
-        for (const [hostId, events] of byHost) {
-          // Settle the previous flight before reusing its host slot.
-          pay(payoffs.get(hostId));
-          payoffs.set(hostId, { id: hostId, effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), pace: pace ?? 1 });
+      let move: Move | undefined;
+      if (pace !== null && !useUiStore.getState().mobileHandOpen) {
+        const tile = findTurnTile({ id, incarnation: before.objects[id].incarnation ?? 0 });
+        if (interrupted || (tile && covered.has(tile))) {
+          if (tile) endTileHolder(tile);
+        } else {
+          move = capture(before, after, id, host, pace);
+          move.left = left;
+          sync();
         }
       }
-      if (pace === null || useUiStore.getState().mobileHandOpen) return;
-
-      const tile = findTurnTile({ id, incarnation: before.objects[id].incarnation ?? 0 });
-      // A second effect on a held tile ends the first and just shows the card.
-      if (interrupted || (tile && covered.has(tile))) {
-        if (tile) endTileHolder(tile);
-        return;
+      if (!planned) return;
+      for (const [hostId, events] of byHost) {
+        const payoff: Payoff = { effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), pace: pace ?? 1 };
+        if (!move) {
+          withoutFlight.push(payoff);
+          continue;
+        }
+        if (hostId === left) move.leaves = payoff;
+        else move.arrives = payoff;
+        const shown = before.objects[hostId];
+        const committed = after.objects[hostId];
+        if (shown && committed && !samePT(shown, committed) && (shown.incarnation ?? 0) === (committed.incarnation ?? 0)) {
+          payoff.releaseHold = useAnimationStore.getState().holdPT(hostId, { shown, committed });
+        }
       }
-      const move = capture(before, after, id, host, pace);
-      if (planned === true) {
-        move.leaves = left === undefined || !byHost.has(left) ? undefined : payoffs.get(left);
-        move.arrives = byHost.has(host) ? payoffs.get(host) : undefined;
-      }
-      for (const payoff of [move.leaves, move.arrives]) {
-        if (!payoff) continue;
-        payoff.move = move;
-        const shown = before.objects[payoff.id];
-        const committed = after.objects[payoff.id];
-        if (!shown || !committed || samePT(shown, committed)
-          || (shown.incarnation ?? 0) !== (committed.incarnation ?? 0)) continue;
-        payoff.hold = { shown, committed };
-        payoff.releaseHold = useAnimationStore.getState().holdPT(payoff.id, payoff.hold);
-      }
-      sync();
     });
 
     const stopIfStill = () => {
@@ -727,7 +717,7 @@ export function AttachLayer() {
       unsubscribeUi();
       unsubscribeMotion();
       document.removeEventListener("visibilitychange", stopIfStill);
-      releaseAll(false);
+      releaseAll();
     };
   }, []);
 

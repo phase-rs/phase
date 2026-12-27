@@ -8,6 +8,7 @@ import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, Vi
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../animation/boardMotion.ts";
 import { planAttachMotion } from "../../../animation/cardAttach.ts";
 import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
+import { presentPowerToughnessChanged } from "../../../animation/choreography/powerToughnessChanged.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { tilesCoveredBefore } from "../../../animation/tileOwner.ts";
 import type { AnimationStep } from "../../../animation/types.ts";
@@ -470,12 +471,12 @@ const stopMotion: Array<[string, () => void]> = [
 const stale: Array<[string, () => void]> = [
   ["a takeback", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
   ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
-  ["the Equipment leaving", () => useGameStore.setState({ gameState: table() })],
   ["its host leaving", () => useGameStore.setState({
     gameState: table(card(BEARS, "Grizzly Bears", { zone: "Graveyard" }), card(CARD, SPLITTER)),
   })],
 ];
 const interruptions: Array<[string, () => void]> = [
+  ["the Equipment leaving", () => useGameStore.setState({ gameState: table() })],
   ["the Equipment coming off", () => useGameStore.setState({ gameState: loose() })],
   ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
   ["a display change", () => usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" })],
@@ -1374,18 +1375,26 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual(["+1/+2", "+2/+0"]);
   });
 
-  it("pays the old host at lift-off and the new host at landing on a plain re-equip", async () => {
-    await board(equipped(GIANT));
-    const oldHostReading: GameEvent = { type: "PowerToughnessChanged", data: {
-      object_id: GIANT, incarnation: 1, kind: "BoundaryPresentation",
-      power: 3, toughness: 3, power_delta: -2, toughness_delta: 0,
-    } };
+  async function reEquip() {
+    const before = equipped(GIANT);
+    await board(before);
     const after = equipped();
-    const events = [unattached(GIANT), attached(BEARS), oldHostReading, reading(BEARS, 2, 0)];
+    const events = [unattached(GIANT), attached(BEARS), reading(GIANT, -2, 0, before.objects[GIANT]), reading(BEARS, 2, 0)];
     expect(stepReadings(attachSteps(after, events))).toEqual([]);
     commit(after, events);
     expect([box(GIANT), box(BEARS)]).toEqual(["5/3", "2/2"]);
+  }
 
+  it("pays the old host's loss if the destination leaves before lift-off", async () => {
+    await reEquip();
+    commit(table(card(BEARS, "Grizzly Bears", { zone: "Graveyard" }), card(CARD, SPLITTER)));
+    expectAtRest();
+    expect(box(GIANT)).toBe("3/3");
+    expect(numbers()).toEqual(["−2/+0"]);
+  });
+
+  it("pays the old host at lift-off and the new host at landing on a plain re-equip", async () => {
+    await reEquip();
     await loadImages();
     await pass(32);
     expect(drawn()).toHaveLength(1);
@@ -1478,7 +1487,8 @@ describe("AttachLayer", () => {
     await loadImages();
     await pass(100);
     act(interrupt);
-    expect(box(BEARS)).toBe("4/2");
+    const bears = useGameStore.getState().gameState!.objects[BEARS];
+    expect(box(BEARS)).toBe(`${bears.power}/${bears.toughness}`);
     expect(numbers()).toEqual(["+2/+0"]);
     act(() => useUiStore.getState().setMobileHandOpen(true));
     expect(numbers()).toEqual(["+2/+0"]);
@@ -1519,7 +1529,22 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual(["+2/+0"]);
   });
 
-  it("still shows the attachment gain at landing after damage is marked", async () => {
+  it.each(["before", "after"])("separates a pump presented %s the attachment gain", async (when) => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    if (when === "after") await pass(900);
+    const pump = { event: reading(BEARS, 3, 3, equipped().objects[BEARS]), duration: 150 };
+    presentPowerToughnessChanged(pump, {
+      stepEffects: [pump], owningStepMs: 150, pace: 1, reduceMotion: false, vfxQuality: "full",
+    });
+    if (when === "before") await pass(900);
+    expect(numbers().sort()).toEqual(["+2/+0", "+3/+3"]);
+    const labels = document.querySelectorAll<HTMLElement>("[data-pt-float]");
+    expect(labels[0].style.top).not.toBe(labels[1].style.top);
+  });
+
+  it("pays the attachment gain immediately when damage is marked", async () => {
     await board(loose());
     commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
     await loadImages();
@@ -1528,13 +1553,13 @@ describe("AttachLayer", () => {
     const damaged = equipped();
     damaged.objects[BEARS] = { ...damaged.objects[BEARS], damage_marked: 1 };
     commit(damaged);
-    expect(numbers()).toEqual([]);
-    await pass(900);
+    expect(numbers()).toEqual(["+2/+0"]);
     expect(box(BEARS)).toBe("4/1");
+    await pass(900);
     expect(numbers()).toEqual(["+2/+0"]);
   });
 
-  it("releases held P/T on a new reading but shows the attachment gain once at landing", async () => {
+  it("pays the attachment gain once on a new reading and keeps flying", async () => {
     await board(loose());
     commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
     await loadImages();
@@ -1549,7 +1574,7 @@ describe("AttachLayer", () => {
     commit(after, [change]);
     expect(box(BEARS)).toBe("7/5");
     expect(drawn()).toHaveLength(1);
-    expect(numbers()).toEqual([]);
+    expect(numbers()).toEqual(["+2/+0"]);
 
     await pass(900);
     expect(seen()).toBe(true);
