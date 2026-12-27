@@ -22,6 +22,7 @@ use crate::parser::oracle_ir::diagnostic::{
 };
 use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
@@ -34,18 +35,18 @@ use crate::types::ability::{
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
     CounterSourceRider, CrewRelation, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
-    DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
-    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
-    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, PreventionApplicationScope, ProhibitedActivity,
-    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
-    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
-    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneChangeOccurrence, ZoneRef,
+    DelayedTriggerLifetime, DieResultTally, DieRollModifier, DoublePTMode, Duration,
+    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
+    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
+    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
+    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -2198,7 +2199,16 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
-        QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
+        QuantityRef::DieResultCount { filter, tally } => {
+            let noun = match tally {
+                DieResultTally::EveryResult => "die results",
+                DieResultTally::DifferentResults => "different die results",
+            };
+            match filter {
+                Some(filter) => format!("# of {noun} matching {filter:?}"),
+                None => format!("# of {noun}"),
+            }
+        }
         QuantityRef::CoinFlipCount { filter } => format!("# of coin flips matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
@@ -5341,8 +5351,12 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
     }
-    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
-        d.push(("zone change occurrence".into(), "first each turn".into()));
+    if trig.event_occurrence == Some(EventOccurrence::FirstEachTurn) {
+        let label = match trig.mode {
+            TriggerMode::LifeGained | TriggerMode::LifeLost => "life change occurrence",
+            _ => "zone change occurrence",
+        };
+        d.push((label.into(), "first each turn".into()));
     }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
@@ -13403,7 +13417,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
             ..
         } => ("DamageDealtLastTurn", Handled),
-        // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
+        // CR 500 + CR 805.4: the player's or shared-turn team's turn count. Resolver (game/quantity.rs)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
         QuantityRef::TurnsTaken => ("TurnsTaken", Handled),
@@ -15074,12 +15088,9 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("life total can't change")
                     || effective_lower.contains("life totals can't change")
             }
-            StaticMode::CantLoseTheGame => {
-                effective_lower.contains("don't lose the game")
-                    || effective_lower.contains("can't lose the game")
-            }
+            StaticMode::CantLoseTheGame => effective_lower.contains("can't lose the game"),
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: exemption lines are
             // covered textually by action so each unified action matches only its own
             // printed predicate.
             StaticMode::RuleModExemption { action } => match action {
@@ -15088,6 +15099,14 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         && effective_lower.contains("doesn't apply")
                 }
                 RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+                RuleModExemptionAction::ZeroLife => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("0 or less life")
+                }
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("empty library")
+                }
             },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
@@ -22534,6 +22553,111 @@ mod tests {
         assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
     }
 
+    /// CR 109.2a + CR 122.2: Karn, Scion of Urza, built through the production
+    /// MTGJSON→face path, parses "[−1]: Put a card you own with a silver counter on
+    /// it from exile into your hand." with the counter as a qualifier only, reads
+    /// supported with no gap, and is audited by `audit_semantic` with no finding.
+    /// The in-tree counterpart of the card's `cargo coverage` row and of
+    /// `cargo semantic-audit`.
+    #[test]
+    fn karn_scion_of_urza_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Karn, Scion of Urza";
+        const ORACLE: &str = "[+1]: Reveal the top two cards of your library. An opponent chooses one of them. Put that card into your hand and exile the other with a silver counter on it.\n[−1]: Put a card you own with a silver counter on it from exile into your hand.\n[−2]: Create a 0/0 colorless Construct artifact creature token with \"This token gets +1/+1 for each artifact you control.\"";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{4}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: None,
+            toughness: None,
+            loyalty: Some("5".to_string()),
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Legendary Planeswalker — Karn".to_string()),
+            types: vec!["Planeswalker".to_string()],
+            subtypes: vec!["Karn".to_string()],
+            supertypes: vec!["Legendary".to_string()],
+            keywords: None,
+            side: None,
+            face_name: None,
+            mana_value: 4.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("karn-scion-of-urza-oracle".to_string()),
+                scryfall_id: Some("karn-scion-of-urza-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // Reach guard: three loyalty abilities; the −1 moves a card from exile to
+        // hand, keeps the silver-counter qualifier on its filter, and gives the
+        // moved card nothing.
+        let [_, minus_one, _] = face.abilities.as_slice() else {
+            panic!("expected three abilities, got {:#?}", face.abilities);
+        };
+        let Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Hand,
+            target: TargetFilter::Typed(filter),
+            enter_with_counters,
+            ..
+        } = &*minus_one.effect
+        else {
+            panic!(
+                "expected the exile-to-hand put, got {:#?}",
+                minus_one.effect
+            );
+        };
+        assert!(
+            filter.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(
+                        crate::types::counter::CounterType::Generic(name),
+                    ),
+                    ..
+                } if name == "silver"
+            )),
+            "{:?}",
+            filter.properties
+        );
+        assert!(enter_with_counters.is_empty(), "{enter_with_counters:?}");
+
+        // The audit is live for this face: the appended line is synthetic, not
+        // card text, and is the only silent drop.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
+    }
+
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`
     /// head must not be labelled as an event read; an event trigger's must.
     #[test]
@@ -22928,12 +23052,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
-    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
-    /// action-specific — each action matches only its own printed predicate,
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the unified
+    /// `RuleModExemption` coverage arm is action-specific — each action matches only its own printed predicate,
     /// and each action's registry key stays supported.
     #[test]
     fn rule_mod_exemption_coverage_text_is_action_specific() {
-        use crate::parser::oracle_static::parse_static_line;
+        use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
 
         const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
         const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
@@ -22985,6 +23109,45 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(audit_card_lines(GALLERY_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Player-loss actions: each printed line credits its own action, and
+        // neither the sibling action nor the broad can't-lose mode covers it.
+        const UNLIFE_LINE: &str = "You don't lose the game for having 0 or less life.";
+        const GRIMOIRE_LINE: &str =
+            "You have no maximum hand size and don't lose the game for having 0 or less life.";
+        const MINE_LINE: &str = "Players have no maximum hand size and don't lose the game for drawing from an empty library.";
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        for (line, mode, sibling) in [
+            (UNLIFE_LINE, &zero_life, &empty_draw),
+            (GRIMOIRE_LINE, &zero_life, &empty_draw),
+            (MINE_LINE, &empty_draw, &zero_life),
+        ] {
+            let mut defs = parse_static_line_multi(line);
+            for def in &mut defs {
+                def.description = None;
+            }
+            assert_eq!(defs.last().map(|def| &def.mode), Some(mode), "{line}");
+            face.oracle_text = Some(line.into());
+            face.static_abilities = defs.clone();
+            assert!(audit_card_lines(line, &face).is_empty(), "{line}");
+            assert!(card_face_coverage(&face).is_supported(), "{line}");
+            for wrong in [sibling, &StaticMode::CantLoseTheGame] {
+                let mut wrong_def = defs.last().expect("one exemption").clone();
+                wrong_def.mode = wrong.clone();
+                face.static_abilities = vec![wrong_def];
+                assert!(
+                    audit_card_lines(line, &face)
+                        .iter()
+                        .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })),
+                    "{wrong} must not cover {line}"
+                );
+            }
+        }
     }
 
     #[test]

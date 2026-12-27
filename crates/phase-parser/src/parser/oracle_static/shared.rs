@@ -11,6 +11,7 @@ use crate::parser::oracle_target::{
 };
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
 use crate::types::ability::{BlockPairDirection, PlayerScope};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
@@ -2845,46 +2846,113 @@ fn type_grant_and_ability_cost_halves(
     Some(vec![grant_def, cost_def])
 }
 
-/// Split "<subject> costs <…> to cast and can be cast as though it had flash"
-/// into the cast-cost clause (through "to cast") and the lowercase subject.
-fn parse_cost_and_flash_clauses(input: &str) -> OracleResult<'_, (&str, &str)> {
-    let (rest, (cast_clause, (subject, _, _, _))) = nom::combinator::consumed((
-        take_until(" costs "),
-        tag(" costs "),
-        take_until(" to cast and can be cast as though it had flash"),
-        tag(" to cast"),
+/// The second predicate of a "<spells> cost(s) <…> to cast and <…>" static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpellCostRider {
+    /// CR 601.3b: "… and can be cast as though it had flash".
+    CastWithFlash,
+    /// CR 101.2: "… and can't be countered".
+    CantBeCountered,
+}
+
+/// Split "<subject> cost(s) <…> to cast and <rider>" into the cast-cost clause
+/// (through "to cast"), the lowercase subject, and the rider.
+fn parse_cost_and_rider_clauses(input: &str) -> OracleResult<'_, (&str, &str, SpellCostRider)> {
+    let (rest, (cast_clause, (subject, _))) = nom::combinator::consumed((
+        alt((
+            terminated(take_until(" costs "), tag(" costs ")),
+            terminated(take_until(" cost "), tag(" cost ")),
+        )),
+        (take_until(" to cast and "), tag(" to cast")),
     ))
     .parse(input)?;
-    let (rest, _) = (
-        tag(" and can be cast as though it had flash"),
+    let (rest, (_, rider, _, _)) = (
+        tag(" and "),
+        alt((
+            value(
+                SpellCostRider::CastWithFlash,
+                tag("can be cast as though it had flash"),
+            ),
+            value(SpellCostRider::CantBeCountered, tag("can't be countered")),
+        )),
         opt(tag(".")),
         eof,
     )
         .parse(rest)?;
-    Ok((rest, (cast_clause, subject)))
+    Ok((rest, (cast_clause, subject, rider)))
 }
 
-/// CR 601.2f + CR 601.3b + CR 611.3a: Radagast of Rhosgobel — "The first
-/// creature spell you cast each turn costs {2} less to cast and can be cast as
-/// though it had flash." One shared nth-qualified subject yields a `ModifyCost`
-/// static and a gated `CastWithFlash` static.
-fn parse_nth_spell_cost_and_flash(text: &str) -> Option<Vec<StaticDefinition>> {
-    let lower = text.to_lowercase();
-    let tp = TextPair::new(text, &lower);
-    let (_, (cast_clause, subject)) = parse_cost_and_flash_clauses(tp.lower).ok()?;
-    let (cast_tp, _) = tp.split_at(cast_clause.len());
-    let mut cost = parse_static_line(cast_tp.original)?;
-    if !matches!(cost.mode, StaticMode::ModifyCost { .. }) {
+/// CR 101.2 + CR 611.3a: the "can't be countered" static over the same spells
+/// the cost half discounts. The subject is read once, by the cost half, and
+/// restated here as a filter over spells on the stack. CR 707.10: a copy isn't
+/// cast, so "spells you cast" is bound to the caster, not the controller.
+///
+/// Declines a self-spell (CR 113.6g: it functions on the stack), a gated cost
+/// half (an nth-spell gate reads a pre-cast count), and a named origin zone
+/// (false for an object on the stack). "From anywhere other than your hand"
+/// is not declined; no printed card joins it to this rider.
+fn cant_be_countered_for_cost_subject(cost: &StaticDefinition) -> Option<StaticDefinition> {
+    let StaticMode::ModifyCost { spell_filter, .. } = &cost.mode else {
+        return None;
+    };
+    if matches!(cost.affected, Some(TargetFilter::SelfRef))
+        || cost.condition.is_some()
+        || spell_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.extract_zones().is_empty())
+    {
         return None;
     }
-    let flash = super::keyword_grant::nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithFlash,
-        None,
-        text,
-    )?;
-    cost.description = Some(text.to_string());
-    Some(vec![cost, flash])
+    let caster = match cost_modifier_caster_scope(cost.affected.as_ref()) {
+        CostModifierCasterScope::You => Some(ControllerRef::You),
+        CostModifierCasterScope::Opponent => Some(ControllerRef::Opponent),
+        CostModifierCasterScope::Any => None,
+    };
+    let mut filters = vec![TargetFilter::StackSpell];
+    filters.extend(spell_filter.clone());
+    filters.extend(caster.map(|caster| {
+        TargetFilter::Typed(
+            TypedFilter::card().properties(vec![FilterProp::CastThisTurn { caster }]),
+        )
+    }));
+    Some(StaticDefinition::new(StaticMode::CantBeCountered).affected(TargetFilter::And { filters }))
+}
+
+/// CR 601.2f + CR 604.1 + CR 611.3a: one shared spell subject yields a
+/// `ModifyCost` static and a second static for the joined predicate:
+/// Radagast of Rhosgobel's nth-qualified `CastWithFlash` grant (CR 601.3b), or
+/// `CantBeCountered` (Thryx, the Sudden Storm; Cunning Nightbonder).
+///
+/// A recognized "can't be countered" rider whose halves don't both type yields
+/// NO statics, so the line stays an honest gap rather than falling to the
+/// single-return "can't be countered" arm with the discount dropped.
+fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (_, (cast_clause, subject, rider)) = parse_cost_and_rider_clauses(tp.lower).ok()?;
+    let (cast_tp, _) = tp.split_at(cast_clause.len());
+    let cost = parse_static_line(cast_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::ModifyCost { .. }));
+    let second = match rider {
+        SpellCostRider::CastWithFlash => super::keyword_grant::nth_qualified_spell_grant(
+            subject,
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        ),
+        SpellCostRider::CantBeCountered => {
+            cost.as_ref().and_then(cant_be_countered_for_cost_subject)
+        }
+    };
+    let defs = cost.zip(second).map(|(mut cost, mut second)| {
+        cost.description = Some(text.to_string());
+        second.description = Some(text.to_string());
+        vec![cost, second]
+    });
+    match rider {
+        SpellCostRider::CastWithFlash => defs,
+        SpellCostRider::CantBeCountered => Some(defs.unwrap_or_default()),
+    }
 }
 
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
@@ -3018,9 +3086,10 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // Must precede the single-return fallback, which keeps the cost half and
-    // drops the "and can be cast as though it had flash" grant (Radagast).
-    if let Some(defs) = parse_nth_spell_cost_and_flash(&stripped) {
+    // Must precede the single-return fallback, which keeps only one of the two
+    // predicates: the cost half, losing the flash grant (Radagast), or "can't
+    // be countered", losing the discount (Thryx, Cunning Nightbonder).
+    if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
         return defs;
     }
 
@@ -3099,6 +3168,24 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
                     def.condition = Some(condition.clone());
                     def.description = Some(stripped.to_string());
                 }
+                return defs;
+            }
+        }
+        // CR 704.5a + CR 704.5b + CR 611.3a: conditional loss exemption — "As long
+        // as this Equipment is attached to a creature, you don't lose the game for
+        // having 0 or less life" (Pact Weapon). Fail closed as above: without an
+        // enforceable condition the line falls through rather than exempting the
+        // player unconditionally.
+        if let Some(defs) = parse_loss_exemption_statics(&split.effect_text, &effect_lower) {
+            let gated: Option<Vec<_>> = defs
+                .into_iter()
+                .map(|def| {
+                    let condition = parse_static_condition(&split.condition_text)?;
+                    let condition = accept_enforceable_condition(&def.mode, condition)?;
+                    Some(def.condition(condition).description(stripped.to_string()))
+                })
+                .collect();
+            if let Some(defs) = gated {
                 return defs;
             }
         }
@@ -3294,6 +3381,13 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // Trials' reach this via `try_parse_emblem_creation` →
     // `parse_static_line_multi`). Sibling of the life-lock compound above.
     if let Some(defs) = parse_cant_win_lose_compound_statics(&stripped, &lower) {
+        return defs;
+    }
+
+    // CR 704.5a + CR 704.5b + CR 402.2: "<you|players> [have no maximum hand size
+    // and] don't lose the game for <reason>". The conjunct form (Marina Vendrell's
+    // Grimoire; Mine, Mine, Mine!) emits two statics, so it needs the multi path.
+    if let Some(defs) = parse_loss_exemption_statics(&stripped, &lower) {
         return defs;
     }
 

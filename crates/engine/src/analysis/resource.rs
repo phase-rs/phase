@@ -3922,7 +3922,9 @@ fn cover_projection(state: &GameState) -> CoverProjection {
 /// next repeat differently from the one it extrapolates. The remaining assumption is a dormant
 /// intervening-if / static / replacement CONDITION reading a projected resource, which could
 /// arm mid-extrapolation; the shipped 2p drain detection depends on this behaviour and is
-/// regression-pinned. [`loop_states_cover_modulo_growth`] closes both surfaces by
+/// regression-pinned. The mandatory-loop draw and its offer guard it themselves
+/// (`MandatoryReading::awaited_crossings` in `game::period_confirm`); a forced win does not.
+/// [`loop_states_cover_modulo_growth`] closes both surfaces by
 /// construction rather than inheriting the assumption.
 ///
 /// The `compares_equal_modulo_resources` tick lives HERE and at no other site.
@@ -5195,6 +5197,7 @@ pub(crate) fn certify_instructed_library_departure(
                             current_order,
                             source.id,
                             GameEvent::LifeChanged {
+                                position: crate::types::events::LifeChangePosition::Unreported,
                                 player_id,
                                 amount: i32::try_from(amount).unwrap_or(i32::MAX),
                                 new_total: Default::default(),
@@ -9628,6 +9631,13 @@ impl FunctioningComparator {
         };
         Some((side(&read.lhs), side(&read.rhs)))
     }
+
+    /// Whether `other` is the same condition, read for the same players, on any source.
+    pub(crate) fn same_condition(&self, other: &Self) -> bool {
+        self.controller == other.controller
+            && self.scoped == other.scoped
+            && self.read == other.read
+    }
 }
 
 /// `reads` bound to `source` and `controller`; a per-player read becomes one record for each
@@ -9671,9 +9681,29 @@ pub(crate) fn functioning_comparators(
     state: &GameState,
     triggers: crate::game::ability_scan::DefinitionPart,
 ) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(state, triggers, |_| true)
+}
+
+/// CR 603.2b + CR 500.2: the comparisons [`functioning_comparators`] reads that a loop inside one
+/// step can consult. An ability that triggers when a phase or step begins cannot trigger before
+/// that step ends.
+pub(crate) fn in_step_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(
+        state,
+        crate::game::ability_scan::DefinitionPart::Whole,
+        |def| def.mode != crate::types::triggers::TriggerMode::Phase,
+    )
+}
+
+/// [`functioning_comparators`], reading only the triggers `admits` keeps.
+fn comparators_with_triggers(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+    admits: impl Fn(&crate::types::ability::TriggerDefinition) -> bool,
+) -> Vec<FunctioningComparator> {
     use crate::game::ability_scan as scan;
     let mut records = Vec::new();
-    for (obj, def) in functioning_board_triggers(state) {
+    for (obj, def) in functioning_board_triggers(state).filter(|(_, def)| admits(def)) {
         let mut reads = Vec::new();
         scan::trigger_definition_comparators(def, triggers, &mut reads);
         records.extend(bound_comparators(state, obj.id, obj.controller, reads));
@@ -16056,15 +16086,24 @@ mod tests {
     /// assertion to `false`.
     #[test]
     fn modulo_equal_ignores_a_carried_life_total_reading() {
-        use crate::types::events::GameEvent;
+        use crate::types::events::{
+            GameEvent, LifeChangePosition,
+            LifeChangePosition::{First, Later},
+        };
         use crate::types::game_state::StackEntryKind;
 
-        fn cycle_point(amount: i32, reported_total: i32) -> GameState {
+        /// Capture a loss at a given point in the turn.
+        fn cycle_point(
+            amount: i32,
+            reported_total: i32,
+            position: LifeChangePosition,
+        ) -> GameState {
             let mut state = GameState::new_two_player(7);
             state.players[1].life = reported_total;
             let mut entry = trigger_entry(1, 500, 0);
             if let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind {
                 *trigger_event = Some(GameEvent::LifeChanged {
+                    position,
                     player_id: PlayerId(1),
                     amount,
                     new_total: crate::types::events::LifeTotalReading(Some(
@@ -16084,15 +16123,25 @@ mod tests {
         }
 
         assert!(
-            loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-1, 198)),
+            loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-1, 198, Later)
+            ),
             "two drain cycles differing only in the life total their firing event reports \
              must stay modulo-equal (CR 732.2a), or the loop is never certified"
         );
         assert!(
-            !loop_states_equal_modulo_resources(&cycle_point(-1, 199), &cycle_point(-2, 198)),
+            !loop_states_equal_modulo_resources(
+                &cycle_point(-1, 199, Later),
+                &cycle_point(-2, 198, Later)
+            ),
             "a different life-change amount is a real difference in the period and must \
              still compare UNEQUAL"
         );
+        assert!(!loop_states_equal_modulo_resources(
+            &cycle_point(-1, 199, First),
+            &cycle_point(-1, 199, Later)
+        ));
     }
 
     /// The modulo comparator must treat two cascade cycle points whose stacks hold
