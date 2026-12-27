@@ -990,6 +990,134 @@ fn ability_sticker_retained_from_the_graveyard_keeps_its_keyword_on_the_stack() 
     assert!(permanent.keywords.contains(&Keyword::Flying));
 }
 
+/// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a graveyard
+/// card keep their keyword and activated ability through Underworld Breach's
+/// Layer-6 graveyard grant and are restored after Yixlid Jailer leaves.
+#[test]
+fn graveyard_ability_sticker_survives_underworld_breach_and_yixlid_jailer() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Graveyard, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Colorless, ManaType::Red]),
+    );
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &[
+            "Ancestral Hot Dog Minotaur".to_string(),
+            "Playable Delusionary Hydra".to_string(),
+        ],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 10);
+    let printed_abilities = runner.state().objects[&prowler].base_abilities.len();
+    let printed_triggers = runner.state().objects[&prowler]
+        .base_trigger_definitions
+        .len();
+    put_sticker_through_resolver(
+        &mut runner,
+        bears,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    put_sticker_through_resolver(
+        &mut runner,
+        bears,
+        prowler,
+        StickerKind::Ability,
+        &pick_looting,
+    );
+    flush_layers_full(&mut runner);
+    let assert_sticker_grants = |state: &GameState, context: &str| {
+        let card = &state.objects[&prowler];
+        assert_eq!(card.zone, Zone::Graveyard, "{context}");
+        assert_eq!(card.stickers.len(), 2, "{context}");
+        assert!(card.has_keyword(&Keyword::Flying), "{context}");
+        assert_eq!(card.abilities.len(), printed_abilities + 1, "{context}");
+        assert_eq!(
+            card.trigger_definitions.len(),
+            printed_triggers,
+            "{context}"
+        );
+    };
+    assert_sticker_grants(runner.state(), "after Underworld Breach's pass");
+
+    runner.cast(jailer).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Battlefield);
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].abilities.is_empty());
+    assert!(!runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+
+    runner.cast(shock).target_object(jailer).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Graveyard);
+    flush_layers_full(&mut runner);
+    assert_sticker_grants(runner.state(), "after Yixlid Jailer leaves");
+}
+
+/// CR 400.7 + CR 123.5 + CR 613.1f: a creature that received Levitation's
+/// battlefield Layer-6 grant and dies with a retained ability sticker does
+/// not become a remote ability recipient; its sticker still grants Flying in
+/// the graveyard, including after a save and restore right after the death.
+#[test]
+fn battlefield_levitation_attribution_does_not_reset_dead_stickered_creature() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_enchantment_from_oracle(P0, "Levitation", "Creatures you control have flying.");
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &["Ancestral Hot Dog Minotaur".to_string()],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 5);
+    put_sticker_through_resolver(
+        &mut runner,
+        source,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(
+        runner.state().attribution[&prowler]
+            .by_layer
+            .contains_key(&Layer::Ability),
+        "reach guard: Levitation's Layer-6 grant is attributed on the battlefield"
+    );
+
+    runner.cast(shock).target_object(prowler).resolve();
+    assert_eq!(runner.state().objects[&prowler].zone, Zone::Graveyard);
+    let moved = runner.state().clone();
+    assert!(moved.objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(!moved.attribution.contains_key(&prowler));
+
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(!runner.state().attribution.contains_key(&prowler));
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&moved, trusted);
+        assert!(restored.objects[&prowler].has_keyword(&Keyword::Flying));
+        assert!(!restored.attribution.contains_key(&prowler));
+        let mut restored = GameRunner::from_state(restored);
+        flush_layers_full(&mut restored);
+        assert!(restored.state().objects[&prowler].has_keyword(&Keyword::Flying));
+        assert!(!restored.state().attribution.contains_key(&prowler));
+    }
+}
+
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the
 /// battlefield satisfies its graveyard-cast permission; {U}{C}{C} pays for it),
 /// carrying one sticker of each `kinds` entry from the "Ancestral Hot Dog

@@ -337,6 +337,12 @@ fn zone_exit_bookkeeping(
     to: Zone,
 ) {
     let object_id = occurrence.object_id;
+    // CR 400.7: a zone change creates a new object; last pass's attribution
+    // belongs to the departing incarnation and must not be mistaken for remote
+    // Layer-6 provenance when the new object is reconstructed after a load.
+    if from != to {
+        state.attribution.remove(&object_id);
+    }
     // CR 400.7: An object that changes zones becomes a new object with no
     // memory of its previous existence, so the pre-move occurrence's reveal
     // state ends without ever exposing the new incarnation through the old

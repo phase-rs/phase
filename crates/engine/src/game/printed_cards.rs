@@ -342,6 +342,13 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     }
     // Face install rewrites the printed base: restore the derived art baseline.
     obj.restore_token_art_baseline();
+    // CR 123.5 + CR 123.6 + CR 123.7: a saved public-zone object retains its
+    // stickers across rehydration, so re-apply their live name and ability
+    // effects on top of the refreshed printed baseline. P/T stickers are
+    // re-applied by the ordered layer pass.
+    if !obj.stickers.is_empty() {
+        super::stickers::apply_name_and_ability_stickers(obj);
+    }
 }
 
 pub fn apply_card_face_to_back_face(back_face: &mut BackFaceData, card_face: &CardFace) {

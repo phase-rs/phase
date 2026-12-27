@@ -3858,33 +3858,9 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
-    obj.reset_keywords_to_base();
-    // CR 613.1: Reset live ability fields to the printed-card baseline.
-    // Post Commit 2 of Arc-share migration: both sides are `Arc<Vec<T>>`
-    // (via `Definitions<T>`-holds-`Arc`), so this reset is a refcount
-    // bump — no deep copy of ability data per layer pass per permanent.
-    // Subsequent layer effects that mutate `obj.abilities` / definitions
-    // trigger copy-on-write via `Arc::make_mut`.
-    obj.abilities = Arc::clone(&obj.base_abilities);
-    // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
-    // `abilities`; layer 1 and layer 6 re-establish it this pass.
-    obj.granted_abilities_from = None;
+    // CR 613.1a: the layer-1 copy marker is layer-derived with the copied values.
     obj.layer1_copy_effect = None;
-    obj.materialize_base_trigger_definitions();
-    // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
-    // continuous effects across the reset. See
-    // `game_object::reseed_replacements_carrying_resolution_effects`. This single
-    // edit covers ALL THREE call sites of `seed_live_characteristics_from_base`:
-    // both `reset_recipient_to_base` reach paths (the full-board pass and the
-    // incremental flush) and the CR 613.2b Layer-1b face-down reseed, which calls
-    // this function directly rather than through `reset_recipient_to_base`.
-    obj.replacement_definitions =
-        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
-            &obj.replacement_definitions,
-            &obj.base_replacement_definitions,
-        );
-    obj.static_definitions = Arc::clone(&obj.base_static_definitions).into();
-    obj.static_grant_timestamps.clear();
+    reset_ability_characteristics_to_base(obj);
     obj.color = obj.base_color.clone();
     // Reset the display-identity pointer to its baseline; the Copy layer
     // re-applies the copied source's `printed_ref` below for objects
@@ -3929,33 +3905,59 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     }
 }
 
-/// CR 613.1d + CR 613.1e + CR 613.4: Recover the off-battlefield objects whose
-/// types, colours or power/toughness were derived in the preceding evaluation
-/// (the layers `layer_restored_on_remote_objects` names). The cache is normally
-/// populated directly by the layer application pipeline. Attribution is its
-/// persisted, derived fallback after a save/load boundary, before the first
-/// new pass repopulates the cache.
-fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> {
+/// CR 613.1 + CR 613.1f: Recover the off-battlefield objects whose types,
+/// colours or power/toughness were derived in the preceding evaluation (the
+/// layers `layer_restored_on_remote_objects` names), together with the remote
+/// recipients whose Layer-6 ability characteristics were derived there. Each
+/// cache is normally populated directly by the layer application pipeline.
+/// Attribution is its persisted, derived fallback after a save/load boundary,
+/// before the first new pass repopulates the cache.
+fn take_remote_layer_recipients(
+    state: &mut GameState,
+) -> (im::HashSet<ObjectId>, im::HashSet<ObjectId>) {
     let mut recipients = std::mem::take(&mut state.remote_type_layer_recipients);
-    if recipients.is_empty() {
-        recipients.extend(
-            state
-                .attribution
-                .iter()
-                .filter(|(id, attribution)| {
-                    state
-                        .objects
-                        .get(*id)
-                        .is_some_and(|object| object.zone != Zone::Battlefield)
-                        && attribution
-                            .by_layer
-                            .keys()
-                            .any(|layer| layer_restored_on_remote_objects(*layer))
-                })
-                .map(|(id, _)| *id),
-        );
+    let mut ability_recipients = std::mem::take(&mut state.remote_ability_layer_recipients);
+    let rebuild_recipients = recipients.is_empty();
+    let rebuild_ability_recipients = ability_recipients.is_empty();
+    if rebuild_recipients || rebuild_ability_recipients {
+        for (id, attribution) in state.attribution.iter() {
+            let Some(object) = state.objects.get(id) else {
+                continue;
+            };
+            if object.zone == Zone::Battlefield {
+                continue;
+            }
+            if rebuild_recipients
+                && attribution
+                    .by_layer
+                    .keys()
+                    .any(|layer| layer_restored_on_remote_objects(*layer))
+            {
+                recipients.insert(*id);
+            }
+            if rebuild_ability_recipients
+                && remote_ability_layer_tracks_zone(object.zone)
+                && attribution.by_layer.contains_key(&Layer::Ability)
+            {
+                ability_recipients.insert(*id);
+            }
+        }
     }
-    recipients
+    (recipients, ability_recipients)
+}
+
+/// CR 613.1f + CR 611.3b: The off-battlefield zones whose Layer-6 ability
+/// characteristics can be materialized by the layer pass and must therefore
+/// be restored on the next pass. Battlefield objects are reset board-wide by
+/// Step 1. Stack objects keep independent cast-time state (such as a pending
+/// uncounterable grant) and their pass-owned keyword seed; Hand objects'
+/// keywords are reset by the hand loop. Library, graveyard, exile and command
+/// have no other live ability reset.
+fn remote_ability_layer_tracks_zone(zone: Zone) -> bool {
+    matches!(
+        zone,
+        Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Command
+    )
 }
 
 /// The layers whose effects reach an off-battlefield object and are undone by
@@ -3968,6 +3970,11 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
 /// `Copy` has its own machinery, a stack object's `Control` is reseeded by the
 /// stack loop of the pass, `Text` is the Layer 3 pre-pass, and `Ability` is
 /// served on demand for Library/Graveyard/Exile and keyword-reset for Hand/Stack.
+/// Layer-6 ability state that DOES materialize off the battlefield (for example
+/// a graveyard-targeting `RemoveAllAbilities` static) is tracked and restored
+/// separately by `remote_ability_layer_tracks_zone` and
+/// `reset_remote_layer_recipients` (through `reset_ability_characteristics_to_base`)
+/// so the on-demand authority and this predicate keep their existing split.
 fn layer_restored_on_remote_objects(layer: Layer) -> bool {
     match layer {
         // CR 613.1d, CR 613.1e, CR 613.4a-d: types, colours and power/toughness.
@@ -3995,7 +4002,15 @@ fn layer_restored_on_remote_objects(layer: Layer) -> bool {
 /// prototyped spell); the ordered SetPT pass reapplies any eligible sticker.
 /// Its independent type, colour, keyword and static state is untouched, and it
 /// never enters the genuine-recipient cache.
-fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<ObjectId>) {
+///
+/// Layer-6 remote recipients (`ability_recipients`) go through the shared
+/// `reset_ability_characteristics_to_base` baseline before the pass re-gathers,
+/// matching the battlefield seed's ability-layer authority.
+fn reset_remote_layer_recipients(
+    state: &mut GameState,
+    recipients: im::HashSet<ObjectId>,
+    ability_recipients: im::HashSet<ObjectId>,
+) {
     let sticker_only_carriers: Vec<ObjectId> = crate::game::stickers::public_zone_sticker_carriers(
         state,
         crate::types::stickers::StickerKind::PowerToughness,
@@ -4008,6 +4023,22 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
             continue;
         };
         crate::game::stickers::reset_pt_to_object_baseline(object);
+    }
+    for id in ability_recipients {
+        let Some(object) = state.objects.get_mut(&id) else {
+            continue;
+        };
+        if !remote_ability_layer_tracks_zone(object.zone) {
+            continue;
+        }
+        reset_ability_characteristics_to_base(object);
+        // CR 123.5 + CR 123.7 + CR 613.1f: retained stickers in a public zone
+        // keep applying after the Layer-6 baseline reset. P/T stickers ride the
+        // ordered SetPT pass; name stickers were never reset here; ability
+        // stickers must be re-applied to the live ability characteristics.
+        if crate::game::stickers::zone_retains_stickers(object.zone) {
+            crate::game::stickers::apply_ability_stickers(object);
+        }
     }
     let mut reset_ids = Vec::new();
     for id in recipients {
@@ -4033,6 +4064,38 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
     // CR 718.3b: a prototyped spell has only its alternative power, toughness and
     // mana cost, and is the colour of that cost.
     apply_prototype_characteristics(state, reset_ids);
+}
+
+/// CR 613.1 + CR 613.1f + CR 611.3b: Restore an object's live Layer-6 ability
+/// characteristics to its printed-card baseline. `seed_live_characteristics_from_base`
+/// uses this for battlefield objects at the top of every pass; the remote
+/// recipient reset uses it for off-battlefield objects whose ability
+/// characteristics were written by a continuous effect, so an effect that stops
+/// applying (for example Yixlid Jailer leaving the battlefield) restores them.
+/// Callers re-gather active effects later in the same evaluation.
+fn reset_ability_characteristics_to_base(object: &mut crate::game::game_object::GameObject) {
+    object.reset_keywords_to_base();
+    // CR 613.1: Reset live ability fields to the printed-card baseline.
+    // Both sides are `Arc<Vec<T>>` (via `Definitions<T>`-holds-`Arc`), so this
+    // reset is a refcount bump — no deep copy of ability data per layer pass per
+    // object. Subsequent layer effects that mutate `object.abilities` /
+    // definitions trigger copy-on-write via `Arc::make_mut`.
+    object.abilities = Arc::clone(&object.base_abilities);
+    // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
+    // `abilities`; layer 1 and layer 6 re-establish it this pass.
+    object.granted_abilities_from = None;
+    object.materialize_base_trigger_definitions();
+    // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
+    // continuous effects across the reset. See
+    // `game_object::reseed_replacements_carrying_resolution_effects`. Both this
+    // helper's battlefield seed and remote reset callers use the same carry-over.
+    object.replacement_definitions =
+        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
+            &object.replacement_definitions,
+            &object.base_replacement_definitions,
+        );
+    object.static_definitions = Arc::clone(&object.base_static_definitions).into();
+    object.static_grant_timestamps.clear();
 }
 
 /// Unconditional full layer evaluation (CR 613.1).
@@ -4121,7 +4184,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
     // `im::HashMap::clear()` drops the cleared map's own root Arc; clones
     // taken by AI search or snapshot diffing retain their own roots, so this
     // does not break structural sharing across `GameState` clones.
-    let remote_layer_recipients = take_remote_layer_recipients(state);
+    let (remote_layer_recipients, remote_ability_recipients) = take_remote_layer_recipients(state);
     state.attribution.clear();
     let mut abilities_suppressed = HashSet::new();
     // CR 702.26b + CR 702.26e: Phased-out permanents are treated as though
@@ -4162,7 +4225,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
             obj.reset_keywords_to_base();
         }
     }
-    reset_remote_layer_recipients(state, remote_layer_recipients);
+    reset_remote_layer_recipients(state, remote_layer_recipients, remote_ability_recipients);
 
     // CR 613.1 + CR 611.2c: Stack-zone continuous effects grant keywords to objects ON THE
     // STACK — a spell that "gains rebound" (Taigam, Ojutai Master; CR 702.88a: rebound
@@ -13883,26 +13946,33 @@ fn record_attribution(
     }
 }
 
-/// CR 613.1d + CR 613.1e + CR 613.4: Record remote recipients of the layers
-/// `layer_restored_on_remote_objects` names for the next full evaluation.
-/// This derived-state bookkeeping deliberately sits beside effect application,
-/// rather than in display attribution, because it controls the narrow baseline
-/// reset when a static effect changes or expires.
+/// CR 613.1 + CR 613.1f: Record remote recipients of the layers
+/// `layer_restored_on_remote_objects` names, and the remote Layer-6 ability
+/// recipients restored by `remote_ability_layer_tracks_zone`, for the next
+/// full evaluation. This derived-state bookkeeping deliberately sits beside
+/// effect application, rather than in display attribution, because it controls
+/// the narrow baseline reset when a static effect changes or expires.
 fn record_remote_layer_recipients(
     state: &mut GameState,
     effect: &ActiveContinuousEffect,
     affected_ids: &[ObjectId],
 ) {
-    if !layer_restored_on_remote_objects(effect.layer) || setpt_producer_lacks_origin(effect) {
+    let track_type_state = layer_restored_on_remote_objects(effect.layer);
+    let track_ability_state = effect.layer == Layer::Ability;
+    if (!track_type_state && !track_ability_state)
+        || (track_type_state && setpt_producer_lacks_origin(effect))
+    {
         return;
     }
     for &target in affected_ids {
-        if state
-            .objects
-            .get(&target)
-            .is_some_and(|object| object.zone != Zone::Battlefield)
-        {
+        let Some(object) = state.objects.get(&target) else {
+            continue;
+        };
+        if track_type_state && object.zone != Zone::Battlefield {
             state.remote_type_layer_recipients.insert(target);
+        }
+        if track_ability_state && remote_ability_layer_tracks_zone(object.zone) {
+            state.remote_ability_layer_recipients.insert(target);
         }
     }
 }
@@ -42286,6 +42356,295 @@ mod declared_zone_self_static_tests {
         full_pass(&mut state);
         assert_grist_is_creature_card(&state, a, Zone::Graveyard);
         assert_grist_is_only_a_planeswalker(&state, b);
+    }
+
+    /// CR 613.1f + CR 611.3b: a Layer-6 ability-removal effect that reaches
+    /// graveyard cards is restored when its source stops applying it (Yixlid
+    /// Jailer leaving before the upkeep), while a still-live effect keeps
+    /// stripping them.
+    #[test]
+    fn remote_graveyard_ability_removal_restores_after_source_loses_effect() {
+        let mut state = GameState::new_two_player(7);
+        let jailer = creature_card(
+            &mut state,
+            "Yixlid Jailer",
+            Zone::Battlefield,
+            2,
+            1,
+            ManaColor::Black,
+        );
+        let dead = creature_card(
+            &mut state,
+            "Dead Trigger Card",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Black,
+        );
+        let dead_second = creature_card(
+            &mut state,
+            "Second Dead Trigger Card",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Black,
+        );
+        for id in [dead, dead_second] {
+            let object = state.objects.get_mut(&id).unwrap();
+            let ability = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            Arc::make_mut(&mut object.base_abilities).push(ability.clone());
+            object.abilities = Arc::clone(&object.base_abilities);
+            let trigger = crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::Phase,
+            );
+            Arc::make_mut(&mut object.base_trigger_definitions).push(trigger);
+            object.materialize_base_trigger_definitions();
+            object.base_keywords.push(Keyword::Flying);
+            object.keywords.push(Keyword::Flying);
+        }
+        let graveyard_cards =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
+                zone: Zone::Graveyard,
+            }]));
+        install_statics(
+            &mut state,
+            jailer,
+            vec![StaticDefinition::continuous()
+                .affected(graveyard_cards)
+                .modifications(vec![ContinuousModification::RemoveAllAbilities])],
+        );
+
+        let assert_stripped = |branch: &GameState| {
+            for id in [dead, dead_second] {
+                assert!(branch.objects[&id].abilities.is_empty());
+                assert!(branch.objects[&id].trigger_definitions.is_empty());
+                assert!(!branch.objects[&id].has_keyword(&Keyword::Flying));
+                assert!(branch.remote_ability_layer_recipients.contains(&id));
+            }
+            assert_eq!(branch.remote_ability_layer_recipients.len(), 2);
+        };
+        let assert_restored = |branch: &GameState| {
+            for id in [dead, dead_second] {
+                assert_eq!(branch.objects[&id].abilities.len(), 1);
+                assert_eq!(branch.objects[&id].trigger_definitions.len(), 1);
+                assert!(branch.objects[&id].has_keyword(&Keyword::Flying));
+                assert!(!branch.remote_ability_layer_recipients.contains(&id));
+            }
+            assert!(branch.remote_ability_layer_recipients.is_empty());
+        };
+
+        full_pass(&mut state);
+        assert_stripped(&state);
+
+        // The effect still applies on a second pass: the reset before the
+        // gather restores, then the live Jailer strips again.
+        full_pass(&mut state);
+        assert_stripped(&state);
+
+        // A save/load boundary drops both derived recipient caches; the
+        // persisted attribution must still restore every object once the
+        // Jailer is gone before the first post-restore evaluation.
+        for trusted in [false, true] {
+            let restored = persisted_restore(&state, trusted, |restored| {
+                assert!(restored.remote_ability_layer_recipients.is_empty());
+                for id in [dead, dead_second] {
+                    assert!(restored.attribution[&id]
+                        .by_layer
+                        .contains_key(&Layer::Ability));
+                    assert!(restored.objects[&id].abilities.is_empty());
+                    assert!(restored.objects[&id].trigger_definitions.is_empty());
+                }
+                install_statics(restored, jailer, vec![]);
+                restored.layers_dirty.mark_full();
+            });
+            assert_restored(&restored);
+        }
+
+        // Jailer leaves (its source loses the static): the next pass restores
+        // the printed ability-layer characteristics and records no recipient.
+        install_statics(&mut state, jailer, vec![]);
+        full_pass(&mut state);
+        assert_restored(&state);
+    }
+
+    /// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a public-zone
+    /// card keep their keyword and granted ability across off-battlefield
+    /// Layer-6 effects, including after the effect ends.
+    #[test]
+    fn remote_ability_reset_keeps_retained_public_zone_ability_stickers() {
+        let mut state = GameState::new_two_player(7);
+        let stickered = creature_card(
+            &mut state,
+            "Stickered Graveyard Card",
+            Zone::Graveyard,
+            2,
+            2,
+            ManaColor::Blue,
+        );
+        let source = creature_card(
+            &mut state,
+            "Graveyard Keyword Source",
+            Zone::Battlefield,
+            0,
+            1,
+            ManaColor::Blue,
+        );
+        let flying_stamp = state.next_timestamp();
+        let looting_stamp = state.next_timestamp();
+        {
+            let object = state.objects.get_mut(&stickered).unwrap();
+            object.stickers.push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Ancestral Hot Dog Minotaur".into(),
+                    index: 12,
+                },
+                ticket_cost: 3,
+                text: "Flying".into(),
+                timestamp: flying_stamp,
+            });
+            object.stickers.push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Playable Delusionary Hydra".into(),
+                    index: 9,
+                },
+                ticket_cost: 2,
+                text: "{T}: Draw a card, then discard a card.".into(),
+                timestamp: looting_stamp,
+            });
+            crate::game::stickers::rebuild_public_zone_stickers(object);
+        }
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert_eq!(object.abilities.len(), 1);
+        }
+        let graveyard_cards =
+            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
+                zone: Zone::Graveyard,
+            }]));
+        install_statics(
+            &mut state,
+            source,
+            vec![StaticDefinition::continuous()
+                .affected(graveyard_cards.clone())
+                .modifications(vec![ContinuousModification::AddKeyword {
+                    keyword: Keyword::Menace,
+                }])],
+        );
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert!(object.has_keyword(&Keyword::Menace));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(state.remote_ability_layer_recipients.contains(&stickered));
+        }
+
+        install_statics(
+            &mut state,
+            source,
+            vec![StaticDefinition::continuous()
+                .affected(graveyard_cards)
+                .modifications(vec![ContinuousModification::RemoveAllAbilities])],
+        );
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(!object.has_keyword(&Keyword::Flying));
+            assert!(object.abilities.is_empty());
+        }
+
+        install_statics(&mut state, source, vec![]);
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(!state.remote_ability_layer_recipients.contains(&stickered));
+        }
+    }
+
+    /// CR 400.7 + CR 123.5 + CR 613.1f: a battlefield Layer-6 grant's
+    /// attribution is discarded with the departing incarnation, so a stickered
+    /// creature that dies (or is restored from a save made after the death) is
+    /// not misread as an off-battlefield ability recipient and keeps its
+    /// retained sticker grants.
+    #[test]
+    fn zone_change_drops_stale_battlefield_layer_six_attribution() {
+        let mut state = GameState::new_two_player(7);
+        let stickered = creature_card(
+            &mut state,
+            "Stickered Battlefield Creature",
+            Zone::Battlefield,
+            2,
+            2,
+            ManaColor::Blue,
+        );
+        let source = creature_card(
+            &mut state,
+            "Battlefield Keyword Source",
+            Zone::Battlefield,
+            0,
+            1,
+            ManaColor::Blue,
+        );
+        let stamp = state.next_timestamp();
+        state
+            .objects
+            .get_mut(&stickered)
+            .unwrap()
+            .stickers
+            .push(AppliedSticker::Ability {
+                locator: StickerLocator {
+                    sheet: "Ancestral Hot Dog Minotaur".into(),
+                    index: 12,
+                },
+                ticket_cost: 3,
+                text: "Flying".into(),
+                timestamp: stamp,
+            });
+        let battlefield_creatures =
+            TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::InZone {
+                zone: Zone::Battlefield,
+            }]));
+        install_statics(
+            &mut state,
+            source,
+            vec![StaticDefinition::continuous()
+                .affected(battlefield_creatures)
+                .modifications(vec![ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying,
+                }])],
+        );
+        full_pass(&mut state);
+        assert!(state.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(state.attribution[&stickered]
+            .by_layer
+            .contains_key(&Layer::Ability));
+
+        let mut moved = state.clone();
+        move_to_zone(&mut moved, stickered, Zone::Graveyard, &mut Vec::new());
+        assert!(moved.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(!moved.attribution.contains_key(&stickered));
+        full_pass(&mut moved);
+        assert!(moved.objects[&stickered].has_keyword(&Keyword::Flying));
+        assert!(!moved.remote_ability_layer_recipients.contains(&stickered));
+
+        for trusted in [false, true] {
+            let mut restored = persisted_restore(&moved, trusted, |restored| {
+                restored.layers_dirty.mark_full();
+            });
+            assert!(restored.objects[&stickered].has_keyword(&Keyword::Flying));
+            assert!(!restored.attribution.contains_key(&stickered));
+            assert!(!restored
+                .remote_ability_layer_recipients
+                .contains(&stickered));
+            full_pass(&mut restored);
+            assert!(restored.objects[&stickered].has_keyword(&Keyword::Flying));
+            assert!(!restored
+                .remote_ability_layer_recipients
+                .contains(&stickered));
+        }
     }
 
     /// The layers the remote-recipient bookkeeping restores are exactly types,
