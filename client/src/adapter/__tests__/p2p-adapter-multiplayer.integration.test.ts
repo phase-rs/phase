@@ -240,7 +240,7 @@ it.each([
           onGuestConnected: () => () => {}, destroy: () => {},
         });
         expect(await store.hostDraft({
-          poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
+          poolInput: ratPools.Premier, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
           tournamentFormat: "Swiss", podPolicy: "Competitive",
         })).toEqual({ status: "opened" });
         useMultiplayerDraftStore.setState({ matchPairing: hostLaunch, seatIndex: hostLaunch.localSeat });
@@ -771,7 +771,7 @@ const ratPrinting = { set_code: "isd", collector_number: "120" };
 const foilFinish = { foil: "standard" };
 const virtualForestPrinting = { set_code: "otj", collector_number: "276" };
 const ratBoosterCard = { name: ratName, ...ratPrinting, rarity: "common", weight: 1 };
-const ratPool = {
+const sealedRatPool = {
   type: "Set",
   data: {
     pools: [{
@@ -796,6 +796,11 @@ const ratPool = {
     sequence: Array<string>(6).fill("ISD"),
   },
 } satisfies PoolInput;
+const draftRatPool = {
+  ...sealedRatPool,
+  data: { ...sealedRatPool.data, sequence: Array<string>(3).fill("ISD") },
+} satisfies PoolInput;
+const ratPools = { Premier: draftRatPool, Traditional: draftRatPool, Sealed: sealedRatPool };
 
 function podPairing(id: string, first: number, second: number): PairingView {
   return {
@@ -809,7 +814,7 @@ async function openRatPools(kind: Extract<DraftKind, "Premier" | "Sealed" | "Tra
   await initDraft({ module_or_path: await WebAssembly.compile(draftBytes) });
   const adapter = new DraftAdapter();
   let view = await adapter.createMultiplayerDraft(
-    kind === "Sealed" ? ratPool : { ...ratPool, data: { ...ratPool.data, sequence: ["ISD", "ISD", "ISD"] } },
+    ratPools[kind],
     Array.from({ length: 4 }, (_, seat) => ({ type: "Human", player_id: seat, display_name: `Seat ${seat}` })),
     kind, 117, "room-proof", "Swiss", "Competitive", 0,
   );
@@ -962,7 +967,7 @@ async function freezeRatsPairing(kind: Extract<DraftKind, "Premier" | "Sealed">,
   await adapter.importSession(JSON.stringify(snapshot), 0);
 
   const persistenceId = `room-proof-${kind}`;
-  const pod = new P2PDraftHost(peer, () => () => {}, ratPool, kind, 4, "Coordinator", "Swiss", "Competitive",
+  const pod = new P2PDraftHost(peer, () => () => {}, ratPools[kind], kind, 4, "Coordinator", "Swiss", "Competitive",
     undefined, persistenceId, "ABCDE");
   const runtime = pod as unknown as {
     adapter: DraftAdapter;
@@ -1113,7 +1118,7 @@ it.each(["Traditional", "Premier"] as const)("retains the saved %s launch policy
     on() { return this; }, off() { return this; }, destroy() {},
   } as unknown as TransportPeer;
   const makePod = (id: string) => new P2PDraftHost(
-    peer, () => () => {}, ratPool, kind, 4, "Seat 0", "Swiss", "Competitive", undefined, id, "ABCDE",
+    peer, () => () => {}, ratPools[kind], kind, 4, "Seat 0", "Swiss", "Competitive", undefined, id, "ABCDE",
   );
   const pod = makePod(`release-${kind}`);
   const runtime = pod as unknown as {
@@ -1878,7 +1883,7 @@ it.each([
           roomCode: "FGHJK", onGuestConnected: () => () => {}, destroy: () => {},
         }));
         expect(await store.hostDraft({
-          poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Competing host",
+          poolInput: ratPools.Premier, kind: "Premier", podSize: 4, hostDisplayName: "Competing host",
           tournamentFormat: "Swiss", podPolicy: "Competitive", persistenceId: otherPodId,
         })).toEqual({ status: "opened" });
         await store.leave(true);
@@ -2715,7 +2720,7 @@ it.each([
           destroy: () => {},
         });
         expect(await store.hostDraft({
-          poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Other host",
+          poolInput: ratPools.Premier, kind: "Premier", podSize: 4, hostDisplayName: "Other host",
           tournamentFormat: "Swiss", podPolicy: "Competitive",
         })).toEqual({ status: "opened" });
         await store.leave();
@@ -2797,7 +2802,7 @@ it.each([
   const store = useMultiplayerDraftStore.getState();
   const podAbort = new AbortController();
   const podConfig = {
-    poolInput: ratPool, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
+    poolInput: ratPools.Premier, kind: "Premier", podSize: 4, hostDisplayName: "Coordinator",
     tournamentFormat: "Swiss", podPolicy: "Competitive",
   } satisfies Parameters<typeof store.hostDraft>[0];
   const takeoverAbort = new AbortController();
@@ -3351,7 +3356,7 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
   const submitAi = vi.spyOn(WasmAdapter.prototype, "submitAiActionProposal");
   try {
     expect(await store.hostDraft({
-      poolInput: ratPool, kind: "Sealed", podSize: 4, hostDisplayName: "Host",
+      poolInput: ratPools.Sealed, kind: "Sealed", podSize: 4, hostDisplayName: "Host",
       tournamentFormat: "Swiss", podPolicy: "Competitive",
     })).toEqual({ status: "opened" });
     const [pod] = initialize.mock.contexts;
@@ -3359,10 +3364,10 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
 
     const adapter = Reflect.get(pod as P2PDraftHost, "adapter") as DraftAdapter;
     const sealedPool: PoolInput = {
-      ...ratPool,
+      ...ratPools.Sealed,
       data: {
-        ...ratPool.data,
-        pools: ratPool.data.pools.map((pool) => ({
+        ...ratPools.Sealed.data,
+        pools: ratPools.Sealed.data.pools.map((pool) => ({
           ...pool,
           pack_variants: pool.pack_variants.map((variant) => ({
             ...variant,

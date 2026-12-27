@@ -29,7 +29,7 @@ use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::game_object::GameObject;
-use super::printed_cards::{apply_back_face_to_object, swap_object_faces};
+use super::printed_cards::{restore_face_down_stash, swap_object_faces};
 
 /// CR 109.1 + CR 601.2a + CR 405.1: A spell is an object on the stack from
 /// announcement, even while this engine retains its origin-zone field until
@@ -626,7 +626,7 @@ pub(super) fn restore_card_face_on_exit(
         object.face_down = false;
         object.forget_face_down_marks();
         if let Some(back_face) = object.back_face.take() {
-            apply_back_face_to_object(object, back_face);
+            restore_face_down_stash(object, back_face);
         }
     }
 
@@ -2283,10 +2283,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     }
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: the other direction of the same relationship — each
@@ -2297,6 +2294,8 @@ pub(crate) fn move_to_zone_with_entry_flags(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre_bump_incarnation),
         });
     }
 
@@ -3837,11 +3836,7 @@ impl LibraryReorderOperation {
             if surviving.is_empty() {
                 return None;
             }
-            reorder_within_library(state, owner, &surviving, None);
-            // A singleton is already retired above if its position changed.
-            if surviving.len() > 1 {
-                retire_reordered_library_reveals(state, &surviving);
-            }
+            place_ordered_library_bottom(state, owner, &surviving);
             return Some((owner, surviving));
         }
         for (player, before) in self.libraries {
@@ -3861,6 +3856,18 @@ impl LibraryReorderOperation {
             }
         }
         None
+    }
+}
+
+/// CR 701.20d: a private order ends reveals even if the pile stays in place.
+pub(crate) fn place_ordered_library_bottom(
+    state: &mut GameState,
+    owner: PlayerId,
+    ordered: &[ObjectId],
+) {
+    reorder_within_library(state, owner, ordered, None);
+    if ordered.len() > 1 {
+        retire_reordered_library_reveals(state, ordered);
     }
 }
 
@@ -4192,10 +4199,7 @@ pub fn move_to_library_at_index(
     );
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: mirrors the `move_to_zone` emit — the attachments
@@ -4204,6 +4208,8 @@ pub fn move_to_library_at_index(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre),
         });
     }
 
@@ -9443,6 +9449,7 @@ mod tests {
                 GameEvent::Unattached {
                     attachment_id,
                     old_target: crate::types::ability::TargetRef::Object(old_host),
+                    ..
                 } if *attachment_id == equipment && *old_host == host
             )),
             "host exit must announce the unattach: {events:?}"
@@ -9977,7 +9984,8 @@ mod tests {
                     event,
                     GameEvent::Unattached {
                         attachment_id,
-                        old_target
+                        old_target,
+                        ..
                     } if *attachment_id == aura
                         && *old_target == crate::types::ability::TargetRef::Object(host)
                 )

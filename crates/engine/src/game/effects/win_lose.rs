@@ -255,6 +255,7 @@ mod tests {
         // damage event targeting P1 (the damaged player), with source
         // controlled by P0 (the ability controller).
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,

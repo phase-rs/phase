@@ -396,15 +396,15 @@ pub(crate) struct AbilityShellIr {
     /// result. The alternative — expressing the flag on the first clause and
     /// letting assembly carry it to the root — is **not** equivalent:
     /// `assemble_effect_chain` maps a clause's optionality to the root
-    /// conditionally, through four suppressions plus a `SearchOutsideGame` arm
-    /// that forces `optional = false`. A recognizer whose printed text says
+    /// conditionally, through four suppressions plus an up-to `SearchOutsideGame`
+    /// arm that forces `optional = false`. A recognizer whose printed text says
     /// "you may" would silently lose the flag on any input that took one of
     /// those arms. Named, so the claim is checkable: the `clause_ir.parsed
     /// .optional` propagation in `assemble_effect_chain` is suppressed for
     /// `Effect::GrantCastingPermission`, for `is_lingering_cast_from_zone`, for
     /// `is_join_forces_pay_any_amount_mana_cost` and for
     /// `is_pay_to_end_effect_termination`, and a following arm sets
-    /// `def.optional = false` outright for `Effect::SearchOutsideGame`. It also
+    /// `def.optional = false` for up-to `Effect::SearchOutsideGame`. It also
     /// assumes clause 0 becomes the emitted root, which `ClauseDisposition` does
     /// not guarantee. The shell is the only place the stamp can be unconditional
     /// *and* survive the IR conversion, so the field lives here and the

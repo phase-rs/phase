@@ -153,8 +153,9 @@ mod support {
     };
     pub(super) use super::restriction::{
         parse_cant_be_activated_exemption_in_text, parse_cant_draw_cards_or_gain_life,
-        parse_cast_and_activate_only_during, parse_relative_count_typed_cast_prohibitions,
-        parse_temporal_prefix_cant_cast_or_activate, strip_casting_prohibition_subject,
+        parse_cast_and_activate_only_during, parse_loss_exemption_statics,
+        parse_relative_count_typed_cast_prohibitions, parse_temporal_prefix_cant_cast_or_activate,
+        strip_casting_prohibition_subject,
     };
     pub(super) use super::shared::*;
     pub(super) use super::static_helpers::*;
@@ -207,11 +208,15 @@ pub(crate) use shared::parse_dynamic_x_clause;
 pub use shared::parse_static_line_multi;
 pub(crate) use shared::parse_subtype_or_list_insensitive_prefix;
 pub(crate) use shared::parse_targeting_bypass_tail;
+pub(crate) use shared::split_functional_zones;
 pub(crate) use shared::target_filter_is_your_graveyard;
 pub(crate) use shared::GrantedCastKeywordKind;
 pub(crate) use shared::{
     is_tiered_enters_with_additional_counters_static,
     parse_tiered_enters_with_additional_counters_pattern,
+};
+pub(crate) use shared::{
+    parse_recipient_qualified_grants, recipient_qualified_definitions, RecipientQualifiedGrant,
 };
 pub(crate) use static_helpers::apply_raw_parenthetical_cant_cast_gate;
 pub(crate) use static_helpers::bind_shares_quality_to_linked_exile;
