@@ -1,33 +1,8 @@
-//! Self-bounce target selection — when a "return a land you control" ETB forces
-//! the AI to return one of its own lands, pick the least-costly one and NEVER
-//! the land that just entered (which loops).
-//!
-//! ## The defect this closes (#4730)
-//!
-//! Azorius Chancery and the rest of the Ravnica/MOM bounce-land ("Karoo") cycle
-//! enter and their ETB returns "a land you control" to hand (CR 608.2c, chosen
-//! at resolution). No policy scored that choice, so the AI kept returning the
-//! bounce-land it had just played — putting it back in hand to be replayed and
-//! bounced again, the tempo loop the reporter observed. `land_sequencing` fixed
-//! the *sequencing* half and its own doc-comment deferred this half verbatim:
-//! "the AI should return the least-useful land, never the just-played
-//! bounce-land — that needs its own target-selection policy."
-//!
-//! ## Heuristic (building block, not a card fix)
-//!
-//! The choice surfaces as a `WaitingFor::EffectZoneChoice` returning battlefield
-//! lands you control to hand; each candidate is a `SelectCards` selection.
-//! Detection is structural (no card names) — it covers every "return a land you
-//! control" bouncer. Each land in the selection is scored by how little
-//! returning it costs:
-//! * the ability's own source — the just-played bounce-land — takes a strong
-//!   penalty, so it is chosen only when it is the sole eligible land (which
-//!   breaks the loop);
-//! * an already-tapped land is preferred (its mana is spent this turn, so
-//!   replaying it next turn costs the least tempo);
-//! * an untapped land is mildly penalized (returning it forfeits mana still
-//!   available this turn) but still beats looping the bounce-land.
+//! Choose an issued return directly for authenticated mandatory entry triggers.
+//! For other prompts the registered tactical verdict remains advisory. Its
+//! finite source penalty and tapped-land bonus can be outweighed or sampled.
 
+use engine::ai_support::{AiDecisionContract, LandReturnPrompt};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -35,15 +10,14 @@ use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use engine::util::Deadline;
 
 use crate::features::DeckFeatures;
 
 use super::context::PolicyContext;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 
-/// Penalty for returning the ability's own source — the just-played bounce-land.
-/// Returning it re-buys the land drop for nothing and loops, so it must lose to
-/// any other land the pool offers.
+/// Advisory penalty for spending another land drop to replay the source.
 pub(crate) const RETURN_SOURCE_PENALTY: f64 = -3.0;
 /// Bonus for returning an already-tapped land: its mana is spent this turn, so
 /// replaying it next turn costs the least tempo.
@@ -56,14 +30,52 @@ pub(crate) const RETURN_UNTAPPED_PENALTY: f64 = -0.5;
 pub struct SelfBounceTargetPolicy;
 
 impl SelfBounceTargetPolicy {
+    /// Keep the first minimum so the engine's issued order resolves equal keys.
+    pub(crate) fn best_issued_land_return(
+        state: &GameState,
+        prompt: LandReturnPrompt<'_>,
+        contract: &AiDecisionContract,
+        deadline: Deadline,
+    ) -> Option<GameAction> {
+        let options = prompt.options(contract, deadline)?;
+        let mut first_other = None;
+        let mut best = None;
+        for option in &options {
+            let entering = option.land == prompt.entering;
+            if !entering {
+                first_other.get_or_insert(option.action);
+            }
+            if deadline.expired() {
+                continue;
+            }
+            let key = (
+                entering,
+                !option.tapped(),
+                option.linked_hideaway_cards > 0,
+                option.replay_life().is_some(),
+            );
+            if best.as_ref().is_none_or(|(prior, _)| key < *prior) {
+                best = Some((key, option.action));
+            }
+        }
+        // A partial comparison cannot displace an earlier issued alternative.
+        let action = if deadline.expired() {
+            first_other.unwrap_or(options.first()?.action)
+        } else {
+            best?.1
+        };
+        contract
+            .permits(state, contract.authorized_actor, action)
+            .then(|| action.clone())
+    }
+
     /// Desirability of returning `land_id` to hand; higher = better to bounce.
     pub(crate) fn return_desirability(
         state: &GameState,
         land_id: ObjectId,
         source_id: ObjectId,
     ) -> f64 {
-        // CR 608.2c: never bounce the permanent that generated the choice — that
-        // is the tempo loop this policy exists to break.
+        // Generic tactical scoring retains its original ID-based preference.
         if land_id == source_id {
             return RETURN_SOURCE_PENALTY;
         }
