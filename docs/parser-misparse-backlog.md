@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4234
-- **Total card appearances across root causes:** 4264 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4229
+- **Total card appearances across root causes:** 4259 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -71,7 +71,7 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 662 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 657 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 544 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
 | 3 | Anaphor bound to wrong referent | 370 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 353 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
@@ -101,11 +101,11 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2220 of the 4241 card bullets below (≈ 52.3%); the first 10 cover 3162 (≈ 74.6%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2215 of the 4236 card bullets below (≈ 52.3%); the first 10 cover 3157 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (662 cards)
+### 1. Relative-clause / filter restriction on target dropped  (657 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -248,7 +248,6 @@ per-player target announcement.
 - Destined Confrontation
 - Detention Sphere
 - Devoted Sultai
-- Devout Harpist
 - Dewdrop Cure
 - Dimension X Pizzasaur
 - Diplomatic Escort
@@ -479,7 +478,6 @@ per-player target announcement.
 - Mimeoplasm, Revered One
 - Mindlink Mech
 - Mindreaver
-- Miracle Worker
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
 - Misinformation
@@ -530,7 +528,6 @@ per-player target announcement.
 - Penumbra Umbra
 - Pestilent Cauldron
 - Phyrexian Furnace
-- Piety Charm
 - Plague Nurse
 - Plague Wight
 - Planar Engineering
@@ -598,7 +595,6 @@ per-player target announcement.
 - Sacred Guide
 - Sanctum Spirit
 - Sandsower
-- Savaen Elves
 - Scalar Scholar
 - Scarab of the Unseen
 - Scarlet Witch, Chaotic Avenger
@@ -611,7 +607,6 @@ per-player target announcement.
 - Seal of the Guildpact
 - Seasinger
 - Second Guess
-- Seedling Charm
 - Selective Snare
 - Sentinel of Lost Lore
 - Serene Remembrance
