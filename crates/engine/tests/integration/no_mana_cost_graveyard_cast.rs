@@ -516,6 +516,96 @@ fn chandras_emblem_used_this_turn_changes_nothing() {
     assert_refused(&mut r, bloom);
 }
 
+/// CR 109.5 + CR 609.4b: in P1's graveyard, Asmoranomardicadaistinaculdacar costs P0 its own
+/// {B/R} if P0 has discarded a card this turn, not if only P1 has. Whispersteel Dagger lets
+/// P0 pay with mana of any color, also for Fist of Suns.
+#[test]
+fn whispersteel_dagger_casts_an_opponents_card_for_its_alternative_costs() {
+    const FIST: &str = "Fist of Suns";
+    for (source, discards, short, mana) in [
+        ("Ornithopter", P0, "", "G"),
+        ("Ornithopter", P1, "BR", ""),
+        (FIST, P1, "WWWW", "W"),
+        (FIST, P0, "", "WWWWW"),
+    ] {
+        let zone = if discards == P0 {
+            Zone::Graveyard
+        } else {
+            Zone::Hand
+        };
+        let (mut r, ids) = board(&[
+            (P0, "Grizzly Bears", Zone::Battlefield),
+            (P0, "Whispersteel Dagger", Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
+            (P0, "Careful Study", Zone::Hand),
+            (P0, "Mind Rot", Zone::Hand),
+            (P0, "Forest", Zone::Hand),
+            (P0, "Forest", Zone::Hand),
+            (P1, ASMOR, zone),
+            (P1, "Forest", Zone::Hand),
+        ]);
+        let [attacker, dagger, _, study, rot, forest, other_forest, asmor, _] = ids[..] else {
+            unreachable!()
+        };
+        if discards == P0 {
+            discard_to_careful_study(&mut r, study, &[forest, other_forest]);
+        } else {
+            fund(&mut r, "BCC");
+            cast(&mut r, rot).expect("Mind Rot is cast");
+            settle(&mut r, Some(TargetRef::Player(P1)));
+        }
+        assert_eq!(r.state().objects[&asmor].zone, Zone::Graveyard);
+        fund(&mut r, "CCC");
+        r.activate(dagger, 0).target_object(attacker).resolve();
+        attack(&mut r, attacker, asmor);
+        fund(&mut r, short);
+        assert_refused(&mut r, asmor);
+        if mana.is_empty() {
+            continue;
+        }
+        fund(&mut r, mana);
+        assert_castable(&mut r, asmor);
+        if (source, discards) == (FIST, P0) {
+            choose_cost(&mut r, 2, 1);
+        }
+        settle(&mut r, None);
+        let object = &r.state().objects[&asmor];
+        assert_eq!((object.zone, object.controller), (Zone::Battlefield, P0));
+        assert_eq!(pool(&r), 0);
+    }
+}
+
+/// CR 702.188a + CR 118.6a: Amazing Spider-Man gives the legendary black and red spell
+/// web-slinging {G}{W}{U}, an alternative cost that also returns a tapped creature.
+#[test]
+fn amazing_spider_mans_web_slinging_pays_for_the_graveyard_cast() {
+    let (mut r, ids) = board(&[
+        (P0, LURRUS, Zone::Battlefield),
+        (P0, "Amazing Spider-Man", Zone::Battlefield),
+        (P0, "Grizzly Bears", Zone::Battlefield),
+        (P0, ASMOR, Zone::Graveyard),
+        (P0, BLOOM, Zone::Graveyard),
+    ]);
+    let [_, _, bears, asmor, bloom] = ids[..] else {
+        unreachable!()
+    };
+    fund(&mut r, "GWU");
+    assert_refused(&mut r, asmor);
+    r.state_mut().players[0].mana_pool.clear();
+    attack(&mut r, bears, asmor);
+    assert!(r.state().objects[&bears].tapped);
+    fund(&mut r, "GW");
+    assert_refused(&mut r, asmor);
+    fund(&mut r, "U");
+    assert_refused(&mut r, bloom);
+    assert_castable(&mut r, asmor);
+    pay_with(&mut r, bears);
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&asmor].zone, Zone::Battlefield);
+    assert_eq!(pool(&r), 0);
+}
+
 /// CR 118.6a: an alternative cost for a cast from the hand, or for another player's cast,
 /// doesn't cast it from the graveyard. P0's cards do cast another Lotus Bloom from the
 /// hand.

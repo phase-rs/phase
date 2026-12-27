@@ -12890,6 +12890,11 @@ fn prepare_spell_cast_announced_inner(
     // CR 601.2f + CR 118.9a: One-shot "the next spell … without paying its mana cost".
     let next_spell_without_paying =
         next_spell_without_paying_applies(state, player, object_id, casting_variant);
+    // CR 609.4b + CR 611.2f: the cost, also an alternative one, is paid under the terms
+    // of the graveyard permission (Whispersteel Dagger's "mana of any color").
+    let terms_state = graveyard_authority
+        .as_ref()
+        .and_then(|resolution| resolution.authority().payment_terms_state(state));
     // CR 118.6 + CR 118.6a + CR 601.2h: a cast that would pay a nonexistent
     // printed mana cost is refused, unless a payable alternative cost will be
     // applied for it. Price the first payable alternative for the preview.
@@ -12905,7 +12910,7 @@ fn prepare_spell_cast_announced_inner(
         let alternative = method_keeps_mana_cost(casting_variant)
             .then(|| {
                 casting_costs::payable_spell_alternative_cost_details_at_index(
-                    state,
+                    terms_state.as_ref().unwrap_or(state),
                     player,
                     object_id,
                     casting_permission_index,
@@ -13333,9 +13338,6 @@ fn prepare_spell_cast_announced_inner(
     // CR 611.2f: a graveyard grant's type rider (The Tomb of Aclazotz) already
     // applies as the total cost is determined, so a "Vampire spells cost {1}
     // less" modifier sees the spell as a Vampire.
-    let terms_state = graveyard_authority
-        .as_ref()
-        .and_then(|resolution| resolution.authority().payment_terms_state(state));
     apply_all_cost_modifiers(
         terms_state.as_ref().unwrap_or(state),
         player,
@@ -27766,6 +27768,20 @@ pub(super) fn library_cast_payment_terms_state(
         priced.active_top_of_library_cast_latch = Some(Box::new(latch.clone()));
         priced
     })
+}
+
+/// CR 609.4b + CR 611.2f: `state` with the terms of the library or graveyard permission
+/// that `context`'s cast is announced under, where `state` doesn't have them yet.
+pub(super) fn announced_payment_terms_state(
+    state: &GameState,
+    context: &crate::types::ability::SpellContext,
+) -> Option<GameState> {
+    library_cast_payment_terms_state(state, context.top_of_library_cast_latch.as_deref()).or_else(
+        || {
+            let latch = context.graveyard_permission_latch.as_ref()?;
+            latch_payment_terms_state(state, latch)
+        },
+    )
 }
 
 /// CR 601.2b: the pending cast a prepared spell's additional-cost declaration

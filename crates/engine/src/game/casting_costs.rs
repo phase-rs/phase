@@ -1604,10 +1604,8 @@ fn pending_alternatives(
     player: PlayerId,
     pending: &PendingCast,
 ) -> Vec<PayableSpellAlternativeCost> {
-    let terms_state = super::casting::library_cast_payment_terms_state(
-        state,
-        pending.ability.context.top_of_library_cast_latch.as_deref(),
-    );
+    let terms_state =
+        super::casting::announced_payment_terms_state(state, &pending.ability.context);
     offered_alternative_costs(
         terms_state.as_ref().unwrap_or(state),
         player,
@@ -2521,7 +2519,7 @@ pub(super) fn alternative_costs_to_offer(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
-    top_of_library_cast_latch: Option<&crate::types::game_state::TopOfLibraryCastLatch>,
+    context: &SpellContext,
     election: crate::types::game_state::SpellAlternativeCostElection,
     casting_variant: CastingVariant,
     cast_timing_permission: Option<CastTimingRoute>,
@@ -2531,9 +2529,8 @@ pub(super) fn alternative_costs_to_offer(
     if election != crate::types::game_state::SpellAlternativeCostElection::Undecided {
         return Ok(Vec::new());
     }
-    let library_terms =
-        super::casting::library_cast_payment_terms_state(state, top_of_library_cast_latch);
-    let terms_state = library_terms.as_ref().unwrap_or(state);
+    let announced_terms = super::casting::announced_payment_terms_state(state, context);
+    let terms_state = announced_terms.as_ref().unwrap_or(state);
     if super::casting::cast_has_elected_alternative_cost(
         terms_state,
         player,
@@ -2570,7 +2567,7 @@ pub(super) fn pending_alternative_cost_is_offered(
         state,
         player,
         pending.object_id,
-        pending.ability.context.top_of_library_cast_latch.as_deref(),
+        &pending.ability.context,
         pending.alternative_cost_election,
         pending.casting_variant,
         pending.cast_timing_permission,
@@ -2668,6 +2665,25 @@ fn payable_spell_alternative_costs_at_index_with(
     })
 }
 
+/// CR 702.188a: "paying [cost] and returning a tapped creature you control to its owner's
+/// hand".
+fn web_slinging_ability_cost(mana: ManaCost) -> AbilityCost {
+    AbilityCost::Composite {
+        costs: vec![
+            AbilityCost::Mana { cost: mana },
+            AbilityCost::ReturnToHand {
+                count: 1,
+                filter: Some(TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(crate::types::ability::ControllerRef::You)
+                        .properties(vec![crate::types::ability::FilterProp::Tapped]),
+                )),
+                from_zone: None,
+            },
+        ],
+    }
+}
+
 pub(super) fn spell_alternative_costs_matching(
     state: &GameState,
     player: PlayerId,
@@ -2714,7 +2730,8 @@ pub(super) fn spell_alternative_costs_matching(
     // controller chooses which. The pipeline offers them one Choice at a time
     // in this order (`next_offered_alternative_cost`): declining one offers the
     // next. Within a tier only the first payable option is listed, so a choice
-    // among several grants of one tier is a known limitation.
+    // among several grants of one tier is a known limitation, except for a
+    // graveyard card with no mana cost, which lists every permanent's grant.
     let printed_library_cast = origin_zone == Zone::Library
         && casting_permission_index.is_none()
         && super::casting::library_cast_pays_printed_mana_cost(state, player, object_id);
@@ -2735,8 +2752,17 @@ pub(super) fn spell_alternative_costs_matching(
         .into_iter()
         .flatten()
         .find_map(|option| {
+            // CR 109.5: "you" in the option is the player casting the spell. In a
+            // graveyard, the card itself still answers for its owner.
             if option.condition.as_ref().is_some_and(|condition| {
-                !restrictions::evaluate_condition(state, player, object_id, condition)
+                if no_mana_cost_graveyard_cast {
+                    super::casting::project_spell_on_stack(state, player, object_id, None)
+                        .is_none_or(|(view, _)| {
+                            !restrictions::evaluate_condition(&view, player, object_id, condition)
+                        })
+                } else {
+                    !restrictions::evaluate_condition(state, player, object_id, condition)
+                }
             }) {
                 return None;
             }
@@ -2829,6 +2855,21 @@ pub(super) fn spell_alternative_costs_matching(
                 once_per_turn_source: granted.once_per_turn_source,
             }),
     );
+    // CR 702.188a: web-slinging is an alternative cost, too. From the hand it is a casting
+    // method of its own (`CastingVariant::WebSlinging`); here the method already is the
+    // graveyard permission, so its cost is listed.
+    if no_mana_cost_graveyard_cast {
+        offered.extend(
+            super::keywords::effective_web_slinging_cost(state, player, object_id)
+                .map(web_slinging_ability_cost)
+                .filter(|cost| include_cost(cost))
+                .map(|cost| PayableSpellAlternativeCost {
+                    cost,
+                    timing_permission: None,
+                    once_per_turn_source: None,
+                }),
+        );
+    }
     // CR 118.9a: an accepted Choice carries only the cost and the grant slot it
     // spends, so alternatives equal in both are one election (Bringer's own
     // {W}{U}{B}{R}{G} and Fist of Suns').
@@ -16540,7 +16581,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         state,
         player,
         object_id,
-        ability.context.top_of_library_cast_latch.as_deref(),
+        &ability.context,
         lock.alternative_cost_election,
         casting_variant,
         cast_timing_permission,
