@@ -9471,9 +9471,10 @@ async fn reconnect_frame(table: &NativeTable, player: PlayerId) -> serde_json::V
     }
 }
 
-/// CR 800.4a: the cards of a player who left are out of the game. Whoever reconnects afterwards
-/// is sent the whole state again, and it must not name the leaver's hand or library (CR 402.3,
-/// CR 401.2). The leaver still reads their own cards.
+/// CR 800.4a: the cards of a player who left are out of the game. The concession itself names
+/// their public cards alone (CR 400.2), not their hand or library (CR 402.3, CR 401.2). Whoever
+/// reconnects afterwards, the leaver included, is sent a game without any of those cards
+/// (CR 400.11).
 #[test]
 fn reconnecting_after_a_concession_does_not_reveal_the_leavers_hidden_cards() {
     run_async_test(|| async {
@@ -9517,23 +9518,21 @@ fn reconnecting_after_a_concession_does_not_reveal_the_leavers_hidden_cards() {
                     "P0 is sent {name} with the concession itself"
                 );
             }
+            assert!(
+                live_update.contains("Craw Wurm"),
+                "CR 400.2: the graveyard was public"
+            );
             leaver.close(None).await.unwrap();
             remaining.close(None).await.unwrap();
 
-            let to_leaver = reconnect_frame(&table, P1).await.to_string();
-            for name in ["Shivan Dragon", "Serra Angel", "Craw Wurm"] {
-                assert!(to_leaver.contains(name), "the leaver reads their {name}");
+            for player in [P1, P0] {
+                let frame = reconnect_frame(&table, player).await.to_string();
+                let named: Vec<_> = ["Shivan Dragon", "Serra Angel", "Craw Wurm"]
+                    .into_iter()
+                    .filter(|name| frame.contains(name))
+                    .collect();
+                assert!(named.is_empty(), "{player:?} is sent {named:?}");
             }
-            let to_remaining = reconnect_frame(&table, P0).await.to_string();
-            assert!(
-                to_remaining.contains("Craw Wurm"),
-                "CR 400.2: the graveyard was public"
-            );
-            let leaks: Vec<_> = ["Shivan Dragon", "Serra Angel"]
-                .into_iter()
-                .filter(|name| to_remaining.contains(name))
-                .collect();
-            assert!(leaks.is_empty(), "P0 is sent {leaks:?}");
         })
         .await;
         table.server.abort();
