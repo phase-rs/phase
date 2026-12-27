@@ -2493,7 +2493,8 @@ impl ObjectRefs for OutsideGameSelection {
             }
             OutsideGameSelection::Sideboard { sideboard_index: _ }
             | OutsideGameSelection::BoosterPack { pack_slot: _ }
-            | OutsideGameSelection::Companion => {}
+            | OutsideGameSelection::Companion
+            | OutsideGameSelection::LimitedBasicLand { land_type: _ } => {}
         }
     }
 }

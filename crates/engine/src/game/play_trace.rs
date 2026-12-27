@@ -2979,6 +2979,7 @@ mod tests {
             prompt: PromptClass::Priority,
             next_object_id: 0,
             pile_disclosure: None,
+            top: None,
         };
         trace.record(&prior, entry, None);
     }
