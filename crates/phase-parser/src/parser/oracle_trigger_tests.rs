@@ -53751,6 +53751,59 @@ fn intervening_kicker_etb_payment_grammar() {
         );
     }
     assert!(parse_additional_cost_intervening_if("if he was kicked,", false).is_err());
+
+    // "that spell" names the cast spell, on any trigger source.
+    for (clause, same_as) in [
+        ("if that spell was kicked,", "if it was kicked,"),
+        ("if that spell was kicked twice,", "if it was kicked twice,"),
+        ("if that spell was bargained,", "if it was bargained,"),
+    ] {
+        assert_eq!(
+            parse_additional_cost_intervening_if(clause, false).unwrap(),
+            parse_additional_cost_intervening_if(same_as, false).unwrap(),
+            "{clause}"
+        );
+    }
+    // CR 702.33f: the linked kicker wording is about the object's own kicker.
+    assert!(parse_additional_cost_intervening_if(
+        "if that spell was kicked with its {2}{U} kicker,",
+        false
+    )
+    .is_err());
+}
+
+#[test]
+fn kicked_cast_spell_clause_is_a_trigger_condition() {
+    for (name, text) in [
+        (
+            "Hallar, the Firefletcher",
+            "Whenever you cast a spell, if that spell was kicked, put a +1/+1 counter on Hallar, then Hallar deals damage equal to the number of +1/+1 counters on it to each opponent.",
+        ),
+        (
+            "Bloodstone Goblin",
+            "Whenever you cast a spell, if that spell was kicked, this creature gets +1/+1 and gains menace until end of turn.",
+        ),
+    ] {
+        let trigger = parse_trigger_line(text, name);
+        assert_eq!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                origin: None,
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            }),
+            "{name}"
+        );
+        let mut link = trigger.execute.as_deref();
+        assert!(link.is_some(), "{name}: trigger body");
+        while let Some(ability) = link {
+            assert_eq!(ability.condition, None, "{name}");
+            link = ability.sub_ability.as_deref();
+        }
+    }
 }
 
 #[test]

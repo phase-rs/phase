@@ -22540,12 +22540,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
         if !chosen_modes.is_empty() {
             stamp.chosen_modes.clone_from(&chosen_modes);
         }
-        if additional_cost_payment_count > 0 {
-            stamp.additional_cost_payment_count = additional_cost_payment_count;
-            stamp
-                .additional_cost_payments
-                .clone_from(&additional_cost_payments);
-        }
+        // CR 603.4 + CR 702.166b: the same for the other additional costs
+        // (bargain), overwritten so an unpaid recast keeps no earlier stamp.
+        stamp.additional_cost_payment_count = additional_cost_payment_count;
+        stamp
+            .additional_cost_payments
+            .clone_from(&additional_cost_payments);
         if let Some(timing) = cast_timing {
             stamp.cast_timing_permission = Some(timing);
         }

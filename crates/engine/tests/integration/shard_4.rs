@@ -265,6 +265,7 @@ mod keyword_activation_cancel;
 mod keyword_grant_color;
 mod keyword_origins;
 mod kicked_instead_target;
+mod kicked_spell_cast_intervening_if;
 mod kicker_enters_with_keyword_rider;
 mod kicker_enters_with_quoted_rider;
 mod kicker_target_selection;
