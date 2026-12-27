@@ -3634,14 +3634,8 @@ fn finish_stack_resolution(
             // `entry.controller` stays correct here; a live control change is layered on
             // top of it by CR 400.7a, not substituted for it.
             //
-            // KNOWN LIMITATION (CR 614.12 + CR 110.2b), out of run: this default is what
-            // `ProposedEvent::affected_player`'s `ZoneChange` arm reads to route an
-            // as-enters replacement choice, which offers that choice to the CASTER even
-            // when a layer-2 effect has already moved control of this permanent spell.
-            // CR 614.12 says the choice should follow "continuous effects that already
-            // exist and would apply to the permanent" — i.e. the live controller. Closing
-            // it needs `ProposedEvent::ZoneChange` to carry the CR 110.2b base/live split
-            // as two values, a separate unit with its own gate run.
+            // CR 614.12: for spells with a pre-entry named choice, the choice
+            // and replacement ordering project control changes over this default.
             if let crate::types::proposed_event::ProposedEvent::ZoneChange {
                 controller_override,
                 ..

@@ -21563,12 +21563,67 @@ fn park_entry_controller_choice(
     ReplacementResult::NeedsChoice(player)
 }
 
-/// CR 614.1c + CR 614.12a: the choice an "As ~ enters, choose …" replacement
-/// asks for, when `def` has the shape whose choice is made before the
-/// permanent enters: a mandatory `Moved` self-replacement whose execute is a
-/// single persisting, player-chosen `Effect::Choose` (no follow-up chain, no
-/// condition). Shapes with a chained follow-up, a random selection, or a
-/// `MayCost` keep the post-entry continuation.
+/// CR 702.155b + CR 714.3b: a bounded choice can supply the entrant's counter
+/// count directly. Only consume this exact pair before entry, since doing so
+/// replaces execution of the entire chain.
+pub(super) fn as_enters_number_counter(def: &ReplacementDefinition) -> Option<&CounterType> {
+    use crate::types::ability::{AbilityKind, NumberDistinctness, TargetSelectionMode};
+
+    if def.event != ReplacementEvent::Moved
+        || !matches!(def.mode, ReplacementMode::Mandatory)
+        || def.condition.is_some()
+        || def.runtime_execute.is_some()
+        || !matches!(def.valid_card, Some(TargetFilter::SelfRef))
+        || def.destination_zone != Some(Zone::Battlefield)
+    {
+        return None;
+    }
+    let execute = def.execute.as_deref()?;
+    let tail = execute.sub_ability.as_deref()?;
+    let Effect::Choose {
+        chooser: ControllerRef::You,
+        choice_type:
+            ChoiceType::NumberRange {
+                min,
+                max: Some(max),
+                distinctness: NumberDistinctness::Repeatable,
+            },
+        persist: true,
+        selection: TargetSelectionMode::Chosen,
+    } = execute.effect.as_ref()
+    else {
+        return None;
+    };
+    if min > max {
+        return None;
+    }
+    let Effect::PutCounter {
+        counter_type,
+        count: QuantityExpr::Ref {
+            qty: QuantityRef::ChosenNumber,
+        },
+        target: TargetFilter::SelfRef,
+    } = tail.effect.as_ref()
+    else {
+        return None;
+    };
+    let pair =
+        AbilityDefinition::new(AbilityKind::Spell, execute.effect.as_ref().clone()).sub_ability(
+            AbilityDefinition::new(AbilityKind::Spell, tail.effect.as_ref().clone()),
+        );
+    (execute == &pair).then_some(counter_type)
+}
+
+pub(super) fn as_enters_number_counter_for_id(
+    state: &GameState,
+    rid: ReplacementId,
+) -> Option<&CounterType> {
+    as_enters_number_counter(replacement_definition_for_id(state, rid)?)
+}
+
+/// CR 614.1c + CR 614.12a: ask a mandatory, persistent self-entry choice
+/// before the permanent enters. Only a direct counter placement bound to
+/// the answer can accompany it. Other chains retain their continuation.
 pub(crate) fn as_enters_choice_type(def: &ReplacementDefinition) -> Option<&ChoiceType> {
     if def.event != ReplacementEvent::Moved
         || !matches!(def.mode, ReplacementMode::Mandatory)
@@ -21578,7 +21633,9 @@ pub(crate) fn as_enters_choice_type(def: &ReplacementDefinition) -> Option<&Choi
         return None;
     }
     let execute = def.execute.as_deref()?;
-    if execute.sub_ability.is_some() || execute.condition.is_some() {
+    if execute.condition.is_some()
+        || (execute.sub_ability.is_some() && as_enters_number_counter(def).is_none())
+    {
         return None;
     }
     match &*execute.effect {
@@ -21628,10 +21685,36 @@ pub(crate) fn object_has_pre_entry_choice(object: &GameObject) -> bool {
         .any(|def| as_enters_choice_type(def).is_some())
 }
 
+/// CR 110.2b + CR 400.7a + CR 614.12: a resolving spell carries its default
+/// controller for delivery. Project control changes for both its entry choice
+/// and replacement ordering, including re-scans after the answer (CR 616.1f).
+pub(crate) fn projected_stack_entry_choice_controller(
+    state: &GameState,
+    proposed: &ProposedEvent,
+) -> Option<PlayerId> {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to: Zone::Battlefield,
+        controller_override: Some(_),
+        ..
+    } = proposed
+    else {
+        return None;
+    };
+    let object = state.objects.get(object_id)?;
+    if object.zone != Zone::Stack || !object_has_pre_entry_choice(object) {
+        return None;
+    }
+    super::filter::BattlefieldEntrantProjection::for_battlefield_entry(state, proposed)?
+        .entrant()
+        .map(|entrant| entrant.controller)
+}
+
 /// The prompt a pre-entry as-enters choice raises.
 struct AsEntersChoice {
-    /// CR 110.2 + CR 110.2a: the player who will control the permanent as it
-    /// enters — the controller override the entry carries, else its owner.
+    /// CR 110.2 + CR 110.2b: the entering controller, including control
+    /// changes that follow a permanent spell onto the battlefield.
     player: PlayerId,
     choice_type: ChoiceType,
     options: Vec<String>,
@@ -21663,7 +21746,9 @@ fn as_enters_named_choice(
         return None;
     };
     let entrant = state.entering_or_live_object(*object_id)?;
-    let player = controller_override.unwrap_or(entrant.owner);
+    let player = projected_stack_entry_choice_controller(state, proposed)
+        .or(*controller_override)
+        .unwrap_or(entrant.owner);
     let options = crate::game::effects::choose::as_enters_choice_options(
         state,
         &choice_type,

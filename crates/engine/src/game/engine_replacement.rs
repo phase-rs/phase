@@ -4856,21 +4856,50 @@ pub(super) fn handle_entry_named_choice(
             "as-enters choice has no pending battlefield entry".to_string(),
         ));
     }
+    let rid = state
+        .pending_replacement
+        .as_ref()
+        .expect("a live pre-entry choice owns the pending replacement")
+        .candidates[0];
+    let attributes = effects::choose::chosen_attributes_for_choice(choice_type, choice);
+    // CR 714.3b + CR 122.6: only this answer supplies the initial count.
+    // Later counter replacements may change the placement independently.
+    let counter =
+        if let Some(kind) = super::replacement::as_enters_number_counter_for_id(state, rid) {
+            let [ChosenAttribute::Number(count)] = attributes.as_slice() else {
+                return Err(EngineError::InvalidAction(
+                    "entry counter requires a number".to_string(),
+                ));
+            };
+            Some((kind.clone(), *count))
+        } else {
+            None
+        };
     let pending = state
         .pending_replacement
         .as_mut()
         .expect("a live pre-entry choice owns the pending replacement");
     pending.pin_delivery_boundary();
-    let rid = pending.candidates[0];
+    if let Some(counter) = counter {
+        let (ProposedEvent::ZoneChange {
+            enter_with_counters,
+            ..
+        }
+        | ProposedEvent::OutsideGameCardEntry {
+            enter_with_counters,
+            ..
+        }) = &mut pending.proposed
+        else {
+            unreachable!("a live pre-entry choice parks a battlefield entry");
+        };
+        enter_with_counters.push(counter);
+    }
     let enter_with_choices = super::replacement::proposed_entry_choices_mut(&mut pending.proposed)
         .expect("a live pre-entry choice parks a battlefield entry");
     enter_with_choices
         .get_or_insert_with(Default::default)
         .0
-        .extend(effects::choose::chosen_attributes_for_choice(
-            choice_type,
-            choice,
-        ));
+        .extend(attributes);
     // Mark before re-entering the ordinary handler so the choice is not raised
     // again while that handler applies this same replacement.
     pending.proposed.mark_applied(rid);
