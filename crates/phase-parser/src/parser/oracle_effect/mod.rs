@@ -70428,7 +70428,9 @@ mod additional_phase_recipient_subject_tests {
     }
 
     #[test]
-    fn lightning_runner_full_oracle_keeps_payment_compound_unsupported() {
+    fn lightning_runner_gates_untap_and_combat_on_payment() {
+        use crate::types::ability::{EffectScope, SubAbilityLink, TapStateChange};
+
         let text = "Double strike, haste\nWhenever this creature attacks, you get {E}{E} (two energy counters), then you may pay eight {E}. If you pay, untap all creatures you control, and after this phase, there is an additional combat phase.";
         let parsed = parse_oracle_text(
             text,
@@ -70438,39 +70440,59 @@ mod additional_phase_recipient_subject_tests {
             &["Human".into(), "Warrior".into()],
         );
         assert_eq!(parsed.triggers.len(), 1);
-        let execute = parsed.triggers[0]
+        assert_eq!(parsed.triggers[0].mode, TriggerMode::Attacks);
+        let gain = parsed.triggers[0]
             .execute
-            .as_ref()
+            .as_deref()
             .expect("attack trigger body");
-        let mut pending = vec![execute.as_ref()];
-        let mut saw_gap = false;
-        while let Some(def) = pending.pop() {
-            assert!(
-                !matches!(
-                    *def.effect,
-                    Effect::AdditionalPhase { .. } | Effect::SetTapState { .. }
-                ),
-                "payment-gated semantics must not leak: {def:?}"
-            );
-            if matches!(&*def.effect, Effect::Unimplemented { name, .. } if name == "additional_phase")
-            {
-                saw_gap = true;
-            }
-            pending.extend(
-                [def.sub_ability.as_deref(), def.else_ability.as_deref()]
-                    .into_iter()
-                    .flatten(),
-            );
-        }
-        assert!(
-            saw_gap,
-            "the production trigger body reaches canonical additional_phase refusal"
-        );
-        assert!(parsed.abilities.is_empty());
+        let pay = gain.sub_ability.as_deref().expect("payment");
+        let untap = pay.sub_ability.as_deref().expect("untap");
+        let combat = untap.sub_ability.as_deref().expect("combat");
         assert_eq!(
-            recipients("Lightning Runner", "Creature", None, text),
-            vec![None]
+            *gain.effect,
+            Effect::GainEnergy {
+                amount: QuantityExpr::Fixed { value: 2 }
+            }
         );
+        assert_eq!(
+            *pay.effect,
+            Effect::PayCost {
+                cost: AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Fixed { value: 8 }
+                },
+                scale: None,
+                payer: TargetFilter::Controller,
+            }
+        );
+        assert!(pay.optional);
+        assert_eq!(untap.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(
+            *untap.effect,
+            Effect::SetTapState {
+                scope: EffectScope::All,
+                state: TapStateChange::Untap,
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            }
+        );
+        assert_eq!(combat.sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(
+            *combat.effect,
+            Effect::AdditionalPhase {
+                recipient: ExtraPhaseRecipient::NoPlayer,
+                count: QuantityExpr::Fixed { value: 1 },
+                segment: TurnSegment::Phase(PhaseGroup::Combat),
+                after: ExtraPhaseAnchor::ThisPhase { named: None },
+                followed_by: vec![],
+                attacker_restriction: None,
+            }
+        );
+        assert!(combat.sub_ability.is_none());
+        assert!([gain, pay, untap, combat]
+            .iter()
+            .all(|def| def.else_ability.is_none()));
+        assert!(!gain.optional && !untap.optional && !combat.optional);
+        assert!(gain.condition.is_none() && pay.condition.is_none() && combat.condition.is_none());
+        assert!(parsed.abilities.is_empty());
     }
 
     #[test]

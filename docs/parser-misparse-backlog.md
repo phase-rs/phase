@@ -1441,7 +1441,6 @@ per-player target announcement.
 - Glyph of Destruction
 - Goblin Barrage
 - Goblin Welder
-- Godsend
 - Gomazoa
 - Grappling Kraken
 - Grasping Tentacles
@@ -1826,7 +1825,6 @@ per-player target announcement.
 - Lavalanche
 - Lich Lord of Unx
 - Life and Limb
-- Lightning Runner
 - Lignify
 - Lim-Dûl's Paladin
 - Liquid Fire
