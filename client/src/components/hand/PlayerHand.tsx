@@ -6,6 +6,7 @@ import type { MotionValue, PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { CardImage } from "../card/CardImage.tsx";
+import { CardBackFallback } from "../card/CardBackFallback.tsx";
 import { UnimplementedMechanicsBadge } from "../card/UnimplementedMechanicsBadge.tsx";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { spellCostDisplay } from "../../viewmodel/costLabel.ts";
@@ -48,9 +49,11 @@ import {
 import { useCanActivateCompanion, useHandArea, type HandAreaSection } from "../../hooks/useHandArea.ts";
 import { pendingCastForSeat } from "../../viewmodel/pendingCast.ts";
 import { useFlightVeil, useHandFlightVeil } from "../../hooks/useFlightVeil.ts";
+import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { useStillPendingCast } from "../../hooks/useStillPendingCast.ts";
 import { centreBandWithHand } from "../../hooks/useBandCentring.ts";
 import { afterReorderFlight, useRestingHover } from "../../hooks/useRestingHover.ts";
+import { isWatchedCardBack } from "../../viewmodel/cardProps.ts";
 import { ZONE_THEME, type ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
 import { useCardOrganizer } from "../modal/cardChoice/useCardOrganizer.ts";
 import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.tsx";
@@ -65,6 +68,7 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   handHoldPatchGeometry,
+  handOrganization,
   insideHandDropZone,
   playerHandFanSizingStyle,
   slimHandCardRotation,
@@ -191,6 +195,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     (s) => s.gameState?.derived?.prospective_storm_counts ?? EMPTY_STORM_COUNTS,
   );
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
+  const heldObject = mobileHandGesture ? objects?.[mobileHandGesture.objectId] : undefined;
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const requestInspect = useUiStore((s) => s.requestInspect);
@@ -225,9 +230,13 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `player.hand` or touches the engine — it only permutes/hides what is shown.
   // While a sort or filter is active the displayed order diverges from
   // `player.hand`, so drag-to-reorder (ReorderHand) is suppressed below.
-  const handSort = usePreferencesStore((s) => s.handSort);
+  const gameMode = useGameStore((s) => s.gameMode);
+  const isSpectating = gameMode === "spectate";
+  const heldCardHidden = heldObject !== undefined && isWatchedCardBack(heldObject, gameMode);
+  const ownSort = usePreferencesStore((s) => s.handSort);
   const setHandSort = usePreferencesStore((s) => s.setHandSort);
-  const handFilter = useUiStore((s) => s.handFilter);
+  const ownFilter = useUiStore((s) => s.handFilter);
+  const { sort: handSort, filter: handFilter } = handOrganization(ownSort, ownFilter, gameMode);
   const setHandFilter = useUiStore((s) => s.setHandFilter);
   // Customize Layout reaches the table seam grips the resting slim-bar hand strip lies over: there the strip takes no
   // presses (its cards still do). A board choice that disables the hand keeps it disabled.
@@ -242,7 +251,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     [dropped, dropShown, handAreaIds],
   );
   // A card left out of the fan shifts every slot after it, so a drop would name the wrong place.
-  const reorderLocked = pendingObjectId != null
+  // A watcher moves nobody's cards.
+  const reorderLocked = isSpectating || pendingObjectId != null
     || (stillPendingId != null && (player?.hand.includes(stillPendingId) ?? false));
 
   useEffect(() => {
@@ -279,7 +289,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   // `CompanionToHand` the engine flips `used` AND creates the real hand
   // GameObject, so a still-shown ghost would duplicate the real card.
   const canActivateCompanion = useCanActivateCompanion();
-  const isSpectating = useGameStore((s) => s.gameMode === "spectate");
 
   /** The card's available next step, shared by tap and release. */
   const planPlay = useCallback(
@@ -397,6 +406,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const {
     handlers: handScrubHandlers,
     consumeClick: consumeHandScrubClick,
+    invalidateScrub,
   } = useHandScrubPreview(handContainerRef, isMobile, {
     isPlayable: isMobileHandCardPlayable,
     canReleaseToCast: canReleaseMobileHandCardToCast,
@@ -405,6 +415,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     onReleaseToCast: commitHandPlay,
     onPreviewRelease: resumeHover,
   });
+
+  useLayoutEffect(() => {
+    if (heldCardHidden) invalidateScrub();
+  }, [heldCardHidden, invalidateScrub]);
 
   const previewManaPayment = useCallback((objectId: number) => {
     const requestId = ++manaPaymentPreviewRequestId.current;
@@ -860,7 +874,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     ? slimHandRestingPose(fan, index, peekMetrics).restingY
     : verticalMetrics.restingY;
 
-  const organizerVisible = !isMobile && handCardIds.length > 0;
+  const organizerVisible = !isMobile && !isSpectating && handCardIds.length > 0;
 
   if (!player || !objects) return null;
 
@@ -1034,6 +1048,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
             <HandCard
               key={obj.id}
               objectId={obj.id}
+              showsBack={isWatchedCardBack(obj, gameMode)}
               cardName={obj.name}
               oracleId={obj.printed_ref?.oracle_id}
               faceName={obj.printed_ref?.face_name}
@@ -1193,11 +1208,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       </div>
       <MobileHeldHandCard
         gesture={mobileHandGesture}
-        object={
-          mobileHandGesture && objects[mobileHandGesture.objectId]
-            ? objects[mobileHandGesture.objectId]
-            : null
-        }
+        object={heldCardHidden ? null : heldObject ?? null}
         stormCopyCount={
           mobileHandGesture
             ? prospectiveStormCounts[String(mobileHandGesture.objectId)]
@@ -1211,6 +1222,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
 
 interface HandCardProps {
   objectId: number;
+  /** A watched player's hidden card: a card back that takes no pointer. */
+  showsBack: boolean;
   cardName: string;
   oracleId?: string;
   faceName?: string;
@@ -1264,8 +1277,20 @@ interface HandCardProps {
   onMouseLeave: (id: number, relatedTarget: EventTarget | null) => void;
 }
 
+/** The same back as in the other players' hands. */
+function HandCardBack({ objectId, className }: { objectId: number; className: string }) {
+  return (
+    <CardBackFallback
+      sleeve={useObjectBack(objectId)}
+      className={`${className} border border-gray-600 shadow-md`}
+      style={{ width: "var(--hand-card-w)", height: "var(--hand-card-h)" }}
+    />
+  );
+}
+
 const HandCard = memo(function HandCard({
   objectId,
+  showsBack,
   cardName,
   oracleId,
   faceName,
@@ -1322,7 +1347,7 @@ const HandCard = memo(function HandCard({
   );
   const isMobileDragged = useUiStore(
     (s) =>
-      s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
+      !showsBack && s.mobileHandGesture?.objectId === objectId && s.mobileHandGesture.phase !== "preview",
   );
   const veil = useHandFlightVeil(objectId);
   const flightHidden = veil.hidden;
@@ -1606,6 +1631,7 @@ const HandCard = memo(function HandCard({
       data-carry-slot={carry.enabled || undefined}
       data-hand-rotation={rotation}
       data-object-id={objectId}
+      data-card-back={showsBack || undefined}
       layout={carry.enabled}
       initial={carry.enabled && !flightHidden ? { opacity: 0, y: restingY + 10 } : false}
       animate={{
@@ -1655,6 +1681,9 @@ const HandCard = memo(function HandCard({
         marginLeft: isMobileDragged ? 0 : marginLeft,
         zIndex: slimBar ? undefined : zIndex,
         visibility: veil.invisible ? "hidden" : undefined,
+        // On a phone a tap still passes through the card to open the drawer.
+        // The variable is for the face inside: index.css gives it the pointer back while cards carry.
+        ...(showsBack && !isMobile ? { pointerEvents: "none" as const, "--tap-through-events": "none" } : {}),
       }}
       {...(isMobile ? {
         // A tablet hold can outlive the layout switch. Only its own click
@@ -1723,6 +1752,7 @@ const HandCard = memo(function HandCard({
       >
         <AbilityChoiceRing objectId={objectId} radiusClass={radiusClass} />
         <div data-hand-card-face className={isZoomSource ? "opacity-0" : undefined}>
+        {showsBack ? <HandCardBack objectId={objectId} className={radiusClass} /> : <>
         <CardImage
           cardName={cardName}
           size="normal"
@@ -1742,11 +1772,12 @@ const HandCard = memo(function HandCard({
         <div className="pointer-events-none absolute inset-0 @container">
           <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
         </div>
+        </>}
         </div>
         {/* Outside the face: the warning stays when the face is handed to the zoom. */}
-        <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />
+        {!showsBack && <UnimplementedMechanicsBadge mechanics={unimplementedMechanics} variant="overlay" />}
         {/* The storm count stays visible: the zoom does not draw it. */}
-        {stormCopyCount !== undefined && (
+        {!showsBack && stormCopyCount !== undefined && (
           <StormCopyBadge count={stormCopyCount} variant="fan" />
         )}
         {/* Inner-edge drop highlights. Always rendered, normally invisible; their
