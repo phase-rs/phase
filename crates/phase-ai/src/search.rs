@@ -1679,13 +1679,15 @@ fn best_admitted(scored: Vec<(engine::ai_support::CandidateAction, f64)>) -> Opt
 }
 
 /// CR 732.2a: `ai_player`'s answer to the loop offer it proposes, the best of its issued
-/// `candidates` the policies admit, taken directly so every difficulty answers it the same way.
+/// `candidates` the policies admit and the legality gate accepts, taken directly so every
+/// difficulty answers it the same way.
 fn proposer_loop_answer(
     state: &GameState,
     ai_player: PlayerId,
     candidates: impl FnOnce() -> Vec<engine::ai_support::CandidateAction>,
     config: &AiConfig,
     session: &Arc<AiSession>,
+    prompt_answers: PromptAnswerValidation,
 ) -> Option<GameAction> {
     if !matches!(
         &state.waiting_for,
@@ -1693,14 +1695,18 @@ fn proposer_loop_answer(
     ) {
         return None;
     }
-    best_admitted(admitted_scores(
+    let mut scored = admitted_scores(
         state,
         &build_decision_context(state),
         ai_player,
         candidates(),
         config,
         session,
-    ))
+    );
+    scored.retain(|(candidate, _)| {
+        PlannerServices::candidate_is_valid(state, candidate, prompt_answers)
+    });
+    best_admitted(scored)
 }
 
 /// `candidates` with their scores, in their order, kept when the tactical gate admits them, the
@@ -4471,6 +4477,7 @@ fn score_candidates_core_for_root(
         || root_issued_candidates(state, ai_player, root),
         config,
         session,
+        prompt_answers,
     ) {
         return vec![(action, 1.0)];
     }
