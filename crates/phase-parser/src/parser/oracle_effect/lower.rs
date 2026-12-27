@@ -12678,6 +12678,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: None,
         sub_ability: None,
@@ -12761,6 +12762,7 @@ pub(super) fn try_parse_bidirectional_prevent(
         scope,
         damage_source_filter: None,
         prevention_duration: prevention_duration.clone(),
+        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
     };
 
     // CR 601.2c + CR 608.2c: a declared "target <X>" recipient is chosen once,
@@ -12790,6 +12792,7 @@ pub(super) fn try_parse_bidirectional_prevent(
             scope,
             damage_source_filter: Some(anaphor_filter),
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
     );
     by_ability.sub_link = SubAbilityLink::SequentialSibling;
