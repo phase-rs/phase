@@ -9907,8 +9907,8 @@ pub(crate) struct LibrarySearchMemory {
     pub(crate) originals: Option<BTreeMap<ObjectId, GameObject>>,
     /// The viewer whose search window a view holds open.
     pub(crate) open: Option<PlayerId>,
-    /// The viewers whose own library a view searched with no window open, until the replay reads
-    /// its recorded answer at that search.
+    /// The searchers whose own library a view searched with no window open; a replay takes its
+    /// holder's at its next beat.
     pub(crate) unwindowed: BTreeSet<PlayerId>,
 }
 

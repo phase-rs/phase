@@ -650,7 +650,7 @@ fn prepare_scoped_group(
                 .map(|(_, _, identity)| identity.object_id)
                 .collect::<Vec<_>>();
             state.remember_card_identities(search.learned_audience().iter().copied(), &looked_at);
-            // CR 701.23i: a simultaneous search is not its searcher's alone, so it keeps no record.
+            // CR 701.23i: the simultaneous protocol keeps no record, even when only one player searches.
             state
                 .install_library_search(search, crate::types::game_state::SearchMemoryWrite::Clear);
         }
