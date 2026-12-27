@@ -95,7 +95,8 @@ pub(crate) struct ParsedEffectClause {
     /// from its "and" continuation (`try_split_targeted_compound`), which is then its own
     /// `sub_ability` checked against its own text there. `None` when the clause's text is
     /// the head's alone. Parser bookkeeping for the block-history guard
-    /// (`instruction_drops_block_partner`); never lowered.
+    /// (`instruction_drops_block_partner`) and for the chunk loop's recipient rewrites,
+    /// which must not retarget a head by its continuation's pronoun; never lowered.
     #[serde(skip)]
     pub(crate) head_text: Option<String>,
     /// CR 611.2e + CR 608.2c: when this clause's continuous effect begins to apply to a
@@ -2085,13 +2086,19 @@ pub(crate) enum HandRevealImperativeAst {
         /// <quantity>" count; `None` keeps `cardinality`.
         choice_count: Option<crate::types::ability::QuantityExpr>,
     },
+    /// CR 701.20a + CR 608.2d: "reveal a [type] card from your hand": the
+    /// controller chooses one matching card, and only that card is revealed.
+    /// `filter` is `None` when the text names no type. Lowers to `ChooseFromZone`
+    /// over the hand with a chained `Reveal`.
+    RevealChosen { filter: Option<TargetFilter> },
     /// CR 107.1c + CR 701.20a: "reveal any number of [type] cards" whose card
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
     /// with power 5 or greater", Rosheen's "cards with {X} in their mana cost").
     /// Without a filter the selection could reveal nothing, so it lowers to an
     /// explicit unimplemented gap rather than a silently empty reveal. `gap` is the
     /// coverage category: the same refusal covers a fused "and you choose …" whose
-    /// restriction is unread.
+    /// restriction is unread, and a one-card own-hand reveal with an unread tail
+    /// (Squirrel Farm).
     UnreadableCardFilter { gap: &'static str, fragment: String },
     /// CR 701.20a: a counted reveal from a hand — "reveals X cards from their
     /// hand, where X is …", "reveals a card at random from their hand". `target`
