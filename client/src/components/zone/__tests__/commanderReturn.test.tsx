@@ -13,7 +13,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
-import { CommanderCardZone } from "../CommanderCardZone.tsx";
+import { CommandDock } from "../CommandDock.tsx";
 
 const images = vi.hoisted(() => ({ src: "/commander.png" as string | null }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -37,7 +37,7 @@ function stage(...moves: [GameObject, Zone][]) {
     data: { object_id: id, from, to: "Command", record: { entered_incarnation: 2 } },
   }));
   setGameStoreForTest({ gameState: state.withObjects(...away).build(), lastCommittedSeq: 0, presentedEvents: null });
-  render(<CommanderCardZone playerId={0} />);
+  render(<div data-testid="dock-port"><CommandDock playerId={0} isMirrored={false} /></div>);
   for (const event of events) rememberCommanderReturn(event, post, 1, false);
   return () => act(() => {
     useGameStore.getState().commitEngineSnapshot({ state: post, seq: 1, legalResult: buildLegalActionsResult() }, {
@@ -88,7 +88,8 @@ beforeEach(() => {
     media: query, matches: false, addEventListener() {}, removeEventListener() {},
     addListener() {}, removeListener() {},
   }));
-  usePreferencesStore.setState({ animationSpeedMultiplier: 1, vfxQuality: "full" });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 80, 112));
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, vfxQuality: "full", commandZoneDisplay: "inline" });
   images.src = "/commander.png";
 });
 
@@ -200,15 +201,41 @@ describe("a commander returning to its tile", () => {
     expect(tax).not.toHaveAttribute("data-commander-return-glow");
   });
 
-  it("shows the name fallback at the deadline when there is no picture", async () => {
+  it("shows the name immediately and lights only the tax without a picture", async () => {
     images.src = null;
     const commander = COMMANDER.build();
     stage([commander, "Library"])();
     const picture = art(commander.name);
-    expect(picture).not.toBeVisible();
-    await advance(1_000);
+    expect(screen.getByTestId("card-art-fallback")).toBeVisible();
+    expect(picture).toHaveTextContent(commander.name);
+    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(screen.getByText("Tax: +2")).toHaveAttribute("data-commander-return-glow", "still");
+    await advance(40);
+    expect(hasLine(picture)).toBe(false);
+  });
+
+  it("does not flash the closed compact thumbnail in tax-only mode", () => {
+    usePreferencesStore.setState({ commandZoneDisplay: "compact", vfxQuality: "minimal" });
+    const commander = COMMANDER.build();
+    stage([commander, "Hand"])();
+    expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    expect(art(commander.name)).toBeVisible();
+    expect(document.querySelector("[data-commander-return-glow]")).toBeNull();
+  });
+
+  it("skips a tile scrolled fully above the dock's visible band", async () => {
+    const commander = COMMANDER.build();
+    const commit = stage([commander, "Exile"]);
+    const port = screen.getByTestId("dock-port");
+    port.style.overflowY = "auto";
+    port.getBoundingClientRect = () => new DOMRect(10, 122, 80, 112);
+    commit();
+    const picture = art(commander.name);
     expect(picture).toBeVisible();
-    expect(screen.getByTestId("card-art-fallback")).toHaveTextContent(commander.name);
+    supplyImage(commander.name);
+    await advance(40);
+    expect(hasLine(picture)).toBe(false);
+    expect(document.querySelector("[data-commander-return-glow]")).toBeNull();
   });
 
   it.each(["instant", "hidden tab", "stack"] as const)("leaves the tile untouched: %s", async (mode) => {

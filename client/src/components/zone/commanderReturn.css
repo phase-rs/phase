@@ -1,11 +1,12 @@
 /* The picture animates under the live command-zone tint and chrome. */
-[data-commander-return-art][data-commander-phase="waiting"] { opacity: 0; }
+/* A failed source can be replaced by the name tile during either phase. */
+[data-commander-return-art][data-commander-phase="waiting"]:has(img) { opacity: 0; }
 
-[data-commander-return-art][data-commander-phase="line"] {
+[data-commander-return-art][data-commander-phase="line"]:has(img) {
   animation: commander-return-wipe 350ms linear both;
 }
 
-:has(> [data-commander-return-art][data-commander-phase="line"])::after {
+:has(> [data-commander-return-art][data-commander-phase="line"] img)::after {
   content: "";
   position: absolute;
   inset-inline: 0;

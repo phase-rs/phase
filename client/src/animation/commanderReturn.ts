@@ -4,6 +4,7 @@ import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
 import { rememberCardLanding } from "./cardLanding.ts";
 import { trackFlight } from "./presentationTail.ts";
+import { visibleSlotBand } from "./stackAnchor.ts";
 import type { AnimationEvent } from "./types.ts";
 
 const DECODE_WAIT_MS = 1_000;
@@ -53,9 +54,11 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   const { animationSpeedMultiplier, vfxQuality } = usePreferencesStore.getState();
   if (animationSpeedMultiplier <= 0 || document.hidden) return;
   const art = surface.querySelector<HTMLElement>("[data-commander-return-art]");
-  const glow = surface.querySelector<HTMLElement>("[data-commander-return-tax]")
-    ?? surface.querySelector<HTMLElement>("[data-commander-return-place]");
-  if (!art || !glow) return;
+  if (!art || !visibleSlotBand(art, art.getBoundingClientRect()).width) return;
+  const tax = surface.querySelector<HTMLElement>("[data-commander-return-tax]");
+  const taxOnly = reduced || skipsDrawMotion() || vfxQuality === "minimal" || !art.querySelector("img");
+  const glow = tax ?? surface.querySelector<HTMLElement>("[data-commander-return-place]");
+  if (!glow || (taxOnly && !tax)) return;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
@@ -68,13 +71,13 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   };
   const finish = trackFlight(seq, stop);
   const start = (decoded: boolean) => {
-    if (stopped || !art.isConnected) return stop();
+    if (stopped || !art.isConnected || (!decoded && !tax)) return stop();
     if (decoded) art.dataset.commanderPhase = "line";
     else delete art.dataset.commanderPhase;
     glow.dataset.commanderReturnGlow = decoded ? "pop" : "still";
     timer = setTimeout(stop, CLEAR_PHASE_MS);
   };
-  if (reduced || skipsDrawMotion() || vfxQuality === "minimal") {
+  if (taxOnly) {
     start(false);
     return;
   }
@@ -82,23 +85,29 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   art.dataset.commanderPhase = "waiting";
   let image: HTMLImageElement | null = null;
   let source = "";
-  let decoded = false;
+  let decoded: boolean | undefined;
   joinBatch(post, {
-    start,
+    start: (ready) => start(ready && decoded === true),
     ready: () => {
       if (stopped || !art.isConnected) return true;
       const current = art.querySelector("img");
-      const url = current?.currentSrc || current?.src || "";
-      if (!current?.complete || !current.naturalWidth) return false;
+      if (!current || (current.complete && !current.naturalWidth)) {
+        decoded = false;
+        return true;
+      }
+      if (!current.complete) return false;
+      const url = current.currentSrc || current.src;
       if (current !== image || url !== source) {
         image = current;
         source = url;
-        decoded = false;
+        decoded = undefined;
         void current.decode().then(() => {
           if (image === current && source === url) decoded = true;
-        }, () => {}); // A failed or replaced image gets the normal tile at the deadline.
+        }, () => {
+          if (image === current && source === url) decoded = false;
+        });
       }
-      return decoded;
+      return decoded !== undefined;
     },
   });
 }
