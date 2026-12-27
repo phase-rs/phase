@@ -4739,7 +4739,9 @@ mod codec_bridge_tests {
                     assert!(choices.contains(&bears));
                     submit(controller, GameAction::SelectCards { cards: vec![bears] }).unwrap();
                 }
-            } else if name == "Burst Lightning" {
+            }
+            // A paid casualty is not a kick, so the target is asked before the kicker.
+            if name == "Burst Lightning" {
                 submit(
                     controller,
                     GameAction::SelectTargets {

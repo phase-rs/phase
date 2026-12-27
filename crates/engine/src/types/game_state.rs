@@ -2506,7 +2506,16 @@ fn is_battlefield_zone(zone: &Zone) -> bool {
 #[serde(tag = "type", content = "data")]
 pub enum ActivationTargetFact {
     Player(PlayerId),
-    Object { id: ObjectId, lki: Box<LKISnapshot> },
+    Object {
+        id: ObjectId,
+        lki: Box<LKISnapshot>,
+        /// CR 109.2: the zone the target was in when the ability was activated.
+        #[serde(
+            default = "battlefield_zone",
+            skip_serializing_if = "is_battlefield_zone"
+        )]
+        zone: Zone,
+    },
 }
 
 /// Snapshot of a spell's characteristics at cast time for per-turn history queries.
@@ -15617,7 +15626,8 @@ pub struct PendingCast {
     /// gift, ...) were announced through the queue before targets. Once targets
     /// are chosen, the additional-cost authority still collects the spell's
     /// other costs (a required sacrifice, a printed choice, a cost an effect
-    /// imposes for the chosen targets) and does not offer the queue again.
+    /// imposes for the chosen targets) and does not offer the queue again. A
+    /// kicker declared before targets takes the same route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyword_queue_before_targets: bool,
     /// CR 601.2b + CR 601.2f: retain the alternative declaration across
@@ -15626,10 +15636,10 @@ pub struct PendingCast {
     pub alternative_cost_election: SpellAlternativeCostElection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_kickers_to_pay: Vec<KickerVariant>,
-    /// CR 702.33f: Non-repeatable kicker options the player has declined in
-    /// the current casting announcement. Paid options are tracked on
-    /// `ability.context.kickers_paid`; this list only prevents re-prompting
-    /// declined sibling kickers.
+    /// CR 702.33c + CR 702.33f: kicker costs the player has finished declaring
+    /// in the current casting announcement, including a multikicker's. Paid
+    /// options are tracked on `ability.context.kickers_paid`; this list only
+    /// prevents re-prompting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_kickers: Vec<KickerVariant>,
     /// CR 702.51c: Creatures tapped to pay this spell's convoke cost.
@@ -16172,6 +16182,12 @@ pub enum PendingCostMoveResume {
         /// `handle_replacement_choice`; resumption starts with the next object.
         paused_at_index: usize,
         destination: Zone,
+        /// CR 401.4: where in the library the cards still to be moved go, for a
+        /// cost that puts chosen cards on the top or bottom. `None` for every
+        /// other destination, and for a source's own move, which has no card
+        /// left to place once it has paused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_position: Option<LibraryPosition>,
         completion: PendingCostMoveCompletion,
         /// CR 118.11: the number of objects this cost CALLED FOR, owed to
         /// `last_effect_count` once every parked move has settled. A deterministic
@@ -20881,6 +20897,14 @@ pub enum PayCostKind {
     ExileFromZone {
         zone: ExileCostSourceZone,
     },
+    /// CR 118.3 + CR 401.4: Put cards the payer chooses from their own hand or
+    /// graveyard on the top or bottom of their library (Penance, Battlefield
+    /// Scrounger). The payer owns those cards, so the order they are chosen in is
+    /// the owner's arrangement: the first chosen ends up nearest the top.
+    PutIntoLibrary {
+        zone: ExileCostSourceZone,
+        position: LibraryPosition,
+    },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
     /// the dual-zone `TargetFilter` the choices were drawn from; the handler
@@ -25039,6 +25063,27 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
     validate_final_part_at_boundary(state, None)
 }
 
+/// CR 608.2g: whether the prompt belongs to a spell that is cast during a resolution. That
+/// resolution is not done, also when none of its instructions follow the cast.
+fn announces_resolution_cast(state: &GameState) -> bool {
+    let card = match &state.waiting_for {
+        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
+    };
+    card.and_then(|card| state.objects.get(&card))
+        .is_some_and(|object| {
+            object.casting_permissions.iter().any(|permission| {
+                matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        resolution_cleanup: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
@@ -25237,6 +25282,7 @@ fn validate_final_part_at_boundary(
             StackReportDebt::Instructions { entry: id }
                 if entry.id == id
                     && (casting_parent == Some(id)
+                        || announces_resolution_cast(state)
                         || !crate::game::engine::resolution_instructions_are_done(state)) => {}
             StackReportDebt::SpellDelivery {
                 spell,
@@ -29584,10 +29630,12 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
         // CR 702.167a: craft materials from the battlefield or the graveyard.
         PayCostKind::ExileMaterials { .. } => &[Zone::Battlefield, Zone::Graveyard],
-        PayCostKind::ExileFromZone { zone } => match zone {
-            ExileCostSourceZone::Hand => &[Zone::Hand],
-            ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
-        },
+        PayCostKind::ExileFromZone { zone } | PayCostKind::PutIntoLibrary { zone, .. } => {
+            match zone {
+                ExileCostSourceZone::Hand => &[Zone::Hand],
+                ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
+            }
+        }
         PayCostKind::ExileFromManaZone { zone } | PayCostKind::ExileAggregate { zone, .. } => {
             std::slice::from_ref(zone)
         }
@@ -59548,6 +59596,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // oscillating designations that a loop body can drift on a stable object.
         && x.intensity == y.intensity // Alchemy Intensify accumulator
         && x.perpetual_mods == y.perpetual_mods // perpetual-edit accumulator
+        && x.perpetual_pt_bases == y.perpetual_pt_bases // CR 208.4b base power and toughness
         && x.stickers == y.stickers // CR 123.1 sticker accumulator
         && x.class_level == y.class_level // CR 716.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket
@@ -73829,6 +73878,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
@@ -73888,6 +73938,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73909,6 +73960,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73939,6 +73991,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..
             } if deferred_cost_events.is_empty() && departure_record_indices.is_empty()
         ));
+    }
+
+    /// CR 401.4: a paused cost move keeps its library position; a root saved
+    /// before the field existed reads as having none.
+    #[test]
+    fn cast_cost_move_root_library_position_is_additive_on_the_wire() {
+        let root = |library_position| PendingCostMoveResume::Cast {
+            player: PlayerId(0),
+            pending: None,
+            chosen: vec![ObjectId(3), ObjectId(4)],
+            paused_at_index: 0,
+            destination: Zone::Library,
+            library_position,
+            completion: PendingCostMoveCompletion::FinishPending,
+            requested_cost_count: None,
+            deferred_cost_events: vec![],
+            departure_record_indices: vec![],
+            completed_action: None,
+            departure_snapshots: vec![],
+        };
+        let reload = |json: &str| match serde_json::from_str(json).expect("deserialize the root") {
+            PendingCostMoveResume::Cast {
+                library_position, ..
+            } => library_position,
+            other => panic!("expected a cast root, got {other:?}"),
+        };
+        let json = serde_json::to_string(&root(None)).expect("serialize");
+        assert!(!json.contains("library_position"), "{json}");
+        assert_eq!(reload(&json), None);
+
+        let json = serde_json::to_string(&root(Some(LibraryPosition::Bottom))).expect("serialize");
+        assert_eq!(reload(&json), Some(LibraryPosition::Bottom));
     }
 
     /// N1 (P5b-1, C5b1.4): CR 104.4b + CR 608.2h: `normalize_for_loop` keeps
@@ -84160,6 +84244,21 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 spell: dummy_pending(),
             },
         }));
+        for (zone, position) in [
+            (ExileCostSourceZone::Hand, LibraryPosition::Top),
+            (ExileCostSourceZone::Graveyard, LibraryPosition::Bottom),
+        ] {
+            variants.push(Box::new(WaitingFor::PayCost {
+                player: PlayerId(0),
+                kind: PayCostKind::PutIntoLibrary { zone, position },
+                choices: vec![ObjectId(1)],
+                count: 1,
+                min_count: 1,
+                resume: CostResume::Spell {
+                    spell: dummy_pending(),
+                },
+            }));
+        }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
@@ -84272,7 +84371,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 43);
+        assert_eq!(variants.len(), 45);
     }
 
     #[test]
@@ -89752,6 +89851,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         let decoded = GameStateDecode::decode_cast_inverse(raw.clone(), Some(clone)).unwrap();
         assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
+        // CR 608.2g: the target prompt of a spell that isn't cast during the resolution
+        // doesn't stand in for unfinished instructions.
+        let mut ordinary = GameScenario::new();
+        ordinary.at_phase(Phase::PreCombatMain);
+        ordinary.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let shock = ordinary.add_real_card(P0, "Shock", Zone::Hand, &db);
+        let mut ordinary = ordinary.build();
+        let card_id = ordinary.state().objects[&shock].card_id;
+        ordinary
+            .act(GameAction::CastSpell {
+                object_id: shock,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            ordinary.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let mut foreign = ordinary.state().clone();
+        foreign.resolving_stack_entry = gap.resolving_stack_entry.clone();
+        foreign.resolving_stack_outcome = gap.resolving_stack_outcome;
+        assert_eq!(
+            validate_owed_spell_final_part_coherence(&foreign),
+            Err("stack report does not match its suspended operation".to_string())
+        );
         let mut legacy = raw;
         legacy["resolving_stack_outcome"] = serde_json::json!("Resolved");
         assert!(
@@ -91349,6 +91475,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
@@ -91380,6 +91507,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                             phyrexian_choices: None,
                             pre_payment_checks: Some(Box::new(pre_payment_checks())),
