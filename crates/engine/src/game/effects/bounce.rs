@@ -300,6 +300,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
+                    entry_withheld: None,
                 });
                 return Ok(());
             }
@@ -402,6 +403,7 @@ pub fn resolve(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
+                    entry_withheld: None,
                 });
                 return Ok(());
             }
@@ -639,6 +641,7 @@ fn set_scoped_bounce_waiting_for(
         duration: None,
         performed_by: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
 }
 
@@ -1039,6 +1042,7 @@ pub fn resolve_all(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
+                entry_withheld: None,
             });
             return Ok(());
         }

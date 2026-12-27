@@ -839,6 +839,7 @@ pub(crate) fn clear_stack_with_entry_tables(state: &mut GameState) {
     state.stack_paid_facts.clear();
     state.stack_trigger_event_batches.clear();
     state.stack_trigger_firings.clear();
+    state.trigger_placements.forget_all();
 }
 
 /// Takes the firing classification coupled to a stack entry.
@@ -895,8 +896,9 @@ fn remove_stack_entry_at_unobserved(
     let paid_facts = state.stack_paid_facts.remove(&entry.id);
     let trigger_event_batch = state.stack_trigger_event_batches.remove(&entry.id);
     let trigger_firing = take_stack_trigger_firing(state, &entry);
+    state.trigger_placements.forget(entry.id);
 
-    // CR 733: journal once ALL THREE removals have settled, so the record
+    // CR 733: journal once every per-entry removal has settled, so the record
     // describes a stack the entry has already left. An out-of-range index is the
     // one case that journals nothing — `?` returns above, because no mutation
     // happened at all.
@@ -1093,6 +1095,7 @@ pub fn apply_resolved_stack_removal(
     state.stack_paid_facts.remove(&entry.id);
     state.stack_trigger_event_batches.remove(&entry.id);
     state.stack_trigger_firings.remove(&entry.id);
+    state.trigger_placements.forget(entry.id);
     Ok(())
 }
 
@@ -1137,6 +1140,7 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
         state.stack_paid_facts.remove(&entry_id);
         state.stack_trigger_event_batches.remove(&entry_id);
         let firing = take_stack_trigger_firing(state, &entry);
+        state.trigger_placements.forget(entry_id);
         PoppedStackEntry {
             entry,
             stack_index,
@@ -1260,6 +1264,7 @@ pub fn apply_resolved_uncommitted_trigger_removal(
         state
             .stack_trigger_firings
             .remove(&command.consumed_entry_id);
+        state.trigger_placements.forget(command.consumed_entry_id);
     }
     Ok(())
 }
@@ -9665,6 +9670,7 @@ mod tests {
         ability.set_trigger_source_recursive(source_context);
 
         let trigger_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: predator,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13337,6 +13343,7 @@ mod tests {
 
             state.pending_combat_lifelink =
                 Some(Box::new(crate::types::game_state::PendingCombatLifelink {
+                    damage_batch_id: Default::default(),
                     remaining: std::collections::VecDeque::from(vec![
                         crate::types::game_state::PendingLifelinkGain {
                             controller: PlayerId(0),
@@ -19136,6 +19143,7 @@ mod tests {
         // combat-damage trigger event (amount 6). Match-count is None so the
         // die slot is what the cascade must read.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,

@@ -15,10 +15,10 @@ use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
-    ContinuationXAnnouncement, CopyChosenSelection, CostResume, GameState,
-    LibraryPlacementContinuation, ManaAmountComposition, OutsideGameChoiceSource, PayCostKind,
-    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion, VoteRoundState,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    ContinuationXAnnouncement, CopyChosenSelection, CostResume, EntryWithheldKeep,
+    EntryWithheldPick, GameState, LibraryPlacementContinuation, ManaAmountComposition,
+    OutsideGameChoiceSource, PayCostKind, PayableResource, PendingContinuation,
+    PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -70,22 +70,7 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming, TargetFilter};
-    // CR 608.2c + CR 701.20b: the move reads the same card just revealed.
-    if matches!(
-        chain.effect,
-        Effect::Reveal {
-            target: TargetFilter::ParentTarget
-        }
-    ) && matches!(
-        chain.sub_ability.as_deref().map(|next| &next.effect),
-        Some(Effect::ChangeZone {
-            target: TargetFilter::ParentTarget,
-            ..
-        })
-    ) {
-        return false;
-    }
+    use crate::types::ability::{Effect, TargetChoiceTiming};
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -98,6 +83,9 @@ fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
             // than becoming "the rest" for a trailing sibling clause (e.g.,
             // "Exile Mizzix's Mastery").
             | Effect::CastCopyOfCard { .. }
+            // CR 608.2c + CR 701.20b: a reveal moves nothing, so the cards not
+            // picked are not "the rest"; what follows reads the revealed card.
+            | Effect::Reveal { .. }
     ) && !(matches!(chain.effect, Effect::TargetOnly { .. })
         && chain.target_choice_timing == TargetChoiceTiming::Resolution)
 }
@@ -380,34 +368,58 @@ fn adopt_answer_after_departure(
 /// CR 800.4a + CR 400.7: after a player leaves, an open `DigChoice` whose
 /// looked-at cards left their library with their owner names new objects, not
 /// the cards that were looked at, so the prompt keeps only the cards still in a
-/// library and its keep count shrinks to match. When none remains, putting back
+/// library and re-judges its selectable and entry-withheld cards for the
+/// battlefield (CR 608.2d), its keep count following the selectable cards. When none remains, putting back
 /// or keeping zero cards does only what is possible (CR 609.3): the departure
 /// answers the emptied prompt and the resolution goes on (CR 608.2c). A prompt
 /// whose actor left is the generic dead-actor repoint's, except an explore's
 /// prompt: its resolution goes on (CR 608.2m), so it is answered as emptied and
 /// the explore completes (CR 701.44b).
+///
+/// A `DigBottomOrder` is pruned the same way, and answered once one card or none is
+/// left to order, so the resolution finishes even when its chooser left (CR 608.2m).
 pub(crate) fn settle_dig_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<(), EngineError> {
-    let WaitingFor::DigChoice {
-        player,
-        cards,
-        selectable_cards,
-        explore_completion,
-        ..
-    } = &state.waiting_for
-    else {
-        return Ok(());
-    };
-    let chooser = *player;
     let in_library = |id: &ObjectId| {
         state
             .objects
             .get(id)
             .is_some_and(|object| object.zone == Zone::Library)
     };
+    if let WaitingFor::DigBottomOrder {
+        player,
+        source_id,
+        cards,
+    } = &state.waiting_for
+    {
+        if cards.iter().all(in_library) {
+            return Ok(());
+        }
+        let chooser = *player;
+        let live: Vec<_> = cards.iter().copied().filter(in_library).collect();
+        effects::dig::pause_bottom_order(state, chooser, *source_id, live.clone());
+        if live.len() <= 1 {
+            answer_prompt_for_departure(state, events, departure_triggers, chooser, live)?;
+        }
+        return Ok(());
+    }
+    let WaitingFor::DigChoice {
+        player,
+        cards,
+        keep_count,
+        selectable_cards,
+        kept_destination,
+        explore_completion,
+        entry_withheld,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(());
+    };
+    let chooser = *player;
     // CR 608.2m + CR 800.4a: an explore whose resolution has started keeps
     // resolving after any player leaves. Its prompt is put to the explorer's
     // controller about the top card of their own library (CR 701.44a), so a
@@ -415,19 +427,39 @@ pub(crate) fn settle_dig_choice_after_departure(
     // remains for a substitute (CR 800.4g, CR 800.4h): the prompt is answered
     // below as emptied (CR 609.3) and the explore completes (CR 701.44b).
     let resolving_explore = explore_completion.is_some();
-    if (!super::players::is_alive(state, chooser) && !resolving_explore)
-        || cards.iter().all(in_library)
+    if !super::players::is_alive(state, chooser) && !resolving_explore {
+        return Ok(());
+    }
+    let old_withheld = entry_withheld
+        .as_ref()
+        .map_or(&[][..], |w| w.cards.as_slice());
+    // CR 608.2d: the departure may have taken the only host of a selectable Aura,
+    // or the source of the entry ban that withheld a card.
+    let candidates = selectable_cards
+        .iter()
+        .chain(old_withheld)
+        .copied()
+        .filter(in_library);
+    let (live_selectable, live_withheld) = if *kept_destination == Some(Zone::Battlefield) {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None)
+            .partition(candidates)
+    } else {
+        (candidates.collect(), Vec::new())
+    };
+    if cards.iter().all(in_library)
+        && live_selectable == *selectable_cards
+        && live_withheld == old_withheld
     {
         return Ok(());
     }
+    // CR 609.3: the keep is bounded by what it would be with every withheld card selectable.
+    let keep_bound = entry_withheld
+        .as_ref()
+        .map_or(*keep_count, |w| w.keep_count);
     let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
-    let live_selectable: Vec<ObjectId> = selectable_cards
-        .iter()
-        .copied()
-        .filter(in_library)
-        .collect();
     let emptied = live_cards.is_empty();
-    // CR 800.4a: the original pile no longer exists.
+    // CR 800.4a: the pile or its options changed, so the recorded look no longer matches the
+    // prompt.
     if let Some(frame) = state.active_ability_continuation_frame_mut() {
         frame.pending.pending_look = Default::default();
     }
@@ -436,12 +468,17 @@ pub(crate) fn settle_dig_choice_after_departure(
             cards,
             selectable_cards,
             keep_count,
+            entry_withheld,
             ..
         } = waiting
         {
-            *keep_count = (*keep_count).min(live_selectable.len());
+            *keep_count = keep_bound.min(live_selectable.len());
             *cards = live_cards;
             *selectable_cards = live_selectable;
+            *entry_withheld = (!live_withheld.is_empty()).then_some(EntryWithheldKeep {
+                cards: live_withheld,
+                keep_count: keep_bound,
+            });
         }
     });
     if !emptied {
@@ -1476,6 +1513,214 @@ pub(crate) fn settle_player_choice_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
+fn build_outside_game_subset_opponent_chooser(
+    owner: crate::types::player::PlayerId,
+    candidates: Vec<crate::types::player::PlayerId>,
+    subset: crate::types::game_state::PendingOutsideGameSubset,
+) -> WaitingFor {
+    WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
+        player: owner,
+        candidates,
+        ability: Box::new(ResolvedAbility::new(
+            Effect::SearchOutsideGame {
+                filter: crate::types::ability::TargetFilter::Any,
+                count: crate::types::ability::QuantityExpr::Fixed {
+                    value: subset.count as i32,
+                },
+                reveal: false,
+                destination: subset.destination,
+                source_pool: crate::types::ability::OutsideGameSourcePool::Sideboard,
+                selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
+                opponent_choice: None,
+            },
+            vec![],
+            subset.source_id,
+            owner,
+        )),
+        purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+        outside_game_subset: Some(Box::new(subset)),
+        suspended_vote: None,
+    }
+}
+
+/// CR 800.4a + CR 800.4d + CR 800.4g: after a player leaves the game, reconcile
+/// an open outside-game search or subset-choice prompt (`Stage 1`, `Stage 1.5`
+/// `ChooseFromZoneOpponentChooser { purpose: OutsideGameSubset }`, or `Stage 2`
+/// `OutsideGameChoice { stage: ChooseRevealedSubset { owner } }`).
+///
+/// - If the pool owner has left the game (CR 800.4a + CR 800.4d), drop the
+///   prompt and clear any active ability continuation without bringing cards
+///   into the game for them, handing priority to `living_priority_seat(state)`.
+/// - If a `Stage 1.5` candidate opponent left while `owner` is alive, prune
+///   `candidates` to living players; collapse directly to `Stage 2` when one
+///   candidate remains, or finish the continuation when none remains.
+/// - If the `Stage 2` choosing opponent left while `owner` is alive (CR 800.4g),
+///   re-offer the revealed subset to `owner`'s surviving choosable opponents
+///   (directly to the sole opponent, via `Stage 1.5` when 2+ survive, or finish
+///   the continuation when none survives).
+pub(crate) fn settle_outside_game_subset_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> DepartureSettlement {
+    match state.waiting_for.clone() {
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player,
+            candidates,
+            purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+            outside_game_subset,
+            suspended_vote: _,
+            prior_choices,
+            ability,
+        } => {
+            let owner = outside_game_subset
+                .as_ref()
+                .map(|subset| subset.owner)
+                .unwrap_or(player);
+            // CR 800.4a + CR 800.4d: if the spell/pool owner left the game, no
+            // card may be created for them; drop the prompt and continuation.
+            if !super::players::is_alive(state, owner) || !super::players::is_alive(state, player) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+                return DepartureSettlement::NotSettled;
+            }
+            let Some(subset) = outside_game_subset else {
+                finish_with_continuation(state, owner, events);
+                return DepartureSettlement::Settled;
+            };
+            let orig_len = candidates.len();
+            let surviving: Vec<crate::types::player::PlayerId> = candidates
+                .into_iter()
+                .filter(|&p| super::players::is_alive(state, p))
+                .collect();
+            match surviving.as_slice() {
+                [] => {
+                    finish_with_continuation(state, owner, events);
+                    DepartureSettlement::Settled
+                }
+                [sole_opponent] => {
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: *sole_opponent,
+                        source_id: subset.source_id,
+                        choices: subset.choices,
+                        count: subset.count,
+                        reveal: false,
+                        up_to: false,
+                        destination: subset.destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: subset.owner,
+                            },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
+                    });
+                    DepartureSettlement::NotSettled
+                }
+                _ => {
+                    if surviving.len() != orig_len {
+                        state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+                            prior_choices,
+                            player,
+                            candidates: surviving,
+                            ability,
+                            purpose: ZoneOpponentChooserPurpose::OutsideGameSubset,
+                            outside_game_subset: Some(subset),
+                            suspended_vote: None,
+                        });
+                    }
+                    DepartureSettlement::NotSettled
+                }
+            }
+        }
+        WaitingFor::OutsideGameChoice {
+            player,
+            source_id,
+            choices,
+            count,
+            destination,
+            stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset { owner },
+            ..
+        } => {
+            // CR 800.4a + CR 800.4d: if the spell/pool owner has left the game,
+            // do not allow any opponent to bring cards into the departed
+            // owner's zone; drop the prompt and active continuation.
+            if !super::players::is_alive(state, owner) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+                return DepartureSettlement::NotSettled;
+            }
+            if super::players::is_alive(state, player) {
+                return DepartureSettlement::NotSettled;
+            }
+            // CR 800.4g: the choosing opponent left the game while the owner
+            // survives; the controller chooses another opponent if possible.
+            let surviving_opponents: Vec<crate::types::player::PlayerId> =
+                super::players::choosable_opponents(state, owner)
+                    .into_iter()
+                    .filter(|&p| super::players::is_alive(state, p))
+                    .collect();
+            match surviving_opponents.as_slice() {
+                [] => {
+                    finish_with_continuation(state, owner, events);
+                    DepartureSettlement::Settled
+                }
+                [sole_opponent] => {
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: *sole_opponent,
+                        source_id,
+                        choices,
+                        count,
+                        reveal: false,
+                        up_to: false,
+                        destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner,
+                            },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
+                    });
+                    DepartureSettlement::NotSettled
+                }
+                _ => {
+                    let subset = crate::types::game_state::PendingOutsideGameSubset {
+                        owner,
+                        source_id,
+                        choices,
+                        count,
+                        destination,
+                    };
+                    state.set_waiting_for(build_outside_game_subset_opponent_chooser(
+                        owner,
+                        surviving_opponents,
+                        subset,
+                    ));
+                    DepartureSettlement::NotSettled
+                }
+            }
+        }
+        WaitingFor::OutsideGameChoice { player, .. } => {
+            // CR 800.4a + CR 800.4d: Stage 1 (`RevealForSubsetChoice`) or
+            // `Direct` owner left the game; drop any parked continuation so
+            // resolution does not strand behind priority.
+            if !super::players::is_alive(state, player) {
+                let _ = state.clear_active_ability_continuation();
+                state.set_waiting_for(WaitingFor::Priority {
+                    player: super::engine::living_priority_seat(state),
+                });
+            }
+            DepartureSettlement::NotSettled
+        }
+        _ => DepartureSettlement::NotSettled,
+    }
+}
+
 /// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
 /// the open "may" offer that player held as the ability's bound
 /// `scoped_player`: a seat leg of an "each player/opponent" instruction (Sail
@@ -1638,7 +1883,10 @@ fn zone_choice_departure_refresh(chain: &ResolvedAbility) -> Option<ZoneChoiceDe
 ///   single one gets the counters as with an untied bolster; with none, the
 ///   bolster does nothing.
 ///
-/// Every other prompt is left alone. A per-player iteration and an untargeted
+/// An open `ChangeZone` `EffectZoneChoice` is refreshed by
+/// [`settle_zone_pick_candidates_after_departure`].
+///
+/// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
 /// and [`settle_resolution_object_choice_after_departure`]). A per-category
@@ -1656,6 +1904,14 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     departure_sweep: std::ops::Range<usize>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }) {
+        return settle_zone_pick_candidates_after_departure(
+            state,
+            events,
+            departure_sweep,
+            departure_triggers,
+        );
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -1680,15 +1936,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     };
     let live: Vec<ObjectId> = match refresh {
         ZoneChoiceDepartureRefresh::StoredCandidates => {
-            // CR 400.7: an offered object this departure moved is a new object
-            // in its new zone, no longer one the choice can name.
-            let departed: HashSet<ObjectId> = events[departure_sweep]
-                .iter()
-                .filter_map(|event| match event {
-                    GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-                    _ => None,
-                })
-                .collect();
+            let departed = moved_by_departure(&events[departure_sweep]);
             cards
                 .iter()
                 .copied()
@@ -1740,6 +1988,105 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     adopt_departure_choice_outcome(state, events, outcome, event_start);
     Ok(DepartureSettlement::Settled)
+}
+
+/// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
+/// the pending choice.
+fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: re-judge an open `ChangeZone` `EffectZoneChoice`'s offered and entry-withheld candidates the departure did not move, offering those that can now be put onto the battlefield within the pick's bounds and answering it with nothing when none remain.
+fn settle_zone_pick_candidates_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        source_id,
+        destination,
+        enter_transformed,
+        enters_under_player,
+        count,
+        min_count,
+        effect_kind: EffectKind::ChangeZone,
+        is_cost_payment: false,
+        mass_library_order: None,
+        entry_withheld,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let chooser = *player;
+    if !super::players::is_alive(state, chooser)
+        || state.active_per_player_zone_choice().is_some()
+        || state.active_per_category_zone_choice().is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let departed = moved_by_departure(&events[departure_sweep]);
+    let old_withheld = entry_withheld
+        .as_ref()
+        .map_or(&[][..], |w| w.cards.as_slice());
+    let candidates = cards
+        .iter()
+        .chain(old_withheld)
+        .copied()
+        .filter(|id| !departed.contains(id));
+    // CR 608.2d: the departure may have taken the only host of an offered Aura,
+    // or the source of the entry ban that withheld a candidate.
+    let (live, live_withheld) = if *destination == Some(Zone::Battlefield) {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(
+            state,
+            *enters_under_player,
+            *enter_transformed,
+            effects::change_zone::paused_pick_attach_host(state, *source_id),
+        )
+        .partition(candidates)
+    } else {
+        (candidates.collect(), Vec::new())
+    };
+    if live == *cards && live_withheld == old_withheld {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 609.3: the pick is bounded by its bounds with every withheld candidate offered.
+    let (count_bound, min_bound) = entry_withheld
+        .as_ref()
+        .map_or((*count, *min_count), |w| (w.count, w.min_count));
+    let emptied = live.is_empty();
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            min_count,
+            entry_withheld,
+            ..
+        } = waiting
+        {
+            *count = count_bound.min(live.len());
+            *min_count = min_bound.min(live.len());
+            *cards = live;
+            *entry_withheld = (!live_withheld.is_empty()).then_some(EntryWithheldPick {
+                cards: live_withheld,
+                count: count_bound,
+                min_count: min_bound,
+            });
+        }
+    });
+    if !emptied {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
 }
 
 /// CR 800.4a: run the instructions a departure's settlement resumed, and
@@ -2966,20 +3313,32 @@ fn raise_second_dig_keep_choice(
     rest_split_top_count: Option<usize>,
     pending: crate::types::game_state::DigSecondKeepPrompt,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
-    let selectable: Vec<ObjectId> = pending
+    let remaining = pending
         .selectable_cards
         .iter()
         .filter(|id| remainder.contains(id))
-        .copied()
-        .collect();
+        .copied();
+    // CR 608.2c + CR 608.2d: the second keep's options are judged when it is applied,
+    // after the first keep.
+    let (selectable, withheld) = if pending.destination == Some(Zone::Battlefield) {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(state, None, false, None)
+            .partition(remaining)
+    } else {
+        (remaining.collect(), Vec::new())
+    };
     // CR 609.3 + CR 101.3: clamp like the first prompt — a short remainder
     // keeps as many as possible (the unbounded `u32::MAX` sentinel keeps
     // all), never softlocking on an unsatisfiable count.
-    let keep_count = if pending.keep_count == u32::MAX as usize {
-        selectable.len()
-    } else {
-        pending.keep_count.min(selectable.len())
+    let keep_count_over = |selectable: usize| {
+        if pending.keep_count == u32::MAX as usize {
+            selectable
+        } else {
+            pending.keep_count.min(selectable)
+        }
     };
+    let keep_count = keep_count_over(selectable.len());
+    let entry_withheld =
+        effects::dig::entry_withheld_keep(withheld, selectable.len(), keep_count_over);
     // CR 701.20e + CR 608.2h: the count viewers without private access see —
     // the printed pending count clamped by the public remainder size; the
     // remainder size for the unbounded sentinel, which keeps everything
@@ -3011,6 +3370,7 @@ fn raise_second_dig_keep_choice(
         prior_kept: pending.prior_kept,
         constraint: None,
         explore_completion: None,
+        entry_withheld,
     });
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
@@ -3680,6 +4040,7 @@ impl VoteRoundState {
             candidates: election.candidates,
             ability: Box::new(ability.clone()),
             purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+            outside_game_subset: None,
             suspended_vote: Some(Box::new(self.clone())),
         })
     }
@@ -5358,16 +5719,9 @@ pub(super) fn handle_resolution_choice(
             );
             ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
         }
-        // CR 701.20e + CR 608.2c: In a PriorLook Dig where the player chooses to
-        // put all looked-at cards on the bottom of the library "in any order",
-        // the controller announces the order. `order` must be a permutation of
-        // the offered pile.
+        // CR 401.4: the owner submits a permutation of the bottom pile.
         (
-            WaitingFor::DigBottomOrder {
-                player,
-                source_id,
-                cards,
-            },
+            WaitingFor::DigBottomOrder { player, cards, .. },
             GameAction::SelectCards { cards: order },
         ) => {
             if order.len() != cards.len()
@@ -5378,41 +5732,14 @@ pub(super) fn handle_resolution_choice(
                     "Dig bottom order must be a permutation of the looked-at cards".to_string(),
                 ));
             }
-            // Move the cards to the bottom of the library in the chosen order.
-            // The cards are currently in private_look_ids (still in the library).
-            let result = crate::game::zone_pipeline::move_objects_simultaneously_then(
-                state,
-                order
-                    .iter()
-                    .map(|&obj_id| {
-                        crate::game::zone_pipeline::ZoneMoveRequest::effect(
-                            obj_id,
-                            Zone::Library,
-                            source_id,
-                        )
-                        .at_library_position(crate::types::ability::LibraryPosition::Bottom)
-                    })
-                    .collect(),
-                Some(
-                    crate::types::game_state::BatchCompletion::DigPriorLookRestComplete {
-                        player,
-                        source_id,
-                    },
-                ),
-                events,
-            );
-            // If the move completed synchronously, the DigPriorLookRestComplete completion
-            // has already run finish_with_continuation and updated state.waiting_for.
-            // If it paused (NeedsChoice), state.waiting_for is still DigBottomOrder and
-            // will be updated when the batch drains.
-            match result {
-                crate::game::zone_pipeline::BatchMoveResult::Done => {
-                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
-                }
-                crate::game::zone_pipeline::BatchMoveResult::NeedsChoice => {
-                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
-                }
+            // CR 401.4: the pile goes back into its own library, whoever looked at it.
+            let owner = order.first().and_then(|id| state.objects.get(id));
+            if let Some(owner) = owner.map(|card| card.owner) {
+                zones::place_ordered_library_bottom(state, owner, &order);
             }
+            state.private_look_ids.clear();
+            state.private_look_player = None;
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
         }
         // CR 608.2g + CR 601.2 + CR 202.3: Invoke Calamity's free-cast window —
         // the controller either picks one candidate to cast for free or declines
@@ -6066,6 +6393,7 @@ pub(super) fn handle_resolution_choice(
                 candidates,
                 ability,
                 purpose,
+                outside_game_subset,
                 suspended_vote,
                 ..
             },
@@ -6170,6 +6498,33 @@ pub(super) fn handle_resolution_choice(
                         super::engine::resume_pending_continuation_if_priority(state, events)
                             .expect("a settled opponent-chooser pick must resume its continuation");
                     }
+                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+                }
+                ZoneOpponentChooserPurpose::OutsideGameSubset => {
+                    // CR 400.11b + CR 608.2d: Present the Stage 1 revealed
+                    // outside-game cards to the elected opponent to pick the
+                    // subset that enters `subset.owner`'s destination zone.
+                    let subset = outside_game_subset.ok_or_else(|| {
+                        EngineError::InvalidAction(
+                            "missing pending outside-game subset for opponent chooser".to_string(),
+                        )
+                    })?;
+                    state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                        player: opponent,
+                        source_id: subset.source_id,
+                        choices: subset.choices,
+                        count: subset.count,
+                        reveal: false,
+                        up_to: false,
+                        destination: subset.destination,
+                        constraint: crate::types::ability::SearchSelectionConstraint::None,
+                        stage:
+                            crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: subset.owner,
+                            },
+                        selection_mode:
+                            crate::types::game_state::OutsideGameSelectionMode::Standard,
+                    });
                     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
                 }
             }
@@ -6619,6 +6974,13 @@ pub(super) fn handle_resolution_choice(
                 .copied()
                 .collect();
             if kept_destination == Some(Zone::Library) {
+                let order_source = dig_source_id.filter(|_| {
+                    player == library_owner
+                        && rest_remainder.is_route()
+                        && rest_destination == Some(Zone::Library)
+                        && rest_order == DigRestOrder::PlayerChoice
+                        && unkept.len() > 1
+                });
                 let holder = state.zone_storage_seat(Zone::Library, library_owner);
                 // CR 401.2: `rest_split_top_count` is deliberately not
                 // consulted on this branch. It only exists for a remainder
@@ -6650,10 +7012,14 @@ pub(super) fn handle_resolution_choice(
                 // the kept cards until its own zone change delivers it, and a
                 // SILENT remainder keeps the positions it already had relative to
                 // every card the instruction never touched.
-                let rest_of_library = state.library_of(holder).iter().copied().filter(|id| {
-                    !kept.contains(id) && !(rest_remainder.is_route() && unkept.contains(id))
-                });
-                let arrangement: Vec<ObjectId> = match (rest_remainder.is_route(), move_unkept_to) {
+                // CR 401.4: leave the rest in place until its order is known.
+                let route_now = rest_remainder.is_route() && order_source.is_none();
+                let rest_of_library = state
+                    .library_of(holder)
+                    .iter()
+                    .copied()
+                    .filter(|id| !kept.contains(id) && !(route_now && unkept.contains(id)));
+                let arrangement: Vec<ObjectId> = match (route_now, move_unkept_to) {
                     (false, _) => kept.iter().copied().chain(rest_of_library).collect(),
                     (true, None) => kept
                         .iter()
@@ -6668,11 +7034,12 @@ pub(super) fn handle_resolution_choice(
                         .chain(rest_of_library)
                         .collect(),
                 };
-                zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
-                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
-                // CR 701.20d: This direct library reorder has the same
-                // information boundary as the shared reorder helper. Advance
-                // product knowledge before any unkept cards leave the library.
+                if order_source.is_none() || !kept.is_empty() {
+                    zones::resolve_and_apply_library_arrangement(state, holder, arrangement, &[])
+                        .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+                }
+                // Invalidate viewer knowledge before opening a private bottom-order
+                // prompt, including when no cards were kept.
                 state.advance_library_knowledge_epoch(library_owner);
                 if kept.len() >= 2 {
                     state.arranged_libraries_this_resolution.insert(holder);
@@ -6775,7 +7142,7 @@ pub(super) fn handle_resolution_choice(
                 // ANY of it revealed, not the rest pile and not the kept card
                 // either (a revealed card that is reordered in a library stops
                 // being revealed). Close the window for the whole pile before
-                // the continuation resumes.
+                // the continuation resumes or the rest is ordered.
                 //
                 // CR 701.44a + CR 701.44b: the revealed card was put back or put into the
                 // graveyard, so the explore is complete — publish it before the reveal
@@ -6795,6 +7162,12 @@ pub(super) fn handle_resolution_choice(
                                 && look.count as usize == cards.len()
                                 && kept.len() == cards.len()
                         }));
+                }
+                if let Some(source_id) = order_source {
+                    effects::dig::pause_bottom_order(state, player, source_id, unkept);
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(
+                        state.waiting_for.clone(),
+                    ));
                 }
                 return Ok(ResolutionChoiceOutcome::WaitingFor(
                     finish_with_continuation(state, player, events),
@@ -7506,6 +7879,9 @@ pub(super) fn handle_resolution_choice(
                 reveal,
                 up_to,
                 destination,
+                constraint,
+                stage,
+                selection_mode: _,
             },
             GameAction::ChooseOutsideGameCards { selections },
         ) => {
@@ -7522,11 +7898,35 @@ pub(super) fn handle_resolution_choice(
                     selections.len()
                 )));
             }
+            // CR 723.4: Defense-in-depth — a player controlling another player
+            // cannot choose cards from outside the game (sideboard, Limited
+            // basic-land supply, or companion). Public in-game face-up exile
+            // (CR 406.3) and already-revealed booster packs remain legal.
+            if !stage.choices_are_public()
+                && super::turn_control::is_controlled_by_another_player(state, player)
+            {
+                for selection in &selections {
+                    let forbidden = match selection {
+                        OutsideGameSelection::Sideboard { .. }
+                        | OutsideGameSelection::LimitedBasicLand { .. }
+                        | OutsideGameSelection::Companion => true,
+                        OutsideGameSelection::FaceUpExile { .. }
+                        | OutsideGameSelection::BoosterPack { .. } => false,
+                    };
+                    if forbidden {
+                        return Err(EngineError::InvalidAction(
+                            "A player controlling another player can't choose cards from outside the game (CR 723.4)".to_string(),
+                        ));
+                    }
+                }
+            }
             // CR 400.11 + CR 406.3: Each selection must match an offered choice
-            // and (for sideboard) not exceed the remaining copies. Face-up
-            // exile selections are single-object so duplicates of the same
-            // object_id are illegal.
+            // and (for sideboard / Limited basic land supply) not exceed the
+            // remaining copies. Face-up exile selections are single-object so
+            // duplicates of the same object_id are illegal.
             let mut sideboard_counts: HashMap<usize, usize> = HashMap::new();
+            let mut limited_basic_counts: HashMap<crate::types::ability::BasicLandType, usize> =
+                HashMap::new();
             let mut exile_seen: std::collections::HashSet<ObjectId> =
                 std::collections::HashSet::new();
             let mut pack_slots_seen: std::collections::HashSet<usize> =
@@ -7536,6 +7936,9 @@ pub(super) fn handle_resolution_choice(
                 match selection {
                     OutsideGameSelection::Sideboard { sideboard_index } => {
                         *sideboard_counts.entry(*sideboard_index).or_insert(0) += 1;
+                    }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        *limited_basic_counts.entry(*land_type).or_insert(0) += 1;
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
                         if !exile_seen.insert(*object_id) {
@@ -7572,6 +7975,23 @@ pub(super) fn handle_resolution_choice(
                 return Err(EngineError::InvalidAction(
                     "Selected companion not in outside-game choices".to_string(),
                 ));
+            }
+            for (land_type, requested_count) in &limited_basic_counts {
+                let Some(choice) = choices.iter().find(|choice| match &choice.source {
+                    OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. } => {
+                        lt == land_type
+                    }
+                    _ => false,
+                }) else {
+                    return Err(EngineError::InvalidAction(
+                        "Selected basic land not in outside-game choices".to_string(),
+                    ));
+                };
+                if *requested_count > choice.count as usize {
+                    return Err(EngineError::InvalidAction(
+                        "Selected more copies than are available outside the game".to_string(),
+                    ));
+                }
             }
             for (sideboard_index, requested_count) in &sideboard_counts {
                 let Some(choice) = choices.iter().find(|choice| match &choice.source {
@@ -7613,6 +8033,195 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
             }
+            if !effects::search_outside_game::selection_satisfies_constraint(
+                state,
+                &choices,
+                &selections,
+                &constraint,
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "Selected outside-game cards do not satisfy the selection constraint"
+                        .to_string(),
+                ));
+            }
+
+            // CR 400.11b + CR 701.20b + CR 608.2d: Stage 1 reveals the selected
+            // outside-game cards without bringing them into the game, then
+            // hands the revealed subset to `chooser` (directly when 1 opponent
+            // or controller, or via `ChooseFromZoneOpponentChooser` when 2+
+            // opponents exist in multiplayer).
+            if let crate::types::game_state::OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser,
+                choose_count,
+            } = stage
+            {
+                // CR 701.20a: Defense-in-depth — Stage 1 reveals the chosen
+                // cards before Stage 2 exposes them publicly.
+                if !reveal {
+                    return Err(EngineError::InvalidAction(
+                        "RevealForSubsetChoice requires reveal: true (CR 701.20a)".to_string(),
+                    ));
+                }
+                let mut revealed_entries: Vec<crate::types::game_state::OutsideGameChoiceEntry> =
+                    Vec::with_capacity(selections.len());
+                let mut card_names: Vec<String> = Vec::with_capacity(selections.len());
+                for selection in &selections {
+                    let Some(entry) =
+                        effects::search_outside_game::find_choice_entry(&choices, selection)
+                    else {
+                        return Err(EngineError::InvalidAction(
+                            "Selected outside-game card missing from offered choices".to_string(),
+                        ));
+                    };
+                    card_names.push(entry.name.clone());
+                    if let OutsideGameChoiceSource::Sideboard {
+                        sideboard_index, ..
+                    } = entry.source
+                    {
+                        if let Some(existing) = revealed_entries.iter_mut().find(|existing| {
+                            matches!(
+                                existing.source,
+                                OutsideGameChoiceSource::Sideboard {
+                                    sideboard_index: idx,
+                                    ..
+                                } if idx == sideboard_index
+                            )
+                        }) {
+                            existing.count += 1;
+                            continue;
+                        }
+                    }
+                    if let OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } =
+                        entry.source
+                    {
+                        if let Some(existing) = revealed_entries.iter_mut().find(|existing| {
+                            matches!(
+                                existing.source,
+                                OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. }
+                                    if lt == land_type
+                            )
+                        }) {
+                            existing.count += 1;
+                            continue;
+                        }
+                    }
+                    revealed_entries.push(crate::types::game_state::OutsideGameChoiceEntry {
+                        source: entry.source.clone(),
+                        count: 1,
+                        name: entry.name.clone(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
+                    });
+                }
+
+                // CR 701.20a + CR 400.11: Reveal outside-game cards by name
+                // (empty `card_ids` for sideboard/companion/Limited basic land,
+                // matching `open_booster_pack`, plus object IDs for any pre-M10
+                // face-up exile cards). Cards remain outside the game (CR 701.20b).
+                // Guard non-empty so declining an `up_to` Stage 1 emits no
+                // spurious empty `CardsRevealed` event (CR 701.20a).
+                if reveal && !revealed_entries.is_empty() {
+                    let revealed_ids: Vec<ObjectId> = revealed_entries
+                        .iter()
+                        .filter_map(|entry| match entry.source {
+                            OutsideGameChoiceSource::FaceUpExile { object_id } => Some(object_id),
+                            OutsideGameChoiceSource::Sideboard { .. }
+                            | OutsideGameChoiceSource::LimitedBasicLand { .. }
+                            | OutsideGameChoiceSource::Companion { .. }
+                            | OutsideGameChoiceSource::BoosterPack { .. } => None,
+                        })
+                        .collect();
+                    state.last_revealed_ids = revealed_ids.clone();
+                    for &card_id in &revealed_ids {
+                        state.revealed_cards.insert(card_id);
+                    }
+                    let occurrences = state.disclosed_occurrences(&revealed_ids);
+                    events.push(GameEvent::CardsRevealed {
+                        player,
+                        occurrences,
+                        card_ids: revealed_ids,
+                        card_names,
+                    });
+                } else {
+                    state.last_revealed_ids.clear();
+                }
+
+                let effective_choose = choose_count.min(selections.len());
+                if effective_choose == 0 {
+                    let wf = finish_with_continuation(state, player, events);
+                    return Ok(action_result_outcome(events, wf));
+                }
+
+                match chooser {
+                    crate::types::ability::Chooser::Controller
+                    | crate::types::ability::Chooser::OwningPlayer => {
+                        state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                            player,
+                            source_id,
+                            choices: revealed_entries,
+                            count: effective_choose,
+                            reveal: false,
+                            up_to: false,
+                            destination,
+                            constraint: crate::types::ability::SearchSelectionConstraint::None,
+                            stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                owner: player,
+                            },
+                            selection_mode:
+                                crate::types::game_state::OutsideGameSelectionMode::Standard,
+                        });
+                    }
+                    crate::types::ability::Chooser::Opponent => {
+                        let candidates: Vec<crate::types::player::PlayerId> =
+                            super::players::choosable_opponents(state, player)
+                                .into_iter()
+                                .filter(|&p| super::players::is_alive(state, p))
+                                .collect();
+                        match candidates.as_slice() {
+                            [] => {
+                                let wf = finish_with_continuation(state, player, events);
+                                return Ok(action_result_outcome(events, wf));
+                            }
+                            [opponent] => {
+                                state.set_waiting_for(WaitingFor::OutsideGameChoice {
+                                    player: *opponent,
+                                    source_id,
+                                    choices: revealed_entries,
+                                    count: effective_choose,
+                                    reveal: false,
+                                    up_to: false,
+                                    destination,
+                                    constraint:
+                                        crate::types::ability::SearchSelectionConstraint::None,
+                                    stage: crate::types::game_state::OutsideGameChoiceStage::ChooseRevealedSubset {
+                                        owner: player,
+                                    },
+                                    selection_mode:
+                                        crate::types::game_state::OutsideGameSelectionMode::Standard,
+                                });
+                            }
+                            _ => {
+                                let subset = crate::types::game_state::PendingOutsideGameSubset {
+                                    owner: player,
+                                    source_id,
+                                    choices: revealed_entries,
+                                    count: effective_choose,
+                                    destination,
+                                };
+                                state.set_waiting_for(build_outside_game_subset_opponent_chooser(
+                                    player, candidates, subset,
+                                ));
+                            }
+                        }
+                    }
+                }
+                return Ok(action_result_outcome(events, state.waiting_for.clone()));
+            }
+
+            // CR 400.11b + CR 108.3b: Materialize chosen cards into the pool
+            // owner's destination zone (`delivery_owner` differs from `player`
+            // during Stage 2 `ChooseRevealedSubset`).
+            let delivery_owner = stage.delivery_owner(player);
 
             let mut chosen_ids = Vec::new();
             for selection in selections {
@@ -7621,7 +8230,7 @@ pub(super) fn handle_resolution_choice(
                         let object_id =
                             effects::search_outside_game::put_sideboard_entry_into_game(
                                 state,
-                                player,
+                                delivery_owner,
                                 sideboard_index,
                                 destination,
                             )
@@ -7655,7 +8264,7 @@ pub(super) fn handle_resolution_choice(
                         // silently dropped card.
                         let object_id = effects::search_outside_game::put_outside_game_face_into(
                             state,
-                            player,
+                            delivery_owner,
                             &card,
                             destination,
                         )
@@ -7673,9 +8282,41 @@ pub(super) fn handle_resolution_choice(
                     OutsideGameSelection::Companion => {
                         let object_id = super::companion::bring_revealed_companion_into_game(
                             state,
-                            player,
+                            delivery_owner,
                             destination,
                         )?;
+                        chosen_ids.push(object_id);
+                    }
+                    // MTR 7.2 + CR 305.6 + CR 400.11b: materialize a basic
+                    // land from the Limited basic-land supply without touching
+                    // `deck_pools` or `outside_game_cards_brought_in`.
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        let card = choices
+                            .iter()
+                            .find_map(|choice| match &choice.source {
+                                OutsideGameChoiceSource::LimitedBasicLand {
+                                    land_type: lt,
+                                    card,
+                                } if *lt == land_type => Some(card.clone()),
+                                _ => None,
+                            })
+                            .ok_or_else(|| {
+                                EngineError::InvalidAction(
+                                    "Selected basic land not in outside-game choices".to_string(),
+                                )
+                            })?;
+                        let object_id = effects::search_outside_game::put_outside_game_face_into(
+                            state,
+                            delivery_owner,
+                            &card,
+                            destination,
+                        )
+                        .ok_or_else(|| {
+                            EngineError::InvalidAction(format!(
+                                "{} can't be brought into the game from outside the game (CR 407.3)",
+                                card.name
+                            ))
+                        })?;
                         chosen_ids.push(object_id);
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
@@ -7684,7 +8325,7 @@ pub(super) fn handle_resolution_choice(
                             object_id,
                             destination,
                             source_id,
-                            player,
+                            delivery_owner,
                             events,
                         )
                         .map_err(|error| EngineError::InvalidAction(format!("{error:?}")))?
@@ -7722,14 +8363,38 @@ pub(super) fn handle_resolution_choice(
                 }
                 let card_names: Vec<String> = chosen_ids
                     .iter()
-                    .filter_map(|id| state.objects.get(id).map(|obj| obj.name.clone()))
+                    .filter_map(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .map(effects::search_outside_game::outside_game_object_display_name)
+                    })
                     .collect();
                 events.push(GameEvent::CardsRevealed {
-                    player,
+                    player: delivery_owner,
                     occurrences: state.disclosed_occurrences(&chosen_ids),
                     card_ids: chosen_ids.clone(),
                     card_names,
                 });
+            } else if stage.choices_are_public() && !chosen_ids.is_empty() {
+                // Stage 1 publicly revealed these cards (CR 701.20a). On delivery,
+                // the engine records the chosen card's public identity until its
+                // next zone change, for every player and unseated spectator,
+                // without emitting a duplicate `CardsRevealed` event.
+                state.last_revealed_ids = chosen_ids.clone();
+                for &card_id in &chosen_ids {
+                    state.revealed_cards.insert(card_id);
+                }
+                state
+                    .resolve_and_apply_information(
+                        &chosen_ids,
+                        ResolvedInformationAudience::Public,
+                        ResolvedInformationLifetime::UntilZoneChange,
+                        ResolvedInformationEdit::Reveal,
+                    )
+                    .expect("chosen revealed outside-game cards must be live and distinct");
+                let audience: Vec<_> = state.players.iter().map(|player| player.id).collect();
+                state.remember_card_identities(audience, &chosen_ids);
             } else {
                 state.last_revealed_ids.clear();
             }
@@ -7739,7 +8404,11 @@ pub(super) fn handle_resolution_choice(
                     chosen_ids.iter().map(|&id| TargetRef::Object(id)).collect(),
                 );
             }
-            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
+            ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(
+                state,
+                delivery_owner,
+                events,
+            ))
         }
         (
             WaitingFor::ChooseFromZoneChoice {
@@ -8841,6 +9510,7 @@ pub(super) fn handle_resolution_choice(
                 // The prompt-owned scope is retired by replacing
                 // `waiting_for`; the answer path does not read it.
                 privacy_zones: _,
+                entry_withheld: _,
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -10023,8 +10693,9 @@ pub(super) fn handle_resolution_choice(
                 }
                 EffectKind::Tap => {
                     for &card_id in &chosen {
-                        match effects::tap_untap::process_one_tap(state, card_id, source_id, events)
-                        {
+                        match effects::tap_untap::process_one_tap(
+                            state, player, card_id, source_id, events,
+                        ) {
                             Ok(effects::tap_untap::TapUntapOutcome::Complete) => {}
                             Ok(effects::tap_untap::TapUntapOutcome::NeedsChoice(choice_player)) => {
                                 state.set_waiting_for(
@@ -10567,6 +11238,13 @@ pub(super) fn handle_resolution_choice(
                 true,
             ) {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    if matches!(effect_kind, EffectKind::ChangeZone) {
+                        effects::become_copy::bind_moved_pick(
+                            &mut frame.pending.chain,
+                            source_id,
+                            &snapshot,
+                        );
+                    }
                     frame
                         .pending
                         .chain
@@ -12232,7 +12910,11 @@ fn pop_first_pile_result(
     (first, completed)
 }
 
-fn effect_zone_library_placement_order(
+/// CR 401.4: the order in which to move cards one at a time to `library_position`
+/// so that the owner's arrangement `chosen` reads from the top down: the first
+/// chosen card ends up nearest the top. Shared by resolution-time placements and
+/// costs that put chosen cards into the library.
+pub(super) fn effect_zone_library_placement_order(
     chosen: &[ObjectId],
     library_position: &LibraryPosition,
 ) -> Vec<ObjectId> {
@@ -14534,6 +15216,7 @@ mod tests {
                     });
                     if matches!(leg, Leg::ScopedRider) {
                         let event = GameEvent::DamageDealt {
+                            damage_batch_id: Default::default(),
                             source_id: absent_source,
                             target: TargetRef::Player(PlayerId(3)),
                             amount: 1,
@@ -15447,6 +16130,7 @@ mod tests {
                         ],
                     }),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 true,
                 None,
@@ -18171,6 +18855,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -18263,6 +18948,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18312,6 +18998,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18670,6 +19357,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
         state.waiting_for = waiting.clone();
 
@@ -18786,6 +19474,7 @@ mod tests {
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
+                    entry_withheld: None,
                 };
                 state.waiting_for = waiting.clone();
                 let life_before = state.players[0].life;
@@ -19098,6 +19787,7 @@ mod tests {
                     prior_kept: vec![],
                     constraint: None,
                     explore_completion: None,
+                    entry_withheld: None,
                 },
                 GameAction::SelectCards {
                     cards: if keep_first { vec![first] } else { Vec::new() },
@@ -19503,6 +20193,14 @@ mod tests {
         assert!(!continuation_forwards_unchosen_complement(&chain(
             Effect::TurnFaceUp {
                 target: TargetFilter::Any,
+            },
+            TargetChoiceTiming::Resolution
+        )));
+        // CR 701.20b: a reveal moves nothing, so the unpicked cards are not
+        // "the rest".
+        assert!(!continuation_forwards_unchosen_complement(&chain(
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget,
             },
             TargetChoiceTiming::Resolution
         )));

@@ -2249,9 +2249,9 @@ fn classify_hello_gate(
                     client_version: client_version.clone(),
                     build_commit: build_commit.clone(),
                     lobby_protocol_version: *lobby_protocol_version,
-                    wire_format: wire_formats
-                        .contains(&WireFormat::GzipEnvelopeV1)
-                        .then_some(WireFormat::GzipEnvelopeV1),
+                    wire_format: [WireFormat::GzipEnvelopeV1, WireFormat::ChunkedTextV1]
+                        .into_iter()
+                        .find(|format| wire_formats.contains(format)),
                     state_codec: (matches!(acceptance, HelloAcceptance::FullGame(_))
                         && state_codecs.contains(&StateCodec::StateCodecV1))
                     .then_some(StateCodec::StateCodecV1),
@@ -25609,6 +25609,7 @@ async fn handle_client_message(
                 let limits = context.limits;
                 let metrics = context.metrics.clone();
                 let host_name = display_name.clone();
+                let password_protected = password.is_some();
                 let (registry, created) = context
                     .game_executor
                     .with_registry(state, move |mgr| {
@@ -25643,6 +25644,9 @@ async fn handle_client_message(
                         let session = mgr
                             .session_exclusive(&game_code)
                             .expect("a freshly created session has no outstanding handle");
+                        if password_protected {
+                            session.mark_password_protected();
+                        }
                         if let Err(error) =
                             initialize_full_runtime(&persistence, session, full_key.clone())
                         {
@@ -26845,6 +26849,14 @@ async fn handle_client_message(
                     return;
                 }
             };
+            if session.is_password_protected() {
+                // A started room has left the lobby. Match the absent-game
+                // response so Watch cannot disclose a protected game's existence.
+                let _ = socket.enqueue_reply(ServerMessage::error(
+                    server_core::session::game_not_found(&game_code),
+                ));
+                return;
+            }
             if !session.game_started {
                 let _ = socket
                     .enqueue_reply(ServerMessage::error("Game has not started yet".to_string()));
@@ -29669,6 +29681,174 @@ mod state_transport_derived_tests {
                     .unique_authorized_submitter,
                 Some(PlayerId(1)),
                 "{transport} transport must retain raw search authority",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod client_unread_journal_transport_tests {
+    use super::*;
+    use engine::database::card_db::CardDatabase;
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+    use serde_json::Value;
+
+    /// Client-unread journals the Sprout Swarm cast board fills.
+    const BOARD_JOURNALS: &[&str] = &[
+        "zone_changes_this_turn",
+        "created_tokens_this_turn",
+        "battlefield_entries_this_turn",
+        "spells_cast_this_turn_by_player",
+        "spells_cast_this_game_by_player",
+        "lki_cache",
+        "lki_by_incarnation",
+        "object_tap_count_this_turn",
+        "damage_dealt_this_turn",
+        "player_damage_history",
+        "resolved_rules_journal",
+    ];
+
+    /// One Sprout Swarm cast with buyback, convoked by a Llanowar Elves, resolved on the four-seat
+    /// token board.
+    fn sprout_swarm_cast() -> GameState {
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let p0 = PlayerId(0);
+        let mut scenario = GameScenario::new_n_player(4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            "Witherbloom, the Balancer",
+            "Chatterfang, Squirrel General",
+            "Doubling Season",
+        ] {
+            scenario.add_real_card(p0, name, Zone::Battlefield, &db);
+        }
+        let elf = scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        for _ in 0..2 {
+            scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        }
+        for seat in 0..4 {
+            for _ in 0..60 {
+                scenario.add_real_card(PlayerId(seat), "Forest", Zone::Library, &db);
+            }
+        }
+        let sprout = scenario.add_real_card(p0, "Sprout Swarm", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        runner
+            .cast(sprout)
+            .accept_optional()
+            .convoke_with(&[elf])
+            .commit()
+            .resolve();
+        runner.state().clone()
+    }
+
+    fn envelope_data(message: ServerMessage) -> Value {
+        let envelope = crate::socket_mailbox::Envelope {
+            message,
+            command_id: None,
+            quota_refusal: None,
+            state_encoding: crate::socket_mailbox::StateEncoding::Automatic,
+        };
+        serde_json::from_str::<Value>(&serde_json::to_string(&envelope).unwrap()).unwrap()["data"]
+            .clone()
+    }
+
+    fn untrimmed_storm_count(raw: &GameState, viewer: Option<PlayerId>) -> Value {
+        let filtered =
+            server_core::filter_state_for_player(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
+        serde_json::to_value(derive_filtered_views(raw, &filtered, viewer)).unwrap()["storm_count"]
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn every_server_site_omits_the_journals_and_derives_from_the_untrimmed_projection() {
+        let raw = sprout_swarm_cast();
+        let raw_value = serde_json::to_value(&raw).unwrap();
+        for journal in BOARD_JOURNALS {
+            assert!(
+                raw_value.get(journal).is_some(),
+                "the cast board fills {journal}"
+            );
+        }
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        session.state = raw.clone();
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(&raw);
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state: &raw,
+            events: std::borrow::Cow::Borrowed(&[]),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+
+        let seat = PlayerId(0);
+        let update = envelope_data(build_state_update_message(&source, &key, seat, vec![], &[]));
+        let Value::Object(mut final_view) =
+            serde_json::from_str::<Value>(&recipient_terminal_final_view_json(&raw, seat).unwrap())
+                .unwrap()
+        else {
+            panic!("a final view is an object");
+        };
+        let final_derived = final_view.remove("derived").expect("final view derived");
+        assert_eq!(
+            update["state"],
+            Value::Object(final_view.clone()),
+            "a seat's update and its final view carry the same state"
+        );
+        let views = [
+            ("update", Some(seat), update.clone()),
+            (
+                "start",
+                Some(seat),
+                envelope_data(build_game_started_message(
+                    &session,
+                    &decision,
+                    seat,
+                    None,
+                    vec![],
+                )),
+            ),
+            (
+                "spectator start",
+                None,
+                envelope_data(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                None,
+                envelope_data(
+                    build_spectator_state_update_message(&key, &raw, &[], &[], 1).unwrap(),
+                ),
+            ),
+            (
+                "final view",
+                Some(seat),
+                serde_json::json!({ "state": final_view, "derived": final_derived }),
+            ),
+        ];
+        for (site, viewer, view) in views {
+            let state = view["state"].as_object().expect("state object");
+            assert!(state.contains_key("objects"), "{site} carries the board");
+            for journal in BOARD_JOURNALS {
+                assert!(!state.contains_key(*journal), "{site} omits {journal}");
+            }
+            let expected = untrimmed_storm_count(&raw, viewer);
+            assert!(expected.as_u64().is_some_and(|count| count > 0));
+            assert_eq!(
+                view["derived"]["storm_count"], expected,
+                "{site} storm count"
             );
         }
     }
@@ -34858,6 +35038,278 @@ mod issue_4548_full_create_tests {
         let result = tokio::time::timeout(Duration::from_secs(30), body).await;
         server.abort();
         result.expect("timed out");
+    }
+
+    mod watch_admission {
+        use super::*;
+        use seat_reducer::types::SeatMutation;
+
+        fn watch_game(code: &str) -> ClientMessage {
+            ClientMessage::SpectatorJoin {
+                game_code: code.to_string(),
+            }
+        }
+
+        async fn assert_password_watch_refused(url: &str, app: &AppState, code: &str) {
+            let mut watcher = connect_and_hello(url.to_string()).await;
+            send_test_message(&mut watcher, &watch_game(code), false).await;
+            let frames = frames_until_lobby_snapshot(&mut watcher).await;
+            assert!(!frames.iter().any(|frame| matches!(
+                frame,
+                ServerMessage::GameStarted { .. }
+                    | ServerMessage::StateUpdate { .. }
+                    | ServerMessage::StateWithheld { .. }
+            )));
+            let errors: Vec<_> = frames
+                .iter()
+                .filter_map(|frame| match frame {
+                    ServerMessage::Error {
+                        message,
+                        code: None,
+                    } => Some(message.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                errors,
+                [server_core::session::game_not_found(code).as_str()]
+            );
+            assert!(!app.game_spectators.lock().await.contains_key(code));
+        }
+
+        async fn fill_watched_room(url: &str, code: &str, password: Option<&str>) -> TestWs {
+            let mut guest = connect_and_hello(url.to_string()).await;
+            let reply = send_and_reply(&mut guest, &password_join(code, password, None)).await;
+            assert!(
+                matches!(reply, ServerMessage::GameStarted { .. }),
+                "{reply:?}"
+            );
+            guest
+        }
+
+        #[tokio::test]
+        async fn a_password_room_refuses_watch_before_start() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, true, Some("pw")).await;
+                assert_eq!(
+                    refusal(
+                        fresh_attempt(&url, &password_join(&room.code, Some("wrong"), None)).await
+                    ),
+                    "Wrong password"
+                );
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_password_game_sends_no_state_to_a_watcher() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, true, Some("pw")).await;
+                let _guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                assert_eq!(
+                    refusal(
+                        fresh_attempt(&url, &password_join(&room.code, Some("wrong"), None)).await
+                    ),
+                    format!("Game not found in lobby: {}", room.code)
+                );
+                assert!(lock_session(&app.sessions, &room.code)
+                    .await
+                    .unwrap()
+                    .lobby_meta
+                    .is_none());
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn an_immediately_started_password_ai_game_refuses_watch_and_persists_protection() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut create = room_frame(2, true, Some("pw"));
+                let ClientMessage::CreateGameWithSettings { ai_seats, .. } = &mut create else {
+                    unreachable!();
+                };
+                ai_seats.push(ai_seat());
+                let mut host = connect_and_hello(url.clone()).await;
+                let code = created_code(create_outcome(&mut host, &create).await);
+                loop {
+                    match recv_server_message(&mut host).await {
+                        ServerMessage::GameStarted {
+                            your_player: PlayerId(0),
+                            ..
+                        } => break,
+                        ServerMessage::Error { message, .. } => {
+                            panic!("AI start failed: {message}")
+                        }
+                        _ => {}
+                    }
+                }
+                assert_password_watch_refused(&url, &app, &code).await;
+                let rows = app.game_db.load_active_full_sessions().expect("load rooms");
+                let row = rows
+                    .iter()
+                    .find(|row| row.key.game_code == code)
+                    .expect("load AI game");
+                assert!(row.persisted.game_started);
+                assert!(row.persisted.password_protected);
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_player_can_reconnect_to_a_started_password_room() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, true, Some("pw")).await;
+                let _guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                room.drop_host(&app).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &room.reconnect()).await,
+                    ServerMessage::GameStarted {
+                        your_player: PlayerId(0),
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_password_room_refuses_watch_after_the_host_starts_it() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut create = room_frame(2, true, Some("pw"));
+                let ClientMessage::CreateGameWithSettings {
+                    start_when_full, ..
+                } = &mut create
+                else {
+                    unreachable!();
+                };
+                *start_when_full = false;
+                let mut host = connect_and_hello(url.clone()).await;
+                let code = created_code(create_outcome(&mut host, &create).await);
+                let mut guest = connect_and_hello(url.clone()).await;
+                assert!(matches!(
+                    send_and_reply(&mut guest, &password_join(&code, Some("pw"), None)).await,
+                    ServerMessage::SessionAttached { .. }
+                ));
+                frames_until_lobby_snapshot(&mut host).await;
+                assert!(matches!(
+                    send_and_reply(
+                        &mut host,
+                        &ClientMessage::SeatMutate {
+                            mutation: SeatMutation::Start
+                        }
+                    )
+                    .await,
+                    ServerMessage::GameStarted { .. }
+                ));
+                assert_password_watch_refused(&url, &app, &code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_private_passwordless_game_is_watchable() {
+            let (url, server, _temp_dir, _app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let room = host_room(&url, 2, false, None).await;
+                let _guest = fill_watched_room(&url, &room.code, None).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &watch_game(&room.code)).await,
+                    ServerMessage::GameStarted {
+                        your_player: SPECTATOR_PLAYER_ID,
+                        player_token: None,
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
+
+        async fn restore_watched_room(app: &AppState, code: &str, legacy_payload: bool) {
+            let mut row = loop {
+                let rows = app.game_db.load_active_full_sessions().expect("load rooms");
+                if let Some(row) = rows
+                    .into_iter()
+                    .find(|row| row.key.game_code == code && row.persisted.game_started)
+                {
+                    break row;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            };
+            if legacy_payload {
+                let mut payload = serde_json::to_value(&row.persisted).unwrap();
+                payload
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("password_protected");
+                row.persisted = server_core::PersistedSession::decode_row(
+                    &payload.to_string(),
+                    &row.deck_pools_json,
+                )
+                .expect("decode a pre-field save");
+            } else {
+                assert!(row.persisted.password_protected);
+            }
+            assert!(row.persisted.lobby_meta.is_none());
+            let runtime = FullRuntime {
+                key: row.key,
+                activation_epoch: row.activation_epoch,
+            };
+            let mut restored =
+                GameSession::from_persisted(row.persisted, &app.db, &ComboTable::default())
+                    .expect("restore a started room");
+            restored.seed_deck_pools_encoding(row.deck_pools_json);
+            let mut manager = app.sessions.lock().await;
+            assert!(manager.remove_game(code));
+            manager.reconnect.remove_game(code);
+            assert!(matches!(
+                finish_restored_full_startup(&mut manager, &app.game_db, &runtime, restored),
+                Ok(RestoredFullStartup::Active)
+            ));
+        }
+
+        #[tokio::test]
+        async fn a_restored_password_game_still_refuses_watch() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, true, Some("pw")).await;
+                let guest = fill_watched_room(&url, &room.code, Some("pw")).await;
+                room.drop_host(&app).await;
+                drop(guest);
+                await_seat_departed(&app, &room.code, 1).await;
+                restore_watched_room(&app, &room.code, false).await;
+                assert_password_watch_refused(&url, &app, &room.code).await;
+            })
+            .await;
+        }
+
+        #[tokio::test]
+        async fn a_started_save_without_the_password_mark_restores_and_is_watchable() {
+            let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let mut room = host_room(&url, 2, false, None).await;
+                let guest = fill_watched_room(&url, &room.code, None).await;
+                room.drop_host(&app).await;
+                drop(guest);
+                await_seat_departed(&app, &room.code, 1).await;
+                restore_watched_room(&app, &room.code, true).await;
+                assert!(matches!(
+                    fresh_attempt(&url, &watch_game(&room.code)).await,
+                    ServerMessage::GameStarted {
+                        your_player: SPECTATOR_PLAYER_ID,
+                        player_token: None,
+                        ..
+                    }
+                ));
+            })
+            .await;
+        }
     }
 
     #[tokio::test]
@@ -46967,13 +47419,14 @@ mod game_submission_tests {
     pub(super) async fn connect_and_hello(
         url: String,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
-        connect_and_hello_with(url, None).await
+        connect_and_hello_with(url, None, Vec::new()).await
     }
 
-    /// [`connect_and_hello`] with the client socket's own limits.
+    /// [`connect_and_hello`] with the client socket's own limits and wire formats.
     pub(super) async fn connect_and_hello_with(
         url: String,
         config: Option<tokio_tungstenite::tungstenite::protocol::WebSocketConfig>,
+        wire_formats: Vec<WireFormat>,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
         let (mut socket, _) = tokio_tungstenite::connect_async_with_config(url, config, false)
             .await
@@ -46989,7 +47442,7 @@ mod game_submission_tests {
             build_commit: build_commit().to_string(),
             protocol_version: PROTOCOL_VERSION,
             lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-            wire_formats: Vec::new(),
+            wire_formats,
             state_codecs: Vec::new(),
         };
         socket
@@ -55793,28 +56246,46 @@ mod handshake_tests {
 
     #[test]
     fn negotiates_gzip_envelope_from_client_hello_capability() {
-        let outcome = classify_hello_gate(
-            false,
-            &ClientMessage::ClientHello {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                protocol_version: PROTOCOL_VERSION,
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_formats: vec![WireFormat::GzipEnvelopeV1],
-                state_codecs: Vec::new(),
-            },
-            hello_acceptance(ServerMode::Full),
-        );
-        assert_eq!(
-            outcome,
-            HelloGateOutcome::Accept(ClientHelloInfo {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_format: Some(WireFormat::GzipEnvelopeV1),
-                state_codec: None,
-            })
-        );
+        for (wire_formats, selected) in [
+            (vec![], None),
+            (
+                vec![WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1],
+                Some(WireFormat::ChunkedTextV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1, WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (vec![WireFormat::Unknown], None),
+        ] {
+            let outcome = classify_hello_gate(
+                false,
+                &ClientMessage::ClientHello {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_formats: wire_formats.clone(),
+                    state_codecs: Vec::new(),
+                },
+                hello_acceptance(ServerMode::Full),
+            );
+            assert_eq!(
+                outcome,
+                HelloGateOutcome::Accept(ClientHelloInfo {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_format: selected,
+                    state_codec: None,
+                }),
+                "{wire_formats:?}"
+            );
+        }
     }
 
     #[test]
@@ -61352,7 +61823,9 @@ mod auto_pass_refusal_wire_tests {
                     )
                     .unwrap();
                 }
-            } else if name == "Burst Lightning" {
+            }
+            // A paid casualty is not a kick, so the target is asked before the kicker.
+            if name == "Burst Lightning" {
                 submit(
                     &mut session,
                     controller,
