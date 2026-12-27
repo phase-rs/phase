@@ -1442,6 +1442,7 @@ fn park_resolution_attachment_choice(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     if let Some(active) = state.active_ability_continuation_frame() {

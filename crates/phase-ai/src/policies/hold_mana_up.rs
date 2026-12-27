@@ -111,7 +111,7 @@ fn is_own_main_phase_cast(ctx: &PolicyContext<'_>) -> bool {
     if !ctx.state.stack.is_empty() {
         return false;
     }
-    let is_active = engine::game::turn_control::turn_decision_maker(ctx.state) == ctx.ai_player;
+    let is_active = engine::game::turn_control::decides_turn(ctx.state, ctx.ai_player);
     if !is_active {
         return false;
     }

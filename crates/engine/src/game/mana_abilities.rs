@@ -5784,7 +5784,7 @@ where
     let granter = activated_ability_granting_object(state, source_id, ability_index);
 
     match cost {
-        Some(AbilityCost::Tap) => tap_source(state, source_id, events)?,
+        Some(AbilityCost::Tap) => tap_source(state, player, source_id, events)?,
         // CR 605.3a + CR 601.2h: Top-level mana sub-cost (e.g. hypothetical
         // `{R}: Add {G}{G}`). Composite costs route through the Composite arm.
         Some(AbilityCost::Mana { cost }) => {
@@ -6978,6 +6978,7 @@ fn plan_counter_removals_for_mana_cost(
 /// Tap a permanent as part of paying a mana ability cost.
 fn tap_source(
     state: &mut GameState,
+    player: PlayerId,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -6992,7 +6993,7 @@ fn tap_source(
     }
     // CR 701.26a + CR 508.1f: route the {T} mana-ability tap through the single
     // authority so a "can't become tapped" source is refused.
-    crate::game::restrictions::tap_permanent_for_cost(state, source_id, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, player, source_id, events)?;
     Ok(())
 }
 
@@ -7324,7 +7325,7 @@ fn tap_selected_creature_for_mana_cost(
 
     match direction {
         TapStateChange::Tap => {
-            crate::game::restrictions::tap_permanent_for_cost(state, chosen_id, events)?;
+            crate::game::restrictions::tap_permanent_for_cost(state, player, chosen_id, events)?;
         }
         TapStateChange::Untap => {
             crate::game::restrictions::untap_permanent_for_cost(state, chosen_id, events)?;
@@ -8043,8 +8044,9 @@ mod tests {
     fn post_delivery_mana_cost_pause_preserves_its_live_prompt() {
         let mut state = GameState::new_two_player(42);
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
                 count: 1,

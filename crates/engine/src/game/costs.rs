@@ -533,7 +533,12 @@ fn settle_team_tap_payment(
         return Ok(());
     }
     for &id in selected {
-        crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+        // Several players pay together, each with creatures they control.
+        let payer = state
+            .objects
+            .get(&id)
+            .map_or(priority_player, |obj| obj.controller);
+        crate::game::restrictions::tap_permanent_for_cost(state, payer, id, events)?;
     }
     state.last_effect_count = Some(selected.len() as i32);
     if matches!(state.waiting_for, WaitingFor::PayCost { .. }) {
@@ -1766,7 +1771,7 @@ fn pay_ability_cost_inner(
             // CR 701.26a + CR 508.1f: route the {T}-cost tap through the single
             // authority so a "can't become tapped" source is refused (the primary
             // gate is `check_summoning_sickness_for_cost`; this is the backstop).
-            crate::game::restrictions::tap_permanent_for_cost(state, source_id, events)?;
+            crate::game::restrictions::tap_permanent_for_cost(state, player, source_id, events)?;
         }
         // CR 107.6: The untap symbol in a cost means "Untap this permanent. A
         // permanent that's already untapped can't be untapped again to pay the
@@ -2660,6 +2665,7 @@ fn pay_ability_cost_inner(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
+                    entry_withheld: None,
                 });
                 return Ok(PaymentOutcome::Paused {
                     remaining_cost: None,
@@ -2892,7 +2898,7 @@ fn pay_ability_cost_inner(
                     }) else {
                         return Ok(payment_failed("no untapped permanent to tap"));
                     };
-                    super::restrictions::tap_permanent_for_cost(state, id, events)?;
+                    super::restrictions::tap_permanent_for_cost(state, player, id, events)?;
                 }
                 // CR 118.1 + CR 601.2h + CR 400.3: moving the source to a fixed
                 // position in its owner's library is a deterministic cost; the
@@ -7835,6 +7841,7 @@ mod tests {
         // pay a "tap two creatures" cost.
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             &mut scenario.state,
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -7886,6 +7893,7 @@ mod tests {
 
         crate::game::casting_costs::pay_tap_creatures_selection(
             &mut scenario.state,
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -7931,6 +7939,7 @@ mod tests {
         // control" cost by tapping nothing at all.
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             &mut scenario.state,
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -7961,6 +7970,7 @@ mod tests {
         // The legal one-creature payment still works.
         crate::game::casting_costs::pay_tap_creatures_selection(
             &mut scenario.state,
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -8086,6 +8096,7 @@ mod tests {
 
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             &mut scenario.state,
+            PlayerId(0),
             min_count,
             count,
             mode,
@@ -8562,6 +8573,7 @@ mod untap_cost_resolution_tests {
         let partial = vec![choices[0]];
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -8594,6 +8606,7 @@ mod untap_cost_resolution_tests {
         let mut events = Vec::new();
         crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -8644,6 +8657,7 @@ mod untap_cost_resolution_tests {
 
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             1,
             1,
             TapCreaturesSelectionMode::Fixed,
@@ -8671,6 +8685,7 @@ mod untap_cost_resolution_tests {
         let duplicate = vec![pair[0], pair[0]];
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             pair_runner.state_mut(),
+            PlayerId(0),
             2,
             2,
             TapCreaturesSelectionMode::Fixed,
@@ -8689,6 +8704,7 @@ mod untap_cost_resolution_tests {
         // Unselected but tapped id rejected because it was not offered.
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             pair_runner.state_mut(),
+            PlayerId(0),
             1,
             1,
             TapCreaturesSelectionMode::Fixed,
@@ -8704,6 +8720,7 @@ mod untap_cost_resolution_tests {
         // Positive reach guard: a legal selected pair untaps.
         crate::game::casting_costs::pay_tap_creatures_selection(
             pair_runner.state_mut(),
+            PlayerId(0),
             2,
             2,
             TapCreaturesSelectionMode::Fixed,
@@ -8741,6 +8758,7 @@ mod untap_cost_resolution_tests {
         let mut events = Vec::new();
         crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             min_count,
             count,
             TapCreaturesSelectionMode::Fixed,
@@ -8813,6 +8831,7 @@ mod untap_cost_resolution_tests {
 
         let err = crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             1,
             1,
             TapCreaturesSelectionMode::Fixed,
@@ -8831,6 +8850,7 @@ mod untap_cost_resolution_tests {
         let mut events = Vec::new();
         crate::game::casting_costs::pay_tap_creatures_selection(
             runner.state_mut(),
+            PlayerId(0),
             1,
             1,
             TapCreaturesSelectionMode::Fixed,
