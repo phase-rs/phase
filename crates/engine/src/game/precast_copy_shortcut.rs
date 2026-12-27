@@ -39,9 +39,11 @@ pub(super) fn maybe_offer_after_cast_triggers(
     if !matches!(outgoing, WaitingFor::Priority { .. }) {
         return outgoing;
     }
+    // CR 732.2a + CR 732.2b: a shortcut proposal is no game choice, so a probe's replay never meets one.
     if state.format_config.topology().has_shared_team_turns()
         || state.precast_shortcut_runtime.materializing
         || state.precast_shortcut_runtime.offer.is_some()
+        || super::engine::in_simulation_probe()
     {
         return outgoing;
     }

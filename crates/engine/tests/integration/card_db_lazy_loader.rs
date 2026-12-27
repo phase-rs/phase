@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use engine::database::integration_fixture;
 use engine::database::{CardDataLoadError, CardDatabase, CardSearchQuery};
-use engine::game::coverage::card_face_coverage_with_subtypes;
+use engine::game::coverage::{card_face_coverage_with_subtypes, default_valid_subtypes};
 use engine::game::deck_loading::{default_scheme_deck_entries, momir_emblem_ability};
 use engine::game::effects::create_token_copy_from_pool::{face_is_eligible, resolve};
 use engine::game::install_card_db;
@@ -396,7 +396,9 @@ fn deck_builder_search_types_no_face() {
     assert_eq!(db.typed_face_count(), 1);
 }
 
-/// The subtype lexicon reads face headers: it types no face and equals the typed walk's set.
+/// CR 205.3: The subtype lexicon reads face headers and unions them with
+/// `default_valid_subtypes()`: it types no face and equals the typed walk's
+/// subtypes unioned with the canonical CR 205.3 vocabulary.
 #[test]
 fn the_subtype_lexicon_types_no_face() {
     let db = lazy_fixture();
@@ -404,16 +406,37 @@ fn the_subtype_lexicon_types_no_face() {
     assert_eq!(db.typed_face_count(), 0, "the lexicon reads headers only");
     assert!(lexicon.len() > 100);
     assert!(lexicon.contains("Dragon") && lexicon.contains("Forest"));
+    // CR 205.3m creature types and CR 205.3g artifact types from default_valid_subtypes().
+    assert!(
+        lexicon.contains("Blinkmoth")
+            && lexicon.contains("Llama")
+            && lexicon.contains("Balloon")
+            && lexicon.contains("Blood")
+            && lexicon.contains("Gold")
+    );
+    // CR 205.3n planar subtype from fixture face headers, absent from default_valid_subtypes().
+    assert!(lexicon.contains("Dominaria") && !default_valid_subtypes().contains("Dominaria"));
 
     // Positive control: a typed read moves the counter.
     db.get_face_by_name("Lightning Bolt").unwrap();
     assert_eq!(db.typed_face_count(), 1);
 
-    let typed: HashSet<String> = db
+    let typed_only: HashSet<String> = db
         .face_iter()
         .flat_map(|(_, face)| face.card_type.subtypes.iter().cloned())
         .collect();
-    assert!(lexicon == typed, "the lexicon equals the typed walk's");
+    assert!(
+        !typed_only.contains("Blinkmoth"),
+        "reach guard: no fixture face prints Blinkmoth on its type line"
+    );
+    let expected: HashSet<String> = typed_only
+        .into_iter()
+        .chain(default_valid_subtypes().iter().cloned())
+        .collect();
+    assert_eq!(
+        lexicon, expected,
+        "the lexicon equals the typed walk's subtypes unioned with default_valid_subtypes()"
+    );
 }
 
 /// CR 904.3: the default scheme deck filters on headers, typing only Scheme faces, and
