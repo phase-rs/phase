@@ -1394,6 +1394,7 @@ describe("P2P saying reply lane", () => {
       wasm: {
         submitAction: (action: GameAction, actor: number) => Promise<{ events: GameEvent[]; log_entries: string[] }>;
         getState: () => Promise<GameState>;
+        getAiActor: (seats: readonly number[]) => Promise<number | null>;
         getAiActionProposal: (difficulty: unknown, actor: number) => Promise<{ proposal: unknown } | null>;
         submitAiActionProposal: (p: unknown) => Promise<{ status: string; result: { events: GameEvent[]; log_entries: string[] } }>;
       };
@@ -1406,7 +1407,7 @@ describe("P2P saying reply lane", () => {
       submitAction: (action: GameAction, actor: number) => Promise<SubmitResult>;
       publishHostSnapshot: (result: SubmitResult) => Promise<boolean>;
       gameStarted: boolean;
-      pregameSeatState: { seats: Record<number, { type: string; data: { difficulty: string } }> };
+      pregameSeatState: { seats: { type: string; data: { difficulty: string } }[] };
     };
     host.disposed = false;
     host.ownsAuthority = () => true;
@@ -1414,11 +1415,11 @@ describe("P2P saying reply lane", () => {
     host.gameRunState = "running";
     host.gameStarted = true;
     host.pregameSeatState = {
-      seats: {
-        0: { type: "Human", data: { difficulty: "Medium" } },
-        1: { type: "Human", data: { difficulty: "Medium" } },
-        2: { type: "Ai", data: { difficulty: "Medium" } },
-      },
+      seats: [
+        { type: "HostHuman", data: { difficulty: "Medium" } },
+        { type: "JoinedHuman", data: { difficulty: "Medium" } },
+        { type: "Ai", data: { difficulty: "Medium" } },
+      ],
     };
     host.scheduleSayPhraseExpiry = vi.fn();
     host.persistAuthoritativeState = vi.fn();
@@ -1454,6 +1455,7 @@ describe("P2P saying reply lane", () => {
         }
         return remoteState("done");
       }),
+      getAiActor: vi.fn(async () => (aiRuns === 1 ? 2 : null)),
       getAiActionProposal: vi.fn(async () => ({ proposal: "target-opponent" })),
       submitAiActionProposal: vi.fn(async () => ({ status: "ok", result: { events: [], log_entries: [] } })),
     };

@@ -941,6 +941,16 @@ export class WasmAdapter
     }
   }
 
+  async getAiActor(seats: readonly number[]): Promise<PlayerId | null> {
+    this.assertInitialized("getAiActor");
+    try {
+      if (this.engine) return await this.engine.getAiActor(seats);
+      return await this.fallback!.getAiActor(seats);
+    } catch (err) {
+      throw await classifyEngineErrorAsync(err, this.takePanic);
+    }
+  }
+
   async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
     this.assertInitialized("getAiLoopKeyProposal");
     try {
@@ -2070,6 +2080,7 @@ interface MainThreadFallback {
   getAiActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiTacticalActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null>;
+  getAiActor(seats: readonly number[]): Promise<PlayerId | null>;
   getAiActionProposalWithDiagnostics(
     difficulty: string,
     playerId: number,
@@ -2357,6 +2368,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     getAiTacticalActionProposal: (difficulty: string, playerId: number) =>
       enqueue(() => (wasm.get_ai_tactical_action_proposal(difficulty, playerId) ?? null) as AiActionProposal | null),
+
+    getAiActor: (seats: readonly number[]) =>
+      enqueue(() => (wasm.get_ai_actor(Uint8Array.from(seats)) ?? null) as PlayerId | null),
 
     getAiLoopKeyProposal: (seats: readonly number[]) =>
       enqueue(() => (wasm.get_ai_loop_key_proposal(Uint8Array.from(seats)) ?? null) as AiActionProposal | null),

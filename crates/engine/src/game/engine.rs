@@ -3446,12 +3446,15 @@ pub(super) fn finalize_action_rules_state(state: &mut GameState, events: &mut Ve
 /// is deliberately not compared, and a concealed prompt counts as the Priority shown for it.
 // CR 117.3d: a pass hands priority on; CR 117.4: all-pass resolves the top object or ends the step.
 fn priority_decision_moved(before: &GameState, after: &GameState) -> bool {
-    let public_wait = |state: &GameState| {
-        super::visibility::concealed_prompt_for_viewer(state, None)
-            .unwrap_or_else(|| state.waiting_for.clone())
-    };
-    public_wait(before) != public_wait(after)
-        || before.priority_player != after.priority_player
+    let public_decision =
+        |state: &GameState| match super::visibility::concealed_prompt_for_viewer(state, None) {
+            Some(WaitingFor::Priority { player }) => (
+                WaitingFor::Priority { player },
+                turn_control::authorized_submitter_for_player(state, player),
+            ),
+            _ => (state.waiting_for.clone(), state.priority_player),
+        };
+    public_decision(before) != public_decision(after)
         || before.priority_passes != after.priority_passes
         || before.priority_pass_count != after.priority_pass_count
         || before.phase != after.phase
@@ -20004,6 +20007,7 @@ fn apply_non_priority_pass_action(
                 player,
                 object_id,
                 cost,
+                displaced_player,
             },
             GameAction::CastSpellAsMiracle {
                 object_id: action_obj,
@@ -20020,7 +20024,11 @@ fn apply_non_priority_pass_action(
             let source = *object_id;
             let miracle_cost = cost.clone();
 
-            // CR 702.94a: Emit the reveal event.
+            let recipient = super::engine_priority::priority_recipient_after_departure(
+                state,
+                Some(*displaced_player),
+            );
+
             // CR 702.94a: Emit the reveal event.
             let card_name = state
                 .objects
@@ -20063,12 +20071,13 @@ fn apply_non_priority_pass_action(
             };
             super::triggers::push_pending_trigger_to_stack(state, trigger, &mut events);
 
-            // Return to priority so the trigger can be responded to.
-            state.set_waiting_for(WaitingFor::Priority { player: p });
+            // CR 117.5: the trigger is on the stack, "then the player who would
+            // have received priority does so".
+            state.set_waiting_for(WaitingFor::Priority { player: recipient });
             super::engine_priority::run_post_action_pipeline(
                 state,
                 &mut events,
-                &WaitingFor::Priority { player: p },
+                &WaitingFor::Priority { player: recipient },
                 true,
                 false,
             )?
@@ -20080,10 +20089,16 @@ fn apply_non_priority_pass_action(
         // engine_priority) engages and the flush has a chance to pop the next
         // offer.
         (
-            WaitingFor::MiracleReveal { player, .. },
+            WaitingFor::MiracleReveal {
+                displaced_player, ..
+            },
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
-            let p = *player;
+            // CR 117.5: the player who would have received priority does so.
+            let p = super::engine_priority::priority_recipient_after_departure(
+                state,
+                Some(*displaced_player),
+            );
             state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
@@ -20132,12 +20147,13 @@ fn apply_non_priority_pass_action(
         // CR 702.94a: Miracle cast offer — decline. Resume resolution.
         (
             WaitingFor::CastOffer {
-                player,
                 kind: CastOfferKind::Miracle { .. },
+                ..
             },
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
-            let p = *player;
+            // CR 117.3b: the miracle ability has finished resolving.
+            let p = state.active_player;
             state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,

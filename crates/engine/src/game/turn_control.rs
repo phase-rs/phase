@@ -747,6 +747,17 @@ pub fn pending_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
         .collect()
 }
 
+/// CR 723.5 + CR 805.5a: of `seats`, the one that must submit next, or `None`.
+/// Read from the authoritative state only: a viewer's projection can show another
+/// seat's Priority in place of a concealed prompt (CR 702.94a), so the answer is
+/// private to the host that runs those seats.
+pub fn next_decision_actor(state: &GameState, seats: &[PlayerId]) -> Option<PlayerId> {
+    pending_decision_bindings(state)
+        .into_iter()
+        .map(|binding| binding.authorized_actor)
+        .find(|actor| seats.contains(actor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -956,6 +967,72 @@ mod tests {
             mode_labels: Vec::new(),
             selection: TargetSelectionProgress::default(),
         }
+    }
+
+    /// CR 103.5: simultaneous mulligan decisions and bottom selections go to the
+    /// first pending seat among those asked about, in the prompt's order.
+    #[test]
+    fn next_decision_actor_follows_the_pending_order_of_simultaneous_prompts() {
+        use crate::types::game_state::{
+            MulliganBottomEntry, MulliganDecisionEntry, MulliganDecisionPhase,
+            OpeningHandBottomReason,
+        };
+
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.waiting_for = WaitingFor::MulliganDecision {
+            pending: [P0, P2, P1]
+                .into_iter()
+                .map(|player| MulliganDecisionEntry {
+                    player,
+                    mulligan_count: 0,
+                    free_reveals_taken: 0,
+                    phase: MulliganDecisionPhase::Declare,
+                })
+                .collect(),
+            free_first_mulligan: false,
+            declared: Vec::new(),
+        };
+        assert_eq!(next_decision_actor(&state, &[P1, P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[]), None);
+
+        state.waiting_for = WaitingFor::OpeningHandBottomCards {
+            pending: [P0, P2]
+                .into_iter()
+                .map(|player| MulliganBottomEntry { player, count: 1 })
+                .collect(),
+            reason: OpeningHandBottomReason::TinyLeadersMultiCommander,
+        };
+        assert_eq!(next_decision_actor(&state, &[P1, P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[P1]), None);
+    }
+
+    /// CR 805.5a + CR 723.5: a shared-team window goes to the unpassed teammate,
+    /// or to the controller of the team.
+    #[test]
+    fn next_decision_actor_covers_shared_turns_and_turn_control() {
+        let mut state = two_hg_priority_state();
+        assert_eq!(next_decision_actor(&state, &[P1]), Some(P1));
+        state.priority_passes.insert(P1);
+        assert_eq!(next_decision_actor(&state, &[P1]), None);
+
+        state.priority_passes.clear();
+        state.turn_decision_controller = Some(P2);
+        assert_eq!(next_decision_actor(&state, &[P2]), Some(P2));
+        assert_eq!(next_decision_actor(&state, &[P0, P1]), None);
+    }
+
+    /// The Resolve All consent prompt is owed by the representative it names, not by a
+    /// participant who already granted.
+    #[test]
+    fn next_decision_actor_asks_the_resolve_all_representative() {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 7);
+        state.resolve_all_consent_run = Some(consent_run(1, vec![(P0, P0, true), (P1, P1, false)]));
+        state.waiting_for = WaitingFor::ResolveAllConsent {
+            epoch: 1,
+            representative: P1,
+        };
+        assert_eq!(next_decision_actor(&state, &[P0, P1]), Some(P1));
+        assert_eq!(next_decision_actor(&state, &[P0]), None);
     }
 
     /// VM-A1: the authority lists strict pending bindings with controller

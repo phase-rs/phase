@@ -759,7 +759,7 @@ fn miracle_squad() {
     r.act(GameAction::PassPriority).unwrap();
     r.act(GameAction::PassPriority).unwrap();
     assert!(
-        matches!(&r.state().waiting_for, WaitingFor::MiracleReveal { player: P0, object_id, cost }
+        matches!(&r.state().waiting_for, WaitingFor::MiracleReveal { player: P0, object_id, cost, .. }
         if *object_id == id && *cost == price("{1}{W}"))
     );
     let miracle = GameAction::CastSpellAsMiracle {

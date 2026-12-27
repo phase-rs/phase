@@ -412,6 +412,12 @@ export function get_ai_action_proposal_from_scores_with_diagnostics(scores_json:
 export function get_ai_action_proposal_with_diagnostics(difficulty: string, player_id: number): any;
 
 /**
+ * The seat among `seats` (the caller's AI seats) that must submit next, or `null`. Read from
+ * the authoritative state: the caller must not store or show it.
+ */
+export function get_ai_actor(seats: Uint8Array): any;
+
+/**
  * Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
  * report, or `null` when none is.
  */
@@ -1047,6 +1053,7 @@ export interface InitOutput {
     readonly get_ai_action_proposal_from_scores: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_from_scores_with_diagnostics: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
+    readonly get_ai_actor: (a: number, b: number) => [number, number, number];
     readonly get_ai_loop_key_proposal: (a: number, b: number) => [number, number, number];
     readonly get_ai_scored_candidates: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly get_ai_tactical_action_proposal: (a: number, b: number, c: number) => [number, number, number];

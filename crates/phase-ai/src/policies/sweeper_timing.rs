@@ -411,6 +411,7 @@ mod tests {
         let decision = AiDecisionContext {
             waiting_for: WaitingFor::MiracleReveal {
                 player: AI,
+                displaced_player: AI,
                 object_id: sweeper_id,
                 cost: ManaCost::generic(1),
             },

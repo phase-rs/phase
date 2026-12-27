@@ -53,6 +53,7 @@ use crate::game::stack::{
 use crate::game::token_presets::known_token_preset_by_id;
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
+use crate::game::visibility::concealed_prompt_for_viewer;
 use crate::types::ability::{
     keyed_target_pin_is_current, AbilityCost, AbilityDefinition, AbilityKind, AbilityProvenance,
     AbilityTag, ActivationRestriction, CharacteristicSetRef, ContinuousModification,
@@ -4178,7 +4179,14 @@ fn derive_views_with_authority(
         starting_life,
         shared_life,
         turn: turn_view(state),
-        unique_authorized_submitter: unique_authorized_submitter(authority),
+        // A viewer shown a window in place of a concealed prompt gets that window's submitter.
+        unique_authorized_submitter: unique_authorized_submitter(
+            if concealed_prompt_for_viewer(authority, viewer).is_some() {
+                state
+            } else {
+                authority
+            },
+        ),
         priority_decision_bindings,
         declare_attackers_decision_bindings: declare_attackers_decision_bindings(authority),
         pass_destination,

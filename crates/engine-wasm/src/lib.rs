@@ -12981,6 +12981,22 @@ pub fn get_ai_action_proposal(difficulty: &str, player_id: u8) -> Result<JsValue
     })?
 }
 
+/// The seat among `seats` (the caller's AI seats) that must submit next, or `null`. Read from
+/// the authoritative state: the caller must not store or show it.
+#[wasm_bindgen]
+pub fn get_ai_actor(seats: Vec<u8>) -> Result<JsValue, JsValue> {
+    let actor = ai_actor(&seats).map_err(|error| JsValue::from_str(&error))?;
+    Ok(actor.map_or(JsValue::NULL, JsValue::from))
+}
+
+/// The natively callable body of [`get_ai_actor`].
+fn ai_actor(seats: &[u8]) -> Result<Option<u8>, String> {
+    let seats: Vec<PlayerId> = seats.iter().copied().map(PlayerId).collect();
+    with_installed_state(|state| {
+        engine::game::turn_control::next_decision_actor(state, &seats).map(|seat| seat.0)
+    })
+}
+
 /// Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
 /// report, or `null` when none is.
 #[wasm_bindgen]
@@ -19306,6 +19322,53 @@ mod hosted_takeback_tests {
             "reach: P3's hold is due"
         );
         assert_eq!(ai_loop_key_proposal(&[3]), Ok(None));
+    }
+
+    /// CR 702.94a: the offer is private, so the host asks the engine which AI seat owes the
+    /// answer; its own projection shows the human's Priority.
+    #[test]
+    fn the_ai_seat_that_owes_a_concealed_miracle_answer_is_named() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Each player draws two cards, so neither may run out.
+        for player in [P0, P1] {
+            for _ in 0..3 {
+                scenario.add_card_to_library_top(player, "Library Card");
+            }
+        }
+        let wrath = scenario
+            .add_spell_to_library_top(P1, "Thunderous Wrath", true)
+            .from_oracle_text_with_keywords(
+                &["Miracle"],
+                "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)",
+            )
+            .id();
+        let skeins = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Vision Skeins",
+                true,
+                "Each player draws two cards.",
+            )
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(skeins).free_cast().commit();
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && !runner.state().stack.is_empty()
+        {
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        host(runner.state().clone());
+        assert!(
+            matches!(
+                installed().waiting_for,
+                WaitingFor::MiracleReveal { player: P1, object_id, .. } if object_id == wrath
+            ),
+            "reach: {:?}",
+            installed().waiting_for
+        );
+        assert_eq!(ai_actor(&[1]), Ok(Some(1)));
+        assert_eq!(ai_actor(&[]), Ok(None));
     }
 
     /// CR 732.2a: a key is live input, so the host admits it during an open vote; a declined

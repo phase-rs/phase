@@ -525,6 +525,19 @@ vi.mock("../wasm-adapter", () => {
     getFilteredState: mocks.getFilteredState,
     getViewerSnapshot: mocks.getViewerSnapshot,
     getViewerTransitionSnapshot: mocks.getViewerTransitionSnapshot,
+    // Stands in for the engine's `get_ai_actor` over the state the host just read.
+    getAiActor: async (seats: readonly number[]) => {
+      const state = (await mocks.getState.mock.results.at(-1)?.value) as unknown as GameState;
+      const waiting = state.waiting_for;
+      if (waiting.type === "MulliganDecision") {
+        return waiting.data.pending.find((entry) => seats.includes(entry.player))?.player ?? null;
+      }
+      const attacker = state.derived?.declare_attackers_decision_bindings?.find((binding) =>
+        seats.includes(binding.authorized_actor),
+      );
+      if (attacker) return attacker.authorized_actor;
+      return seats.includes(state.priority_player) ? state.priority_player : null;
+    },
     getAiActionProposal: mocks.getAiActionProposal,
     getAiLoopKeyProposal: mocks.getAiLoopKeyProposal,
     submitAiActionProposal: mocks.submitAiActionProposal,

@@ -56,6 +56,7 @@ describe("AI priority snapshot handoff", () => {
     const displayed = priorityState(1);
     const live = priorityState(0);
     const adapter = buildEngineAdapterMock(live, {
+      getAiActor: vi.fn().mockResolvedValueOnce(1).mockResolvedValue(null),
       getAiActionProposal: vi.fn().mockResolvedValue(proposal(0)),
     });
     await processRemoteUpdate(snapshotOf(displayed), []);
@@ -71,9 +72,25 @@ describe("AI priority snapshot handoff", () => {
     expect(adapter.getAiActionProposal).toHaveBeenCalledTimes(1);
   });
 
+  it("commits the engine's snapshot when the screen shows an AI Priority the engine no longer has", async () => {
+    const displayed = priorityState(1);
+    const live = priorityState(0);
+    const adapter = buildEngineAdapterMock(live);
+    await processRemoteUpdate(snapshotOf(displayed), []);
+    useGameStore.setState({ adapter });
+    controller.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(adapter.getSnapshot).toHaveBeenCalledTimes(1);
+    expect(useGameStore.getState().gameState).toBe(live);
+    expect(adapter.submitAiActionProposal).not.toHaveBeenCalled();
+    expect(notifyEngineLost).not.toHaveBeenCalled();
+  });
+
   it("halts after six unchanged mismatches, including tactical fallback attempts", async () => {
     const displayed = priorityState(1);
     const adapter = buildEngineAdapterMock(displayed, {
+      getAiActor: vi.fn().mockResolvedValue(1),
       getAiActionProposal: vi.fn().mockResolvedValue(proposal(0)),
       getAiTacticalActionProposal: vi.fn().mockResolvedValue(proposal(0)),
     });
@@ -96,6 +113,7 @@ describe("AI priority snapshot handoff", () => {
     let finishSubmission!: (result: ActionResult) => void;
     const pendingSubmission = new Promise<ActionResult>((resolve) => { finishSubmission = resolve; });
     const adapter = buildEngineAdapterMock(live, {
+      getAiActor: vi.fn().mockResolvedValue(1),
       getAiActionProposal: vi.fn().mockResolvedValue(proposal(0)),
       submitAction: vi.fn().mockReturnValue(pendingSubmission),
     });
@@ -134,6 +152,7 @@ describe("AI priority snapshot handoff", () => {
     const live = gameStateFactory.withPlayers(0, 1).activePlayer(0).priority(0)
       .withObjects(gameObjectFactory.creature(2, 2).onBattlefield().build()).build();
     const adapter = buildEngineAdapterMock(live, {
+      getAiActor: vi.fn().mockResolvedValueOnce(1).mockResolvedValue(null),
       getAiActionProposal: vi.fn().mockResolvedValue(proposal(0)),
       getLegalActions: vi.fn()
         .mockResolvedValueOnce(buildLegalActionsResult({ autoPassRecommended: true }))
@@ -161,6 +180,7 @@ describe("AI priority snapshot handoff", () => {
       let resolveSnapshot!: (snapshot: EngineSnapshot) => void;
       const pendingSnapshot = new Promise<EngineSnapshot>((resolve) => { resolveSnapshot = resolve; });
       const adapter = buildEngineAdapterMock(live, {
+        getAiActor: vi.fn().mockResolvedValue(1),
         getAiActionProposal: vi.fn().mockResolvedValue(proposal(0)),
         getSnapshot: vi.fn().mockReturnValue(pendingSnapshot),
       });
@@ -191,6 +211,7 @@ describe("AI priority snapshot handoff", () => {
     const displayed = gameStateFactory.withPlayers(0, 1, 2).activePlayer(2).priority(1).build();
     const issued = proposal(1, 2);
     const adapter = buildEngineAdapterMock(displayed, {
+      getAiActor: vi.fn().mockResolvedValue(2),
       getAiActionProposal: vi.fn().mockResolvedValueOnce(issued).mockResolvedValue(null),
     });
     await processRemoteUpdate(snapshotOf(displayed), []);

@@ -22,7 +22,9 @@ use crate::types::match_config::MatchPhase;
 use crate::types::player::{Player, PlayerId};
 use crate::types::zones::{ExileCostSourceZone, Zone};
 
+use super::engine_priority::priority_recipient_after_departure;
 use super::players;
+use super::public_state::sync_priority_player_from_waiting_for;
 use super::topology::{self, SeatAdmission};
 use super::turn_control;
 
@@ -279,7 +281,15 @@ pub(crate) fn concealed_prompt_for_viewer(
                 let may_know = viewer.is_some_and(|viewer| {
                     viewer_has_private_access_to_player(state, viewer, player)
                 });
-                (!may_know).then_some(WaitingFor::Priority { player })
+                // CR 117.5 + CR 702.94a: a miracle offer stands where another
+                // player's Priority may have been, and that is what it looks like.
+                let shown = match wait {
+                    WaitingFor::MiracleReveal {
+                        displaced_player, ..
+                    } => priority_recipient_after_departure(state, Some(*displaced_player)),
+                    _ => player,
+                };
+                (!may_know).then_some(WaitingFor::Priority { player: shown })
             }
             PromptAudience::Everyone | PromptAudience::ByHand => None,
         },
@@ -2849,6 +2859,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let Some(window) = concealed_prompt_for_viewer(state, viewer) {
         filtered.waiting_for = window;
         filtered.allows_cancel_cast = false;
+        // CR 723.5: the submitter named with the shown window, not the concealed prompt's.
+        sync_priority_player_from_waiting_for(&mut filtered);
     }
 
     let replacement_choice_authorized = matches!(
@@ -22443,6 +22455,7 @@ mod tests {
                 player,
                 object_id,
                 cost: ManaCost::NoCost,
+                displaced_player: player,
             },
         ];
         let mut state = GameState::new_two_player(42);

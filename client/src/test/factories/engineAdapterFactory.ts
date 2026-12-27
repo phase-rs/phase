@@ -35,6 +35,11 @@ export const buildEngineAdapterMock = (
     initializeGame: vi.fn().mockResolvedValue({ events: [] }),
     submitAction: vi.fn().mockResolvedValue({ events: [] }),
     getState: vi.fn().mockResolvedValue(state),
+    // Stands in for the engine's `get_ai_actor`, over this adapter's live state.
+    getAiActor: vi.fn(async (seats: readonly number[]) => {
+      const { priority_player: seat } = await ref.current!.getState();
+      return seats.includes(seat) ? seat : null;
+    }),
     getLegalActions: vi.fn().mockResolvedValue(buildLegalActionsResult()),
     /**
      * Default `getSnapshot` composes the adapter's OWN `getState` +

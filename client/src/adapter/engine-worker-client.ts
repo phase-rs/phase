@@ -27,6 +27,7 @@ import type {
   LlmClockReading,
   LlmDecisionRequestResult,
   MatchConfig,
+  PlayerId,
   ReplayHeader,
   RestoredStackAutomationPresentation,
   SubmitResult,
@@ -563,6 +564,14 @@ export class EngineWorkerClient {
     return this.request(
       { type: "getAiActionProposalWithDiagnostics", difficulty, playerId },
       ENGINE_AI_TIMEOUT_MS,
+    );
+  }
+
+  /** The seat among `seats` (AI seats) that must submit next. Private: never stored or shown. */
+  async getAiActor(seats: readonly number[]): Promise<PlayerId | null> {
+    return this.request<PlayerId | null>(
+      { type: "getAiActor", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
 

@@ -5,7 +5,6 @@ import type {
   AiProposalSubmission,
   ContestClickInput,
   ContestDriveResult,
-  DecisionBinding,
   EngineAdapter,
   EngineSnapshot,
   FormatConfig,
@@ -27,7 +26,6 @@ import type {
   TakebackNotice,
   TakebackReply,
   ViewerSnapshot,
-  WaitingFor,
 } from "./types";
 import type {
   InteractionPreview,
@@ -1558,68 +1556,6 @@ function occupiedSeatCount(state: SeatState): number {
   return state.seats.filter((seat) => seat.type !== "WaitingHuman").length;
 }
 
-export function aiActorFromWaitingFor(
-  waitingFor: WaitingFor,
-  seats: SeatState["seats"],
-  authorizedSubmitter: PlayerId,
-  decisionBindings?: DecisionBinding[],
-  attackBindings?: DecisionBinding[],
-): PlayerId | null {
-  if (
-    waitingFor.type === "MulliganDecision" ||
-    waitingFor.type === "OpeningHandBottomCards"
-  ) {
-    return (
-      waitingFor.data.pending.find((entry) => seats[entry.player]?.type === "Ai")
-        ?.player ?? null
-    );
-  }
-
-  // CR 723.5: Under a turn-control effect (Emrakul, the Promised End / Worst
-  // Fears / Mindslaver) the seat that must *submit* this decision is the
-  // authorized submitter, NOT the semantic acting player
-  // (`waiting_for.data.player`, which is the controlled seat). The engine is the
-  // single authority and re-derives `priority_player` to the authorized
-  // submitter (`crates/engine/src/game/public_state.rs`). Routing the host AI
-  // loop off `data.player` would `submitAction` as the controlled seat, which
-  // the engine rejects with `WrongPlayer`, stalling the controlled turn in
-  // multiplayer. This mirrors the `aiController.ts` fix for #2012. With no
-  // turn-control effect, `priority_player === data.player` for every
-  // single-acting state, so this is a no-op.
-  // CR 805.5a + CR 723.5: on a shared-team priority window the parked
-  // representative is not the only seat that may act. Drive the first AI
-  // AUTHORIZED ACTOR among the engine-authored pending decision bindings so
-  // an AI teammate stays eligible while the window sits on its
-  // representative, an AI controller of humans is scheduled, and a human
-  // controller of AI stays manual. Falls back to the authorized submitter
-  // when derived views are absent.
-  if (waitingFor.type === "Priority" && decisionBindings?.length) {
-    return (
-      decisionBindings.find((b) => seats[b.authorized_actor]?.type === "Ai")
-        ?.authorized_actor ?? null
-    );
-  }
-  // CR 805.10b: the combined attack declaration is team-owned like
-  // priority — drive the first AI AUTHORIZED ACTOR among the
-  // engine-authored attack bindings so an AI teammate stays eligible
-  // while the window sits on its representative. Falls back to the
-  // authorized submitter when derived views are absent.
-  if (waitingFor.type === "DeclareAttackers" && attackBindings?.length) {
-    return (
-      attackBindings.find((b) => seats[b.authorized_actor]?.type === "Ai")
-        ?.authorized_actor ?? null
-    );
-  }
-  // CR 732.2a: LoopShortcut's data field is `proposer`, not `player`; route to
-  // the engine-derived authorized submitter (priority_player) exactly like the
-  // `player in` states so an AI-owned controller seat drives the declare.
-  return "player" in waitingFor.data
-    || waitingFor.type === "LoopShortcut"
-    || waitingFor.type === "PrecastCopyShortcutOffer"
-    ? authorizedSubmitter
-    : null;
-}
-
 export function playerSlotsFromSeatView(view: SeatView): PlayerSlot[] {
   return view.seats.map((kind, playerId) => ({
     playerId,
@@ -2862,7 +2798,7 @@ export class P2PHostAdapter implements EngineAdapter {
       // as a human client does, whether or not it owns the pending decision.
       const proposal = (state.loop_detection?.type === "Tournament"
         ? await this.wasm.getAiLoopKeyProposal(this.aiSeatIndices())
-        : null) ?? await this.aiDecisionProposal(state);
+        : null) ?? await this.aiDecisionProposal();
       if (!proposal) {
         return advanced;
       }
@@ -2903,20 +2839,14 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /** The engine's proposal for the AI seat that owns the pending decision, if any. */
-  private async aiDecisionProposal(state: GameState): Promise<AiActionProposal | null> {
-    const waitingFor = state.waiting_for;
-    if (!waitingFor || typeof waitingFor !== "object") return null;
-    if (!("data" in waitingFor) || !waitingFor.data) return null;
-    const actor = aiActorFromWaitingFor(
-      waitingFor as WaitingFor,
-      this.pregameSeatState.seats,
-      state.priority_player,
-      state.derived?.priority_decision_bindings,
-      state.derived?.declare_attackers_decision_bindings,
-    );
+  private async aiDecisionProposal(): Promise<AiActionProposal | null> {
+    const actor = await this.wasm.getAiActor(this.aiSeatIndices());
     if (actor == null) return null;
-    const aiSeat = this.pregameSeatState.seats[actor];
-    if (!aiSeat || aiSeat.type !== "Ai") return null;
+    const seats = this.pregameSeatState.seats;
+    const aiSeat = seats.find(
+      (seat, index) => seat?.type === "Ai" && remapArchenemySeat(seats, index) === actor,
+    );
+    if (aiSeat?.type !== "Ai") return null;
     return this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
   }
 
