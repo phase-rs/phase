@@ -2,7 +2,7 @@ import type { CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
@@ -42,7 +42,7 @@ export function CommanderDamage({ playerId, compact = false, fitCard = false }: 
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
-  const localPlayerId = usePlayerId();
+  const ownSeat = useOwnSeat();
   const threshold =
     gameState?.format_config?.commander_damage_threshold ??
     DEFAULT_COMMANDER_DAMAGE_LETHAL;
@@ -63,9 +63,10 @@ export function CommanderDamage({ playerId, compact = false, fitCard = false }: 
     >
       {entriesForVictim.map(({ attacker, views }) => {
         const attackerId = Number(attacker) as PlayerId;
-        const attackerLabel = attackerId === localPlayerId
+        const attackerLabel = attackerId === ownSeat
           ? t("player.you")
-          : playerNames.get(attackerId) ?? getPlayerDisplayName(attackerId, localPlayerId);
+          : playerNames.get(attackerId)
+            ?? getPlayerDisplayName(attackerId, ownSeat, ownSeat === undefined ? "seat" : "opponent");
         const attackerSeatColor = getSeatColor(attackerId, gameState?.seat_order);
         const total = views.reduce((n, e) => n + e.damage, 0);
         const showAttackerLabel = views.length > 1;

@@ -1,4 +1,6 @@
-use crate::game::ability_utils::build_resolved_from_def;
+use crate::game::ability_utils::{
+    build_resolved_from_def, chain_retarget_slots, reseat_changed_fanout_targets,
+};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -392,6 +394,25 @@ fn prepare_from_source(
                 .map(ObjectIncarnationRef::from_object);
             if let Some(copy_ability) = entry.ability_mut() {
                 rewrite_copy_spell_object_targets(copy_ability, member, member_pin);
+                // CR 707.10d + CR 102.3: a per-player fanout judges the member under
+                // the player it belongs to. When it is a legal target for none of
+                // them, or would be the target for two, no copy is created.
+                let positions: Vec<_> = chain_retarget_slots(copy_ability)
+                    .into_iter()
+                    .map(|binding| binding.address)
+                    .collect();
+                if !reseat_changed_fanout_targets(
+                    state,
+                    copy_ability,
+                    positions.iter(),
+                    copy_controller,
+                    Some(crate::game::targeting::StackTriggerContext::for_entry(
+                        state,
+                        &top_entry.entry,
+                    )),
+                ) {
+                    return Ok(None);
+                }
             }
         }
     }
@@ -677,8 +698,9 @@ pub(crate) fn resolve_copy_controller(state: &GameState, ability: &ResolvedAbili
 
 /// CR 702.144a + CR 102.2 / CR 102.3: Resolve a `copier` `ControllerRef` to a
 /// concrete player relative to the copy's controller. Only the variants
-/// meaningful as a copier are handled: `You` (the controller) and `Opponent`
-/// (the controller's opponent). Other refs return `None`, so the caller falls
+/// meaningful as a copier are handled: `You` (the controller), `Opponent`
+/// (the controller's opponent) and `TriggeringPlayer` (CR 707.10: "that player
+/// copies it"). Other refs return `None`, so the caller falls
 /// back to the default controller. NOTE: with multiple opponents, "choose an
 /// opponent" (CR 702.144a) resolves to the first opponent in turn order; an
 /// interactive multiplayer choice is left as a follow-up. In two-player games
@@ -693,6 +715,18 @@ fn resolve_copier_player(
         ControllerRef::Opponent => crate::game::players::opponents(state, controller)
             .into_iter()
             .next(),
+        // CR 608.2c + CR 707.10: a copy created after a prompt still belongs to the player
+        // named by the resolving ability's own trigger event.
+        ControllerRef::TriggeringPlayer => crate::game::quantity::triggering_event_player(state)
+            .or_else(|| {
+                let entry = state.resolving_stack_entry.as_ref()?;
+                crate::game::quantity::triggering_event_player_in(
+                    state,
+                    Some(crate::game::targeting::StackTriggerContext::for_entry(
+                        state, entry,
+                    )),
+                )
+            }),
         ControllerRef::ScopedPlayer
         | ControllerRef::TargetPlayer
         | ControllerRef::TargetOpponent
@@ -703,7 +737,6 @@ fn resolve_copier_player(
         | ControllerRef::DefendingPlayer { .. }
         | ControllerRef::ChosenPlayer { .. }
         | ControllerRef::SourceChosenPlayer
-        | ControllerRef::TriggeringPlayer
         // CR 303.4b: Enchanted-player scope cannot resolve a copier. Fail closed.
         | ControllerRef::EnchantedPlayer
         // CR 102.1: no card scopes "the active player copies this spell";
@@ -713,6 +746,38 @@ fn resolve_copier_player(
         // the lowering exists only for combat-requirement continuous effects.
         | ControllerRef::SpecificPlayer { .. } => None,
     }
+}
+
+/// CR 608.2h + CR 707.10: "that spell" is named by the resolving ability's trigger event, and
+/// is read as it last existed if it has left the stack. A parked repetition of a plain copy
+/// instruction gets that event back. A copy with a condition or another instruction attached
+/// resumes without it, which is not a rules statement but the current limit of this helper
+/// (follow-up #12703).
+pub(super) fn push_plain_copy_trigger_context(
+    state: &mut GameState,
+    parked: &ResolvedAbility,
+) -> Option<crate::game::triggers::TriggerEventContextSnapshot> {
+    if !matches!(parked.effect, Effect::CopySpell { .. })
+        || parked.condition.is_some()
+        || parked.sub_ability.is_some()
+        || parked.else_ability.is_some()
+        || state.current_trigger_event.is_some()
+    {
+        return None;
+    }
+    let context = crate::game::targeting::StackTriggerContext::for_entry(
+        state,
+        state.resolving_stack_entry.as_ref()?,
+    );
+    let event = context.event?.clone();
+    let events = context.events.to_vec();
+    Some(crate::game::triggers::push_trigger_event_context(
+        state,
+        Some(&event),
+        &events,
+        None,
+        None,
+    ))
 }
 
 /// CR 707.10 + CR 614.1a: Apply active "copy an additional time" replacement
@@ -765,7 +830,7 @@ pub(super) fn copy_count_for_source(
 
     // CR 707.10 / CR 614.1a: "if you would copy" — only the copy controller's
     // copy-additional replacements apply.
-    let controller = copy_controller(ability);
+    let controller = resolve_copy_controller(state, ability);
     // Keep `count` as `usize` and widen the `u32` modification values into it.
     // Widening (`value as usize`) is always lossless; the earlier `base as u32`
     // was a narrowing cast that could truncate on 64-bit targets.
@@ -4288,6 +4353,108 @@ mod tests {
 
         let copy = copy_top_ability(PlayerId(0));
         assert_eq!(copy_count_with_replacements(&state, &copy, 1), 1);
+    }
+
+    fn spell_cast_event(object_id: ObjectId, controller: PlayerId) -> GameEvent {
+        GameEvent::SpellCast {
+            card_id: CardId(1),
+            object_id,
+            controller,
+            cast_mana_value: None,
+            cast_mana_spent: None,
+            cast_incarnation: None,
+            linked_exile: Vec::new(),
+        }
+    }
+
+    /// The copy instruction, or the one instruction, of a printed card's full
+    /// Oracle text.
+    fn printed_instruction(name: &str, core_type: &str, text: &str) -> AbilityDefinition {
+        let parsed =
+            crate::parser::parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        let definition = parsed
+            .triggers
+            .iter()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .find(|def| matches!(&*def.effect, Effect::CopySpell { .. }))
+            .or_else(|| parsed.abilities.first())
+            .expect("the printed instruction");
+        definition.clone()
+    }
+
+    /// CR 608.2h: a parked repetition of a plain copy instruction gets its
+    /// ability's trigger event back. Any other parked node, or one that already
+    /// has an event, leaves the state alone.
+    #[test]
+    fn only_a_plain_parked_copy_gets_the_trigger_event_back() {
+        use crate::database::synthesis::{
+            gravestorm_copy_ability_definition, replicate_copy_ability_definition,
+        };
+
+        let resolved =
+            |def: &AbilityDefinition| build_resolved_from_def(def, ObjectId(10), PlayerId(0));
+        // Bitter Ordeal's gravestorm copy and Shattering Spree's replicate copy,
+        // as synthesized for those keywords.
+        let plain = resolved(&gravestorm_copy_ability_definition());
+        let conditional = resolved(&replicate_copy_ability_definition());
+        assert!(conditional.condition.is_some());
+        let with_sub = resolved(&printed_instruction(
+            "Precursor Golem",
+            "Creature",
+            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+        ));
+        assert!(matches!(with_sub.effect, Effect::CopySpell { .. }));
+        assert!(with_sub.sub_ability.is_some() && with_sub.condition.is_none());
+        let not_a_copy = resolved(&printed_instruction(
+            "Unsummon",
+            "Instant",
+            "Return target creature to its owner's hand.",
+        ));
+        assert!(not_a_copy.sub_ability.is_none() && not_a_copy.condition.is_none());
+        // SYNTHETIC: Gandalf, Westward Voyager prints a copy instruction with an
+        // "Otherwise" branch, but the parser leaves that branch unimplemented, so
+        // no parsed card reaches this guard yet. Bitter Ordeal's copy is given
+        // Unsummon's instruction as the branch instead.
+        let mut with_else = plain.clone();
+        with_else.else_ability = Some(Box::new(not_a_copy.clone()));
+
+        let event = spell_cast_event(ObjectId(10), PlayerId(0));
+        let mut state = GameState::new_two_player(42);
+        push_trigger_with_event(
+            &mut state,
+            ObjectId(20),
+            CardId(2),
+            PlayerId(0),
+            plain.clone(),
+            Some(event.clone()),
+        );
+        state.resolving_stack_entry = state.stack.pop_back();
+
+        let snapshot = push_plain_copy_trigger_context(&mut state, &plain)
+            .expect("a plain copy gets the event back");
+        assert_eq!(state.current_trigger_event, Some(event.clone()));
+        assert_eq!(state.current_trigger_events, [event]);
+        crate::game::triggers::restore_trigger_event_context(&mut state, snapshot);
+        assert_eq!(state.current_trigger_event, None);
+        assert!(state.current_trigger_events.is_empty());
+
+        for (label, parked) in [
+            ("condition", &conditional),
+            ("sub_ability", &with_sub),
+            ("else_ability", &with_else),
+            ("not a copy", &not_a_copy),
+        ] {
+            assert!(
+                push_plain_copy_trigger_context(&mut state, parked).is_none(),
+                "{label}"
+            );
+            assert_eq!(state.current_trigger_event, None, "{label}");
+        }
+
+        let current = spell_cast_event(ObjectId(11), PlayerId(1));
+        state.current_trigger_event = Some(current.clone());
+        assert!(push_plain_copy_trigger_context(&mut state, &plain).is_none());
+        assert_eq!(state.current_trigger_event, Some(current));
     }
 
     /// CR 707.10 + CR 614.5: Regression — copying a *targeted* spell with

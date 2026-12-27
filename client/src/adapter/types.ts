@@ -892,6 +892,17 @@ export interface DeckPoolEntry {
 }
 
 /**
+ * The five basic land types (CR 305.6). Mirrors Rust `BasicLandType`
+ * (`phase-ast/src/types/ability.rs`).
+ */
+export type BasicLandType =
+  | "Plains"
+  | "Island"
+  | "Swamp"
+  | "Mountain"
+  | "Forest";
+
+/**
  * Discriminated source for a single outside-game candidate. Sideboard entries
  * carry their full `CardFace` so the UI can render them without a sideboard
  * lookup; face-up exile candidates are addressed by their in-game `ObjectId`.
@@ -905,7 +916,12 @@ export type OutsideGameChoiceSource =
       data: { pack_slot: number; origin: PackOrigin; card: CardFacePartial };
     }
   /** CR 702.139a: the player's revealed companion, still outside the game. */
-  | { type: "Companion"; data: { card: CardFacePartial } };
+  | { type: "Companion"; data: { card: CardFacePartial } }
+  /** MTR 7.2 + CR 305.6: basic land from Limited outside-the-game supply. */
+  | {
+      type: "LimitedBasicLand";
+      data: { land_type: BasicLandType; card: CardFacePartial };
+    };
 
 /**
  * Where an opened booster pack came from, for display. Mirrors Rust
@@ -913,11 +929,30 @@ export type OutsideGameChoiceSource =
  */
 export type PackOrigin = { type: "Set"; data: string } | { type: "Cube" };
 
+export type OutsideGameSelectionMode = "Standard" | "DifferentNames";
+
 export interface OutsideGameChoiceEntry {
   source: OutsideGameChoiceSource;
   count: number;
   name: string;
+  max_selectable?: number;
+  conflict_keys?: string[];
 }
+
+/**
+ * CR 400.11b + CR 608.2d: Lifecycle stage of `WaitingFor::OutsideGameChoice`.
+ * Mirrors Rust `OutsideGameChoiceStage` (engine `types/game_state.rs`).
+ */
+export type OutsideGameChoiceStage =
+  | { type: "Direct" }
+  | {
+      type: "RevealForSubsetChoice";
+      data: {
+        chooser: "Controller" | "Opponent" | "OwningPlayer";
+        choose_count: number;
+      };
+    }
+  | { type: "ChooseRevealedSubset"; data: { owner: PlayerId } };
 
 /**
  * One committed selection on `GameAction::ChooseOutsideGameCards`. Mirrors
@@ -927,7 +962,8 @@ export type OutsideGameSelection =
   | { type: "Sideboard"; data: { sideboard_index: number } }
   | { type: "FaceUpExile"; data: { object_id: ObjectId } }
   | { type: "BoosterPack"; data: { pack_slot: number } }
-  | { type: "Companion" };
+  | { type: "Companion" }
+  | { type: "LimitedBasicLand"; data: { land_type: BasicLandType } };
 
 export interface OutsideGameCardUse {
   player: PlayerId;
@@ -2222,7 +2258,7 @@ export interface GameObject {
    */
   is_token?: boolean;
   /**
-   * CR 707.10 / CR 707.12a: Whether this object is a copy of a card/spell and so
+   * CR 707.10 / CR 707.12: Whether this object is a copy of a card/spell and so
    * is not "represented by a card" (mirrors the engine's `is_copy`). Present
    * only when true; the frontend does not read it (display only).
    */
@@ -2763,6 +2799,7 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
+  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string }
   | {
       type: "PayKeywordCost";
       family:
@@ -2776,6 +2813,7 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
   | (LifeEntry & { life: { before: number; after: number } | null })
   | DiscardEntry
@@ -2842,6 +2880,8 @@ export interface StackEntryDisplay {
   ability_description?: string;
   selected_mode_labels?: string[];
   is_pending?: boolean;
+  /** CR 707.10 + CR 707.12: this row is a spell no card represents. */
+  is_copy?: boolean;
   targets?: StackTargetDisplay[];
   paid?: StackPaidFactView[];
   trigger_context?: TriggerContextDisplay[];
@@ -3531,7 +3571,7 @@ export type WaitingFor =
   | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
   | { type: "SearchChoice"; data: { player: PlayerId; cards: ObjectId[]; count: number; reveal?: boolean; up_to?: boolean; allows_partial_find?: boolean; constraint?: SearchSelectionConstraint; ordering_hint?: SearchOrderingHint; split?: SearchDestinationSplit | null } }
   | { type: "SearchPartitionChoice"; data: { player: PlayerId; cards: ObjectId[]; primary_destination: Zone; primary_count: number; primary_enter_tapped: boolean; rest_destination: Zone; source_id: ObjectId } }
-  | { type: "OutsideGameChoice"; data: { player: PlayerId; source_id: ObjectId; choices: OutsideGameChoiceEntry[]; count: number; reveal?: boolean; up_to?: boolean; destination: Zone } }
+  | { type: "OutsideGameChoice"; data: { player: PlayerId; source_id: ObjectId; choices: OutsideGameChoiceEntry[]; count: number; reveal?: boolean; up_to?: boolean; destination: Zone; constraint?: SearchSelectionConstraint; stage?: OutsideGameChoiceStage; selection_mode?: OutsideGameSelectionMode } }
   | { type: "ChooseOneOfBranch"; data: { player: PlayerId; controller: PlayerId; source_id: ObjectId; branches: unknown[]; branch_descriptions?: string[]; parent_targets?: TargetRef[]; parent_target_pins?: (ObjectIncarnationRef | null)[]; context?: unknown; remaining_players?: PlayerId[] } }
   | { type: "TriggerTargetSelection"; data: { player: PlayerId; trigger_controller?: PlayerId; trigger_event?: GameEvent; trigger_events?: GameEvent[]; target_slots: TargetSelectionSlot[]; mode_labels?: (string | null)[]; target_constraints?: TargetSelectionConstraint[]; selection: TargetSelectionProgress; source_id?: ObjectId; description?: string } }
   | { type: "BetweenGamesSideboard"; data: { player: PlayerId; game_number: number; score: MatchScore; min_main_deck_size: number; max_sideboard_size: number | null } }
@@ -3690,7 +3730,7 @@ export type WaitingFor =
   | { type: "ClashChooseOpponent"; data: { player: PlayerId; candidates: PlayerId[]; ability: unknown } }
   // CR 608.2d: "an opponent chooses" from a zone (multiplayer) — the controller
   // picks WHICH opponent makes the choice before the zone choice is presented.
-  | { type: "ChooseFromZoneOpponentChooser"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; candidates: PlayerId[]; ability: unknown; purpose?: "Ordinary" | "BindReciprocalConsume" | "PerPlayerChoiceOrder" | "SubstituteChooser" | "SubstituteArranger" } }
+  | { type: "ChooseFromZoneOpponentChooser"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; candidates: PlayerId[]; ability: unknown; purpose?: "Ordinary" | "BindReciprocalConsume" | "PerPlayerChoiceOrder" | "SubstituteChooser" | "SubstituteArranger" | "OutsideGameSubset" } }
   | { type: "ChooseAnnouncingOpponent"; data: { player: PlayerId; candidates: PlayerId[]; choice_index: number; choice_count: number; target_type?: CoreType; pending_cast: unknown } }
   | { type: "ChooseGiftRecipient"; data: { player: PlayerId; candidates: PlayerId[]; gift_kind?: { type: string }; purpose?: CastOpponentChoicePurpose; pending_cast: unknown } }
   | { type: "ClashCardPlacement"; data: { player: PlayerId; card: ObjectId; remaining: [PlayerId, ObjectId][]; bottom_cards?: ObjectId[] } }
@@ -4442,7 +4482,7 @@ export type GameEvent =
   // hit's `DamageDealt` is reported after the loss. The engine may also name a lifelink gain's
   // source (CR 120.3f + CR 702.15b), on a change with `amount > 0`; an unnamed gain is one the
   // engine did not attribute. Every other named change is a loss.
-  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: ReportedLife; damage_source?: ObjectId } }
+  | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; position?: "Unreported" | "First" | "Later"; new_total?: ReportedLife; damage_source?: ObjectId } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
   | { type: "PlayerLost"; data: { player_id: PlayerId; reasons: LossReason[] } }
@@ -4487,6 +4527,8 @@ export type GameEvent =
   | { type: "DamageDealt"; data: { source_id: ObjectId; target: TargetRef; amount: number; is_combat: boolean; excess?: number; source_incarnation?: number; target_incarnation?: number } }
   /** For display: `hits` is each source's share of `amount`, `is_combat` whether it was combat damage. Each is absent when unknown, as from an older host; `is_combat` also when one event covers both kinds. */
   | { type: "DamagePrevented"; data: { source_id: ObjectId; target: TargetRef; amount: number; hits?: { source_id: ObjectId; amount: number }[]; is_combat?: boolean } }
+  // CR 707.10: a copy of a spell was put on the stack; it was not cast.
+  | { type: "SpellCopied"; data: { card_id: CardId; controller: PlayerId; object_id: ObjectId; original_id: ObjectId } }
   | { type: "SpellCountered"; data: { object_id: ObjectId; countered_by: ObjectId } }
   | { type: "SpellCastCancelled"; data: { player_id: PlayerId; object_id: ObjectId; returned_to: Zone | null } }
   | { type: "CounterAdded"; data: { object_id: ObjectId; counter_type: string; count: number; battlefield_incarnation?: number } }

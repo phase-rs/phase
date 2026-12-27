@@ -17,23 +17,31 @@
 //!
 //! These tests drive the REAL production path — `handle_activate_loyalty` via the
 //! `GameRunner` fluent activation — then read the post-resolution / post-layer
-//! state. Not AST-shape tests.
+//! state. Not AST-shape tests. The [0] test uses the card from the integration
+//! fixture.
 
 use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, QuantityRef, TargetFilter,
+    AbilityCost, AbilityKind, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const VRASKA_ORACLE: &str = "0: You draw a card and lose 1 life. Proliferate.\n\
 \u{2212}2: Target creature becomes a Treasure artifact with \"{T}, Sacrifice this artifact: Add one mana of any color\" and loses all other card types and abilities.\n\
@@ -363,5 +371,60 @@ fn vraska_minus2_target_becomes_treasure() {
         matches!(*obj.abilities[0].effect, Effect::Mana { .. }),
         "the granted Treasure ability must produce mana, got {:?}",
         obj.abilities[0].effect
+    );
+}
+
+// ---------------------------------------------------------------------------
+// [0] draw, lose 1 life, proliferate — both players lose at once.
+// ---------------------------------------------------------------------------
+
+/// CR 704.4 + CR 704.5a + CR 704.5c + CR 104.4a: "You draw a card and lose 1 life. Proliferate."
+/// P0 activates it at 1 life with P1 at nine poison counters. P0 is at 0 life when asked what to
+/// proliferate, answers, and gives P1 the tenth counter. Both losses are then found by the same
+/// state-based action check, so the game is a draw.
+#[test]
+fn vraska_zero_at_one_life_against_nine_poison_is_a_draw() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let vraska = scenario.add_real_card(P0, "Vraska, Betrayal's Sting", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    scenario.with_life(P0, 1);
+    let mut runner = scenario.build();
+    runner.state_mut().players[usize::from(P1.0)].poison_counters = 9;
+    let zero = runner.state().objects[&vraska]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.cost, Some(AbilityCost::Loyalty { amount: 0 })))
+        .expect("Vraska has a [0] ability");
+
+    runner.activate(vraska, zero).resolve();
+    let WaitingFor::ProliferateChoice { player, eligible } = &runner.state().waiting_for else {
+        panic!("P0 must proliferate: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert!(eligible.contains(&TargetRef::Player(P1)));
+    assert_eq!(runner.life(P0), 0);
+    assert!(!runner.state().players[usize::from(P0.0)].is_eliminated);
+
+    let events = runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("P0 proliferates P1's poison counters")
+        .events;
+    assert_eq!(poison_of(&runner, P1), 10);
+    for loser in [P0, P1] {
+        assert!(
+            events.iter().any(
+                |event| matches!(event, GameEvent::PlayerEliminated { player_id } if *player_id == loser)
+            ),
+            "{loser:?} loses in this action: {events:?}"
+        );
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: None },
+        "CR 104.4a: both players lost simultaneously"
     );
 }

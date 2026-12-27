@@ -137,9 +137,8 @@ fn arm_committed_session(state: &mut GameState) {
 }
 
 /// CR 603.2c + CR 119.3: five tokens enter under Bogwater Lumaret, so five identical
-/// "you gain 1 life" triggers resolve as one batch. Each gain is one occurrence of the same
-/// typed event (the reported totals 21..25 are display-only), so the batch must claim them
-/// as ordinals 0..4 and the caller's checkpoint must consume every one.
+/// "you gain 1 life" triggers resolve as one batch. First and Later are distinct,
+/// while the reported totals of the four later gains are display-only.
 #[test]
 fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
     let mut scenario = GameScenario::new();
@@ -219,8 +218,8 @@ fn bogwater_life_gain_batch_claims_every_gain_at_its_consumer_occurrence() {
             .filter(|claim| matches!(claim.event, GameEvent::LifeChanged { .. }))
             .map(|claim| claim.occurrence)
             .collect::<Vec<_>>(),
-        (0..TOKEN_COUNT).collect::<Vec<_>>(),
-        "the five gains are five occurrences of one event"
+        [0, 0, 1, 2, 3],
+        "the first gain and the four later gains have independent ordinals"
     );
 }
 
