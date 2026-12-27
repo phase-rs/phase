@@ -19140,6 +19140,33 @@ mod tests {
         );
     }
 
+    /// CR 702.190a + CR 702.188a: Foot Ninjas ("Sneak {3}{W/B}") and Spider-Man, Web-Slinger
+    /// ("Web-slinging {W}") each cost a creature their caster controls, so in hand they refuse the
+    /// cover that Grizzly Bears keeps.
+    #[test]
+    fn printed_sneak_and_web_slinging_cards_read_the_growing_class() {
+        let db = crate::test_support::shared_card_db();
+        for (name, covers) in [
+            ("Foot Ninjas", false),
+            ("Spider-Man, Web-Slinger", false),
+            ("Grizzly Bears", true),
+        ] {
+            let (mut prior, mut current) = og_cover_base();
+            let face = db.get_face_by_name(name).expect("in the fixture");
+            for state in [&mut prior, &mut current] {
+                let id = crate::game::deck_loading::create_object_from_card_face(
+                    state,
+                    face,
+                    PlayerId(0),
+                );
+                crate::game::zones::remove_from_zone(state, id, Zone::Library, PlayerId(0));
+                crate::game::zones::add_to_zone(state, id, Zone::Hand, PlayerId(0));
+                state.objects.get_mut(&id).expect("created").zone = Zone::Hand;
+            }
+            assert_eq!(cover(&prior, &current), covers, "{name}");
+        }
+    }
+
     /// Attach a bare `StaticDefinition` (empty `modifications`, `condition: None`) to
     /// a STABLE battlefield object in BOTH frames, then grow the board by one same-
     /// class token. The static object is non-grown, so gate (2″) inertness never sees

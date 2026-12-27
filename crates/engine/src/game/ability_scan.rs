@@ -8919,7 +8919,9 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
 /// battlefield/graveyard materials); the sacrifice-for-reduction keywords — Emerge
 /// (CR 702.119a) and Offering (CR 702.48a, reduce by the sacrificed permanent's
 /// mana value); the sacrifice-a-board-permanent additional costs — Bargain
-/// (CR 702.166a) and Casualty (CR 702.153a); and Assist (CR 702.132a, another
+/// (CR 702.166a) and Casualty (CR 702.153a); the return-a-creature alternative costs — Sneak
+/// (CR 702.190a, an unblocked attacker) and Web-slinging (CR 702.188a, a tapped creature); and
+/// Assist (CR 702.132a, another
 /// player funds the generic mana the summed `ResourceVector` per CR 106.1 cannot
 /// attribute — fail-closed).
 ///
@@ -8948,6 +8950,8 @@ pub(crate) fn keyword_cost_reads_growing_class(kw: &Keyword) -> bool {
         | Keyword::Offering(_)
         | Keyword::Bargain
         | Keyword::Casualty(_)
+        | Keyword::Sneak(_)
+        | Keyword::WebSlinging(_)
         | Keyword::Assist => true,
 
         Keyword::Disguise(DisguiseCost::Reduced { .. }) => true,
@@ -9038,7 +9042,6 @@ pub(crate) fn keyword_cost_reads_growing_class(kw: &Keyword) -> bool {
         | Keyword::Companion(_)
         | Keyword::CommanderNinjutsu(_)
         | Keyword::Ninjutsu(_)
-        | Keyword::Sneak(_)
         | Keyword::Mutate(_)
         | Keyword::Escape(_)
         | Keyword::Morph(_)
@@ -9134,8 +9137,7 @@ pub(crate) fn keyword_cost_reads_growing_class(kw: &Keyword) -> bool {
         | Keyword::Storm
         | Keyword::Surge(_)
         | Keyword::Totem
-        | Keyword::Toxic(_)
-        | Keyword::WebSlinging(_) => false,
+        | Keyword::Toxic(_) => false,
     }
 }
 
