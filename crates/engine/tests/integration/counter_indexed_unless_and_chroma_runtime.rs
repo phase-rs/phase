@@ -19,7 +19,7 @@ use engine::types::ability::{AbilityCost, ChoiceType};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -193,6 +193,126 @@ fn cyclone_payment_gates_damage_per_wind_counter() {
                 assert_eq!(runner.life(player), 20 - damage as i32);
             }
         }
+    }
+}
+
+fn exile_replacements(scenario: &mut GameScenario) -> [ObjectId; 2] {
+    let db = shared_card_db().unwrap();
+    ["Rest in Peace", "Leyline of the Void"]
+        .map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db))
+}
+
+/// CR 616.1: P0 chooses which effect replaces the graveyard move.
+fn choose_rest_in_peace(runner: &mut GameRunner, [rest, leyline]: [ObjectId; 2]) {
+    let WaitingFor::ReplacementChoice {
+        player,
+        kind,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected replacement order, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*kind, ReplacementChoiceKind::Order);
+    assert_eq!(candidates.len(), 2);
+    assert!(candidates.iter().any(|c| c.source_id == leyline));
+    let index = candidates.iter().position(|c| c.source_id == rest).unwrap();
+    runner.act(GameAction::ChooseReplacement { index }).unwrap();
+}
+
+/// CR 118.12 + CR 118.12a: Only paying for the wind counters causes damage.
+#[test]
+fn cyclone_declined_payment_survives_sacrifice_replacement_order() {
+    for pay in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let replacements = exile_replacements(&mut scenario);
+        let cyclone =
+            scenario.add_real_card(P0, "Cyclone", Zone::Battlefield, shared_card_db().unwrap());
+        scenario.with_counter(cyclone, wind(), 1);
+        let creatures = [
+            scenario.add_vanilla(P0, 3, 3),
+            scenario.add_vanilla(P1, 3, 3),
+        ];
+        let mut runner = scenario.build();
+        resolve_upkeep(&mut runner, cyclone, None);
+        assert_eq!(counters(&runner, cyclone, &wind()), 2);
+        assert_eq!(unless_prompt(&runner), (P0, green(2)));
+        add_mana(&mut runner, P0, ManaType::Green, 2);
+        runner.act(GameAction::PayUnlessCost { pay }).unwrap();
+        if !pay {
+            choose_rest_in_peace(&mut runner, replacements);
+        }
+        assert_finished(&runner);
+        assert_eq!(
+            runner.state().objects[&cyclone].zone,
+            if pay { Zone::Battlefield } else { Zone::Exile }
+        );
+        // CR 120.3a + CR 120.3e: Check both life loss and marked damage.
+        let damage = if pay { 2 } else { 0 };
+        for player in [P0, P1] {
+            assert_eq!(runner.life(player), 20 - damage as i32);
+        }
+        for id in creatures {
+            assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
+            assert_eq!(
+                runner.state().objects[&id].damage_marked(Reader::Outside),
+                damage
+            );
+        }
+    }
+}
+
+/// CR 118.11 + CR 118.12a: A redirected discard pays the cost. A sacrifice does not.
+#[test]
+fn great_desert_hellion_intensifies_only_for_the_discard_after_replacement_order() {
+    for pay in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::Untap);
+        let replacements = exile_replacements(&mut scenario);
+        let db = shared_card_db().unwrap();
+        let hellion = scenario.add_real_card(P0, "Great Desert Hellion", Zone::Battlefield, db);
+        let card = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let mut runner = scenario.build();
+        resolve_upkeep(&mut runner, hellion, None);
+        assert_eq!(runner.state().objects[&hellion].intensity, 1);
+        assert!(matches!(
+            unless_prompt(&runner),
+            (P0, AbilityCost::Discard { .. })
+        ));
+        runner.act(GameAction::PayUnlessCost { pay }).unwrap();
+        if pay {
+            assert!(matches!(&runner.state().waiting_for,
+                WaitingFor::WardDiscardChoice { player: P0, cards, remaining: 1, .. } if cards == &[card]
+            ));
+            runner
+                .act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap();
+        }
+        choose_rest_in_peace(&mut runner, replacements);
+        let source = &runner.state().objects[&hellion];
+        if pay {
+            assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+            assert_eq!(source.zone, Zone::Battlefield);
+            assert_eq!(source.intensity, 2);
+        } else {
+            assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+            assert_eq!(source.zone, Zone::Exile);
+            assert_eq!(source.intensity, 1);
+            // CR 603.6c: Decline the separate leaves-the-battlefield trigger.
+            runner.advance_until_stack_empty();
+            assert!(matches!(runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == hellion
+            ));
+            runner
+                .act(GameAction::DecideOptionalEffect { accept: false })
+                .unwrap();
+        }
+        assert_finished(&runner);
     }
 }
 

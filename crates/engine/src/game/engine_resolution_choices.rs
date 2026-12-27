@@ -6150,10 +6150,7 @@ pub(super) fn handle_resolution_choice(
             // clobber (`resolve_optional_effect_decision`); for a mandatory
             // behold-class card it is the sole hook that fires the rider.
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                frame
-                    .pending
-                    .chain
-                    .set_optional_effect_performed_recursive(true);
+                frame.pending.record_effect_completion(true);
             }
             ResolutionChoiceOutcome::WaitingFor(finish_with_continuation(state, player, events))
         }
@@ -9563,10 +9560,7 @@ pub(super) fn handle_resolution_choice(
                 )
             {
                 if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                    frame
-                        .pending
-                        .chain
-                        .set_optional_effect_performed_recursive(!chosen.is_empty());
+                    frame.pending.record_effect_completion(!chosen.is_empty());
                 }
             }
 
