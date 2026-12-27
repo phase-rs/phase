@@ -29,7 +29,6 @@ use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -2628,10 +2627,11 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
         // actual spell, including its parked resolving carrier and an
         // announced cast still in its origin zone, until Stack exit.
-        let pending_cast = state
-            .pending_cast
-            .as_deref()
-            .is_some_and(|pending| pending.object_id == object_id);
+        let pending_cast = state.live_pending_cast_owners().into_iter().any(|owner| {
+            state
+                .pending_cast_at(owner)
+                .is_some_and(|pending| pending.object_id == object_id)
+        });
         let cast_prohibition = if zone == Zone::Stack
             || (pending_cast && crate::game::casting::is_spell_being_cast(state, object_id))
         {
@@ -5687,12 +5687,22 @@ mod tests {
                 actual_mana_spent: 0,
             },
         });
-        state.pending_cast = Some(Box::new(crate::types::game_state::PendingCast::new(
+        let pending = crate::types::game_state::PendingCast::new(
             id,
             card_id,
             ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0)),
             ManaCost::NoCost,
-        )));
+        );
+        state.waiting_for = crate::types::game_state::WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: crate::types::game_state::PayCostKind::Discard,
+            choices: Vec::new(),
+            count: 0,
+            min_count: 0,
+            resume: crate::types::game_state::CostResume::Spell {
+                spell: Box::new(pending),
+            },
+        };
 
         let assert_cast_prohibition_count = |state: &GameState, expected: usize| {
             let object = &state.objects[&id];
@@ -5722,7 +5732,13 @@ mod tests {
             assert_cast_prohibition_count(&state, 1);
         }
 
-        state.pending_cast = None;
+        // Production clears the announcement and stack entry when the cast
+        // ends; the released object no longer owns a pending cast.
+        state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.stack.clear();
+        state.objects.get_mut(&id).unwrap().spell_announcement = None;
         rehydrate_game_from_card_db_with_finalization(
             &mut state,
             &db,

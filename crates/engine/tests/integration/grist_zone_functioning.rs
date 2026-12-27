@@ -1460,9 +1460,11 @@ fn cavern_granted_uncounterable_survives_stripped_graveyard_to_stack_move() {
 /// CR 601.2a + CR 101.2 + CR 106.6 + CR 613.1f: Cavern of Souls' cast-bound
 /// "can't be countered" grant must survive a full layer pass forced while the
 /// announced spell still sits in a Yixlid-Jailer-stripped graveyard, before
-/// the cast finalizes onto the stack. The synthetic creature's "discard your
-/// hand" additional cost is deferred until after mana payment (CR 601.2g-h),
-/// supplying a production pause with the spell still in its origin zone.
+/// the cast finalizes onto the stack. No printed creature spell carries
+/// "discard your hand" as an additional cost: Kaervek's Spite has the exact
+/// clause on an instant, while Demon of Catastrophes and Dusk Mangler are the
+/// nearest printed creatures with additional costs. This synthetic creature
+/// supplies only the post-mana "discard your hand" pause (CR 601.2g-h).
 #[test]
 fn cavern_granted_uncounterable_survives_midcast_layer_pass_under_yixlid() {
     let db = shared_card_db().expect("mid-cast Cavern fixture requires the CardDB");
@@ -1642,6 +1644,159 @@ fn cavern_granted_uncounterable_survives_midcast_layer_pass_under_yixlid() {
             .expect("resolve the synthetic creature");
     }
     assert_eq!(runner.state().objects[&outrider].zone, Zone::Battlefield);
+}
+
+/// CR 601.2a + CR 101.2 + CR 106.6 + CR 611.2c + CR 601.2h: a real printed
+/// instant paid with Boseiju's granted mana pauses for Kaervek's Spite's
+/// deferred additional costs after mana is spent. Restoring/rehydrating at
+/// that WaitFor-held post-mana `PayCost` prompt must keep the cast-bound
+/// prohibition on the pending spell and on the stack.
+#[test]
+fn boseiju_granted_prohibition_survives_post_mana_pending_cast_rehydration() {
+    let db = shared_card_db().expect("Boseiju pending-cast fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let boseiju = scenario.add_real_card(P0, "Boseiju, Who Shelters All", Zone::Battlefield, db);
+    let thorn = scenario.add_real_card(P0, "Thorn of Amethyst", Zone::Battlefield, db);
+    let spite = scenario.add_real_card(P0, "Kaervek's Spite", Zone::Hand, db);
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    // Thorn adds {1} to the instant's cost, so payment must spend the real
+    // Boseiju mana unit represented in the pool with its parsed spell grant.
+    let grants = runner.state().objects[&boseiju]
+        .base_abilities
+        .iter()
+        .find_map(|ability| match &*ability.effect {
+            Effect::Mana { grants, .. } if !grants.is_empty() => Some(grants.clone()),
+            _ => None,
+        })
+        .expect("Boseiju's parsed mana ability carries its spell grant");
+    let mut granted = ManaUnit::new(ManaType::Colorless, boseiju, false, vec![]);
+    granted.grants = grants;
+    runner.state_mut().players[0].mana_pool.add(granted);
+
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Kaervek's Spite");
+    let paused_state = loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => break runner.state().clone(),
+            other => panic!("unexpected prompt before post-mana pause: {other:?}"),
+        };
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    };
+
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        choices,
+        count,
+        ..
+    } = &paused_state.waiting_for
+    else {
+        panic!(
+            "Kaervek's Spite must pause for its deferred sacrifice arrangement, got {:?}",
+            paused_state.waiting_for
+        );
+    };
+    assert_eq!(*count, 2);
+    assert!(choices.contains(&boseiju) && choices.contains(&thorn));
+    assert_eq!(paused_state.objects[&spite].zone, Zone::Hand);
+    assert_eq!(
+        paused_state.players[0].mana_pool.units().count(),
+        0,
+        "reach guard: the Boseiju unit was spent paying for the spell"
+    );
+    assert_eq!(
+        cast_prohibition_count(&paused_state, spite),
+        1,
+        "reach guard: Boseiju's grant installed the cast-bound prohibition"
+    );
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&paused_state, trusted);
+        assert!(matches!(
+            &restored.waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ));
+        assert_eq!(restored.objects[&spite].zone, Zone::Hand);
+        assert_eq!(
+            cast_prohibition_count(&restored, spite),
+            1,
+            "card-DB rehydration at the post-mana PayCost prompt must preserve Boseiju's prohibition"
+        );
+        let mut branch = GameRunner::from_state(restored);
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!("restored cast lost its sacrifice-arrangement pause");
+        };
+        let sacrifice_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: sacrifice_order,
+            })
+            .expect("arrange the sacrificed permanents");
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Discard,
+            choices,
+            count,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!(
+                "the same post-mana cast should continue to its hand-discard pause, got {:?}",
+                branch.state().waiting_for
+            );
+        };
+        assert_eq!(*count, hand_choices.len());
+        assert!(hand_choices.iter().all(|id| choices.contains(id)));
+        let discard_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: discard_order,
+            })
+            .expect("discard the remaining hand");
+        assert_eq!(branch.state().objects[&spite].zone, Zone::Stack);
+        assert_eq!(
+            cast_prohibition_count(branch.state(), spite),
+            1,
+            "Boseiju's cast-bound prohibition must reach the stack"
+        );
+        let events = cast_prohibition_counter(&mut branch, spite, counterspell);
+        assert!(
+            !events.iter().any(
+                |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == spite)
+            ),
+            "Counterspell must fail against the restored Boseiju prohibition"
+        );
+    }
 }
 
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the
