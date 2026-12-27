@@ -4316,6 +4316,7 @@ mod duration_distribution_tests_7923 {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         }
     }
 
