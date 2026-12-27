@@ -802,14 +802,14 @@ fn run_post_action_pipeline_core(
     // loop runs on the next pipeline pass, once the choice is answered and
     // resolution settles back to Priority.
     //
-    // Player-loss SBAs remain covered mid-choice by `reconcile_terminal_result`
-    // (engine.rs), which deliberately runs the SBA loop even while paused on a
-    // replacement choice so the engine never waits on a player who has already
-    // lost (#962). That path is safe against the 0/0-destruction described above
-    // because `check_state_based_actions` itself honors the same CR 704.4
-    // exemption: it returns before the object-destroying SBAs whenever
-    // `pending_replacement` is set, so the mid-choice player-loss net processes
-    // the loss without sending the still-entering permanent to the graveyard.
+    // Player losses wait the same way while a resolution is paused on a choice.
+    // Outside a resolution, `reconcile_terminal_result` (engine.rs) can still run
+    // the SBA loop at a replacement choice so the engine never waits on a player
+    // who has already lost (#962). That path is safe against the 0/0-destruction
+    // described above because `check_state_based_actions` itself honors the same
+    // CR 704.4 exemption: it returns before the object-destroying SBAs whenever
+    // `pending_replacement` is set, so the player-loss net processes the loss
+    // without sending the still-entering permanent to the graveyard.
     while matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         let events_before = events.len();
         // CR 702.145c + CR 702.145f: a permanent whose face disagrees with day or night
