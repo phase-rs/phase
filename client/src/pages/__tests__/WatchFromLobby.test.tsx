@@ -708,24 +708,35 @@ describe("Watching a game from the lobby", () => {
     expect(screen.queryByRole("heading", { name: "Choose a deck." })).toBeInTheDocument();
   });
 
-  it("cancels a pending Join lookup when its directory source is disabled", async () => {
-    const user = userEvent.setup();
-    const prompt = vi.fn(() => "secret");
-    vi.stubGlobal("prompt", prompt);
-    renderLobby();
-    await addDirectoryServer();
-    const field = screen.getByRole("textbox");
-    await user.type(field, `${CODE}@directory.example`);
-    await user.click(within(field.parentElement!).getByRole("button", { name: "Join" }));
-    const lookup = await lookupSocket(DIRECTORY_URL);
+  describe.each(["Join", "Watch"])("pending %s lookup", (action) => {
+    it.each(["removed", "disabled"])("cancels when its source is %s", async (change) => {
+      const user = userEvent.setup();
+      const prompt = vi.fn(() => "secret");
+      vi.stubGlobal("prompt", prompt);
+      renderLobby();
+      const url = change === "removed" ? LISTING_URL : DIRECTORY_URL;
+      if (change === "disabled") await addDirectoryServer();
+      const field = screen.getByRole("textbox");
+      await user.type(field, `${CODE}@${new URL(url).host}`);
+      await user.click(within(field.parentElement!).getByRole("button", { name: action }));
+      const lookup = await lookupSocket(url);
 
-    act(() => useMultiplayerStore.getState().setDirectorySourceEnabled(DIRECTORY_URL, false));
-    expect(lookup.close).toHaveBeenCalledOnce();
-    await reply(lookup, { type: "PasswordRequired", data: { game_code: CODE } });
+      act(() => {
+        const store = useMultiplayerStore.getState();
+        if (change === "removed") store.removeUserLobbySource(url);
+        else store.setDirectorySourceEnabled(url, false);
+      });
+      expect(useMultiplayerStore.getState().hostingServer).toBe(HOSTING_URL);
+      expect(lookup.close).toHaveBeenCalledOnce();
+      await reply(lookup, action === "Watch"
+        ? joinTargetInfo()
+        : { type: "PasswordRequired", data: { game_code: CODE } });
 
-    expect(prompt).not.toHaveBeenCalled();
-    expect(screen.getByRole("button", { name: "Watch" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Choose a deck." })).not.toBeInTheDocument();
+      expect(prompt).not.toHaveBeenCalled();
+      expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
+      expect(screen.getByRole("button", { name: "Watch" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Choose a deck." })).not.toBeInTheDocument();
+    });
   });
 
   it("opens the watched game after an unrelated server joins the directory during lookup", async () => {

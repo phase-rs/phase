@@ -8382,6 +8382,7 @@ describe("WebSocketAdapter — acquired socket ownership", () => {
           undefined, undefined, undefined,
           { stateCodecSessionProvider: () => Promise.resolve(codec.session) },
         );
+        const attach = vi.spyOn(adapter as unknown as { attachSocket(): Promise<void> }, "attachSocket");
         const init = observe(adapter.initialize());
         await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
         const candidate = latestSocket();
@@ -8396,6 +8397,7 @@ describe("WebSocketAdapter — acquired socket ownership", () => {
           await vi.advanceTimersByTimeAsync(0);
           // Settled before the encoder answers, and the lease is released once.
           expect(init.value()).toMatchObject({ code: "WS_CLOSED" });
+          if (mode === "spectate") expect(attach).toHaveResolvedTimes(1);
           expect(codec.close).toHaveBeenCalledOnce();
         } finally {
           adapter.dispose();

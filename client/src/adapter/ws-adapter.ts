@@ -2835,8 +2835,8 @@ export class WebSocketAdapter implements EngineAdapter {
         if (writePending && !this.disposed) {
           closedDuringWrite = true;
           const owns = this.stateCodecPreparation === preparation && !preparation.signal.aborted;
-          if (this.setupWritePreparation === preparation) this.setupWritePreparation = null;
-          retireSocket();
+          // Retire the candidate and settle Watch's receipt race before initialization disposes its deadline.
+          preparation.abort();
           // A successor owns its own initialization: only an attachment that
           // still owns the episode settles it.
           if (owns) failUnwrittenSetup("Connection closed during setup");
