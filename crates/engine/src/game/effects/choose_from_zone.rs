@@ -8,8 +8,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
-    CardSelectionMode, ChoiceRepetition, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
-    ForEachCategoryAction, InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
+    effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
+    ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
+    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
     ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
     TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
@@ -385,9 +386,84 @@ pub(crate) fn substitute_zone_chooser(
     )
 }
 
+/// CR 608.2c: whether `effect` chooses from a batch of objects handed to it as
+/// `targets` (an earlier instruction's objects or a trigger event's).
+pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 608.2d: the one object a mandatory "one of them" pick has left,
+/// with the move it feeds, so that the controller is not asked a question with
+/// one answer. `None` when the choice is real, or when what follows is not a
+/// plain move of the pick: an instruction after the move that reads the parent
+/// target means the unchosen objects ("the other", Cannibalize) and takes the
+/// prompt path, which supplies them.
+pub(crate) fn forced_parent_target_move<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<(ObjectId, &'a ResolvedAbility)> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect))?;
+    let later = std::iter::successors(mover.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    });
+    if later
+        .into_iter()
+        .any(|node| effect_refs_parent_target(&node.effect))
+    {
+        return None;
+    }
+    match zone_choice_candidates(state, ability).as_slice() {
+        [only] => Some((*only, mover)),
+        _ => None,
+    }
+}
+
 /// CR 608.2d: whether the single zone choice of `ability` has anything left to
 /// choose from.
 pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAbility) -> bool {
+    !zone_choice_candidates(state, ability).is_empty()
+}
+
+/// CR 608.2d: the objects the single zone choice of `ability` offers now.
+pub(crate) fn zone_choice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
     let Effect::ChooseFromZone {
         zone,
         additional_zones,
@@ -397,7 +473,7 @@ pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAb
         ..
     } = &ability.effect
     else {
-        return false;
+        return Vec::new();
     };
     resolve_candidate_cards(
         state,
@@ -408,7 +484,7 @@ pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAb
         filter.as_ref(),
         *candidate_source,
     )
-    .is_ok_and(|cards| !cards.is_empty())
+    .unwrap_or_default()
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -2583,8 +2659,10 @@ fn source_bound_candidates(
                 state, ability, candidates, filter,
             ))
         }
-        // CR 608.2c + CR 608.2d: the batch the preceding instruction handed
-        // over, still in the requested zone(s).
+        // CR 608.2c + CR 608.2d: the batch the preceding instruction or the
+        // trigger event handed over, still in the requested zone(s). CR 400.7: an
+        // object that left and came back is a new object, not one of them.
+        // CR 702.26b: a phased-out permanent can't be chosen.
         ZoneChoiceCandidateSource::ParentTargets => {
             let mut zones = Vec::with_capacity(1 + additional_zones.len());
             zones.push(zone);
@@ -2595,10 +2673,11 @@ fn source_bound_candidates(
                     continue;
                 };
                 if !candidates.contains(id)
-                    && state
-                        .objects
-                        .get(id)
-                        .is_some_and(|object| zones.contains(&object.zone))
+                    && keyed_target_pin_is_current(&ability.target_incarnations, *id, state)
+                    && state.objects.get(id).is_some_and(|object| {
+                        zones.contains(&object.zone)
+                            && (object.zone != Zone::Battlefield || object.is_phased_in())
+                    })
                 {
                     candidates.push(*id);
                 }

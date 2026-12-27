@@ -526,14 +526,19 @@ fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
     blink_bident_attacker(&mut r, clone, blink, Some(memnite));
 }
 
-// CR 302.6: wait until Clone can attack or activate a tap ability.
+fn advance_to_end_without_attacks(r: &mut GameRunner) {
+    r.advance_to_end_step();
+    if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+        r.declare_attackers(&[]).unwrap();
+        r.advance_to_end_step();
+    }
+}
+
+// CR 302.6: A creature must have been controlled since the turn began
+// to attack or activate an ability with a tap symbol.
 fn advance_to_next_p0_turn(r: &mut GameRunner) {
     for _ in 0..2 {
-        r.advance_to_end_step();
-        if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
-            r.declare_attackers(&[]).unwrap();
-            r.advance_to_end_step();
-        }
+        advance_to_end_without_attacks(r);
         r.advance_to_phase(Phase::PreCombatMain);
     }
     assert_eq!(r.state().active_player, P0);

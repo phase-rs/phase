@@ -20,8 +20,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -6270,6 +6270,18 @@ fn validate_targets_in_chain_inner(
             {
                 vec![OccurrenceVerdict::PassThrough; occurrence_count]
             }
+            // CR 115.10a + CR 608.2b: a trigger event's batch, held but not chosen
+            // as targets, is not validated as targets; the pool decides which are
+            // available when the choice is made. Targets announced for the node,
+            // or carried from an announcing parent, keep the check below.
+            None if crate::game::effects::choose_from_zone::chooses_from_parent_targets(
+                &validated.effect,
+            ) && !targets_are_inherited
+                && !validated.chosen_target_slots.is_unrecorded()
+                && validated.chosen_target_slots.slots().is_empty() =>
+            {
+                vec![OccurrenceVerdict::PassThrough; occurrence_count]
+            }
             // CR 303.4a + CR 608.2b: A plain Aura spell has no separate on-cast
             // effect — its resolving `Effect` is the `Effect::Unimplemented`
             // placeholder built in `casting.rs`, so `extract_target_filter_from_effect`
@@ -11120,7 +11132,7 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
         }
         // CR 115.4 + CR 615.7: a single, declared recipient for a finite
         // "next N damage" shield uses the same creature/player/planeswalker/
-        // battle domain as any other damage target. Broadcast and source-scoped
+        // battle domain as any other damage target. Broadcast and target-source
         // prevention do not declare a recipient slot.
         Effect::PreventDamage {
             amount,
@@ -11133,6 +11145,15 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
+        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
+        // damage to any target" (Martyr's Cause).
+        Effect::PreventDamage {
+            recipient_scope: EffectScope::Single,
+            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+            lifetime: RedirectionLifetime::OneOpportunity,
+            target,
+            ..
+        } => is_any_target_filter(target),
         // CR 609.7a + CR 614.9: only the role declared at THIS slot decides; a
         // declared source is never narrowed because a sibling recipient is `Any`.
         Effect::CreateDamageReplacement { .. } => match slot {
@@ -21786,6 +21807,50 @@ mod tests {
              return's own referent and must keep its entry — narrowing the \
              root seed would silently fizzle every delayed return"
         );
+    }
+
+    /// CR 115.10a + CR 608.2b: a trigger event's batch held by a "one of them"
+    /// choice is not a set of targets, so cards in a graveyard are neither pruned
+    /// nor a reason for the ability not to resolve. The same objects announced as
+    /// targets are still checked.
+    #[test]
+    fn a_bound_event_batch_is_not_validated_as_targets() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 2);
+        let batch: Vec<TargetRef> = (0..2)
+            .map(|card| {
+                TargetRef::Object(create_object(
+                    &mut state,
+                    CardId(card),
+                    PlayerId(0),
+                    "Milled".to_string(),
+                    Zone::Graveyard,
+                ))
+            })
+            .collect();
+        let effect: Effect = serde_json::from_value(serde_json::json!({
+            "type": "ChooseFromZone",
+            "count": 1,
+            "zone": "Graveyard",
+            "candidate_source": "ParentTargets"
+        }))
+        .expect("the choice");
+        let mut ability = ResolvedAbility::new(effect, batch.clone(), ObjectId(99), PlayerId(0));
+        ability.start_target_record_recursive();
+
+        let original = flatten_specified_targets_in_chain(&ability);
+        assert_eq!(original, batch, "reach: the batch enters the check");
+        let validated = validate_targets_in_chain(&state, &ability);
+        assert_eq!(validated.targets, batch);
+        assert!(!targeting::check_fizzle(
+            &original,
+            &flatten_specified_targets_in_chain(&validated)
+        ));
+
+        ability.chosen_target_slots =
+            crate::types::ability::ChosenTargetSlots::Recorded(vec![0, 1]);
+        assert!(validate_targets_in_chain(&state, &ability)
+            .targets
+            .is_empty());
     }
 
     /// V10 — the MG1 sibling-negative. On the DEFERRED path

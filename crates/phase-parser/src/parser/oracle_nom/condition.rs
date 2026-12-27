@@ -13974,14 +13974,14 @@ pub fn parse_you_search_library_this_way_condition(
 pub(crate) enum AffirmativeReflexiveConnector {
     BareControllerIf,
     OtherSubjectIf,
-    EchoedDiscardIf,
+    EchoedActionIf,
     ControllerWhen,
 }
 
 impl AffirmativeReflexiveConnector {
     fn condition(self) -> AbilityCondition {
         match self {
-            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedDiscardIf => {
+            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedActionIf => {
                 AbilityCondition::effect_performed()
             }
             Self::ControllerWhen => AbilityCondition::WhenYouDo,
@@ -14002,7 +14002,9 @@ pub(crate) fn parse_affirmative_reflexive_connector(
 fn parse_affirmative_reflexive_connector_form(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::{BareControllerIf, ControllerWhen, OtherSubjectIf};
+    use AffirmativeReflexiveConnector::{
+        BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
+    };
     alt((
         value(ControllerWhen, tag("when you do, ")),
         value(OtherSubjectIf, tag("if a player does, ")),
@@ -14010,6 +14012,8 @@ fn parse_affirmative_reflexive_connector_form(
         value(OtherSubjectIf, tag("if that player does, ")),
         value(OtherSubjectIf, tag("if the player does, ")),
         value(BareControllerIf, tag("if you do, ")),
+        // CR 118.12: the payment echoes the preceding action.
+        value(EchoedActionIf, tag("if you pay, ")),
         parse_discard_this_way_affirmative_connector,
     ))
     .parse(input)
@@ -14029,20 +14033,20 @@ fn parse_affirmative_reflexive_connector_form(
 fn parse_discard_this_way_affirmative_connector(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::EchoedDiscardIf;
+    use AffirmativeReflexiveConnector::EchoedActionIf;
     alt((
-        value(EchoedDiscardIf, tag("if you discard a card this way, ")),
+        value(EchoedActionIf, tag("if you discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if a player discards a card this way, "),
         ),
-        value(EchoedDiscardIf, tag("if they discard a card this way, ")),
+        value(EchoedActionIf, tag("if they discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if that player discards a card this way, "),
         ),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if the player discards a card this way, "),
         ),
     ))
@@ -15527,7 +15531,7 @@ mod tests {
     #[test]
     fn reflexive_connector_preserves_form_condition_and_remainder() {
         use AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
         let effect = AbilityCondition::effect_performed();
         let not_effect = AbilityCondition::Not {
@@ -15540,33 +15544,34 @@ mod tests {
                 &AbilityCondition::WhenYouDo,
             ),
             ("if you do, ", Some(BareControllerIf), &effect),
+            ("if you pay, ", Some(EchoedActionIf), &effect),
             ("if a player does, ", Some(OtherSubjectIf), &effect),
             ("if they do, ", Some(OtherSubjectIf), &effect),
             ("if that player does, ", Some(OtherSubjectIf), &effect),
             ("if the player does, ", Some(OtherSubjectIf), &effect),
             (
                 "if you discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if a player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if they discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if that player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if the player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             ("if that player doesn't, ", None, &not_effect),
@@ -15584,7 +15589,9 @@ mod tests {
             ),
             ("if they don't discard a card this way, ", None, &not_effect),
         ];
-        let body = "draw a card";
+        // No printed card pairs every connector with Lightning Runner's continuation.
+        // Keep its wording fixed to check that each parser leaves the remainder intact.
+        let body = "untap all creatures you control, and after this phase, there is an additional combat phase.";
         for (connector, form, expected) in cases {
             let input = format!("{connector}{body}");
             assert_eq!(
@@ -15609,6 +15616,11 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+        // No printed card uses these subjects in Lightning Runner's “If you pay”.
+        // Reject them so only the controller's payment matches.
+        for head in ["if they pay, ", "if that player pays, "] {
+            assert!(parse_reflexive_conditional_connector(head).is_err());
+        }
     }
 
     #[test]

@@ -3566,12 +3566,10 @@ fn collect_draw_step_team_groups(state: &GameState) -> Vec<Vec<PlayerId>> {
         }
         let mut team_draws = Vec::new();
         for player in team_group {
-            let draw_count = super::functioning_abilities::game_active_statics(state)
-                .filter(|(obj, def)| {
-                    obj.controller == player
-                        && matches!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep)
-                })
-                .count();
+            let draw_count = draw_step_grants(
+                super::functioning_abilities::game_active_statics(state),
+                player,
+            );
             for _ in 0..draw_count {
                 team_draws.push(player);
             }
@@ -3582,6 +3580,25 @@ fn collect_draw_step_team_groups(state: &GameState) -> Vec<Vec<PlayerId>> {
     }
 
     groups
+}
+
+/// CR 504.1 + CR 113.6 + CR 114.4: the draws `statics` grant `player` in another player's draw
+/// step, one for each `DrawsDuringEachOtherPlayersDrawStep` it controls.
+pub(crate) fn draw_step_grants<'a>(
+    statics: impl Iterator<
+        Item = (
+            &'a crate::game::game_object::GameObject,
+            &'a crate::types::ability::StaticDefinition,
+        ),
+    >,
+    player: PlayerId,
+) -> usize {
+    statics
+        .filter(|(obj, def)| {
+            obj.controller == player
+                && matches!(def.mode, StaticMode::DrawsDuringEachOtherPlayersDrawStep)
+        })
+        .count()
 }
 
 /// Distinct players in `group`, preserving first-seen order.

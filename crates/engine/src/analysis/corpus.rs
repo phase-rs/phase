@@ -2717,6 +2717,153 @@ pub(crate) fn first_gameover_beat(trace: &[BeatTrace]) -> Option<(usize, PlayerI
     })
 }
 
+/// What a driver's board gets before the driver plays it: the step the board starts at, cards
+/// placed after the libraries, and public actions played before the driver's first.
+#[derive(Clone, Copy)]
+struct Opening {
+    start: Phase,
+    board: fn(&CardDatabase, &mut GameScenario) -> Option<()>,
+    play: fn(&mut GameRunner),
+}
+
+/// Each driver's own board, from P0's precombat main.
+const MAIN: Opening = Opening {
+    start: Phase::PreCombatMain,
+    board: no_board,
+    play: no_play,
+};
+
+/// CR 503.1: the driver's board from P0's upkeep, where P0 has priority.
+const UPKEEP: Opening = Opening {
+    start: Phase::Upkeep,
+    board: no_board,
+    play: no_play,
+};
+
+/// The driver's board after P0 has skipped its next two turns through Chronosavant.
+const CHRONOSAVANT_TWICE: Opening = Opening {
+    start: Phase::PreCombatMain,
+    board: chronosavant_board,
+    play: chronosavant_twice,
+};
+
+fn no_board(_: &CardDatabase, _: &mut GameScenario) -> Option<()> {
+    Some(())
+}
+
+fn no_play(_: &mut GameRunner) {}
+
+/// Chronosavant in P0's graveyard and four Plains to pay its {1}{W} twice.
+fn chronosavant_board(db: &CardDatabase, sc: &mut GameScenario) -> Option<()> {
+    put(sc, db, P0, "Chronosavant", Zone::Graveyard)?;
+    put_n(sc, db, P0, "Plains", Zone::Battlefield, 4)
+}
+
+/// CR 117.3c + CR 614.10a: Chronosavant's "{1}{W}: Return this card from your graveyard to the
+/// battlefield tapped. You skip your next turn." activated twice while P0 keeps priority; the
+/// first resolution returns it and skips P0's next turn, the second skips the one after.
+fn chronosavant_twice(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        let state = runner.state();
+        let activation = in_zone(state, Zone::Graveyard, "Chronosavant")
+            .and_then(|id| ab_id(state, id, |ability| ability.kind == AbilityKind::Activated))
+            .expect("Chronosavant's ability from P0's graveyard");
+        runner
+            .act(activation)
+            .expect("Chronosavant's activation is paid");
+    }
+    runner.advance_until_stack_empty();
+}
+
+/// A driver run's scope: the opening its board gets, and each loop offer `offered_or_over` reads.
+struct OfferFrames {
+    opening: Opening,
+    frames: Vec<GameState>,
+}
+
+thread_local! {
+    static OFFER_FRAMES: std::cell::RefCell<Option<OfferFrames>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Holds an `OfferFrames` scope on this thread; ends it on drop, a panicking driver's included.
+struct OfferFramesScope;
+
+impl OfferFramesScope {
+    fn enter(opening: Opening) -> Self {
+        OFFER_FRAMES.with(|scope| {
+            scope.replace(Some(OfferFrames {
+                opening,
+                frames: Vec::new(),
+            }))
+        });
+        Self
+    }
+}
+
+impl Drop for OfferFramesScope {
+    fn drop(&mut self) {
+        OFFER_FRAMES.with(|scope| scope.take());
+    }
+}
+
+/// The opening of the scope this thread holds, or each driver's own board outside one.
+fn opening() -> Opening {
+    OFFER_FRAMES.with(|scope| scope.borrow().as_ref().map_or(MAIN, |scope| scope.opening))
+}
+
+/// The offer frame `driver` read as its reading, its board given `opening`: the first recorded
+/// frame with the reading's certificate and count, since a driver may decline an offer first.
+fn offer_frame(
+    db: &CardDatabase,
+    opening: Opening,
+    driver: fn(&CardDatabase) -> Option<Driven>,
+) -> Option<GameState> {
+    let _scope = OfferFramesScope::enter(opening);
+    let Some(Driven::Offered { certificate, count }) = driver(db) else {
+        return None;
+    };
+    // Taken before the frames are re-read, so reading them records nothing.
+    let frames = OFFER_FRAMES.with(|scope| scope.take())?.frames;
+    frames.into_iter().find(|frame| {
+        matches!(
+            offered_or_over(frame),
+            Some(Driven::Offered { certificate: read, count: read_count })
+                if read == certificate && read_count == count
+        )
+    })
+}
+
+/// Each offering driven row's name and the offer frame of its reading.
+pub fn driven_offers(db: &CardDatabase) -> Vec<(&'static str, GameState)> {
+    CORPUS
+        .iter()
+        .filter_map(|row| match &row.spec {
+            RowSpec::Driven { driver, .. } => {
+                offer_frame(db, MAIN, *driver).map(|frame| (row.name, frame))
+            }
+            RowSpec::Gated(_) => None,
+        })
+        .collect()
+}
+
+/// The Chulane, Teller of Tales row's board played from P0's upkeep; the offer frame of its
+/// reading.
+pub fn chulane_selvala_bell_ringer_upkeep_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, UPKEEP, drive_chulane_selvala_bell_ringer)
+}
+
+/// The Archaeomancer, Mnemonic Wall, Time Warp and Ghostly Flicker row's offer frame.
+pub fn archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, MAIN, drive_archaeomancer_time_warp_offer)
+}
+
+/// The Chulane, Teller of Tales row's board played after P0 skips its next two turns through
+/// Chronosavant; the offer frame of its reading.
+pub fn chulane_selvala_bell_ringer_skipping_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, CHRONOSAVANT_TWICE, drive_chulane_selvala_bell_ringer)
+}
+
 /// The engine's loop offer or the game's end, if `state` is either.
 pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
     match &state.waiting_for {
@@ -2724,10 +2871,17 @@ pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
             certificate,
             schema,
             ..
-        } => Some(Driven::Offered {
-            certificate: Box::new(certificate.clone()),
-            count: schema.iteration_count.clone(),
-        }),
+        } => {
+            OFFER_FRAMES.with(|scope| {
+                if let Some(scope) = scope.borrow_mut().as_mut() {
+                    scope.frames.push(state.clone());
+                }
+            });
+            Some(Driven::Offered {
+                certificate: Box::new(certificate.clone()),
+                count: schema.iteration_count.clone(),
+            })
+        }
         WaitingFor::GameOver { .. } => state.game_end.map(|end| game_over(state, end)),
         _ => None,
     }
@@ -3694,13 +3848,16 @@ fn newest_celebrant_attack(state: &GameState) -> Option<GameAction> {
     })
 }
 
-/// A two-seat board at P0's precombat main, each library `library` Islands deep.
+/// A two-seat board at P0's precombat main, or at the start an `offer_frame` scope's opening
+/// names with its board, each library `library` Islands deep.
 fn scenario(db: &CardDatabase, library: usize) -> Option<GameScenario> {
+    let opening = opening();
     let mut sc = GameScenario::new();
-    sc.at_phase(Phase::PreCombatMain);
+    sc.at_phase(opening.start);
     for seat in [P0, P1] {
         put_n(&mut sc, db, seat, "Island", Zone::Library, library)?;
     }
+    (opening.board)(db, &mut sc)?;
     Some(sc)
 }
 
@@ -3745,6 +3902,7 @@ fn finish(sc: GameScenario) -> GameRunner {
     }
     crate::game::layers::mark_layers_full(state);
     crate::game::public_state::finalize_public_state(state);
+    (opening().play)(&mut runner);
     runner
 }
 
