@@ -633,8 +633,8 @@ export const PermanentCard = memo(function PermanentCard({
     leaveInspect(objectId);
     if (nextObjectId != null && event.relatedTarget instanceof Element && elementInCardHover(event.relatedTarget)) {
       // The native event is the pointerout itself: its target is what the pointer was on.
-      // Off one of this card's markers, the card entered asks for itself: a host after its wait
-      // below, any other card on its own enter.
+      // Off a marker or a marker's list (this card's or an attachment's), the card entered asks
+      // for itself: a host after its wait below, any other card on its own enter.
       const left = event.nativeEvent.target;
       if (left instanceof Element && elementInCardHover(left)) inspectObject(nextObjectId);
     }
