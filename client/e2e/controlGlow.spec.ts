@@ -1,6 +1,9 @@
 /// <reference lib="dom" />
+/// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import type { DerivedViews, FormatMetadata, GameAction, GameEvent, GameState } from "../src/adapter/types";
+import * as engine from "../src/wasm/engine_wasm.js";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 const BEARS = 101;
@@ -52,18 +55,25 @@ function object(printed: typeof bears, id: number, owner: number, overrides: Rec
 
 function board(resolved: boolean, playerCount: number) {
   const seatOrder = playerCount === 2 ? [1, 0] : [1, 2, 0];
+  const turn = 12;
   return {
-    ...nativeState, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain", seat_order: seatOrder,
-    format_config: { ...nativeState.format_config, format: "Legacy", poison_counter_threshold: 10,
-      sideboard_policy: { type: "Limited", data: 15 }, default_deck_copy_limit: { type: "UpTo", data: 4 } },
+    ...nativeState, rng_seed: 1, turn_number: turn, active_player: 0, phase: "PreCombatMain", seat_order: seatOrder,
+    current_starting_player: 1,
+    format_config: playerCount === 2 ? {
+      ...nativeState.format_config, format: "Legacy", poison_counter_threshold: 10,
+      sideboard_policy: { type: "Limited", data: 15 }, default_deck_copy_limit: { type: "UpTo", data: 4 },
+    } : {
+      ...nativeState.format_config, format: "FreeForAll", max_players: 6, poison_counter_threshold: 10,
+      sideboard_policy: { type: "Unlimited" }, default_deck_copy_limit: { type: "Unlimited" },
+    },
     players: Array.from({ length: playerCount }, (_, id) => ({
       ...nativeState.players[id % nativeState.players.length], id, name: ["You", "Rowan", "Sam"][id], life: 20, hand: [], library: [],
-      turns_taken: id === 0 ? 3 : 2,
+      turns_taken: turn / playerCount,
       graveyard: id === 0 && resolved ? [TREASON] : [], mana_pool: { mana: [] },
     })),
     objects: {
       [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, incarnation: 1,
-        entered_battlefield_turn: 4, has_summoning_sickness: !resolved, keywords: resolved ? ["Haste"] : [] }),
+        entered_battlefield_turn: turn - playerCount + 1, has_summoning_sickness: true, keywords: resolved ? ["Haste"] : [] }),
       [TREASON]: object(treason, TREASON, 0, { zone: resolved ? "Graveyard" : "Stack", incarnation: resolved ? 2 : 1, entered_battlefield_turn: null }),
     },
     derived: resolved ? {
@@ -184,22 +194,173 @@ test("a reported Act of Treason paints a fading pulse in the new controller's se
   await expect(destination).toBeInViewport();
 });
 
-test("a split-seat refit's still picture does not paint or replay a live pulse", async ({ page }) => {
+test("a split-seat refit paints the same fading pulse on the still picture", async ({ page }) => {
   const { destination, resolve } = await treasonFixture(page, 3);
   resolve();
-  await destination.locator(":scope > .control-glow").evaluate((mark) => {
-    const content = mark.closest('[data-testid="player-area-0"]')
-      ?.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col");
-    if (!content) throw new Error("Missing seat fitter content");
+  const sample = await destination.locator(":scope > .control-glow").evaluate((mark) => {
+    const seat = mark.closest('[data-testid="player-area-0"]');
+    const content = seat?.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col");
+    if (!seat || !content) throw new Error("Missing seat fitter content");
+    // Observe the switch itself: the still can disappear after only a few frames.
+    const { promise, resolve, reject } = Promise.withResolvers<{ visible: boolean; liveOpacity: number; copyOpacity: number }>();
+    const observer = new MutationObserver(() => {
+      const copy = seat.querySelector(":scope > [data-seat-hold] .control-glow");
+      if (!copy || !content.hasAttribute("data-seat-held")) return;
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve({
+        visible: copy.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+        liveOpacity: Number(getComputedStyle(mark).opacity),
+        copyOpacity: Number(getComputedStyle(copy).opacity),
+      });
+    });
+    const timer = window.setTimeout(() => {
+      observer.disconnect();
+      reject(new Error("No pulse on a held seat"));
+    }, 2500);
+    observer.observe(seat, { childList: true });
     // Request the same full-size trial as opening a group in a zoomed seat.
     content.style.zoom = "0.9";
     content.setAttribute("data-expanded-groups", "opened");
+    return promise;
   });
-  const picture = await page.waitForFunction(() => {
-    const mark = document.querySelector('[data-testid="player-area-0"] > [data-seat-hold] .control-glow');
-    if (!mark) return false;
-    return { visible: mark.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
-      animations: mark.getAnimations().length };
+  expect(sample.visible).toBe(true);
+  expect(sample.copyOpacity).toBeGreaterThan(0);
+  expect(sample.liveOpacity).toBeLessThan(0.8);
+  expect(Math.abs(sample.copyOpacity - sample.liveOpacity)).toBeLessThan(0.12);
+  await expect(page.locator('[data-testid="player-area-0"] > [data-seat-hold]')).toHaveCount(0);
+  await expect(destination.locator(":scope > .control-glow")).toHaveCount(0);
+});
+
+test.describe("published Resolve All batches", () => {
+  const printed = Object.fromEntries(["island", "forest", "grizzly bears", "dominate", "planar incision"].map((key) => {
+    const line = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+      .split("\n").find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`))!;
+    const entry: { card: unknown } = JSON.parse(line);
+    return [key, entry.card];
+  }));
+
+  test.beforeAll(async () => {
+    await engine.default({ module_or_path: readFileSync(new URL("../src/wasm/engine_wasm_bg.wasm", import.meta.url)) });
+    engine.load_card_database(new TextEncoder().encode(JSON.stringify(printed)));
   });
-  expect(await picture.jsonValue()).toEqual({ visible: false, animations: 0 });
+
+  for (const blink of [true, false]) {
+    test(blink ? "a handoff report cannot light a blinked replacement" : "two handoffs with no net change do not light the Bears", async ({ page }) => {
+      engine.clear_game_state();
+      const legacy = (engine.getFormatRegistry() as FormatMetadata[]).find((format) => format.format === "Legacy")!;
+      const deck = {
+        main_deck: [...Array<string>(56).fill("Island"), "Forest", "Grizzly Bears", "Dominate", "Planar Incision"],
+        sideboard: [], commander: [],
+      };
+      engine.initialize_game({ player: deck, opponent: deck, ai_decks: [] }, 42,
+        { ...legacy.default_config, allow_debug_actions: true }, { match_type: "Bo1" }, 2, 0);
+      const state = () => {
+        const save: { state: GameState } = JSON.parse(engine.export_game_state_json());
+        return save.state;
+      };
+      const view = () => {
+        const { state, derived } = engine.get_game_state() as { state: GameState; derived: DerivedViews };
+        return { ...state, derived };
+      };
+      const submit = (actor: number, action: GameAction) => {
+        const outcome = engine.submit_action(actor, action) as { status: string; result: { events: GameEvent[] } };
+        expect(outcome, JSON.stringify(action)).toMatchObject({ status: "applied" });
+        return outcome.result.events;
+      };
+      const holder = (waiting_for = state().waiting_for) => {
+        if (waiting_for.type !== "Priority") throw new Error(`Unexpected prompt: ${waiting_for.type}`);
+        return waiting_for.data.player;
+      };
+      const pass = () => submit(holder(), { type: "PassPriority" });
+      for (const seat of [0, 1]) submit(seat, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+      // Play land drops before the staged exchange, without changing turn counters by hand.
+      let position = state();
+      for (let step = 0; step < 400 && (position.turn_number < 15 || position.phase !== "PreCombatMain"); step++) {
+        const actor = holder(position.waiting_for);
+        const land = position.phase === "PreCombatMain" && actor === position.active_player && position.lands_played_this_turn === 0
+          ? position.players[actor].hand.find((id) => position.objects[id].name === "Island")
+          : undefined;
+        submit(actor, land === undefined ? { type: "PassPriority" }
+          : { type: "PlayLand", data: { object_id: land, card_id: position.objects[land].card_id } });
+        position = state();
+      }
+      expect(position).toMatchObject({ turn_number: 15, phase: "PreCombatMain", waiting_for: { type: "Priority", data: { player: 0 } } });
+
+      // Stage the position; casting, priority, resolution and all reports come from WASM.
+      for (const [card_name, owner, zone] of [
+        ["Grizzly Bears", 0, "Battlefield"], ["Dominate", 0, "Hand"],
+        ["Dominate", 1, "Hand"], ["Planar Incision", 0, "Hand"],
+      ] as const) {
+        submit(0, { type: "Debug", data: { type: "CreateCard", data: { card_name, owner, zone, run_etb: false, nonlegendary: false, creation_kind: "Card", count: 1 } } });
+      }
+      const bearId = state().battlefield.find((id) => state().objects[id].name === "Grizzly Bears")!;
+      const cast = (actor: number, name: "Dominate" | "Planar Incision") => {
+        const { legalActionsByObject } = engine.get_legal_actions_for_viewer_js(actor) as { legalActionsByObject: Record<string, GameAction[]> };
+        const cost = name === "Dominate" ? 5 : 2;
+        const mana = Object.values(legalActionsByObject).flat()
+          .filter((action) => action.type === "TapLandForMana" && action.data.selection.mana_type === "Blue").slice(0, cost);
+        expect(mana).toHaveLength(cost);
+        for (const action of mana) submit(actor, action);
+        const { players, objects } = state();
+        const id = players[actor].hand.find((id) => objects[id].name === name)!;
+        submit(actor, { type: "CastSpell", data: { object_id: id, card_id: objects[id].card_id, targets: [] } });
+        if (state().waiting_for.type === "ChooseXValue") submit(actor, { type: "ChooseX", data: { value: 2 } });
+        if (state().waiting_for.type === "TargetSelection") submit(actor, { type: "ChooseTarget", data: { target: { Object: bearId } } });
+        if (state().waiting_for.type === "ManaPayment") pass();
+        expect(state().stack.at(-1)?.source_id).toBe(id);
+      };
+
+      if (blink) {
+        // P1 already controls P0's Bears. P0 recaptures them above Planar Incision.
+        pass();
+        cast(1, "Dominate");
+        for (let step = 0; step < 2 && state().stack.length; step++) pass();
+        expect(state().objects[bearId].controller).toBe(1);
+        cast(0, "Planar Incision");
+        cast(0, "Dominate");
+      } else {
+        // The lower Dominate can target P0's own Bears and takes them back from P1.
+        cast(0, "Dominate");
+        if (holder() === 0) pass();
+        cast(1, "Dominate");
+      }
+      const before = view();
+      expect(before.stack).toHaveLength(2);
+      const proposer = holder();
+      submit(proposer, { type: "BeginResolveAll", data: { max_resolutions: 2, scope: { type: "Shared" } } });
+      const { waiting_for: consent } = state();
+      if (consent.type !== "ResolveAllConsent") throw new Error(`Expected Resolve All consent, got ${consent.type}`);
+      const events = submit(consent.data.representative, { type: "RespondResolveAllConsent", data: { epoch: consent.data.epoch, decision: { type: "Grant" } } });
+      const after = view();
+      expect(after.stack).toHaveLength(0);
+      const handoffs = events.flatMap((event) =>
+        event.type === "ControllerChanged" && event.data.object_id === bearId
+          ? [[event.data.old_controller, event.data.new_controller]] : []);
+      expect(handoffs).toEqual(blink ? [[1, 0]] : [[0, 1], [1, 0]]);
+      expect(after.objects[bearId].controller).toBe(0);
+      if (blink) {
+        expect(before.objects[bearId].controller).toBe(1);
+        expect(after.objects[bearId].incarnation).not.toBe(before.objects[bearId].incarnation);
+      } else {
+        expect(before.objects[bearId].controller).toBe(0);
+        expect(after.objects[bearId].incarnation).toBe(before.objects[bearId].incarnation);
+      }
+
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const { deliver } = await openOnlineFixture(page, before, {
+        database: printed, playerCount: 2,
+        preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 } },
+      });
+      const stack = page.locator("[data-stack-entry]:not([data-stack-departing])");
+      const selector = `[data-permanent-card="${bearId}"]`;
+      await expect(stack).toHaveCount(2);
+      await expect(page.getByTestId(`player-area-${blink ? 1 : 0}`).locator(selector)).toBeAttached();
+      deliver(after, events);
+      await expect(stack).toHaveCount(0);
+      const settled = page.getByTestId("player-area-0").locator(selector);
+      await expect(settled).toBeAttached();
+      await expect(settled.locator(":scope > .control-glow")).toHaveCount(0, { timeout: 100 });
+    });
+  }
 });

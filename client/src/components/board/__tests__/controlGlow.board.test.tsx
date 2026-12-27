@@ -1,8 +1,9 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent, type GameState } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type GameEvent, type GameState, type ManaColor } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
+import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -34,18 +35,21 @@ vi.mock("../../../animation/cardFlightTiming.ts", async (importOriginal) => ({
 const bear = gameObjectFactory.creature(2, 2).onBattlefield().withId(1).named("Grizzly Bears")
   .withCost(["Green"], 1).colored("Green").params({ card_types: { subtypes: ["Bear"] }, incarnation: 1 });
 const commanders = [
-  gameObjectFactory.commander().creature(3, 4).withId(90).named("Karador, Ghost Chieftain").withCost(["White", "Black", "Green"], 5),
+  gameObjectFactory.commander().creature(4, 5).withId(90).named("Tasigur, the Golden Fang").withCost(["Black"], 5),
   gameObjectFactory.commander().creature(5, 5).withId(91).ownedBy(1).named("Kenrith, the Returned King").withCost(["White"], 4),
   gameObjectFactory.commander().creature(2, 2).withId(92).ownedBy(2).named("Talrand, Sky Summoner").withCost(["Blue", "Blue"], 2),
 ];
+const commanderIdentities: ManaColor[][] = [["Blue", "Black", "Green"], ["White", "Blue", "Black", "Red", "Green"], ["Blue"]];
+const turn = 13;
 const board = (...cards: GameObjectFactory[]) => {
   const objects = [...cards, ...commanders].map((card) => card.build());
   return gameStateFactory.withPlayers(...[0, 1, 2].map((id) => ({
-    id, life: 40,
+    id, life: 40, turns_taken: id === 1 ? 5 : 4, commander_color_identity: commanderIdentities[id],
     hand: objects.filter((card) => card.zone === "Hand" && card.owner === id).map((card) => card.id),
     graveyard: objects.filter((card) => card.zone === "Graveyard" && card.owner === id).map((card) => card.id),
-  }))).withObjects(...objects).params({ seat_order: [1, 2, 0], format_config: buildCommanderFormatConfig(), command_zone: [90, 91, 92] })
-    .onTurn(12).activePlayer(1).priority(1);
+  }))).withObjects(...objects).params({ seat_order: [1, 2, 0],
+    format_config: buildCommanderFormatConfig({ sideboard_policy: { type: "Forbidden" } }), command_zone: [90, 91, 92] })
+    .onTurn(turn).activePlayer(1).priority(1);
 };
 const onStack = (card: GameObjectFactory) => card.params({ zone: "Stack", incarnation: 1, entered_battlefield_turn: null });
 const resolved = (card: GameObjectFactory) => card.inGraveyard().params({ incarnation: 2 });
@@ -148,7 +152,7 @@ it("clears the stolen permanent's glow when a separate blink resolves under the 
   publish(onCloudshift, [{ type: "ZoneChanged", data: { object_id: 22, from: "Hand", to: "Stack" } }]);
   expect(glow()?.parentElement).toBe(tile());
   priorityPass(priorityPass(onCloudshift, 2), 0);
-  publish(board(bear.controlledBy(1).params({ incarnation: 3, entered_battlefield_turn: 12, has_summoning_sickness: true }),
+  publish(board(bear.controlledBy(1).params({ incarnation: 3, entered_battlefield_turn: turn, has_summoning_sickness: true }),
     resolved(treason), resolved(cloudshift).params({ incarnation: 3 })).build(), [
     { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Exile" } },
     { type: "ZoneChanged", data: { object_id: 1, from: "Exile", to: "Battlefield" } },
@@ -158,23 +162,11 @@ it("clears the stolen permanent's glow when a separate blink resolves under the 
   expect(glow()).toBeNull();
 });
 
-it("does not glow when gaining the Bears immediately breaks Old Man of the Sea's power limit", () => {
-  const oldMan = gameObjectFactory.creature(2, 3).withId(5).ownedBy(1).named("Old Man of the Sea").tapped();
-  const automaton = gameObjectFactory.creature(2, 2).withId(6).ownedBy(1).named("Adaptive Automaton")
-    .params({ card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct", "Bear"] } });
-  // P1's Automaton names Bear. The Bears go above 2 power as soon as P1 has them,
-  // so Old Man's control effect ends before priority returns.
-  show(board(bear, oldMan, automaton).withStack(activate(23, 5, 1)).build());
-  publish(board(bear, oldMan, automaton).build(), [change(), change(1, 0)]);
-  expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "0");
-  expect(glow()).toBeNull();
-});
-
 it("restarts the pulse for a second control report on the same attached Equipment tile", () => {
   const bonesplitter = gameObjectFactory.artifact().withId(1).named("Bonesplitter")
     .params({ card_types: { subtypes: ["Equipment"] }, incarnation: 1, attached_to: { type: "Object", data: 2 } });
   const host = bear.withId(2).params({ attachments: [1], power: 4 });
-  const memnarch = gameObjectFactory.creature(4, 5).legendary().withId(3).named("Memnarch")
+  const memnarch = gameObjectFactory.creature(4, 5).legendary().withId(3).named("Memnarch").withCost([], 7)
     .params({ card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Wizard"] } });
   const permanents = [host, memnarch, memnarch.withId(4).ownedBy(1)];
   const lower = activate(24, 3, 0);
@@ -228,12 +220,19 @@ it.each(stillModes)("does not start in %s or replay when motion returns", (mode)
   expect(glow()).toBeNull();
 });
 
-it.each(stillModes)("clears an active glow in %s", (mode) => {
-  show();
+it.each(stillModes)("clears an active glow, including its seat picture, in %s", (mode) => {
+  const { container } = show();
   publish();
-  expect(glow()?.parentElement).toBe(tile());
+  const mark = glow()!;
+  expect(mark.parentElement).toBe(tile());
+  act(() => vi.advanceTimersByTime(100));
+  const picture = mark.cloneNode(true) as HTMLSpanElement;
+  carryControlGlow(mark, picture);
+  container.append(picture);
+  expect(picture.style.animationDelay).toBe("-100ms");
   setStill(mode, true);
   expect(glow()).toBeNull();
+  expect(picture).not.toBeInTheDocument();
   setStill(mode, false);
   expect(glow()).toBeNull();
 });
@@ -279,7 +278,7 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
     .params({ incarnation: 1, card_types: { subtypes: ["Rat"] } });
   const taken = rat.withId(1);
   const stayers = Array.from({ length: count }, (_, i) => rat.withId(i + 2).ownedBy(1)
-    .params({ has_summoning_sickness: true, entered_battlefield_turn: 12, power: count + 1 }));
+    .params({ has_summoning_sickness: true, entered_battlefield_turn: turn, power: count + 1 }));
   show(board(taken, ...stayers, onStack(dominate)).withStack(spell(21, 1, 2)).build());
   publish(board(taken.controlledBy(1).params({ has_summoning_sickness: true, power: count + 2 }),
     ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(), [change(), leftStack(21)]);

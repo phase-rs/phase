@@ -9,7 +9,9 @@ const glows = new Map<ObjectId, {
   key: number; controller: number; incarnation: number | undefined;
   style: { color: string; animationDuration: string };
   start: (node: HTMLSpanElement | null) => void;
+  stopCopies: () => void;
 }>();
+const copyGlow = new WeakMap<Element, (copy: HTMLElement) => void>();
 let glowSequence = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
@@ -22,7 +24,10 @@ function pace() {
   return document.hidden || skipsDrawMotion() ? 0 : animationSpeedMultiplier * pacingMultipliers.effects;
 }
 function clear() {
-  if (glows.size) { glows.clear(); notify(); }
+  if (!glows.size) return;
+  for (const glow of glows.values()) glow.stopCopies();
+  glows.clear();
+  notify();
 }
 const clearWhenStill = () => { if (!pace()) clear(); };
 usePreferencesStore.subscribe(clearWhenStill);
@@ -35,6 +40,7 @@ useGameStore.subscribe((next, previous) => {
   for (const [id, glow] of glows) {
     const obj = next.gameState?.objects[id];
     if (obj?.zone !== "Battlefield" || obj.controller !== glow.controller || obj.incarnation !== glow.incarnation) {
+      glow.stopCopies();
       glows.delete(id);
       changed = true;
     }
@@ -48,20 +54,36 @@ useGameStore.subscribe((next, previous) => {
       const before = previous.gameState?.objects[id], after = next.gameState?.objects[id];
       if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation || before.controller === after.controller) continue;
       const at = performance.now(), duration = 450 * multiplier;
+      let copies: Set<HTMLElement> | undefined;
+      const setPhase = (node: HTMLElement) => { node.style.animationDelay = `${at - performance.now()}ms`; };
+      const carry = (copy: HTMLElement): void => {
+        if (glows.get(id) !== glow) return copy.remove();
+        setPhase(copy);
+        (copies ??= new Set()).add(copy);
+      };
       const glow = {
         key: ++glowSequence, controller: after.controller, incarnation: after.incarnation,
         style: { color: getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
         start(node: HTMLSpanElement | null) {
-          if (node) node.style.animationDelay = `${at - performance.now()}ms`;
+          if (node) { setPhase(node); copyGlow.set(node, carry); }
         },
+        stopCopies() { copies?.forEach((copy) => copy.remove()); copies = undefined; },
       };
       glows.set(id, glow);
       changed = true;
-      window.setTimeout(() => { if (glows.get(id) === glow) { glows.delete(id); notify(); } }, Math.ceil(duration));
+      window.setTimeout(() => {
+        if (glows.get(id) === glow) { glow.stopCopies(); glows.delete(id); notify(); }
+      }, Math.ceil(duration));
     }
   }
   if (changed) notify();
 });
+
+/** A seat picture keeps the live pulse's clock, but not its React lifetime. */
+export function carryControlGlow(live: Element, copy: Element) {
+  const carry = copyGlow.get(live);
+  if (carry && copy instanceof HTMLElement) carry(copy);
+}
 
 export function useControlGlow(id: ObjectId | undefined) {
   return useSyncExternalStore(subscribe, () => id === undefined ? undefined : glows.get(id));

@@ -768,7 +768,7 @@ html.game-viewport-lock #root {
 }
 
 /* Copies can carry even frozen inline paint from the live mark. */
-:is([data-seat-hold], [data-card-swing-surface], [data-combat-strike], .card-turn-copy) .control-glow {
+:is([data-card-swing-surface], [data-combat-strike], .card-turn-copy) .control-glow {
   display: none !important;
 }
 
