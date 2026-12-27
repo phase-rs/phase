@@ -122,7 +122,11 @@ describe("phasing at the dispatch publication boundary", () => {
     if (disposition === "canceled") await expect(prior).rejects.toThrow("canceled before application");
     else await expect(prior).resolves.toEqual(stale);
 
-    await expect(dispatchActionWithOutcome(action, 0)).resolves.toEqual({ status: "applied" });
+    const outcome = dispatchActionWithOutcome(action, 0);
+    // The typed local board publishes only after its dispatch's 200 ms phasing beat.
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(outcome).resolves.toEqual({ status: "applied" });
     expect(useGameStore.getState().gameState).toBe(next.state);
     expect(usePhasingCues.getState().get(7)).toMatchObject({ direction: "out", seq: next.seq });
   });
