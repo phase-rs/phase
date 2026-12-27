@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CardType, GameEvent, GameObject, GameState, ManaCost, ObjectId, ViewerInteraction, Zone } from "../../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../../animation/boardMotion.ts";
-import { attachReadings } from "../../../animation/cardAttach.ts";
+import { planAttachMotion } from "../../../animation/cardAttach.ts";
 import { clearCardLandings, rememberCardLanding, takeCardLanding } from "../../../animation/cardLanding.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { tilesCoveredBefore } from "../../../animation/tileOwner.ts";
@@ -48,6 +48,8 @@ const SIDEQUEST = "Sidequest: Play Blitzball";
 const CHAMPION = "World Champion, Celestial Weapon";
 const PARUNS = "Sword of the Paruns";
 const CURSE = "Curse of Bloodletting";
+const DELVER = "Delver of Secrets";
+const ABERRATION = "Insectile Aberration";
 
 /** jsdom lays nothing out: an element titled `box:left,top,width,height` stands there. */
 const boxOf = (element: Element) =>
@@ -60,20 +62,9 @@ const boxFor = (object: GameObject, objects: GameState["objects"]): number[] => 
   const parent = object.attached_to?.type === "Object" ? objects[object.attached_to.data] : undefined;
   const host = parent && boxFor(parent, objects);
   if (!host) return HOST_BOXES[object.id] ?? LOOSE_BOX;
-  // Among full cards main squeezes an attached one to a line past its host's right edge.
-  if (usePreferencesStore.getState().battlefieldCardDisplay === "full_card") {
-    return [host[0] + host[2] + 20, host[1], 2, host[3]];
-  }
   return [host[0] + 22, ...host.slice(1)];
 };
 
-interface Played {
-  element: HTMLElement;
-  keyframes: Keyframe[];
-  duration: number;
-  animation: { onfinish: (() => void) | null; cancel: () => void };
-}
-let played: Played[] = [];
 let reducedMotion = false;
 const motionListeners = new Set<(event: { matches: boolean }) => void>();
 const originals = ["animate", "decode", "offsetWidth", "offsetHeight", "getBoundingClientRect"].map((key) => {
@@ -111,6 +102,16 @@ const PRINTED: Record<string, Printed> = {
     cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 2 },
     types: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] },
     power: null, toughness: null,
+  },
+  [DELVER]: {
+    cost: { type: "Cost", shards: ["Blue"], generic: 0 },
+    types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
+    power: 1, toughness: 1,
+  },
+  [ABERRATION]: {
+    cost: { type: "NoCost" },
+    types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Insect"] },
+    power: 3, toughness: 2,
   },
   Bonesplitter: {
     cost: { type: "Cost", shards: [], generic: 1 },
@@ -275,7 +276,6 @@ const whole = () => document.querySelector<HTMLElement>(".card-attach-whole");
 /** What a creature's own power and toughness box says. */
 const box = (id: ObjectId) => [...tile(id).querySelectorAll<HTMLElement>("[data-permanent-pt]")].at(-1)?.textContent;
 const numbers = () => [...document.querySelectorAll("[data-pt-float]")].map(({ textContent }) => textContent);
-const glows = () => document.querySelectorAll<HTMLElement>(".card-attach-glow");
 /** Whether a part of the attached tile shows; its card's face, unless another is named. */
 const seen = (id: ObjectId = CARD, part = ":scope > .z-10") => {
   let element = tile(id).querySelector<HTMLElement>(part);
@@ -310,6 +310,7 @@ async function loadImages(root: ParentNode = document) {
 }
 
 function commit(gameState: GameState, events: GameEvent[] = [], eventsPresented = true, viewerInteraction: ViewerInteraction | null = null) {
+  planAttachMotion(events);
   act(() => { useGameStore.setState({ gameState, events, eventsPresented, viewerInteraction }); });
 }
 
@@ -375,14 +376,9 @@ function stackEntry(box = "box:800,100,100,140") {
   document.body.append(element);
 }
 
-function finishGlow() {
-  act(() => { for (const { animation } of played) animation.onfinish?.(); });
-}
-
 function expectAtRest() {
   expect(layers()).toHaveLength(0);
-  expect(glows()).toHaveLength(0);
-  expect(document.querySelectorAll(`[data-attach-arriving], [data-permanent-card="${BEARS}"][data-tile-held]`)).toHaveLength(0);
+  expect(document.querySelectorAll("[data-attach-arriving]")).toHaveLength(0);
   expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
 }
 
@@ -394,9 +390,8 @@ beforeEach(() => {
   });
   useGameStore.getState().reset();
   useGameStore.setState({ lastCommittedSeq: 0, pendingUndoId: null });
-  usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop" });
+  usePreferencesStore.setState({ animationSpeedMultiplier: 1, battlefieldCardDisplay: "art_crop", vfxQuality: "full" });
   vi.mocked(useCardImage).mockClear();
-  played = [];
   reducedMotion = false;
   motionListeners.clear();
   // As `index.css` hides the arriving tile.
@@ -421,11 +416,7 @@ beforeEach(() => {
   Object.defineProperties(HTMLElement.prototype, {
     animate: {
       configurable: true,
-      value(this: HTMLElement, keyframes: Keyframe[], options: KeyframeAnimationOptions) {
-        const animation = { onfinish: null, cancel: () => {} };
-        played.push({ element: this, keyframes, duration: Number(options.duration), animation });
-        return animation;
-      },
+      value: () => ({ onfinish: null, cancel: () => {} }),
     },
     offsetWidth: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[2] ?? 0; } },
     offsetHeight: { configurable: true, get(this: HTMLElement) { return boxOf(this)?.[3] ?? 0; } },
@@ -519,7 +510,6 @@ describe("AttachLayer", () => {
     await pass(32);
 
     expect(layers()).toHaveLength(0);
-    expect(glows()).toHaveLength(0);
     expect(tilesCoveredBefore({}).has(tile())).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
     expect(tile().closest("[data-attach-arriving]")).toBeNull();
@@ -599,8 +589,22 @@ describe("AttachLayer", () => {
 
     expect(layers()).toHaveLength(0);
     expect(seen()).toBe(true);
-    expect(tile(BEARS).contains(glows()[0])).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
+  });
+
+  it("lets a host transform as soon as its attachment lands", async () => {
+    const aura = card(CARD, STRENGTH, on(BEARS));
+    await board(table(card(BEARS, DELVER), card(CARD, STRENGTH, { zone: "Stack" })));
+    stackEntry();
+    commit(table(card(BEARS, DELVER, { attachments: [CARD], power: 2, toughness: 3 }), aura), RESOLVES);
+    await loadImages();
+    await pass(850);
+    expectAtRest();
+
+    commit(table(card(BEARS, ABERRATION, { attachments: [CARD], power: 4, toughness: 4, transformed: true }), aura), [
+      { type: "Transformed", data: { object_id: BEARS } },
+    ]);
+    expect(tile(BEARS)).toHaveAttribute("data-card-turning");
   });
 
   it("keeps the whole card up until the tile's picture has decoded", async () => {
@@ -740,15 +744,7 @@ describe("AttachLayer", () => {
     await pass(480);
     expect(angleOf(copy())).toBeCloseTo(0, 0);
     await pass(600);
-    expect(tile(BEARS).contains(glows()[0])).toBe(true);
-  });
-
-  it("leaves the number to its ordinary step when a counter arrives with the attachment", () => {
-    const after = enchanted();
-    const counter: GameEvent = { type: "CounterAdded", data: { object_id: BEARS, counter_type: "P1P1", count: 1 } };
-    const events = [attached(BEARS), reading(BEARS, 2, 3)];
-    expect(attachReadings(events, after)).not.toBeNull();
-    expect(attachReadings([...events, counter], after)).toBeNull();
+    expectAtRest();
   });
 
   it("leaves re-equipping a card with an Aura and both host readings to the board", async () => {
@@ -760,7 +756,6 @@ describe("AttachLayer", () => {
     const after = reequipped(BEARS);
     const changes = [reading(GIANT, -2, 0, before.objects[GIANT]), reading(BEARS, 2, 0)];
     const events = [unattached(GIANT), attached(BEARS), ...changes];
-    expect(attachReadings(events, after)).toBeNull();
     const steps = attachSteps(after, events);
     expect(stepReadings(steps)).toEqual(changes);
     expect(steps).toEqual(attachSteps(after, events, false));
@@ -775,6 +770,21 @@ describe("AttachLayer", () => {
     expect([box(GIANT), box(BEARS)]).toEqual(["3/3", "4/2"]);
   });
 
+  it("does not fly if the Equipment carried an Aura in the preceding snapshot", async () => {
+    // The coalesced snapshot also removed the Aura; the equip report alone cannot establish the old topology.
+    const aura = card(SECOND, PRODUCTION, on(CARD));
+    await board(table(card(CARD, SPLITTER, { attachments: [SECOND] }), aura));
+    const after = equipped();
+    const change = reading(BEARS, 2, 0);
+    const events = [attached(BEARS), change];
+    expect(stepReadings(attachSteps(after, events))).toEqual([change]);
+    commit(after, events);
+    await loadImages();
+    await pass(32);
+    expectAtRest();
+    expect(box(BEARS)).toBe("4/2");
+  });
+
   it("leaves an Aura onto an attached host to the ordinary board", async () => {
     const equipment = card(SECOND, SPLITTER, on(BEARS));
     await board(table(equipment, card(CARD, PRODUCTION, { zone: "Stack" })));
@@ -784,7 +794,6 @@ describe("AttachLayer", () => {
       card(CARD, PRODUCTION, on(SECOND)),
     );
     const events = [entered("Stack"), attached(SECOND)];
-    expect(attachReadings(events, after)).toBeNull();
     expect(attachSteps(after, events)).toEqual(attachSteps(after, events, false));
     commit(after, events);
     await loadImages();
@@ -807,8 +816,8 @@ describe("AttachLayer", () => {
       await loadImages();
       await vi.waitFor(() => expect(drawn()).toHaveLength(1), { timeout: 4000 });
       expect(["", "none"]).toContain(tile().style.transform);
-      await vi.waitFor(() => expect(tile(host).querySelector(".card-attach-glow")).not.toBeNull(), { timeout: 4000 });
-      finishGlow();
+      await vi.waitFor(expectAtRest, { timeout: 4000 });
+      expect(tile(host)).toContainElement(tile());
       expect(["", "none"]).toContain(tile().style.transform);
     }
   });
@@ -836,17 +845,7 @@ describe("AttachLayer", () => {
     await pass(200);
     expect(layers()).toHaveLength(0);
     expect(seen()).toBe(true);
-    expect(glows()).toHaveLength(1);
-    expect(played.map(({ element }) => element)).not.toContain(tile(BEARS));
-    // The host's parts grow a little: its row must not make room for that.
-    expect(tile(BEARS)).toHaveAttribute("data-tile-held");
-    const nudge = played.find(({ element, keyframes, duration }) =>
-      element.parentElement === tile(BEARS)
-      && keyframes.map((frame) => frame["scale"]).join() === "1,1.04,1"
-      && duration === 260);
-    expect(nudge).toBeDefined();
-
-    finishGlow();
+    expect(tilesCoveredBefore({}).has(tile(BEARS))).toBe(false);
     expectAtRest();
   });
 
@@ -897,7 +896,7 @@ describe("AttachLayer", () => {
 
     await pass(400);
     expect(seen()).toBe(true);
-    expect(glows()).toHaveLength(1);
+    expectAtRest();
   });
 
   it("takes off upright and lands at the tapped host's summed angle", async () => {
@@ -965,82 +964,21 @@ describe("AttachLayer", () => {
     expect(whole()).toBeNull();
   });
 
-  it("glows only, on the host, for a card behind the count", async () => {
-    const first = card(SECOND, STRENGTH, on(BEARS));
-    await board(table(first, card(CARD, SPLITTER)));
-    commit(table(first, card(CARD, SPLITTER, on(BEARS))), [attached(BEARS)]);
-
-    expect(tile()).toBeNull();
-    expect(layers()).toHaveLength(0);
-    expect(glows()).toHaveLength(1);
-    expect(tile(BEARS).contains(glows()[0])).toBe(true);
-  });
-
-  it("glows once when Ardenn attaches two loose Equipment at once", async () => {
+  it("keeps Ardenn's two attachments and their combined reading in the ordinary update", async () => {
     await board(table(card(CARD, SPLITTER), card(SECOND, "Vulshok Morningstar")), 2);
-    commit(
-      table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS))),
-      [attached(BEARS), attached(BEARS, SECOND)],
-    );
-    await loadImages();
+    const after = table(card(CARD, SPLITTER, on(BEARS)), card(SECOND, "Vulshok Morningstar", on(BEARS)));
+    const change = reading(BEARS, 4, 2);
+    const events = [attached(BEARS), attached(BEARS, SECOND), change];
+    expect(stepReadings(attachSteps(after, events))).toEqual([change]);
+    commit(after, events);
     await pass(32);
-
-    const faces = drawn().map((layer) => layer.querySelector(".card-attach-face"));
-    expect(faces).toHaveLength(2);
-    expect(faces.map((face) => face?.textContent)).toEqual(expect.arrayContaining([
-      expect.stringContaining(SPLITTER),
-      expect.stringContaining("Vulshok Morningstar"),
-    ]));
-    expect(seen(CARD)).toBe(false);
-    expect(seen(SECOND)).toBe(false);
-
-    await pass(868);
-    expect(seen(CARD)).toBe(true);
-    expect(seen(SECOND)).toBe(true);
-    expect(glows()).toHaveLength(1);
-  });
-
-  it("refreshes the cached sink clip when a sibling's badge lands (synthetic staggered geometry)", async () => {
-    await board(table(card(CARD, STRENGTH, { zone: "Stack" }), card(SECOND, SPLITTER)), 2);
-    stackEntry();
-    commit(table(card(CARD, STRENGTH, on(BEARS)), card(SECOND, SPLITTER, on(BEARS))),
-      [...RESOLVES, attached(BEARS, SECOND)]);
-    const badge = document.createElement("div");
-    badge.setAttribute("data-attachment-type-badge", "");
-    badge.title = "box:230,365,12,20";
-    badge.style.backgroundColor = "gold";
-    tile(SECOND).parentElement!.append(badge);
-    const auraLayer = whole()!.closest<HTMLElement>(".card-attach-layer")!;
-    await loadImages(tile(SECOND));
-    await loadImages(tile());
-    // Delay the Aura's launch so it is still sinking after Bonesplitter lands.
-    await pass(128);
-    await loadImages(auraLayer);
-    await pass(656);
-    expect(seen(SECOND)).toBe(false);
-    expect(clips(auraLayer)).toContain("M 106 300");
-    expect(clips(auraLayer)).not.toContain("M 230 365");
-
-    await pass(64);
-    expect(seen(SECOND)).toBe(true);
-    expect(seen()).toBe(false);
-    expect(auraLayer.style.visibility).toBe("visible");
-    expect(clips(auraLayer)).toContain("M 230 365");
+    expectAtRest();
+    expect(box(BEARS)).toBe("6/4");
   });
 
   it.each(interruptions)("ends at once on %s", async (_name, interrupt) => {
     await equip();
     expect(drawn()).toHaveLength(1);
-
-    act(interrupt);
-
-    expectAtRest();
-  });
-
-  it.each(interruptions)("ends the glow on %s", async (_name, interrupt) => {
-    await equip();
-    await pass(850);
-    expect(glows()).toHaveLength(1);
 
     act(interrupt);
 
@@ -1071,6 +1009,51 @@ describe("AttachLayer", () => {
     view.unmount();
 
     expectAtRest();
+  });
+
+  it("keeps the ordinary reading in Minimal and does not fly if quality rises before commit", async () => {
+    await board(loose());
+    const after = equipped();
+    const change = reading(BEARS, 2, 0);
+    const events = [attached(BEARS), change];
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+    expect(stepReadings(attachSteps(after, events, planAttachMotion(events)))).toEqual([change]);
+    usePreferencesStore.setState({ vfxQuality: "full" });
+
+    act(() => { useGameStore.setState({ gameState: after, events: [...events], eventsPresented: true }); });
+    await pass(32);
+    expectAtRest();
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual([]);
+  });
+
+  it("shows the deferred reading without a flight if quality drops before commit", async () => {
+    await board(loose());
+    const after = equipped();
+    const events = [attached(BEARS), reading(BEARS, 2, 0)];
+    expect(stepReadings(attachSteps(after, events, planAttachMotion(events)))).toEqual([]);
+    usePreferencesStore.setState({ vfxQuality: "minimal" });
+
+    act(() => { useGameStore.setState({ gameState: after, events: [...events], eventsPresented: true }); });
+    await pass(32);
+    expectAtRest();
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
+  });
+
+  it("reveals the attachment and releases its held reading when quality drops in flight", async () => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(32);
+    expect(drawn()).toHaveLength(1);
+    expect(box(BEARS)).toBe("2/2");
+
+    act(() => usePreferencesStore.setState({ vfxQuality: "minimal" }));
+    expectAtRest();
+    expect(seen()).toBe(true);
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
   });
 
   it.each(stopMotion)("just shows the attachment under %s", async (_name, stop) => {
@@ -1140,7 +1123,7 @@ describe("AttachLayer", () => {
 
     await pass(700);
     expect(seen()).toBe(true);
-    expect(played.map(({ duration }) => duration)).toContain(600);
+    expectAtRest();
   });
 
   it("stays out of the way of pointers and screen readers", async () => {
@@ -1187,122 +1170,6 @@ describe("AttachLayer", () => {
     expect(marker.textContent).toBe("marker");
     expect(marker.style.opacity).not.toBe("0");
     expect(seen(CARD, ".permanent-status-lane")).toBe(false);
-  });
-
-  it("keeps the layers out of pointers' way", () => {
-    const css = readFileSync(`${process.cwd()}/src/index.css`, "utf8");
-    const rule = (selector: string) => {
-      const start = css.indexOf(selector);
-      expect(start).toBeGreaterThanOrEqual(0);
-      return css.slice(start, css.indexOf("}", start));
-    };
-
-    const layersRule = rule(".card-attach-layer {");
-    expect(layersRule).toMatch(/position:\s*fixed/);
-    expect(layersRule).toMatch(/visibility:\s*hidden/);
-    expect(layersRule).toMatch(/pointer-events:\s*none/);
-  });
-
-  describe("on a board of full cards", () => {
-    beforeEach(() => usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" }));
-
-    const [HOST_W, HOST_H] = HOST_BOXES[BEARS].slice(2);
-    const scale = (card: HTMLElement) => Number(/scale\((-?[\d.]+)\)/.exec(card.style.transform)![1]);
-    const copies = () => drawn().map((layer) => layer.querySelector<HTMLElement>(".card-attach-card")!);
-
-    /** Every frame's copy is a card of its host's size, with the card's own picture. */
-    async function watchCopies(ms: number, picture: string) {
-      let frames = 0;
-      for (let passed = 0; passed < ms; passed += 16) {
-        for (const card of copies()) {
-          frames += 1;
-          expect([card.style.width, card.style.height]).toEqual([`${HOST_W}px`, `${HOST_H}px`]);
-          expect(card.querySelector(".card-attach-whole img")).toHaveAttribute("src", `/${picture}.png`);
-          expect(card.querySelector<HTMLElement>(".card-attach-whole")!.style.opacity).toBe("1");
-        }
-        await pass(16);
-      }
-      return frames;
-    }
-
-    it.each([
-      ["an Equipment from its own tile", loose(), equipped(), [attached(BEARS)], SPLITTER],
-      ["a move from one creature to another", equipped(GIANT), equipped(), [unattached(GIANT), attached(BEARS)], SPLITTER],
-      ["an Aura from the stack", casting(), enchanted(), RESOLVES, STRENGTH],
-    ] as const)("keeps a whole card of the host's size for %s", async (_name, before, after, events, picture) => {
-      await board(before);
-      stackEntry();
-      commit(after, [...events]);
-      await loadImages();
-      await pass(16);
-
-      expect(await watchCopies(700, picture)).toBeGreaterThan(20);
-    });
-
-    it("shows the Aura that came from the stack even if its picture never loads", async () => {
-      await board(casting());
-      stackEntry();
-      commit(enchanted(), RESOLVES);
-      await pass(1600);
-
-      expect(drawn()).toHaveLength(1);
-      expect(copy().textContent).toContain(STRENGTH);
-    });
-
-    it("ends out of sight behind the host, then shows main's line without waiting for its picture", async () => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS)]);
-      for (const layer of layers()) await loadImages(layer);
-      await pass(780);
-
-      // Sinking: what stays behind the host lies wholly inside it.
-      expect(copies()).toHaveLength(2);
-      const [behind] = copies();
-      expect(scale(behind)).toBeLessThan(1);
-      const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(behind.style.transform)!.slice(1).map(Number);
-      expect([x + HOST_W / 2, y + HOST_H / 2]).toEqual(middle(HOST_BOXES[BEARS]));
-      expect(behind.querySelector<HTMLElement>(".card-attach-whole")!.style.boxShadow).toBe("none");
-      expect(seen()).toBe(false);
-
-      // The line's own picture never loads.
-      await pass(80);
-      expect(layers()).toHaveLength(0);
-      expect(seen()).toBe(true);
-      expect(glows()).toHaveLength(1);
-    });
-
-    it("comes out from behind the creature it was on", async () => {
-      await board(equipped(GIANT));
-      commit(equipped(BEARS), [unattached(GIANT), attached(BEARS)]);
-      for (const layer of layers()) await loadImages(layer);
-      await pass(16);
-
-      expect(clips(drawn()[0])).toContain("M 306 300");
-      const [card] = copies();
-      const [x, y] = /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(card.style.transform)!.slice(1).map(Number);
-      expect(x + HOST_W / 2).toBeCloseTo(middle(HOST_BOXES[GIANT])[0], 0);
-      expect(y + HOST_H / 2).toBeCloseTo(middle(HOST_BOXES[GIANT])[1], 0);
-      expect(scale(card)).toBeCloseTo(1, 2);
-    });
-
-    it("glows only for a face-down line in synthetic full-card geometry", async () => {
-      await board(loose());
-      commit(equipped(BEARS, { face_down: true }), [attached(BEARS)]);
-
-      expect(layers()).toHaveLength(0);
-      expect(glows()).toHaveLength(1);
-    });
-
-    it("ends at once when the board changes to art crops", async () => {
-      await board(loose());
-      commit(equipped(), [attached(BEARS)]);
-      await loadImages();
-      await pass(16);
-
-      act(() => usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" }));
-
-      expectAtRest();
-    });
   });
 
   it.each([
@@ -1366,7 +1233,7 @@ describe("AttachLayer", () => {
     await loadImages();
     await pass(32);
 
-    expect(drawn()).toHaveLength(1);
+    expectAtRest();
     expect(box(BEARS)).toBe("5/3");
     expect(numbers()).toEqual([]);
   });
@@ -1417,7 +1284,7 @@ describe("AttachLayer", () => {
     await loadImages();
     await pass(32);
 
-    expect(drawn()).toHaveLength(1);
+    expectAtRest();
     expect([box(BEARS), box(GIANT)]).toEqual(["2/4", "3/5"]);
     await pass(900);
     expect(numbers()).toEqual([]);
@@ -1434,6 +1301,28 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual([]);
     const bears = useGameStore.getState().gameState!.objects[BEARS];
     if (bears.zone === "Battlefield") expect(box(BEARS)).toBe(`${bears.power}/${bears.toughness}`);
+  });
+
+  it("does not let an older history receipt change the presented attachment batch", async () => {
+    await board(loose());
+    const after = equipped();
+    const events = [attached(BEARS), reading(BEARS, 2, 0)];
+    expect(stepReadings(attachSteps(after, events, planAttachMotion(events)))).toEqual([]);
+    act(() => {
+      useGameStore.setState({
+        gameState: after,
+        events: [attached(GIANT, SECOND), ...events],
+        eventsPresented: true,
+        presentedEvents: new Set(events),
+      });
+    });
+    await loadImages();
+    await pass(32);
+    expect(drawn()).toHaveLength(1);
+    expect(box(BEARS)).toBe("2/2");
+    await pass(900);
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
   });
 
   it("holds P/T through another update that leaves it alone, but not through a new reading", async () => {

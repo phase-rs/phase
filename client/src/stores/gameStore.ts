@@ -2223,7 +2223,7 @@ export const useGameStore = create<GameStore>()(
       if (!accepted || (admit && !admit())) return "superseded";
       // Joining a game already under way loads it, too.
       adoptLoadedReturnMode(snapshot.state, getPlayerId(), held);
-      if (initialSave === "best-effort") {
+      if (initialSave === "best-effort" && get().gameMode !== "spectate") {
         if (binding && snapshot.localPosition) {
           void captureOwnedLocalPosition(binding, snapshot.localPosition, true);
         } else if (!adapter.mutateLocal || isAuthorityRemote(get().gameMode)) {

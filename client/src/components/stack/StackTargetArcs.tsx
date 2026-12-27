@@ -1,7 +1,6 @@
 import { useContext, useEffect, useMemo, useState } from "react";
 
 import type { GameObject, GameState, ObjectId, StackEntry, StackEntryDisplay, TargetRef } from "../../adapter/types.ts";
-import { attachedHosts } from "../../animation/cardAttach.ts";
 import { drawnPendingCastHold } from "../../animation/stackAnchor.ts";
 import { ArrowPlane } from "../../arrows/ArrowPlane.tsx";
 import { targetRelations, type ArrowRelation } from "../../arrows/arrowRelations.ts";
@@ -57,11 +56,7 @@ export function StackTargetArcs({
   detailsByEntry,
   stackEntryRepresentatives,
 }: StackTargetArcsProps) {
-  const game = useGameStore((s) => s.gameState);
-  const objects = game?.objects;
-  // Read-forward deliveries publish the events without a paired presentation receipt.
-  const events = useGameStore((s) => s.eventsPresented && s.pendingUndoId === null ? s.events : null);
-  const hosts = useMemo(() => game && events?.length ? attachedHosts(events, game) : null, [events, game]);
+  const objects = useGameStore((s) => s.gameState?.objects);
   const flightVeiledObjectIds = useAnimationStore((s) => s.flightVeiledObjectIds);
   const flightVeilScopes = useAnimationStore((s) => s.flightVeilScopes);
   const coming = useAnimationStore((s) => s.animationNewState);
@@ -115,12 +110,5 @@ export function StackTargetArcs({
     setLatch({ board, keys: new Set([...kept, ...departed]) });
   }
 
-  // A resolving attachment's arrow goes when its card lifts off, even if its row
-  // is still painted during exit. Other arrows from that permanent can still be live.
-  const liftedOff = ({ source, stackTarget }: ArrowRelation): boolean =>
-    !!stackTarget && hosts?.get(stackTarget.sourceObjectId) === stackTarget.targetObjectId
-    && !game?.stack.some(({ id }) => id === source);
-  const visible = panelLeaving || isCollapsed ? NONE : hosts?.size ? relations.filter((arrow) => !liftedOff(arrow)) : relations;
-  return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={visible}
-    fadeAfterSourceHides={liftedOff} focus={null} striking={false} run={null} damageDone={false} />;
+  return <ArrowPlane level={GAME_Z_LAYER.spellArrow} cover="[data-stack-panel]" relations={panelLeaving || isCollapsed ? NONE : relations} focus={null} striking={false} run={null} damageDone={false} />;
 }

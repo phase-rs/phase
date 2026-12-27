@@ -1,3 +1,4 @@
+import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
 import type { GameEvent, GameState, ReportedLife, ViewerInteraction } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
@@ -5,7 +6,7 @@ import {
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
-import { attachReadings } from "./cardAttach.ts";
+import { plainAttach } from "./cardAttach.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
@@ -203,20 +204,31 @@ function canGroupDeparture(events: GameEvent[], index: number, reportIndex: numb
 
 /**
  * Finds an existing step that this DamageDealt event is the bidirectional pair of
- * (i.e., source and Object target are swapped), indicating a single attacker↔blocker
- * engagement. The two hits can arrive in either order with other events between.
+ * (i.e., source and Object target are swapped), indicating one exchange.
+ * The two hits can arrive in either order with other events between.
  */
 function findCombatPairMatch(
   effect: StepEffect,
   steps: AnimationStep[],
+  combatStepHits: ReadonlySet<GameEvent>,
+  noncombatEffectHits: ReadonlySet<GameEvent>,
 ): { step: AnimationStep; previous: StepEffect } | null {
   if (effect.event.type !== "DamageDealt") return null;
-  const { source_id, target } = effect.event.data;
+  const { source_id, target, is_combat, amount, damage_batch_id } = effect.event.data;
   if (!("Object" in target)) return null;
+  const hitsInExchange = is_combat ? combatStepHits : noncombatEffectHits;
 
   for (const step of steps) {
     for (const e of step.effects) {
       if (e.event.type !== "DamageDealt") continue;
+      const previousBatch = e.event.data.damage_batch_id;
+      if (damage_batch_id !== undefined || previousBatch !== undefined) {
+        if (damage_batch_id !== previousBatch || is_combat !== e.event.data.is_combat) continue;
+      } else if (!hitsInExchange.has(e.event)
+        && ((amount === 0 && effect.prevented?.length) || (e.event.data.amount === 0 && e.prevented?.length))) {
+        // Older events use the effect or combat-step boundaries for synthesized hits.
+        continue;
+      }
       const prevTarget = e.event.data.target;
       if (
         e.event.data.source_id === target.Object &&
@@ -235,6 +247,8 @@ function findCombatPairMatch(
  * To add a new grouping behavior, register it here.
  */
 const GROUPING_STRATEGIES: Map<string, GroupingStrategy> = new Map([
+  // Group consecutive shield-only prevention reports in one presentation step.
+  ["DamagePrevented", sameEventTypeGrouping],
   ["PowerToughnessChanged", sameEventTypeGrouping],
   ["CreatureDestroyed", sameTypeGrouping],
   ["PermanentSacrificed", sameTypeGrouping],
@@ -624,9 +638,6 @@ function findAggregateReplacements(
     if (event.type !== "CombatDamageDealtToPlayer") continue;
 
     const sourceAmounts = (event.data.source_amounts ?? []).filter(([, amount]) => amount > 0);
-    if (sourceAmounts.length < GROUPED_COMBAT_DAMAGE_THRESHOLD) continue;
-
-    const playerId = event.data.player_id;
     const expectedAmounts = sourceAmountMap(sourceAmounts);
     const matchedDamageIndices = new Set<number>();
     const matchedLifeIndices = new Set<number>();
@@ -635,6 +646,15 @@ function findAggregateReplacements(
     const previousAggregateIndex = aggregateIndices[runStartPosition - 1] ?? -1;
     const segmentStart = previousAggregateIndex + 1;
     const segmentEnd = aggregateIndex - 1;
+    const playerId = event.data.player_id;
+    // Hits of 0 were prevented (`withPreventedHits`): their attackers belong to the same swarm.
+    const stopped: DamageIndexEntry[] = [];
+    for (let index = segmentEnd; index >= segmentStart && !endsDamage(events[index], true); index--) {
+      const hit = events[index];
+      if (isCombatPlayerDamage(hit, playerId) && hit.data.amount === 0) stopped.unshift({ index, event: hit });
+    }
+    if (sourceAmounts.length === 0 || sourceAmounts.length + stopped.length < GROUPED_COMBAT_DAMAGE_THRESHOLD) continue;
+
     const damageIndex = buildCombatDamageIndex(events, segmentStart, segmentEnd);
 
     for (const [sourceId, amount] of expectedAmounts) {
@@ -670,18 +690,21 @@ function findAggregateReplacements(
       continue;
     }
 
-    const skipIndices = new Set<number>([aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices]);
+    const skipIndices = new Set<number>([
+      aggregateIndex, ...matchedDamageIndices, ...matchedLifeIndices, ...stopped.map(({ index }) => index),
+    ]);
+    const sourceIds = [...expectedAmounts.keys(), ...stopped.map(({ event: hit }) => hit.data.source_id)];
     replacements.push({
       aggregateIndex,
-      sourceIds: new Set(expectedAmounts.keys()),
+      sourceIds: new Set(sourceIds),
       maxMatchedDamageIndex: Math.max(...matchedDamageIndices),
       skipIndices,
       steps: [
         buildGroupedStep(
           playerId,
-          [...expectedAmounts.keys()],
+          sourceIds,
           event.data.total_damage,
-          sourceAmounts.length,
+          sourceAmounts.length + stopped.length,
           consumedLifeChanges,
           duration,
         ),
@@ -955,6 +978,15 @@ function findFallbackRun(
     hitCount++;
     index += unit.consumed.length;
   }
+  // Prevented hits farther on in this damage step belong to the same swarm (`withPreventedHits`).
+  const apart = new Set<number>();
+  for (let at = index; at < events.length && !endsDamage(events[at], true); at++) {
+    const hit = events[at];
+    if (consumed.has(at) || !isCombatPlayerDamage(hit, playerId) || hit.data.amount !== 0) continue;
+    apart.add(at);
+    sourceIds.push(hit.data.source_id);
+    hitCount++;
+  }
 
   if (hitCount < GROUPED_COMBAT_DAMAGE_THRESHOLD) return null;
 
@@ -981,7 +1013,7 @@ function findFallbackRun(
 
   return {
     nextIndex: index,
-    consumedIndices: unlinkedLife.indices,
+    consumedIndices: new Set([...unlinkedLife.indices, ...apart]),
     step: buildGroupedStep(
       playerId,
       sourceIds,
@@ -1169,9 +1201,10 @@ export function normalizeEvents(
   reported: GameEvent[],
   options?: NormalizeEventsOptions,
 ): AnimationStep[] {
+  const { events: played, prevented } = withPreventedHits(reported, options?.preEventState?.combat);
   // A regeneration shield consumed (CR 701.19a) shows as a ring, which the
   // dispatcher reads from the reported batch. It never closes or splits a beat.
-  let events: GameEvent[] = reported.filter((event) => event.type !== "Regenerated");
+  let events: GameEvent[] = played.filter((event) => event.type !== "Regenerated");
   // Pair a marker to the move it reports, not to an earlier tutor of the same
   // object. Gallery/replayed batches can also report the marker first.
   let pendingMoves = new Map<number, GameEvent>();
@@ -1286,7 +1319,7 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events, refuted);
   for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
-  const attachment = after && options?.attachmentsMove ? attachReadings(reported, after, options.viewerInteraction) : null;
+  const attachment = before && after && options?.attachmentsMove ? plainAttach(reported, before, after, options.viewerInteraction) : null;
   if (attachment) {
     events.forEach((event, index) => {
       if (event.type === "PowerToughnessChanged" && attachment.byHost.get(event.data.object_id)?.includes(event)) {
@@ -1295,11 +1328,34 @@ export function normalizeEvents(
     });
   }
   const targetsIllegalReports: TargetsIllegalReport[] = [];
+  const combatStepHits = new Set<GameEvent>();
+  const noncombatEffectHits = new Set<GameEvent>();
+  /** What a flurry shows as prevented: a report's own amount when the flurry holds all of it, else its shares one by one. */
+  const carryPrevented = (step: AnimationStep, indices: Iterable<number>) => {
+    const shares = [...indices].flatMap((index) => prevented.get(events[index]) ?? []);
+    if (shares.length === 0) return;
+    const reports = new Set(shares.map(({ report }) => report));
+    step.effects[0].prevented = reported
+      .filter((report): report is Extract<GameEvent, { type: "DamagePrevented" }> =>
+        report.type === "DamagePrevented" && reports.has(report))
+      .flatMap((report) => {
+        const amounts = shares.filter((share) => share.report === report).map(({ amount }) => amount);
+        return amounts.length === report.data.hits?.length ? [report.data.amount] : amounts;
+      });
+  };
   for (const replacement of aggregateReplacements) {
+    carryPrevented(replacement.steps[0], replacement.skipIndices);
     for (const index of replacement.skipIndices) skipIndices.add(index);
   }
 
   for (let index = 0; index < events.length; index++) {
+    const event = events[index];
+    if (endsDamage(event, true)) combatStepHits.clear();
+    if (endsDamage(event, false)) noncombatEffectHits.clear();
+    if (event.type === "DamageDealt") {
+      (event.data.is_combat ? combatStepHits : noncombatEffectHits).add(event);
+    }
+
     if (skipIndices.has(index)) {
       const replacement = replacementByAggregateIndex.get(index);
       if (replacement) steps.push(...replacement.steps);
@@ -1317,13 +1373,14 @@ export function normalizeEvents(
       ? null
       : findFallbackRun(events, index, pacingMultipliers, heldLosses, skipIndices);
     if (fallbackRun) {
+      const inRun = Array.from({ length: fallbackRun.nextIndex - index }, (_, at) => index + at);
+      carryPrevented(fallbackRun.step, [...inRun, ...(fallbackRun.consumedIndices ?? [])]);
       steps.push(fallbackRun.step);
       for (const consumed of fallbackRun.consumedIndices ?? []) skipIndices.add(consumed);
       index = fallbackRun.nextIndex - 1;
       continue;
     }
 
-    const event = events[index];
     if (event.type === "StackResolved" && event.data.outcome === "AllTargetsIllegal") {
       targetsIllegalReports.push({ event, index, stepIndex: steps.length });
       continue;
@@ -1355,6 +1412,8 @@ export function normalizeEvents(
     }
 
     const effect = toEffect(event, index, pacingMultipliers, strikeBands.get(event));
+    const stopped = prevented.get(event);
+    if (stopped) effect.prevented = stopped.map(({ amount }) => amount);
     if (event.type === "AbilityActivated" && event.data.stack_entry !== undefined) {
       effect.activationCopyPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
     }
@@ -1459,7 +1518,7 @@ export function normalizeEvents(
     // Only one card swings. Put the declared attacker first in the visual pair
     // even when the engine reports the blocker's damage first. Leave the engine
     // stream and the relative order of life readings alone.
-    const pair = findCombatPairMatch(effect, steps);
+    const pair = findCombatPairMatch(effect, steps, combatStepHits, noncombatEffectHits);
     if (pair) {
       const { previous, step } = pair;
       const attackers = options?.preEventState?.combat?.attackers;
@@ -1533,6 +1592,8 @@ export function normalizeEvents(
     }
     step.duration = stepDuration(step.effects);
   }
+  // Last: it reads when each step starts.
+  shareShieldTime(steps);
 
   return holdNamedGainsInReportOrder(
     attachTargetsIllegalReports(events, steps, targetsIllegalReports, pacingMultipliers),

@@ -3,10 +3,6 @@
  * tile, or moves its card, holds it until it ends, and no other effect covers
  * it meanwhile.
  */
-/** Set on a tile whose parts an effect enlarges: the row keeps the room they
- *  took at rest. */
-const HELD_ATTRIBUTE = "data-tile-held";
-
 export interface TileOwner {
   /** The tile held, once the update has repainted. */
   tile: HTMLElement | null;
@@ -21,21 +17,16 @@ export function holdsTile(holder: TileOwner): boolean {
   return holder.tile !== null && holders.get(holder.tile) === holder;
 }
 
-/** Holds a tile nothing else holds, without covering it. `enlarges`: the effect
- *  scales the tile's parts. */
-export function ownTile(owner: TileOwner, tile: HTMLElement, enlarges = false): boolean {
+/** Holds a tile nothing else holds, without covering it. */
+export function ownTile(owner: TileOwner, tile: HTMLElement): boolean {
   if (holders.has(tile) && holders.get(tile) !== owner) return false;
   holders.set(tile, owner);
   owner.tile = tile;
-  if (enlarges) tile.setAttribute(HELD_ATTRIBUTE, "");
   return true;
 }
 
 export function releaseTile(owner: TileOwner): void {
-  if (holdsTile(owner)) {
-    owner.tile!.removeAttribute(HELD_ATTRIBUTE);
-    holders.delete(owner.tile!);
-  }
+  if (holdsTile(owner)) holders.delete(owner.tile!);
   owner.tile = null;
 }
 

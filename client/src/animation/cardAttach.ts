@@ -3,6 +3,8 @@
  * its host, shows itself in front of it, and sinks behind it.
  */
 import type { GameEvent, GameState, ObjectId, ViewerInteraction } from "../adapter/types.ts";
+import { usePreferencesStore } from "../stores/preferencesStore.ts";
+import { tileEffectPace } from "./cardTurn.ts";
 import type { TileBox } from "./tilePose.ts";
 import { roundedBoxPath, type Shape } from "./tileShape.ts";
 
@@ -16,9 +18,6 @@ export const ATTACH_END_MS = TRAVEL_MS + RISE_MS + REST_MS + SINK_MS;
 /** A spell turns from the whole card into its tile's look late on its way. */
 export const ATTACH_FADE_FROM_MS = 133;
 export const ATTACH_FADE_MS = 67;
-export const ATTACH_GLOW_MS = 300;
-export const ATTACH_NUDGE_MS = 260;
-export const ATTACH_NUDGE = "1.04";
 /** How large the card rests in front of its host, so the host still frames it. */
 const SHOWN_SCALE = 0.82;
 const GAP_PX = 10;
@@ -34,19 +33,6 @@ export interface AttachFrame {
   front: { pose: AttachPose; opacity: number } | null;
 }
 
-/** The hosts that this update's attach events put cards on, as the board now has them. */
-export function attachedHosts(
-  events: Iterable<GameEvent>, after: GameState, viewing: ViewerInteraction | null = null,
-): Map<ObjectId, ObjectId> {
-  const hosts = new Map<ObjectId, ObjectId>();
-  for (const event of events) {
-    if (event.type !== "Attached" || !("Object" in event.data.target)) continue;
-    const { attachment_id: id, target: { Object: hostId } } = event.data;
-    if (isAttachedTo(after, viewing, id, hostId)) hosts.set(id, hostId);
-  }
-  return hosts;
-}
-
 export function isAttachedTo(state: GameState, viewing: ViewerInteraction | null, id: ObjectId, hostId: ObjectId): boolean {
   const object = state.objects[id];
   const host = state.objects[hostId];
@@ -57,17 +43,38 @@ export function isAttachedTo(state: GameState, viewing: ViewerInteraction | null
 }
 
 /** A card with attachments of its own, or going onto a card that is itself attached, is left to the board. */
-export function isNested(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
-  return state.objects[id].attachments.length > 0 || state.objects[hostId].attached_to != null;
+function isNested(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
+  return (state.objects[id]?.attachments.length ?? 0) > 0 || state.objects[hostId]?.attached_to != null;
 }
 
+type AttachedEvent = Extract<GameEvent, { type: "Attached" }>;
 type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
 
-/** Only a plain attach may move the host's P/T presentation out of its ordinary step. */
-export function attachReadings(
-  events: readonly GameEvent[], after: GameState, viewing: ViewerInteraction | null = null,
-): { id: ObjectId; host: ObjectId; left: ObjectId | undefined; byHost: Map<ObjectId, PowerToughnessEvent[]> } | null {
-  let attach: Extract<GameEvent, { type: "Attached" }> | undefined;
+export function attachMotionPace(): number | null {
+  return usePreferencesStore.getState().vfxQuality === "minimal" ? null : tileEffectPace();
+}
+
+// Preferences can change between normalization and publication. The attach report
+// keeps its presentation decision even when publication copies the events array.
+const plannedMotion = new WeakMap<GameEvent, boolean>();
+
+export function planAttachMotion(events: readonly GameEvent[]): boolean {
+  const attach = events.find((event) => event.type === "Attached");
+  if (!attach) return false;
+  const move = attachMotionPace() !== null;
+  plannedMotion.set(attach, move);
+  return move;
+}
+
+export function attachmentMotionPlan(attach: AttachedEvent): boolean | undefined {
+  return plannedMotion.get(attach);
+}
+
+/** Only a plain attach may fly and defer its hosts' P/T presentation. */
+export function plainAttach(
+  events: readonly GameEvent[] | ReadonlySet<GameEvent>, before: GameState, after: GameState, viewing: ViewerInteraction | null = null,
+): { attach: AttachedEvent; id: ObjectId; host: ObjectId; left: ObjectId | undefined; byHost: Map<ObjectId, PowerToughnessEvent[]> } | null {
+  let attach: AttachedEvent | undefined;
   for (const event of events) {
     if (event.type !== "Attached") continue;
     if (attach) return null;
@@ -75,7 +82,9 @@ export function attachReadings(
   }
   if (!attach || !("Object" in attach.data.target)) return null;
   const { attachment_id: id, target: { Object: host } } = attach.data;
-  if (!isAttachedTo(after, viewing, id, host) || isNested(after, id, host)) return null;
+  const oldZone = before.objects[id]?.zone;
+  if ((oldZone !== "Battlefield" && oldZone !== "Stack") || !isAttachedTo(after, viewing, id, host)
+    || isNested(before, id, host) || isNested(after, id, host)) return null;
   let left: ObjectId | undefined;
   let entering = false;
   for (const event of events) {
@@ -104,7 +113,7 @@ export function attachReadings(
         return null;
     }
   }
-  if (entering && left !== undefined) return null;
+  if (entering !== (oldZone === "Stack") || (entering && left !== undefined)) return null;
   const byHost = new Map<ObjectId, PowerToughnessEvent[]>();
   for (const event of events) {
     if (event.type !== "PowerToughnessChanged") continue;
@@ -115,7 +124,7 @@ export function attachReadings(
     if (!readings) byHost.set(object_id, readings = []);
     readings.push(event);
   }
-  return byHost.size > 0 ? { id, host, left, byHost } : null;
+  return { attach, id, host, left, byHost };
 }
 
 /** A convex outline, its points clockwise on screen. */

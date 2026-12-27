@@ -11,6 +11,10 @@ import {
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
+import { forgetPassPresses } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
 
@@ -173,6 +177,22 @@ describe("Enter arms and cancels the end-of-turn auto-pass; Space honours the wi
     seed(refused, { 2: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } });
     pressEnter();
     expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "CancelAutoPass" });
+  });
+
+  it.each([
+    ["Enter", pressEnter],
+    ["Escape", pressEscape],
+  ] as const)("consumes a reported Stop refusal from %s", (_key, press) => {
+    seed({}, { 2: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } });
+    render(<KeyboardHarness />);
+    const rejected = Promise.reject<void>(new Error("Stop refused"));
+    // Keep the failure local to this test when the shortcut forgets to catch it.
+    void rejected.catch(() => undefined);
+    const catchRefusal = vi.spyOn(rejected, "catch");
+    dispatchActionMock.mockReturnValueOnce(rejected);
+    press();
+    expect(dispatchActionMock).toHaveBeenCalledExactlyOnceWith({ type: "CancelAutoPass" });
+    expect(catchRefusal).toHaveBeenCalled();
   });
 
   it("Escape cancels an armed auto-pass while the pass is withheld, and sends nothing when none is armed", () => {

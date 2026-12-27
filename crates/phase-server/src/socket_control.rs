@@ -25,6 +25,7 @@ pub(crate) enum Encoding {
     Pending = 0,
     Plain = 1,
     GzipEnvelope = 2,
+    ChunkedText = 3,
 }
 
 impl Encoding {
@@ -32,6 +33,7 @@ impl Encoding {
         match self {
             Self::Pending | Self::Plain => None,
             Self::GzipEnvelope => Some(WireFormat::GzipEnvelopeV1),
+            Self::ChunkedText => Some(WireFormat::ChunkedTextV1),
         }
     }
 }
@@ -83,6 +85,7 @@ impl ControlLane {
     pub(crate) fn accept_wire_format(&self, format: Option<WireFormat>) {
         let encoding = match format {
             Some(WireFormat::GzipEnvelopeV1) => Encoding::GzipEnvelope,
+            Some(WireFormat::ChunkedTextV1) => Encoding::ChunkedText,
             Some(WireFormat::Unknown) | None => Encoding::Plain,
         };
         self.0.encoding.store(encoding as u8, Ordering::Release);
@@ -93,6 +96,7 @@ impl ControlLane {
             0 => Encoding::Pending,
             1 => Encoding::Plain,
             2 => Encoding::GzipEnvelope,
+            3 => Encoding::ChunkedText,
             _ => unreachable!("only typed negotiated encodings are stored"),
         }
     }

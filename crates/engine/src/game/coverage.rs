@@ -3425,7 +3425,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3495,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
@@ -4444,6 +4451,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             recipient_scope,
             scope,
             damage_source_filter,
+            lifetime,
             ..
         } => {
             d.push(("amount".into(), format!("{amount:?}")));
@@ -4462,6 +4470,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // change reading as "No card-parse changes".
             if let Some(f) = damage_source_filter {
                 d.push(("damage_source_filter".into(), fmt_target(f)));
+            }
+            // CR 615.8: a shield spent by one damage event, not a turn-long one.
+            if !lifetime.is_continuous() {
+                d.push(("lifetime".into(), format!("{lifetime:?}")));
             }
         }
         Effect::CreateDamageReplacement {
@@ -5516,6 +5528,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5523,7 +5537,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
@@ -6105,6 +6118,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -6423,9 +6437,10 @@ fn without_unspecified_attack_request(debug: String) -> String {
 ///
 /// Covers every parse-time semantic axis on the struct: recipient/player
 /// scope, mode, shield kind, damage source/target/combat/modification,
-/// quantity modification, destination zone, condition, redirect target, draw
-/// scope, token owner scope/redirect, mana modification/scope, additional and
-/// ensure-all token specs, counter match, and controller overrides
+/// quantity modification, destination zone, functional zones, condition,
+/// redirect target, draw scope, token owner scope/redirect, mana
+/// modification/scope, additional and ensure-all token specs, counter match,
+/// and controller overrides
 /// (`enters_under`) and expiry. Deliberately excludes runtime-only state
 /// (`execute`, `runtime_execute`, `consume_on_apply`, `is_consumed`,
 /// `source_controller`) which carries no parse-time signal of its own.
@@ -6470,6 +6485,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(zone) = &repl.destination_zone {
         d.push(("to zone".into(), fmt_zone(zone)));
+    }
+    if !repl.active_zones.is_empty() {
+        let zones: Vec<_> = repl.active_zones.iter().map(fmt_zone).collect();
+        d.push(("active in".into(), zones.join(", ")));
     }
     if let Some(cond) = &repl.condition {
         d.push(("condition".into(), format!("{cond:?}")));
@@ -10026,28 +10045,35 @@ static DEFAULT_VALID_SUBTYPES: std::sync::LazyLock<HashSet<String>> =
             .collect()
     });
 
-/// Default lexicon of valid subtypes across Magic, derived from `oracle-subtypes.json`
-/// and canonical noncreature tables in `card_type.rs`.
+/// CR 205.3: Default lexicon of valid subtypes across Magic, derived from
+/// `oracle-subtypes.json` (every CR 205.3m creature type, including ones printed
+/// on no card face, plus the unofficial ones MTGJSON lists) and canonical
+/// noncreature tables in `card_type.rs`
+/// (CR 205.3g, CR 205.3h, CR 205.3i, CR 205.3j, CR 205.3k, CR 205.3q).
 pub fn default_valid_subtypes() -> &'static HashSet<String> {
     &DEFAULT_VALID_SUBTYPES
 }
 
-/// Build a lexicon of every subtype that appears on at least one printed
-/// card face. Used by
-/// [`check_subtype_lexicon`] to flag parser misfires:
-/// any `AddSubtype { subtype }` whose value isn't a real printed subtype
-/// (e.g. `"Gets"`, `"Until"`, `"+1/+1"`) signals that the animation or
-/// static-ability parser tokenized English filler words as subtypes.
+/// CR 205.3: Build the lexicon of valid subtypes by unioning every subtype
+/// printed on a loaded face's type line with [`default_valid_subtypes()`].
+/// Used by [`check_subtype_lexicon`] to flag parser misfires: any
+/// `AddSubtype { subtype }` whose value isn't a valid subtype (e.g. `"Gets"`,
+/// `"Until"`, `"+1/+1"`) signals that the animation or static-ability parser
+/// tokenized English filler words as subtypes.
 ///
-/// The MTG Comprehensive Rules define valid subtypes (CR 205.3), but the
-/// printed corpus is the authoritative source for the engine — anything
-/// that has appeared on a real card's type line is valid.
+/// CR 205.3 defines valid subtypes including ones that appear only on tokens or
+/// in type-changing effects (`Blinkmoth`, `Llama`, `Balloon` per CR 205.3m;
+/// `Blood`, `Gold` per CR 205.3g). Unioning loaded face headers with the
+/// canonical CR 205.3 vocabulary mirrors `collect_creature_type_vocabulary` in
+/// `database/card_db.rs`, keeping token-only and animating subtypes valid while
+/// also retaining CR 205.3n planar subtypes and newly printed face subtypes.
 ///
 /// Reads face headers, so it types no face on a lazily loaded database.
 pub fn collect_valid_subtypes(card_db: &CardDatabase) -> HashSet<String> {
     card_db
         .face_headers()
         .flat_map(|(_, header)| header.card_type.subtypes.iter().cloned())
+        .chain(default_valid_subtypes().iter().cloned())
         .collect()
 }
 
@@ -10232,8 +10258,9 @@ fn visit_effect_static_carrier_modifications(
 }
 
 /// Validate every `AddSubtype` modification on the face against the lexicon
-/// of real printed subtypes. Flags each invalid subtype as a distinct gap
-/// label so the coverage reporter can group parser misfires by the bad value.
+/// of valid subtypes (CR 205.3 vocabulary unioned with loaded face subtypes).
+/// Flags each invalid subtype as a distinct gap label so the coverage reporter
+/// can group parser misfires by the bad value.
 ///
 /// Background: the animation parser (see `parse_animation_types`) and static
 /// parser can over-eagerly tokenize English filler words as subtypes
@@ -13699,6 +13726,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -15083,12 +15112,9 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("life total can't change")
                     || effective_lower.contains("life totals can't change")
             }
-            StaticMode::CantLoseTheGame => {
-                effective_lower.contains("don't lose the game")
-                    || effective_lower.contains("can't lose the game")
-            }
+            StaticMode::CantLoseTheGame => effective_lower.contains("can't lose the game"),
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: exemption lines are
             // covered textually by action so each unified action matches only its own
             // printed predicate.
             StaticMode::RuleModExemption { action } => match action {
@@ -15097,6 +15123,14 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         && effective_lower.contains("doesn't apply")
                 }
                 RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+                RuleModExemptionAction::ZeroLife => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("0 or less life")
+                }
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("empty library")
+                }
             },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
@@ -16148,7 +16182,6 @@ fn line_has_condition_text(lower: &str) -> Option<&'static str> {
             || lower.contains("if it targets")
             // --- Exact-count conditions ("if you have exactly N") — win condition / resolve-time ---
             || lower.contains("if you have exactly")
-            || lower.contains("if target player has exactly")
             // --- Total power conditions ("if creatures you control have total power") ---
             || lower.contains("total power")
             // --- Class/type transformation conditions (resolve-time state checks) ---
@@ -19971,6 +20004,25 @@ mod tests {
         }
     }
 
+    /// CR 113.6b: a replacement's declared zones reach the parse details, so the card
+    /// does not read as one that works from the battlefield. One without them names none.
+    #[test]
+    fn replacement_details_name_the_declared_functional_zones() {
+        let details = |zones: Vec<Zone>| {
+            replacement_details(
+                &ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                    .destination_zone(Zone::Battlefield)
+                    .active_zones(zones),
+            )
+        };
+        assert!(details(vec![Zone::Graveyard])
+            .contains(&("active in".to_string(), "graveyard".to_string())));
+        assert_eq!(
+            details(Vec::new()),
+            [("to zone".to_string(), "battlefield".to_string())]
+        );
+    }
+
     /// A token instruction's named attack destination reaches the parse
     /// details; an unnamed one renders as before.
     #[test]
@@ -21005,6 +21057,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: dsf,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21021,6 +21074,33 @@ mod tests {
                 .iter()
                 .any(|k| k == "damage_source_filter"),
             "an absent damage_source_filter must not appear",
+        );
+    }
+
+    #[test]
+    fn prevent_damage_signature_exposes_a_one_opportunity_lifetime() {
+        use crate::types::ability::RedirectionLifetime;
+        let lifetime_detail = |lifetime: RedirectionLifetime| {
+            effect_details(&Effect::PreventDamage {
+                amount: PreventionAmount::All,
+                amount_dynamic: None,
+                target: TargetFilter::Controller,
+                recipient_scope: EffectScope::Single,
+                scope: PreventionScope::AllDamage,
+                damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
+                prevention_duration: None,
+                lifetime,
+            })
+            .into_iter()
+            .find(|(k, _)| k == "lifetime")
+        };
+        assert!(
+            lifetime_detail(RedirectionLifetime::OneOpportunity).is_some(),
+            "a one-time shield must be visible in the parse-diff signature",
+        );
+        assert!(
+            lifetime_detail(RedirectionLifetime::Continuous).is_none(),
+            "a turn-long shield keeps its signature",
         );
     }
 
@@ -21094,6 +21174,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21295,6 +21376,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
         ));
         let def = AbilityDefinition::new(
@@ -22695,7 +22777,7 @@ mod tests {
     }
 
     /// Regression: [`check_subtype_lexicon`] must flag AddSubtype values
-    /// that aren't in the printed-corpus lexicon, catching parser misfires
+    /// that aren't in the subtype lexicon, catching parser misfires
     /// where English filler words leak through as subtypes.
     #[test]
     fn check_subtype_lexicon_flags_unknown_subtype() {
@@ -23012,12 +23094,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
-    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
-    /// action-specific — each action matches only its own printed predicate,
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the unified
+    /// `RuleModExemption` coverage arm is action-specific — each action matches only its own printed predicate,
     /// and each action's registry key stays supported.
     #[test]
     fn rule_mod_exemption_coverage_text_is_action_specific() {
-        use crate::parser::oracle_static::parse_static_line;
+        use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
 
         const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
         const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
@@ -23069,6 +23151,45 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(audit_card_lines(GALLERY_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Player-loss actions: each printed line credits its own action, and
+        // neither the sibling action nor the broad can't-lose mode covers it.
+        const UNLIFE_LINE: &str = "You don't lose the game for having 0 or less life.";
+        const GRIMOIRE_LINE: &str =
+            "You have no maximum hand size and don't lose the game for having 0 or less life.";
+        const MINE_LINE: &str = "Players have no maximum hand size and don't lose the game for drawing from an empty library.";
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        for (line, mode, sibling) in [
+            (UNLIFE_LINE, &zero_life, &empty_draw),
+            (GRIMOIRE_LINE, &zero_life, &empty_draw),
+            (MINE_LINE, &empty_draw, &zero_life),
+        ] {
+            let mut defs = parse_static_line_multi(line);
+            for def in &mut defs {
+                def.description = None;
+            }
+            assert_eq!(defs.last().map(|def| &def.mode), Some(mode), "{line}");
+            face.oracle_text = Some(line.into());
+            face.static_abilities = defs.clone();
+            assert!(audit_card_lines(line, &face).is_empty(), "{line}");
+            assert!(card_face_coverage(&face).is_supported(), "{line}");
+            for wrong in [sibling, &StaticMode::CantLoseTheGame] {
+                let mut wrong_def = defs.last().expect("one exemption").clone();
+                wrong_def.mode = wrong.clone();
+                face.static_abilities = vec![wrong_def];
+                assert!(
+                    audit_card_lines(line, &face)
+                        .iter()
+                        .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })),
+                    "{wrong} must not cover {line}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -28565,6 +28686,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             )
             .duration(Duration::UntilEndOfTurn)
@@ -30387,7 +30509,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30396,6 +30518,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",
@@ -31994,10 +32117,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert_eq!(mixed.gap_handlers().len(), 2);
     }
 
-    /// The report keeps its corpus-derived lexicon: a subtype printed on another
-    /// face is valid, one absent from the corpus is flagged even if the default
-    /// Oracle vocabulary lists it. Deck verdicts match the report when given the
-    /// same database lexicon, and a caller-supplied lexicon is honored.
+    /// CR 205.3: The report's subtype lexicon unions every subtype printed on a
+    /// loaded face with `default_valid_subtypes()`: subtypes printed on another
+    /// face and unprinted CR 205.3 subtypes (such as `Blinkmoth`, CR 205.3m)
+    /// are both valid, while words in neither set (such as `"Die"`) remain flagged.
+    /// Deck verdicts match the report when given the same database lexicon, and
+    /// a caller-supplied lexicon is still honored verbatim.
     #[test]
     fn subtype_lexicon_is_corpus_derived_and_caller_supplied() {
         let animate = |name: &str, subtype: &str| {
@@ -32016,10 +32141,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         printed.card_type.subtypes = vec!["Zzyzx".to_string()];
         let uses_printed = animate("Uses Printed", "Zzyzx");
         let uses_default_only = animate("Uses Default Only", "Blinkmoth");
+        let uses_invalid = animate("Uses Invalid", "Die");
         assert!(default_valid_subtypes().contains("Blinkmoth"));
+        assert!(!default_valid_subtypes().contains("Die"));
 
         let mut export = serde_json::Map::new();
-        for face in [&printed, &uses_printed, &uses_default_only] {
+        for face in [&printed, &uses_printed, &uses_default_only, &uses_invalid] {
             export.insert(
                 face.name.to_lowercase(),
                 serde_json::to_value(face).expect("test face should serialize"),
@@ -32040,23 +32167,33 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .collect()
         };
         assert!(report_gaps("Uses Printed").is_empty());
+        assert!(
+            report_gaps("Uses Default Only").is_empty(),
+            "CR 205.3m subtypes from default_valid_subtypes() are valid even when unprinted"
+        );
         assert_eq!(
-            report_gaps("Uses Default Only"),
-            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()],
-            "the report's corpus lexicon is not seeded with the default vocabulary"
+            report_gaps("Uses Invalid"),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()],
+            "words in neither the default vocabulary nor a loaded face remain flagged"
         );
 
         // Deck verdicts with the database lexicon agree with the report.
         let lexicon = collect_valid_subtypes(&db);
         assert!(card_face_coverage_with_subtypes(&uses_printed, &lexicon).is_supported());
+        assert!(card_face_coverage_with_subtypes(&uses_default_only, &lexicon).is_supported());
         assert_eq!(
-            card_face_coverage_with_subtypes(&uses_default_only, &lexicon).gap_handlers(),
-            report_gaps("Uses Default Only")
+            card_face_coverage_with_subtypes(&uses_invalid, &lexicon).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()]
         );
         // Without the database lexicon the printed-elsewhere subtype is unknown.
         assert_eq!(
             card_face_coverage(&uses_printed).gap_handlers(),
             vec!["ParserMisfire:InvalidSubtype(Zzyzx)".to_string()]
+        );
+        // A caller-supplied lexicon is still honored verbatim.
+        assert_eq!(
+            card_face_coverage_with_subtypes(&uses_default_only, &HashSet::new()).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()]
         );
     }
 }

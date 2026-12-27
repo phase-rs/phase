@@ -783,8 +783,7 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
         const id = Number(unit.dataset.rowUnit);
         const drawn = `${id}:${cards.length}:${stack ? "pile" : "open"}`;
         const rest = resting.current.get(drawn);
-        // An effect's enlarged parts count like a hover, once there is a resting measure to keep.
-        if (!unit.matches(":hover, :focus-within") && !(rest && unit.querySelector("[data-tile-held]"))) resting.current.set(drawn, out);
+        if (!unit.matches(":hover, :focus-within")) resting.current.set(drawn, out);
         else {
           held.add(id);
           if (rest) rests.set(id, rest);

@@ -4027,6 +4027,9 @@ function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-hea
   };
 }
 
+// Mirrors passPress.ts without importing app code into the Node TS project.
+const DOUBLE_PRESS_MS = 250;
+
 for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, representative"] as const) {
   for (const { device, viewport } of [
     { device: "phone", viewport: { width: 390, height: 740 } },
@@ -4039,6 +4042,7 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
 
       await page.getByRole("button", { name: /^Resolve all/ }).click();
+      let nextResolveAt = 0;
       for (const remaining of [3, 2, 1]) {
         // The run waits on this player's own pass: both controls are offered.
         await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);
@@ -4056,7 +4060,10 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
         const apart = resolveBox!.x + resolveBox!.width <= cancelBox!.x || cancelBox!.x + cancelBox!.width <= resolveBox!.x
           || resolveBox!.y + resolveBox!.height <= cancelBox!.y || cancelBox!.y + cancelBox!.height <= resolveBox!.y;
         expect(apart).toBe(true);
+        // The next offer can be enabled before a second press would count as distinct.
+        if (nextResolveAt > 0) await page.waitForFunction((at) => performance.now() >= at, nextResolveAt);
         await resolve.click();
+        if (remaining > 1) nextResolveAt = await page.evaluate(() => performance.now()) + DOUBLE_PRESS_MS + 50;
       }
       await expect(page.locator("[data-stack-entry]")).toHaveCount(0);
       await expect(resolvingStack).toHaveCount(0);

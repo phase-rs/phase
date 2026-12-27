@@ -2,7 +2,7 @@ import { useState } from "react";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { GameObject, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { PendingCastHoldCard } from "../../animation/PendingCastHoldCard.tsx";
 import { holdFlightVeil } from "../../../animation/presenters/flightVeilHold.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -183,78 +183,6 @@ describe("StackTargetArcs", () => {
     } finally {
       act(() => release?.());
     }
-  });
-
-  describe("when an Equipment's ability has resolved", () => {
-    const equipping = [buildStackEntry({
-      id: 9, source_id: 8,
-      kind: { type: "KeywordAction", data: { action: { type: "Equip", data: { equipment: 8, target_creature: 42 } } } },
-    })];
-    const slots = { ...details, "9": { ...details["7"], source_name: "Bonesplitter", kind_label: "Ability" } };
-    const bolt = buildStackEntry({
-      id: 7, source_id: 7,
-      kind: { type: "Spell", data: { card_id: 7, ability: { targets: [{ Object: 42 }] } } },
-    });
-    const board = (host: number | null, entries: typeof stack, instantEquip: boolean) => buildGameState({
-      objects: buildObjectMap(
-        { ...grizzlyBears(1), power: host === null ? 2 : 4, attachments: host === null ? [] : [8] },
-        gameObjectFactory.withId(8).named("Bonesplitter").onBattlefield().params({
-          card_types: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] },
-          attached_to: host === null ? null : { type: "Object", data: host },
-        }).build(),
-        // Leonin Shikari lets Equip go on top while Lightning Bolt is still on the stack.
-        ...(instantEquip ? [
-          gameObjectFactory.withId(10).named("Leonin Shikari").creature(2, 2).onBattlefield().build(),
-          gameObjectFactory.withId(7).named("Lightning Bolt").instant().params({ zone: "Stack" }).build(),
-        ] : []),
-      ),
-      battlefield: instantEquip ? [42, 8, 10] : [42, 8],
-      stack: entries,
-    });
-
-    it.each([
-      ["fades at lift-off during panel exit", null, 42, true, true],
-      ["fades at lift-off with another entry still on the stack", null, 42, false, false],
-      ["fades with the panel when the Equipment went nowhere", null, null, true, false],
-      ["fades with the panel when Equip targets its current host", 42, 42, true, false],
-    ] as const)("the arrow %s", (_name, before, after, leaving, paired) => {
-      const row = anchor("data-stack-entry", "9", 500);
-      anchor("data-object-id", "42", 100);
-      const remaining = leaving ? [] : [bolt];
-      if (!leaving) anchor("data-stack-entry", "7", 650);
-      const entries = [...remaining, ...equipping];
-      setGameStoreForTest({ gameState: board(before, entries, !leaving) });
-      const view = render(arcs(false, slots, entries, false, 9));
-      settle();
-      expect(strength("9-0")).toBe(1);
-      if (!leaving) expect(strength("7-0")).toBe(0.35);
-
-      const events: GameEvent[] = before !== after && after !== null
-        ? [{ type: "Attached", data: { attachment_id: 8, target: { Object: after } } }] : [];
-      const gameState = board(after, remaining, !leaving);
-      if (events.length) row.style.visibility = "hidden";
-      act(() => {
-        setGameStoreForTest({ gameState, events, eventsPresented: true, presentedEvents: paired ? new Set(events) : null });
-        // Keep the outgoing entry's props while the row exits.
-        view.rerender(arcs(leaving, slots, entries, false, 9));
-      });
-      act(() => { vi.advanceTimersToNextFrame(); });
-      expect(strength("9-0")).toBeGreaterThan(0);
-      for (let frame = 0; frame < 3; frame++) act(() => { vi.advanceTimersToNextFrame(); });
-      expect(strength("9-0")).toBeGreaterThan(0);
-      expect(strength("9-0")).toBeLessThan(1);
-      if (!leaving) expect(strength("7-0")).toBe(0.35);
-
-      act(() => {
-        view.rerender(arcs(leaving, slots, remaining, false, 9));
-        setGameStoreForTest({ gameState, events: [], eventsPresented: false, presentedEvents: null });
-      });
-      act(() => { vi.advanceTimersToNextFrame(); });
-      expect(strength("9-0")).toBeGreaterThan(0);
-      settle();
-      expect(document.querySelector('[data-arrow-key="9-0"]')).toBeNull();
-      if (!leaving) expect(strength("7-0")).toBe(0.35);
-    });
   });
 
   it.each([false, true])("keeps the last trigger's arrow hidden with an empty post stack (exit starts with snapshot: %s)", (exitWithSnapshot) => {
