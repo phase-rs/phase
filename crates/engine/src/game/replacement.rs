@@ -4976,8 +4976,8 @@ fn damage_done_applier(
     // entire next instance, including every simultaneous combat recipient.
     // The generic `consume_on_apply` arms consume immediately; the batch ledger
     // keeps only this source's remaining portions eligible. CR 615.5: Aggregate
-    // the runtime rider's amount, while template/source-reflecting riders retain
-    // their existing per-event continuation path.
+    // the runtime rider's amount, while template riders, and source-reading riders
+    // of a shield with no chosen source, keep their per-event continuation path.
     //
     // CR 120.8: A 0-damage event is not damage at all — it has no event to
     // replace. The shield must not "prevent" it (no DamagePrevented, no
@@ -8468,7 +8468,7 @@ fn chosen_damage_source_admits(
     }
 }
 
-/// CR 400.7 + CR 609.7b: the incarnation a chosen source deals its damage as: the chosen
+/// CR 400.7c + CR 609.7a: the incarnation a chosen source deals its damage as: the chosen
 /// one, or the permanent a chosen permanent spell became.
 pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
     let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);

@@ -16,7 +16,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -653,6 +653,38 @@ fn shadowbane_reads_the_departed_sweepers_last_color() {
     let mut runner = scenario.build();
     cast_on(&mut runner, P1, aphotic, colossus);
     cast_untargeted(&mut runner, shadowbane, colossus);
+    let events = colossus_sweeps(&mut runner, P1, colossus);
+    assert_eq!(prevented(&events), 6);
+    assert_eq!(lives(&runner), [26, 14, 14]);
+
+    // CR 400.7c + CR 609.7a: the chosen source was the Colossus spell; the permanent it
+    // became is read the same way.
+    let mut scenario = board();
+    let shadowbane = instant(&mut scenario, P0, "Shadowbane", SHADOWBANE);
+    let aphotic = instant(&mut scenario, P1, "Aphotic Wisps", APHOTIC_WISPS);
+    let colossus = scenario
+        .add_creature_to_hand_from_oracle(P1, "Bloodfire Colossus", 6, 6, BLOODFIRE_COLOSSUS)
+        .with_mana_cost(ManaCost::zero())
+        .with_color(vec![ManaColor::Red])
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    runner.cast(colossus).commit();
+    give_priority(&mut runner, P0);
+    runner.cast(shadowbane).commit();
+    resolve_top(&mut runner);
+    choose_source(&mut runner, colossus);
+    let spell_incarnation = runner.state().objects[&colossus].incarnation;
+    assert_eq!(zone_of(&runner, colossus), Zone::Stack);
+    resolve_top(&mut runner);
+    assert_quiet(&runner);
+    assert_eq!(zone_of(&runner, colossus), Zone::Battlefield);
+    assert_ne!(
+        runner.state().objects[&colossus].incarnation,
+        spell_incarnation
+    );
+
+    cast_on(&mut runner, P1, aphotic, colossus);
     let events = colossus_sweeps(&mut runner, P1, colossus);
     assert_eq!(prevented(&events), 6);
     assert_eq!(lives(&runner), [26, 14, 14]);
