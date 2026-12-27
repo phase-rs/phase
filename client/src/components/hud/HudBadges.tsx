@@ -337,7 +337,7 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     total: room.room_count,
   };
   const open = hoverOpen || pinned;
-  const glyph = <span aria-hidden className="text-[12px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">🏰</span>;
+  const glyph = <span aria-hidden className={`${mode === "face" ? "text-[10px] tracking-normal" : "text-[12px]"} leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]`}>🏰</span>;
   const chipClass = "relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200";
   if (mode === "face") return <span role="img" className={chipClass}>{glyph}</span>;
 

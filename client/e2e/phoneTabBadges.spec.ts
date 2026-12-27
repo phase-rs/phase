@@ -165,6 +165,26 @@ function pilePrompt(state: BoardState): WaitingFor {
   };
 }
 
+test.describe("phone 320x568, 5 players", () => {
+  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+
+  test("a tap below the partially visible leftmost tab opens its badge list", async ({ page }) => {
+    await openOnlineFixture(page, dungeonState(5), {
+      database, playerCount: 5, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tab = page.locator("[data-opponent-strip] button[data-player-hud]").first();
+    await expect(tab).toBeInViewport();
+    const box = (await tab.boundingBox())!;
+    expect(box.x).toBeLessThan(0);
+    const row = tab.locator("..").getByTestId("tab-more-badges");
+    await expect(row).toBeInViewport({ ratio: 1 });
+    const badge = (await row.boundingBox())!;
+    expect(badge.x + badge.width).toBeLessThanOrEqual(box.x + box.width);
+    await tapRow(page, row);
+    await expect(page.getByRole("dialog", { name: await badgeListName(tab), exact: true })).toBeVisible();
+  });
+});
+
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
 
