@@ -281,7 +281,7 @@ test("a creature and its attachments stay clear when their fan opens", async ({ 
   await expect(peeks.last()).toBeVisible();
   await expect(host).toHaveAttribute("data-fan-reserve", /^[1-9]\d*$/);
   await expect(page.locator("[data-attachment-fan]")).toHaveCount(0);
-  await expectSteady(page, { signal: true, keepGutter: true });
+  await expectSteady(page, { signal: true });
 });
 
 test("many linked exiles do not feed back into the creature gutter", async ({ page }) => {
@@ -359,13 +359,22 @@ test("opening two interior exiles keeps the unlinked end creature clear of the r
   }
 });
 
-test("a tapped interior host keeps its attachment control and unlinked end neighbour clear of the rail", async ({ page }) => {
-  await openSmallLane(page, equippedRailBoard(1054, 3, true), 4, "classic");
+for (const rotation of ["classic", "mtga"]) {
+  for (const tapped of [false, true]) {
+    test(`a ${tapped ? "tapped" : "standing"} interior host keeps its attachment control and unlinked end neighbour clear of the rail (${rotation})`, async ({ page }) => {
+      await checkInteriorFan(page, rotation, tapped);
+    });
+  }
+}
+
+async function checkInteriorFan(page: Page, rotation: string, tapped: boolean) {
+  await openSmallLane(page, equippedRailBoard(1054, 3, tapped), 4, rotation);
   const host = page.locator(card(1054));
   const neighbour = page.locator(card(1070));
   const peeks = host.locator(":scope > [data-attach-peek]");
   await expect(peeks).toHaveCount(1);
-  await expect(host).toHaveAttribute("data-tap-angle", "90");
+  if (tapped) await expect(host).toHaveAttribute("data-tap-angle", rotation === "classic" ? "90" : "8");
+  else await expect(host).not.toHaveAttribute("data-tap-angle");
   await expect(host.locator(":scope > [data-attachment-control]")).toBeInViewport();
   await expect(neighbour.locator("[data-attach-peek], [data-exile-ghost]")).toHaveCount(0);
   await expect(page.locator(docked)).toBeVisible();
@@ -378,10 +387,10 @@ test("a tapped interior host keeps its attachment control and unlinked end neigh
   await expect(peeks).toHaveCount(3);
   await expect(peeks.last()).toBeVisible();
   await expect(host).toHaveAttribute("data-fan-reserve", /^[1-9]\d*$/);
-  await expectSteady(page, { signal: true, keepGutter: true, keepSizes: true });
+  await expectSteady(page, { signal: true, keepGutter: tapped && rotation === "classic", keepSizes: true });
   await expect(peeks).toHaveCount(3);
   expect((await neighbour.boundingBox())!.x).toBeGreaterThan((await host.boundingBox())!.x);
-});
+}
 
 test("opening twelve linked exiles on a short line stays clear of the dock", async ({ page }) => {
   await recordCreatureLayout(page);

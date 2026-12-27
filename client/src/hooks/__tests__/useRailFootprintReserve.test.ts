@@ -119,6 +119,27 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("");
   });
 
+  it("lends a side fan only the gutter not needed by level controls", async () => {
+    const { ref, row, face, rail } = board();
+    face.dataset.railLineWidth = "decorated";
+    face.style.setProperty("--deco-scale", "1.5");
+    vi.mocked(rail.firstElementChild!.getBoundingClientRect).mockReturnValue(new DOMRect(850, 460, 150, 40));
+    const level = rail.appendChild(document.createElement("button"));
+    vi.spyOn(level, "getBoundingClientRect").mockReturnValue(new DOMRect(900, 350, 100, 40));
+    renderHook(() => useDockedRailReserve(ref, true, 0));
+    expect(row.style.paddingRight).toBe("200px");
+    await act(async () => { face.dataset.fanReserve = "20"; });
+    expect(row.style.paddingRight).toBe("170px");
+    await act(async () => { face.dataset.fanReserve = "66"; });
+    expect(row.style.paddingRight).toBe("150px");
+    await act(async () => { face.dataset.fanDown = ""; });
+    expect(row.style.paddingRight).toBe("200px");
+    await act(async () => { delete face.dataset.fanDown; });
+    expect(row.style.paddingRight).toBe("150px");
+    await act(async () => { delete face.dataset.fanReserve; });
+    expect(row.style.paddingRight).toBe("200px");
+  });
+
   it("yields on a narrow budget if it opens a pile level with the dock", async () => {
     const { ref, row, face } = board();
     face.dataset.railLineWidth = "150";
