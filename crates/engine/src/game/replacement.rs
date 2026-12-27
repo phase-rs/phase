@@ -22115,9 +22115,11 @@ pub(crate) fn object_has_pre_entry_choice(object: &GameObject) -> bool {
         .any(|def| as_enters_choice_type(def).is_some())
 }
 
-/// CR 110.2b + CR 400.7a + CR 614.12: a resolving spell carries its default
-/// controller for delivery. Project control changes for both its entry choice
-/// and replacement ordering, including re-scans after the answer (CR 616.1f).
+/// CR 110.2b + CR 400.7a: control changes follow the resolving spell onto
+/// the battlefield. While the proposal still carries the default controller,
+/// read the spell's live controller for the pre-entry choice (CR 614.12a)
+/// and each replacement order (CR 616.1f). A different controller set by a
+/// prior replacement takes precedence (CR 614.12).
 pub(crate) fn projected_stack_entry_choice_controller(
     state: &GameState,
     proposed: &ProposedEvent,
@@ -22126,19 +22128,28 @@ pub(crate) fn projected_stack_entry_choice_controller(
         object_id,
         from: Zone::Stack,
         to: Zone::Battlefield,
-        controller_override: Some(_),
+        controller_override: Some(controller),
         ..
     } = proposed
     else {
         return None;
     };
-    let object = state.objects.get(object_id)?;
-    if object.zone != Zone::Stack || !object_has_pre_entry_choice(object) {
+    let entry = state.resolving_stack_entry.as_ref()?;
+    if entry.id != *object_id
+        || !matches!(entry.kind, StackEntryKind::Spell { .. })
+        || entry.controller != *controller
+    {
         return None;
     }
-    super::filter::BattlefieldEntrantProjection::for_battlefield_entry(state, proposed)?
-        .entrant()
-        .map(|entrant| entrant.controller)
+    let object = state.objects.get(object_id)?;
+    if object.zone != Zone::Stack
+        || state.liminal_entries.contains_key(object_id)
+        || state.resolving_stack_object != Some(ObjectIncarnationRef::from_object(object))
+        || !object_has_pre_entry_choice(object)
+    {
+        return None;
+    }
+    Some(object.controller)
 }
 
 /// The prompt a pre-entry as-enters choice raises.

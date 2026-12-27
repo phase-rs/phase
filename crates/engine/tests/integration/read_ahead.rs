@@ -509,6 +509,14 @@ fn stolen_gix_reconsults_the_surviving_entrant_after_departure() {
             continue;
         }
         assert_eq!(chapter_prompt(runner.state(), spell, actor), rid);
+        // CR 613.1b + CR 800.4a: only the thief's departure ends the theft.
+        let state = runner.state();
+        assert_resolving_spell(state, spell);
+        assert_eq!(state.objects[&gix].controller, actor);
+        assert_eq!(
+            pending_entry(state, spell).proposed.affected_player(state),
+            actor
+        );
         runner.act(choose(2)).unwrap();
         assert_saga(runner.state(), gix, 2, 2);
         let saga = &runner.state().objects[&gix];
@@ -612,8 +620,17 @@ fn stolen_gix_asks_its_entering_controller() {
 
 #[test]
 fn gix_carries_the_answer_through_another_replacement_order() {
-    gix_chapter_two(P0, Entry::OpposingTapEffects);
-    gix_chapter_two(P1, Entry::OpposingTapEffects);
+    use engine::game::filter::{
+        battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
+    };
+
+    let builds = [P0, P1].map(|actor| {
+        reset_battlefield_entry_projection_builds();
+        gix_chapter_two(actor, Entry::OpposingTapEffects);
+        battlefield_entry_projection_builds()
+    });
+    println!("Gix battlefield entry projection builds [P0, P1] = {builds:?}");
+    assert_eq!(builds, [0, 0]);
 }
 
 #[test]
