@@ -13614,7 +13614,7 @@ mod tests {
         assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
         let mods = &static_abilities[0].modifications;
         let ContinuousModification::GrantStaticAbility { definition } = &mods[0] else {
-            panic!("combat tax effect must grant static onto source");
+            panic!("combat tax effect must grant a static ability to the player");
         };
         assert!(matches!(definition.mode, StaticMode::CantAttack));
         assert!(matches!(
