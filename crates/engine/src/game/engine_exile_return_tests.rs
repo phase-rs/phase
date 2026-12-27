@@ -421,7 +421,7 @@ fn exile_return_end_to_end_through_pipeline() {
     );
 }
 
-/// CR 730.3c: An "exile until this leaves" effect (Banisher Priest, Banishing
+/// CR 731.3c: An "exile until this leaves" effect (Banisher Priest, Banishing
 /// Light) that exiles a MERGED Mutate permanent must, when it
 /// leaves and its `UntilSourceLeaves` return fires, bring back ALL of the
 /// component cards the merged permanent split into — not just the tracked
@@ -498,19 +498,19 @@ fn until_source_leaves_return_brings_back_all_merge_components() {
     )
     .unwrap();
 
-    // CR 730.3c: BOTH the survivor and the component card return — as separate,
+    // CR 731.3c: BOTH the survivor and the component card return — as separate,
     // non-merged objects — not just the survivor.
     for id in [host, rider] {
         assert!(
                 state.battlefield.contains(&id),
-                "component {id:?} must return to the battlefield (CR 730.3c); battlefield={:?}, exile={:?}",
+                "component {id:?} must return to the battlefield (CR 731.3c); battlefield={:?}, exile={:?}",
                 state.battlefield,
                 state.exile,
             );
         let o = state.objects.get(&id).unwrap();
         assert!(
             o.merged_components.is_empty(),
-            "returns un-merged (CR 730.3)"
+            "returns un-merged (CR 731.3)"
         );
         assert_eq!(
             o.split_from_merge_survivor, None,
@@ -2305,7 +2305,7 @@ mod latch_window {
         }
     }
 
-    /// CR 610.3b + CR 725.1: Palace Jailer's exile ends when an opponent of its
+    /// CR 610.3b + CR 726.1: Palace Jailer's exile ends when an opponent of its
     /// controller becomes the monarch after the ability triggered.
     #[test]
     fn opponent_becoming_monarch_after_the_trigger_latches() {

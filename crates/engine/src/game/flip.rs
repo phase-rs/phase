@@ -100,7 +100,7 @@ fn stash_flip_face(obj: &GameObject) -> BackFaceData {
 /// the permanent's alternative characteristics apply (CR 710.1b).
 ///
 /// Silent no-op (returns `Ok(())`) when the instruction cannot apply, mirroring
-/// CR 701.27c's "nothing happens" for the analogous transform instruction:
+/// CR 701.27d's "nothing happens" for the analogous transform instruction:
 /// - the object is not on the battlefield (CR 710.1b + CR 710.2: the
 ///   alternative characteristics exist only for a battlefield permanent),
 /// - the permanent is already flipped (CR 710.4: flipping is one-way, so a
@@ -687,7 +687,7 @@ mod tests {
         assert_eq!(state.objects[&id].timestamp, timestamp_before);
     }
 
-    /// CR 701.27a + CR 701.27c: a flip card is not represented by a
+    /// CR 701.27a + CR 701.27d: a flip card is not represented by a
     /// double-faced card, so an instruction to TRANSFORM it does nothing —
     /// in particular it must not run the double-faced applicator and blank the
     /// mana cost and color that CR 710.1c preserves.

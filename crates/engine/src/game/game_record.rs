@@ -227,7 +227,7 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
         .filter(|object| object.incarnation == incarnation);
     if let Some(object) = live {
         return match visibility::unseated_identity(state, object.id) {
-            // CR 730.2a: a pile shows the face of its top card, whatever lies under it.
+            // CR 731.2a: a pile shows the face of its top card, whatever lies under it.
             None | Some(IdentityProjection::FaceDownComponentRedacted) => {
                 Some(PublicSource::Live(object))
             }
@@ -260,7 +260,7 @@ fn public_source<'a>(state: &'a GameState, record: &DamageRecord) -> Option<Publ
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
-/// what it was then. For a merged permanent (CR 730.3) that can be another card of the pile.
+/// what it was then. For a merged permanent (CR 731.3) that can be another card of the pile.
 /// The last one: a token made this turn also has a record of its creation, under the same
 /// incarnation, which `GameState::incarnation_departure_record` finds first.
 pub(super) fn departure_of(
@@ -275,7 +275,7 @@ pub(super) fn departure_of(
         .find(|(_, context)| context.identity.reference == source)
 }
 
-/// CR 730.3: whether `departure` may be that of a merged permanent. The pile is taken apart
+/// CR 731.3: whether `departure` may be that of a merged permanent. The pile is taken apart
 /// before its last known information is recorded, so that can name the wrong card.
 fn may_have_left_as_a_pile(
     state: &GameState,
