@@ -9713,7 +9713,7 @@ fn collect_matching_players(
                 // outside the source controller's range of influence.
                 // `None` ⟺ unlimited (transparent inside the helper).
                 && crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, source_id),
                     source_controller,
                     p.id,
                 )
@@ -10195,7 +10195,7 @@ fn collect_each_player_damage<'a>(
                 // `players_for_filter` — no double work.) `None` ⟺
                 // unlimited (transparent inside the helper).
                 && crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, ability.source_id),
                     ability.controller,
                     p.id,
                 )

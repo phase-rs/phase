@@ -4525,7 +4525,7 @@ pub fn resolve_effect_player_ref(
     // instruction does nothing. Observer is the PRINTED controller
     // (original-first: never the rebound seat, never the recipient). `None`
     // snapshot ⟺ unlimited: the fast path returns the resolved player.
-    let Some(snapshot) = state.range_snapshot.as_ref() else {
+    let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id) else {
         return resolved;
     };
     let observer = ability.original_controller.unwrap_or(ability.controller);
@@ -5182,7 +5182,7 @@ fn stack_ability_matches_filter(
     // is read directly (this covers the resolving entry, which
     // `object_in_range` cannot see). `None` ⟺ unlimited (transparent).
     if !super::range::player_in_range_opt(
-        state.range_snapshot.as_ref(),
+        super::range::snapshot_for_source(state, source_id),
         source_controller,
         entry.controller,
     ) {
@@ -5593,7 +5593,7 @@ fn stack_spell_entry_matches_filter(
     // can't be the target of their spell/ability. `entry.controller` is read
     // directly (this covers the resolving entry, which `object_in_range`
     // cannot see). `None` snapshot or observer ⟹ transparent (fast path).
-    if let Some(snapshot) = state.range_snapshot.as_ref() {
+    if let Some(snapshot) = super::range::snapshot_for_source(state, target_ctx.source_id) {
         if let Some(observer) = target_ctx.range_observer() {
             if !super::range::player_in_range(snapshot, observer, entry.controller) {
                 return false;

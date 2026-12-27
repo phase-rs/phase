@@ -204,6 +204,10 @@ mod range_gates_tests;
 #[cfg(test)]
 #[path = "range_choice_tests.rs"]
 mod range_choice_tests;
+// P3b CR 801.7/7a, 801.8, 801.9, 801.12, 801.13a/b, 801.14, 801.16, 801.18 tests.
+#[cfg(test)]
+#[path = "range_p3b_tests.rs"]
+mod range_p3b_tests;
 pub mod replacement;
 pub mod replay;
 pub(crate) mod resolution_prompt;

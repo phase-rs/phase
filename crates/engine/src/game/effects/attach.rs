@@ -2855,6 +2855,18 @@ pub(crate) fn attachment_illegality_projected(
     if crate::game::static_abilities::object_has_static_other(state, host_id, "CantBeAttached") {
         return Some(AttachIllegality::Prohibited);
     }
+    // CR 801.8 + CR 801.9: an Aura, Equipment, or Fortification can't be
+    // attached to an object outside its controller's range of influence.
+    if let Some(attacher) = attachment {
+        if !crate::game::range::object_in_range_opt(
+            state,
+            crate::game::range::snapshot_for_source(state, attachment_id),
+            attacher.controller,
+            host_id,
+        ) {
+            return Some(AttachIllegality::Prohibited);
+        }
+    }
     let (attacher_is_aura, attacher_is_equipment) = attachment.map_or((false, false), |obj| {
         (
             obj.card_types.subtypes.iter().any(|s| s == "Aura"),
@@ -3248,6 +3260,17 @@ pub(crate) fn player_attachment_illegality(
     // protected quality.
     if crate::game::static_abilities::player_protection_from_object(state, host, attachment) {
         return Some(AttachIllegality::Protection);
+    }
+    // CR 801.8: an Aura can't enchant a player outside its controller's range
+    // of influence.
+    if let Some(attacher) = attachment {
+        if !crate::game::range::player_in_range_opt(
+            crate::game::range::snapshot_for_source(state, attacher.id),
+            attacher.controller,
+            host,
+        ) {
+            return Some(AttachIllegality::Prohibited);
+        }
     }
     None
 }

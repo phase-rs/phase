@@ -4773,14 +4773,10 @@ impl FormatConfig {
         Ok(())
     }
 
-    /// Rejects limited-range configuration until the engine implements its rules.
+    /// Compatibility hook: limited-range rules (CR 801) are now implemented.
+    /// Kept as a no-op so existing callers stay source-compatible while
+    /// `validate_for_player_count` remains the sole admission check.
     pub fn reject_unimplemented_range_of_influence(&self) -> Result<(), String> {
-        if self.range_of_influence.is_some() {
-            return Err(
-                "range_of_influence is not supported until limited-range rules are implemented"
-                    .to_string(),
-            );
-        }
         Ok(())
     }
 
@@ -6517,10 +6513,10 @@ mod tests {
                 player_overrides: BTreeMap::new(),
             }))
         );
-        assert!(config
-            .reject_unimplemented_range_of_influence()
-            .expect_err("legacy enabled range must reach the normal feature gate")
-            .contains("not supported"));
+        assert!(
+            config.reject_unimplemented_range_of_influence().is_ok(),
+            "limited-range rules (CR 801) are now implemented and admitted"
+        );
     }
 
     #[test]

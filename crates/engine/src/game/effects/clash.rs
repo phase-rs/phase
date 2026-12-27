@@ -45,7 +45,7 @@ pub(crate) fn resolve(
             p.id != controller
                 && crate::game::players::player_exists_for_choice(state, p.id)
                 && crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, ability.source_id),
                     controller,
                     p.id,
                 )

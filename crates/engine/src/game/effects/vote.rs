@@ -156,7 +156,7 @@ pub fn resolve(
             scope,
             VoterScope::AllPlayers | VoterScope::EachOpponent | VoterScope::AnOpponent
         )
-        && state.range_snapshot.is_some();
+        && crate::game::range::snapshot_for_source(state, ability.source_id).is_some();
 
     // CR 101.4 + CR 701.38a: Build APNAP voter order from the starting player.
     // CR 800.4g: For `EachOpponent`, the controller is excluded from the
@@ -177,7 +177,7 @@ pub fn resolve(
             // with the pool. Mint-time filtering suffices: the snapshot is
             // turn-fixed and the battlefield is static mid-vote (ballots only
             // record), so no advance-time skip is needed.
-            let snapshot = state.range_snapshot.as_ref();
+            let snapshot = crate::game::range::snapshot_for_source(state, ability.source_id);
             crate::game::range::player_in_range_opt(snapshot, controller, *pid)
                 && candidate_objects
                     .iter()

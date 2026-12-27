@@ -480,6 +480,53 @@ pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
     }
     result
 }
+/// CR 801.16 + CR 104.4b + CR 732.4: resolve a mandatory-loop draw.
+///
+/// With no limited range snapshot, ends the whole game in a draw (CR 104.4b).
+/// Under a limited range snapshot (CR 801.16), the game is a draw for each
+/// player controlling an involved object and everyone within their range of
+/// influence: those players leave the game simultaneously and all remaining
+/// players continue playing. If every living player would be included, ends
+/// the whole game in a draw.
+pub(crate) fn mandatory_loop_draw(
+    state: &mut GameState,
+    involved_controllers: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(snapshot) = state.range_snapshot.as_ref() else {
+        end_game(state, None, events);
+        return;
+    };
+    let mut victims: Vec<PlayerId> = Vec::new();
+    for &controller in involved_controllers {
+        if let Some(in_range) = snapshot.0.get(&controller) {
+            for &seat in in_range {
+                if players::is_alive(state, seat) && !victims.contains(&seat) {
+                    victims.push(seat);
+                }
+            }
+        } else if players::is_alive(state, controller) && !victims.contains(&controller) {
+            victims.push(controller);
+        }
+    }
+    if victims.is_empty() {
+        end_game(state, None, events);
+        return;
+    }
+    let living_count = state
+        .seat_order
+        .iter()
+        .filter(|&&p| players::is_alive(state, p))
+        .count();
+    if victims.len() >= living_count {
+        end_game(state, None, events);
+        return;
+    }
+    // Note: reuses `LossReason::EffectStatedLoss` to avoid a wire-protocol
+    // enum bump; the affected players leave simultaneously as a CR 801.16
+    // partial loop draw while remaining players continue playing.
+    eliminate_players_simultaneously(state, &victims, LossReason::EffectStatedLoss, events);
+}
 
 /// CR 104.3e + CR 104.2b + CR 104.3f + CR 104.4a + CR 810.8a: a simultaneous event's
 /// effect-stated outcomes settle together. A player who would both win and lose loses; each

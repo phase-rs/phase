@@ -13472,17 +13472,19 @@ fn run_auto_pass_loop_with_event_limit(
                                     )
                                     .is_forced()
                             }) {
-                                // CR 104.4b + CR 733.4: a mandatory action
-                                // repeated a prior state with no way to stop — a
-                                // draw. CR 801.16: limited-range partial draw N/A
-                                // while format_config.range_of_influence is None.
-                                super::elimination::end_game(
+                                // CR 104.4b + CR 732.4 + CR 801.16: a mandatory
+                                // action repeated a prior state with no way to
+                                // stop — draw the whole game when unlimited, or
+                                // each involved controller plus their range
+                                // under limited range of influence.
+                                let involved: Vec<PlayerId> = if state.stack.is_empty() {
+                                    vec![state.active_player]
+                                } else {
+                                    state.stack.iter().map(|entry| entry.controller).collect()
+                                };
+                                super::elimination::mandatory_loop_draw(
                                     state,
-                                    crate::types::game_state::GameEnd {
-                                        winner: None,
-                                        cause:
-                                            crate::types::game_state::GameEndCause::MandatoryLoop,
-                                    },
+                                    &involved,
                                     &mut result.events,
                                 );
                                 result.waiting_for = state.waiting_for.clone();

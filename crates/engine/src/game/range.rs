@@ -7,9 +7,8 @@
 //! [`object_in_range`] extends the answer to objects via their controller,
 //! owner, or battle protector (CR 801.2d + CR 108.4).
 //!
-//! Production-dead until the range gate opens: [`snapshot`] returns `None`
-//! before any seat scan whenever no limited range is configured (all of
-//! today's games), and every ingress still refuses a limited-range config.
+//! [`snapshot`] returns `None` before any seat scan whenever no limited range
+//! is configured (all unlimited games), preserving the zero-overhead fast path.
 //! First consumers: the central reach gates.
 //!
 //! CR 801.5a–c (choice offers): a chosen object or player must lie in the
@@ -237,4 +236,588 @@ pub fn object_in_range_opt(
     object_id: ObjectId,
 ) -> bool {
     snapshot.is_none_or(|snapshot| object_in_range(state, snapshot, observer, object_id))
+}
+
+/// CR 801.18: the effective range snapshot for an ability or effect whose
+/// source is `source_id`. Returns `None` (unlimited) when no limited range is
+/// active OR when `source_id` is a plane/phenomenon card or planar ability
+/// sentinel (CR 901). Single authority for source-bearing range gates.
+pub fn snapshot_for_source(state: &GameState, source_id: ObjectId) -> Option<&RangeSnapshot> {
+    if crate::game::planechase::is_range_exempt_planar_source(state, source_id) {
+        return None;
+    }
+    state.range_snapshot.as_ref()
+}
+
+/// CR 801.7 + CR 801.7a + CR 801.18: true iff `event` happened entirely within
+/// `observer`'s range of influence for a triggered ability on `source_id`.
+///
+/// For `GameEvent::ZoneChanged`, `before_state` selects the CR 801.7a state
+/// side: `true` for look-back triggers (leaves-the-battlefield, dies, etc.,
+/// reading `record.controller` / `record.owner`) and `false` for arrival
+/// triggers (reading `record.arrival.controller` / `record.arrival.owner`, plus
+/// battlefield battle protector when entering the battlefield).
+///
+/// Planar trigger sources (CR 801.18) are always exempt via
+/// [`snapshot_for_source`]. Exhaustive match (no wildcard) so new `GameEvent`
+/// variants must classify their range participants at compile time.
+pub fn trigger_event_in_range(
+    state: &GameState,
+    source_id: ObjectId,
+    observer: PlayerId,
+    event: &crate::types::events::GameEvent,
+    before_state: bool,
+) -> bool {
+    let Some(snapshot) = snapshot_for_source(state, source_id) else {
+        return true;
+    };
+    event_participants_in_range(state, snapshot, observer, event, before_state)
+}
+
+fn event_participants_in_range(
+    state: &GameState,
+    snapshot: &RangeSnapshot,
+    observer: PlayerId,
+    event: &crate::types::events::GameEvent,
+    before_state: bool,
+) -> bool {
+    use crate::game::combat::AttackTarget;
+    use crate::types::ability::TargetRef;
+    use crate::types::events::GameEvent;
+    use crate::types::zones::Zone;
+
+    let p_ok = |pid: PlayerId| player_in_range(snapshot, observer, pid);
+    let o_ok = |oid: ObjectId| object_in_range(state, snapshot, observer, oid);
+    let o_ok_before = |oid: ObjectId| {
+        if before_state {
+            if let Some(lki) = state.lki_cache.get(&oid) {
+                return p_ok(lki.controller);
+            }
+        }
+        o_ok(oid)
+    };
+    let t_ok = |target: &TargetRef| match target {
+        TargetRef::Player(pid) => p_ok(*pid),
+        TargetRef::Object(oid) => o_ok(*oid),
+    };
+    let atk_ok = |target: &AttackTarget| match target {
+        AttackTarget::Player(pid) => p_ok(*pid),
+        AttackTarget::Planeswalker(oid) | AttackTarget::Battle(oid) => o_ok(*oid),
+    };
+
+    match event {
+        // Purely global / non-player / debug events
+        GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
+        | GameEvent::PhaseChanged { .. }
+        | GameEvent::MulliganStarted
+        | GameEvent::GameOver { .. }
+        | GameEvent::DayNightChanged { .. }
+        | GameEvent::DebugActionUsed { .. }
+        | GameEvent::DebugPermissionGranted { .. }
+        | GameEvent::DebugPermissionRevoked { .. } => true,
+
+        // Single-player events
+        GameEvent::TurnStarted { player_id, .. }
+        | GameEvent::PhaseChangedFor {
+            player: player_id, ..
+        }
+        | GameEvent::PriorityPassed { player_id }
+        | GameEvent::ManaBurn { player_id, .. }
+        | GameEvent::ManaRecolored { player_id, .. }
+        | GameEvent::PlayerLost { player_id, .. }
+        | GameEvent::CardsDrawn { player_id, .. }
+        | GameEvent::PlayerPhasedOut { player_id }
+        | GameEvent::PlayerPhasedIn { player_id }
+        | GameEvent::PlayerEliminated { player_id }
+        | GameEvent::CrimeCommitted { player_id }
+        | GameEvent::PlayerPerformedAction { player_id, .. }
+        | GameEvent::FaceDilemmaPlaced { player_id }
+        | GameEvent::MonarchChanged { player_id }
+        | GameEvent::CityBlessingGained { player_id }
+        | GameEvent::EnduringStoryGained { player_id }
+        | GameEvent::DieRollIgnored { player_id, .. }
+        | GameEvent::CoinFlipped { player_id, .. }
+        | GameEvent::RoomEntered { player_id, .. }
+        | GameEvent::DungeonCompleted { player_id, .. }
+        | GameEvent::PlanarDieRolled { player_id, .. }
+        | GameEvent::InitiativeTaken { player_id }
+        | GameEvent::AttractionsRolledToVisit { player_id, .. }
+        | GameEvent::CompanionRevealed {
+            player: player_id, ..
+        }
+        | GameEvent::CompanionMovedToHand {
+            player: player_id, ..
+        }
+        | GameEvent::EnergyChanged {
+            player: player_id, ..
+        }
+        | GameEvent::SpeedChanged {
+            player: player_id, ..
+        }
+        | GameEvent::PlayerCounterChanged {
+            player: player_id, ..
+        }
+        | GameEvent::ManaExpended { player_id, .. }
+        | GameEvent::ShortcutRepetition {
+            controller: player_id,
+            ..
+        }
+        | GameEvent::UnTellPerformed {
+            player: player_id, ..
+        }
+        | GameEvent::PhraseSaid {
+            player: player_id, ..
+        }
+        | GameEvent::StartingPlayerContest {
+            winner: player_id, ..
+        } => p_ok(*player_id),
+
+        GameEvent::ExtraTurnCreated { player_id, anchor } => p_ok(*player_id) && p_ok(*anchor),
+        GameEvent::HiddenSearchViewed {
+            searcher, audience, ..
+        } => p_ok(*searcher) && audience.iter().all(|&pid| p_ok(pid)),
+        GameEvent::ChosenNumbersRevealed { numbers } => numbers.iter().all(|&(pid, _)| p_ok(pid)),
+        GameEvent::PhysicalContestStarted { participants, .. }
+        | GameEvent::PhysicalContestResolved { participants, .. } => {
+            participants.iter().all(|&pid| p_ok(pid))
+        }
+        GameEvent::Clash {
+            controller,
+            opponent,
+            ..
+        } => p_ok(*controller) && p_ok(*opponent),
+
+        // Single-object events
+        GameEvent::PermanentTapped {
+            object_id,
+            caused_by,
+            ..
+        } => o_ok(*object_id) && caused_by.is_none_or(o_ok),
+        GameEvent::PermanentUntapped { object_id }
+        | GameEvent::PermanentPhasedOut { object_id, .. }
+        | GameEvent::PermanentPhasedIn { object_id }
+        | GameEvent::StackPushed { object_id }
+        | GameEvent::StackResolved { object_id, .. }
+        | GameEvent::DamageCleared { object_id }
+        | GameEvent::BecameForetold { object_id }
+        | GameEvent::ObjectIntensified { object_id, .. }
+        | GameEvent::Evolved { object_id }
+        | GameEvent::TokenCreated { object_id, .. }
+        | GameEvent::ObjectConjured { object_id, .. }
+        | GameEvent::CardCopyCreated { object_id, .. }
+        | GameEvent::Transformed { object_id }
+        | GameEvent::Flipped { object_id }
+        | GameEvent::Specialized { object_id, .. }
+        | GameEvent::TurnedFaceUp { object_id, .. }
+        | GameEvent::TurnedFaceDown { object_id }
+        | GameEvent::Regenerated { object_id }
+        | GameEvent::CreatureSuspected { object_id }
+        | GameEvent::CreatureNoLongerSuspected { object_id }
+        | GameEvent::Detained { object_id }
+        | GameEvent::BecamePrepared { object_id }
+        | GameEvent::BecameUnprepared { object_id }
+        | GameEvent::CaseSolved { object_id }
+        | GameEvent::ClassLevelGained { object_id, .. }
+        | GameEvent::ReplacementApplied {
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::ChaosEnsued {
+            plane_id: object_id,
+        }
+        | GameEvent::PowerToughnessChanged { object_id, .. } => o_ok(*object_id),
+
+        GameEvent::EffectResolved {
+            source_id, subject, ..
+        } => {
+            o_ok(*source_id)
+                && subject
+                    .as_deref()
+                    .is_none_or(|snap| o_ok(snap.identity.object_id))
+        }
+        GameEvent::GotchaSaid {
+            source, returns, ..
+        } => o_ok(source.reference.object_id) && o_ok(returns.reference.object_id),
+        GameEvent::ResolutionHalted { involved } => involved.iter().all(|&oid| o_ok(oid)),
+
+        // Player + object events
+        GameEvent::SpellCast {
+            controller,
+            object_id,
+            ..
+        }
+        | GameEvent::Firebend {
+            controller,
+            source_id: object_id,
+        }
+        | GameEvent::Airbend {
+            controller,
+            source_id: object_id,
+        }
+        | GameEvent::Earthbend {
+            controller,
+            source_id: object_id,
+        }
+        | GameEvent::Waterbend {
+            controller,
+            source_id: object_id,
+        }
+        | GameEvent::CascadeMissed {
+            controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::XValueChosen {
+            player: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::AbilityActivated {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::ManaAdded {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::TappedForMana {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::ManaAbilityProduced {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::ManaPoolEmptied {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::Foretold {
+            player_id: controller,
+            object_id,
+        }
+        | GameEvent::CardDrawn {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::LandPlayed {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::Milled {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::SpellCastCancelled {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::CounterAdded {
+            actor: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::ObjectTouched {
+            player: controller,
+            object_id,
+        }
+        | GameEvent::ContinuousEffectEnded {
+            player: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::Cycled {
+            player_id: controller,
+            object_id,
+        }
+        | GameEvent::RoomDoorUnlocked {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::BecomesPlotted {
+            player_id: controller,
+            object_id,
+        }
+        | GameEvent::SchemeSetInMotion {
+            player_id: controller,
+            scheme_id: object_id,
+        }
+        | GameEvent::SchemeAbandoned {
+            player_id: controller,
+            scheme_id: object_id,
+        }
+        | GameEvent::AttractionOpened {
+            player_id: controller,
+            object_id,
+        }
+        | GameEvent::ContraptionAssembled {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::StickerPlaced {
+            player_id: controller,
+            object_id,
+            ..
+        }
+        | GameEvent::AttractionVisited {
+            player_id: controller,
+            attraction_id: object_id,
+            ..
+        }
+        | GameEvent::ContraptionCranked {
+            player_id: controller,
+            contraption_id: object_id,
+            ..
+        }
+        | GameEvent::NinjutsuActivated {
+            player_id: controller,
+            source_id: object_id,
+        }
+        | GameEvent::KeywordAbilityActivated {
+            player_id: controller,
+            source_id: object_id,
+            ..
+        }
+        | GameEvent::VoteCast {
+            voter: controller,
+            source_id: object_id,
+            ..
+        } => p_ok(*controller) && o_ok(*object_id),
+
+        GameEvent::CounterRemoved { object_id, .. } => o_ok(*object_id),
+        GameEvent::VoteResolved { source_id, .. } => o_ok(*source_id),
+        GameEvent::Discarded {
+            player_id,
+            object_id,
+            source_id,
+        } => p_ok(*player_id) && o_ok(*object_id) && source_id.is_none_or(o_ok),
+        GameEvent::CardsRevealed {
+            player, card_ids, ..
+        } => p_ok(*player) && card_ids.iter().all(|&oid| o_ok(oid)),
+        GameEvent::CardPredicateGuessMade {
+            player_id,
+            source_id,
+            ..
+        }
+        | GameEvent::CardNamed {
+            player_id,
+            source_id,
+            ..
+        } => p_ok(*player_id) && source_id.is_none_or(o_ok),
+        GameEvent::DieRolled {
+            player_id,
+            pre_entry_source,
+            ..
+        } => p_ok(*player_id) && pre_entry_source.is_none_or(o_ok),
+        GameEvent::RingTemptsYou {
+            player_id,
+            chosen_bearer,
+        } => p_ok(*player_id) && chosen_bearer.is_none_or(o_ok),
+        GameEvent::Planeswalked {
+            player_id,
+            from,
+            to,
+        } => p_ok(*player_id) && from.is_none_or(o_ok) && to.is_none_or(o_ok),
+        GameEvent::SagaChapterAbilityResolved {
+            saga, controller, ..
+        } => p_ok(*controller) && o_ok(saga.identity.reference.object_id),
+
+        // Multi-object / merge / copy / counter events
+        GameEvent::Mutated {
+            merged_id,
+            merging_id,
+            controller,
+        } => p_ok(*controller) && o_ok(*merged_id) && o_ok(*merging_id),
+        GameEvent::Augmented {
+            merged_id,
+            augmenting_id,
+            controller,
+        } => p_ok(*controller) && o_ok(*merged_id) && o_ok(*augmenting_id),
+        GameEvent::Melded {
+            object_id,
+            partner_id,
+            controller,
+        } => p_ok(*controller) && o_ok(*object_id) && o_ok(*partner_id),
+        GameEvent::SpellCopied {
+            controller,
+            object_id,
+            original_id,
+            ..
+        } => p_ok(*controller) && o_ok(*object_id) && o_ok(*original_id),
+        GameEvent::ArmyAmassed {
+            object_id,
+            source_id,
+            controller,
+        } => p_ok(*controller) && o_ok(*object_id) && o_ok(*source_id),
+        GameEvent::Explored { explorer, .. } => explorer
+            .as_deref()
+            .is_none_or(|snap| o_ok(snap.identity.object_id)),
+        GameEvent::CreatureExerted {
+            object_id, player, ..
+        } => o_ok(*object_id) && player.is_none_or(p_ok),
+        GameEvent::CreatureEnlisted {
+            attacker, tapped, ..
+        } => o_ok(*attacker) && o_ok(*tapped),
+        GameEvent::CreatureDestroyed {
+            object_id,
+            source_id,
+            ..
+        } => o_ok_before(*object_id) && source_id.is_none_or(o_ok),
+        GameEvent::PermanentSacrificed {
+            object_id,
+            player_id,
+            ..
+        } => p_ok(*player_id) && o_ok_before(*object_id),
+        GameEvent::CreatureExploited {
+            exploiter,
+            sacrificed,
+            record,
+            ..
+        } => o_ok(*exploiter) && (o_ok_before(*sacrificed) || p_ok(record.controller)),
+        GameEvent::ControllerChanged {
+            object_id,
+            old_controller,
+            new_controller,
+            ..
+        } => {
+            if before_state {
+                p_ok(*old_controller)
+            } else {
+                o_ok(*object_id) && p_ok(*new_controller)
+            }
+        }
+        GameEvent::SpellCountered {
+            object_id,
+            countered_by,
+            countered_by_controller,
+        } => o_ok(*object_id) && o_ok(*countered_by) && p_ok(*countered_by_controller),
+        GameEvent::Attached {
+            attachment_id,
+            target,
+        } => o_ok(*attachment_id) && t_ok(target),
+        GameEvent::Unattached {
+            attachment_id,
+            old_target,
+        } => o_ok(*attachment_id) && t_ok(old_target),
+        GameEvent::BecomesTarget {
+            target,
+            source_id,
+            source_controller,
+            ..
+        } => t_ok(target) && o_ok(*source_id) && p_ok(*source_controller),
+        GameEvent::VehicleCrewed {
+            vehicle_id,
+            source,
+            creatures,
+        } => {
+            vehicle_id.is_none_or(o_ok)
+                && source.is_none_or(|s| o_ok(s.object_id))
+                && creatures.iter().all(|&c| o_ok(c))
+        }
+        GameEvent::Stationed {
+            spacecraft_id,
+            creature_id,
+            ..
+        } => o_ok(*spacecraft_id) && o_ok(*creature_id),
+        GameEvent::Saddled {
+            mount_id,
+            source,
+            creatures,
+        } => {
+            mount_id.is_none_or(o_ok)
+                && source.is_none_or(|s| o_ok(s.object_id))
+                && creatures.iter().all(|&c| o_ok(c))
+        }
+
+        // CR 801.7a: zone changes use before-state or after-state authorities
+        // as appropriate for the observing trigger (see Extractor Demon example).
+        GameEvent::ZoneChanged {
+            object_id,
+            from,
+            to,
+            record,
+        } => {
+            if before_state {
+                let auth = if matches!(from, Some(Zone::Battlefield | Zone::Stack)) {
+                    record.controller
+                } else {
+                    record.owner
+                };
+                p_ok(auth)
+            } else if *to == Zone::Battlefield {
+                p_ok(record.arrival.controller) || o_ok(*object_id)
+            } else if *to == Zone::Stack {
+                p_ok(record.arrival.controller)
+            } else {
+                p_ok(record.arrival.owner)
+            }
+        }
+
+        // Life & damage events
+        GameEvent::LifeChanged { player_id, .. } => p_ok(*player_id),
+        GameEvent::DamageDealt {
+            source_id, target, ..
+        }
+        | GameEvent::DamagePrevented {
+            source_id, target, ..
+        } => o_ok(*source_id) && t_ok(target),
+        GameEvent::CombatDamageDealtToPlayer {
+            player_id,
+            source_amounts,
+            ..
+        } => p_ok(*player_id) && source_amounts.iter().all(|&(src, _)| o_ok(src)),
+
+        // Combat events — CR 801.7 Aura example:
+        // AttackerBecameBlocked carries only the attacker;
+        // AttackerBecameBlockedByFilteredBlocker also carries the blocker.
+        GameEvent::AttackersDeclared {
+            attacker_ids,
+            defending_player,
+            attacks,
+            ..
+        } => {
+            p_ok(*defending_player)
+                && attacker_ids.iter().all(|&oid| o_ok(oid))
+                && attacks
+                    .iter()
+                    .all(|(oid, target)| o_ok(*oid) && atk_ok(target))
+        }
+        GameEvent::BlockersDeclared { assignments, .. } => assignments
+            .iter()
+            .all(|&(blocker, attacker)| o_ok(blocker) && o_ok(attacker)),
+        GameEvent::AttackerBecameBlocked { attacker, .. } => o_ok(*attacker),
+        GameEvent::AttackerBecameBlockedByFilteredBlocker { attacker, blocker } => {
+            o_ok(*attacker) && o_ok(*blocker)
+        }
+        GameEvent::CombatTaxPaid { player, .. } => p_ok(*player),
+        GameEvent::CombatTaxDeclined { player, dropped } => {
+            p_ok(*player) && dropped.iter().all(|&oid| o_ok(oid))
+        }
+
+        // Recursive trigger event
+        GameEvent::AbilityTriggered {
+            source_id,
+            controller,
+            causes,
+            ..
+        } => {
+            p_ok(*controller)
+                && o_ok(*source_id)
+                && causes.iter().all(|cause| {
+                    event_participants_in_range(state, snapshot, observer, cause, before_state)
+                })
+        }
+    }
 }

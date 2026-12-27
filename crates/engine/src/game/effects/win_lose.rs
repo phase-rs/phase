@@ -24,6 +24,11 @@ use crate::game::static_abilities::player_has_cant_win;
 /// ref (CR 603.7c) — `extract_target_filter_from_effect` filters context
 /// refs out of stack-time target slots, so `ability.targets` is empty even
 /// though the effect names a specific subject.
+// Tripwire (CR 801.15 / CR 801.17): no `DrawTheGame` or `RestartGame` effect
+// variant exists today. When either is added, it MUST implement limited-range
+// semantics: CR 801.15 draws only for the controller and players in their
+// range (leaving remaining players playing); CR 801.17 restarts are exempt
+// from limited range (all players participate in the new game).
 pub fn resolve_lose(
     state: &mut GameState,
     ability: &ResolvedAbility,

@@ -321,10 +321,13 @@ pub fn closest_chooser_left(
 ///
 /// Returns all living players not on the given player's team, in seat order.
 ///
-/// CR 801.10: under a limited range of influence this is further narrowed to
-/// the opponents within `player`'s own range — the subject IS the observer,
-/// so no other controller is consulted. `None` snapshot ⟺ unlimited: the
-/// fast path below preserves today's semantics exactly.
+/// CR 801.10 + CR 801.14: under a limited range of influence this is further
+/// narrowed to the opponents within `player`'s own range — the subject IS the
+/// observer, so no other controller is consulted. Both ordinary opponent
+/// effects (801.10) and "you win" opponent elimination (801.14: in-range
+/// opponents lose instead; others keep playing) rely on this narrowing.
+/// `None` snapshot ⟺ unlimited: the fast path below preserves today's
+/// semantics exactly.
 pub fn opponents(state: &GameState, player: PlayerId) -> Vec<PlayerId> {
     let Some(snapshot) = state.range_snapshot.as_ref() else {
         return opponents_unlimited(state, player);

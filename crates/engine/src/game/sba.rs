@@ -2572,20 +2572,40 @@ fn check_world_rule(
         return;
     }
 
-    // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
-    // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
-    // borrow ends before the `into_iter()` consume below.
-    #[expect(clippy::disallowed_methods, reason = "timestamp order")]
-    let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
-    // CR 704.5k: on a tie for newest (shortest time held), all of them die.
-    let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
-
     // If tied, every world permanent is doomed; otherwise the unique newest survives.
-    let mut doomed: Vec<ObjectId> = worlds
-        .into_iter()
-        .filter(|(_, ts)| tied || *ts != newest)
-        .map(|(id, _)| id)
-        .collect();
+    // CR 801.12: under a limited range of influence, the world rule applies to
+    // a permanent only if other world permanents are within its controller's
+    // range of influence.
+    let mut doomed: Vec<ObjectId> = match state.range_snapshot.as_ref() {
+        None => {
+            // CR 613.7a: survivor = shortest time held = highest acquisition timestamp.
+            // Safe: len >= 2. `newest`/`tied` are Copy and borrow `worlds` here, so the
+            // borrow ends before the `into_iter()` consume below.
+            #[expect(clippy::disallowed_methods, reason = "timestamp order")]
+            let newest = worlds.iter().map(|(_, ts)| *ts).max().unwrap();
+            // CR 704.5k: on a tie for newest (shortest time held), all of them die.
+            let tied = worlds.iter().filter(|(_, ts)| *ts == newest).count() > 1;
+            worlds
+                .into_iter()
+                .filter(|(_, ts)| tied || *ts != newest)
+                .map(|(id, _)| id)
+                .collect()
+        }
+        Some(snapshot) => worlds
+            .iter()
+            .filter_map(|(id, ts)| {
+                let controller = live_battlefield_object(state, id)?.controller;
+                let has_newer_or_tied = worlds.iter().any(|(other_id, other_ts)| {
+                    other_id != id
+                        && crate::game::range::object_in_range(
+                            state, snapshot, controller, *other_id,
+                        )
+                        && *other_ts >= *ts
+                });
+                has_newer_or_tied.then_some(*id)
+            })
+            .collect(),
+    };
     // Deterministic order (mirror check_role_uniqueness's stable iteration).
     doomed.sort_by_key(|id| id.0);
 

@@ -3285,7 +3285,7 @@ fn resolve_chooser(
                 // is asked directly; one outside it cannot make the choice, so
                 // the closest opponent left of the controller makes it instead.
                 if crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, ability.source_id),
                     ability.controller,
                     targeted_opponent,
                 ) {
@@ -3321,12 +3321,16 @@ fn resolve_chooser(
                 .next()
             {
                 Some(first) => Ok(first),
-                None if state.range_snapshot.is_some() => Ok(players::closest_chooser_left(
-                    state,
-                    ability.controller,
-                    crate::types::ability::PlayerRelation::Opponent,
-                )
-                .unwrap_or(ability.controller)),
+                None if crate::game::range::snapshot_for_source(state, ability.source_id)
+                    .is_some() =>
+                {
+                    Ok(players::closest_chooser_left(
+                        state,
+                        ability.controller,
+                        crate::types::ability::PlayerRelation::Opponent,
+                    )
+                    .unwrap_or(ability.controller))
+                }
                 None => Ok(ability.controller),
             }
         }
@@ -3358,7 +3362,7 @@ fn resolve_chooser(
                 crate::game::targeting::resolve_live_declared_player(state, ability, group)
             {
                 if crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, ability.source_id),
                     ability.controller,
                     player,
                 ) {
@@ -3371,14 +3375,14 @@ fn resolve_chooser(
                 )
                 .unwrap_or(ability.controller));
             }
-            if state.range_snapshot.is_some() {
+            if crate::game::range::snapshot_for_source(state, ability.source_id).is_some() {
                 if let Some(raw) =
                     crate::game::targeting::resolve_live_declared_player_ignoring_legality(
                         state, ability, group,
                     )
                 {
                     if !crate::game::range::player_in_range_opt(
-                        state.range_snapshot.as_ref(),
+                        crate::game::range::snapshot_for_source(state, ability.source_id),
                         ability.controller,
                         raw,
                     ) {

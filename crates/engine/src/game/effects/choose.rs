@@ -147,12 +147,10 @@ pub fn resolve(
     // their own range), so no special case is needed. Fallback `None` (no
     // living appropriate seat at all) keeps the no-eligible-chooser no-op
     // above — the same fail-closed shape.
-    let choosing_player = if state.range_snapshot.is_some()
-        && !crate::game::range::player_in_range_opt(
-            state.range_snapshot.as_ref(),
-            ability.controller,
-            designated,
-        ) {
+    let range_snap = crate::game::range::snapshot_for_source(state, ability.source_id);
+    let choosing_player = if range_snap.is_some()
+        && !crate::game::range::player_in_range_opt(range_snap, ability.controller, designated)
+    {
         let relation = if matches!(
             chooser_ref,
             ControllerRef::Opponent | ControllerRef::TargetOpponent
@@ -226,7 +224,7 @@ pub fn resolve(
                 )
         });
         if let Some(sub) = guess_sub {
-            if state.range_snapshot.is_some()
+            if crate::game::range::snapshot_for_source(state, ability.source_id).is_some()
                 && matches!(choice_type, ChoiceType::Opponent { .. })
                 && choosing_player == ability.controller
             {
@@ -1503,26 +1501,30 @@ pub(crate) fn compute_options(
         ChoiceType::Opponent {
             restriction,
             distinctness,
-        } => players::choosable_opponents(state, choosing_player)
-            .iter()
-            .filter(|id| {
-                crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
-                    controller,
-                    **id,
-                )
-            })
-            .filter(|id| {
-                *distinctness != PlayerChoiceDistinctness::DistinctFromPriorChoices
-                    || !prior_choices.contains(id)
-            })
-            .filter(|id| {
-                restriction.as_ref().is_none_or(|filter| {
-                    super::matches_player_scope(state, **id, filter, choosing_player, source_id)
+        } => {
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            let base: Vec<PlayerId> = if range_snap.is_none() {
+                players::opponents_unlimited(state, choosing_player)
+                    .into_iter()
+                    .filter(|&id| players::player_exists_for_choice(state, id))
+                    .collect()
+            } else {
+                players::choosable_opponents(state, choosing_player)
+            };
+            base.iter()
+                .filter(|id| crate::game::range::player_in_range_opt(range_snap, controller, **id))
+                .filter(|id| {
+                    *distinctness != PlayerChoiceDistinctness::DistinctFromPriorChoices
+                        || !prior_choices.contains(id)
                 })
-            })
-            .map(|id| id.0.to_string())
-            .collect(),
+                .filter(|id| {
+                    restriction.as_ref().is_none_or(|filter| {
+                        super::matches_player_scope(state, **id, filter, choosing_player, source_id)
+                    })
+                })
+                .map(|id| id.0.to_string())
+                .collect()
+        }
         // CR 102.1: A player is one of the people in the game — so a seat that has LEFT
         // the game (CR 800.4) is not one of the people to choose among, and neither is a
         // phased-out seat (per the CR 702.26b MIRROR). CR 608.2d: the player can't choose
@@ -1541,14 +1543,14 @@ pub(crate) fn compute_options(
             .filter(|&&id| players::player_exists_for_choice(state, id))
             .filter(|&&id| {
                 crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, source_id),
                     choosing_player,
                     id,
                 )
             })
             .filter(|&&id| {
                 crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, source_id),
                     controller,
                     id,
                 )

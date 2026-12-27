@@ -188,11 +188,7 @@ impl DeckSizeRule {
     }
 }
 
-/// Configuration for the limited range of influence option.
-///
-/// The engine does not implement limited-range rules yet. This type preserves
-/// the full per-seat configuration shape so external boundaries can reject it
-/// explicitly until the corresponding game-rule support exists.
+/// Configuration for the limited range of influence option (CR 801).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RangeOfInfluenceConfig {
     /// The number of seats away that each player can influence by default.

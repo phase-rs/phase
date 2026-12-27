@@ -436,7 +436,8 @@ pub(crate) fn players_for_filter(
     // the effect that would affect them do nothing. This authority runs
     // pre-rebind, so `controller` IS the printed controller. `None`
     // snapshot ⟺ unlimited: the fast path returns the population untouched.
-    let Some(snapshot) = state.range_snapshot.as_ref() else {
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, source_id) else {
         return players;
     };
     players

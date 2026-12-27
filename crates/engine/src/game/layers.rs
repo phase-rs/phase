@@ -3211,7 +3211,7 @@ fn evaluate_condition_inner(
                 // within its controller's range of influence. `None` ⟺
                 // unlimited (transparent inside the helper).
                 && super::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    super::range::snapshot_for_source(state, source_id),
                     controller,
                     p.id,
                 )
@@ -3590,12 +3590,23 @@ fn evaluate_condition_inner(
         StaticCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
         // CR 702.195b: True when the controller has the enduring story designation.
         StaticCondition::HasEnduringStory => eval_has_enduring_story(state, controller),
-        // CR 801.11 (P2): `opponents()` already carries the range conjunct
-        // (players.rs), so the helper is range-gated; team totals give
-        // CR 810.10a semantics.
-        StaticCondition::OpponentPoisonAtLeast { count } => {
-            any_opponent_has_poison_at_least(state, controller, *count)
-        }
+        StaticCondition::OpponentPoisonAtLeast { count } => state
+            .players
+            .iter()
+            .filter(|player| player.id != controller)
+            // CR 801.11 (P2): a static ability gets information only from within
+            // its controller's range of influence. Conjunct form (not an
+            // `opponents()` swap: this arm has no liveness filter, so a swap
+            // would change unlimited-board behavior). `None` ⟺ unlimited.
+            // CR 801.18 (P3b): source-scoped snapshot (planar sources exempt).
+            .any(|player| {
+                player.poison_counters >= *count
+                    && super::range::player_in_range_opt(
+                        super::range::snapshot_for_source(state, source_id),
+                        controller,
+                        player.id,
+                    )
+            }),
         // CR 118.12a: "unless pays" conditions evaluate as false (restriction active).
         // This is a conservative but rules-correct default for cards like Ghostly
         // Prison: absent a per-attacker/per-blocker optional cost payment round-trip

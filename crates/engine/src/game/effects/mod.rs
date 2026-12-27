@@ -630,7 +630,7 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                 // out-of-range members of the scope do nothing. `None` ⟺
                 // unlimited (transparent inside the helper).
                 && crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    crate::game::range::snapshot_for_source(state, source_id),
                     controller,
                     p.id,
                 )
@@ -3490,7 +3490,9 @@ fn drain_active_repeat_until(state: &mut GameState, events: &mut Vec<GameEvent>)
                     }
                 }
                 RepeatUntilVerdict::Stop => {}
-                RepeatUntilVerdict::MandatoryLoopDraw => declare_mandatory_loop_draw(state, events),
+                RepeatUntilVerdict::MandatoryLoopDraw => {
+                    declare_mandatory_loop_draw(state, &[ability.controller], events)
+                }
             }
         }
         // CR 608.2c: resume a paused `WhileCondition` loop after the iteration's
@@ -3777,9 +3779,9 @@ enum RepeatUntilVerdict {
 ///     way to stop, so the game is a draw. Every other stalled iteration ends
 ///     the process (see the `Stop` arm).
 ///
-/// CR 104.4f / CR 801.16 (limited range of influence) cannot apply:
-/// `FormatConfig::reject_unimplemented_range_of_influence` refuses that option,
-/// so the draw is always the whole-game CR 104.4b outcome.
+/// CR 104.4f / CR 801.16: under a limited range of influence, the draw applies
+/// only to each involved controller and players within their range; otherwise
+/// it is the whole-game CR 104.4b outcome.
 fn repeat_until_verdict(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -3852,15 +3854,12 @@ fn repeat_until_verdict(
 /// `engine::reconcile_terminal_result`). Running that transition mid-resolution
 /// could replace `WaitingFor::GameOver` with a best-of-three sideboard prompt
 /// before the resolution unwinds.
-fn declare_mandatory_loop_draw(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    crate::game::elimination::end_game(
-        state,
-        crate::types::game_state::GameEnd {
-            winner: None,
-            cause: crate::types::game_state::GameEndCause::MandatoryLoop,
-        },
-        events,
-    );
+fn declare_mandatory_loop_draw(
+    state: &mut GameState,
+    involved_controllers: &[PlayerId],
+    events: &mut Vec<GameEvent>,
+) {
+    crate::game::elimination::mandatory_loop_draw(state, involved_controllers, events);
 }
 
 /// CR 303.4f + CR 614.12b + CR 614.1c + CR 614.13: Resume a multi-target
@@ -26932,7 +26931,7 @@ fn gate_player_for_context_ref(
     ability: &ResolvedAbility,
     resolved: Option<PlayerId>,
 ) -> Option<PlayerId> {
-    let Some(snapshot) = state.range_snapshot.as_ref() else {
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, ability.source_id) else {
         return resolved;
     };
     let observer = ability.original_controller.unwrap_or(ability.controller);
@@ -32675,7 +32674,7 @@ fn resolve_ability_chain_with_root_result(
                     RepeatUntilVerdict::Repeat => {}
                     RepeatUntilVerdict::Stop => return Ok(ResolutionProgress::Complete),
                     RepeatUntilVerdict::MandatoryLoopDraw => {
-                        declare_mandatory_loop_draw(state, events);
+                        declare_mandatory_loop_draw(state, &[ability.controller], events);
                         return Ok(ResolutionProgress::Complete);
                     }
                 }

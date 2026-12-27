@@ -5648,9 +5648,7 @@ pub(crate) fn matching_pending_stack_entry_ids(
     // authority for stack objects — read directly, since this also covers the
     // resolving entry, which `object_in_range` cannot see. `None` snapshot or
     // `None` observer ⟹ transparent (the fast path below).
-    let Some((snapshot, observer)) = state
-        .range_snapshot
-        .as_ref()
+    let Some((snapshot, observer)) = super::range::snapshot_for_source(state, ctx.source_id)
         .and_then(|snapshot| ctx.range_observer().map(|observer| (snapshot, observer)))
     else {
         return state
@@ -9470,8 +9468,8 @@ fn filter_inner_for_object(
     // affected (801.10), or read (801.11) by this spell/ability. `None`
     // snapshot ⟺ unlimited: that fast path skips the gate entirely.
     // Departed/lookup paths bypass: CR 801.7a before/after-state observation
-    // is P3b-owned (V-P2-10 pins the boundary).
-    if let Some(snapshot) = state.range_snapshot.as_ref() {
+    // is handled in `range::trigger_event_in_range`.
+    if let Some(snapshot) = super::range::snapshot_for_source(state, source_id) {
         if matches!(held, HeldObject::Live)
             && !matches!(controller_lookup, ControllerLookup::Departed(_))
         {
@@ -17358,7 +17356,10 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
     // (801.10), or read (801.11) by this spell/ability. `None` snapshot ⟺
     // unlimited and `None` observer ⟹ transparent: both fast paths skip the
     // gate entirely (projection/AI completeness is load-bearing on None).
-    if let Some(snapshot) = state.range_snapshot.as_ref() {
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    if let Some(snapshot) = source_id.map_or(state.range_snapshot.as_ref(), |id| {
+        super::range::snapshot_for_source(state, id)
+    }) {
         if let Some(observer) = source_controller {
             if !super::range::player_in_range(snapshot, observer, player_id) {
                 return false;

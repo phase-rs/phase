@@ -5221,6 +5221,22 @@ fn collect_matching_triggers_inner(
                 ) if *object_id == obj_id => side.participant(*old_controller, *new_controller),
                 _ => controller,
             };
+            // CR 801.7 + CR 801.7a + CR 801.18: a triggered ability doesn't
+            // trigger unless its event happens entirely within its source's
+            // controller's range of influence (using before/after state for
+            // zone moves; planar sources exempt).
+            if !super::range::trigger_event_in_range(
+                state,
+                obj_id,
+                controller,
+                event,
+                matches!(
+                    trigger_observation_time(trig_def, event),
+                    TriggerObservationTime::ImmediatelyBefore
+                ),
+            ) {
+                continue;
+            }
             if !check_trigger_constraint_with_ref(
                 state,
                 trig_def,
@@ -9397,6 +9413,12 @@ fn collect_latched_batched_zone_triggers(
                 event,
                 Some(&*stamped),
                 &suppressors,
+            ) || !super::range::trigger_event_in_range(
+                state,
+                stamped.identity.reference.object_id,
+                stamped.lki.controller,
+                event,
+                matches!(observation_time, TriggerObservationTime::ImmediatelyBefore),
             ) || !matcher(event, &latched.definition, &stamped, state)
                 || !check_trigger_constraint_with_ref(
                     state,
@@ -24221,6 +24243,19 @@ fn delayed_whenever_event_firings(
         if !admitted || !scope.accepts(event) {
             continue;
         }
+        // CR 801.7 + CR 801.7a + CR 801.18: delayed trigger containment.
+        if !super::range::trigger_event_in_range(
+            state,
+            source_context.identity.reference.object_id,
+            source_context.lki.controller,
+            event,
+            matches!(
+                trigger_observation_time(trigger, event),
+                TriggerObservationTime::ImmediatelyBefore
+            ),
+        ) {
+            continue;
+        }
         let latched;
         let active_suppress_triggers =
             if let Some(immediately_before) = immediately_before_suppressors {
@@ -25400,6 +25435,16 @@ fn delayed_trigger_event_with_index(
                     .filter(|(_, e)| !scan.withholds(state, e))
                     .find(|(_, event)| {
                         mana_production_admits_trigger(event, ability)
+                            && super::range::trigger_event_in_range(
+                                state,
+                                source_context.identity.reference.object_id,
+                                source_context.lki.controller,
+                                event,
+                                matches!(
+                                    trigger_observation_time(trigger, event),
+                                    TriggerObservationTime::ImmediatelyBefore
+                                ),
+                            )
                             && matcher(event, trigger, source_context, state)
                     })
                     .map(|(idx, event)| (idx, event.clone()))
@@ -25472,7 +25517,17 @@ fn delayed_when_next_event_matches(
         .filter_map(|(idx, event)| {
             for (alternative, t) in alternatives.clone().enumerate() {
                 if let Some(matcher) = super::trigger_matchers::trigger_matcher(t.mode.clone()) {
-                    if matcher(event, t, source_context, state) {
+                    if super::range::trigger_event_in_range(
+                        state,
+                        source_context.identity.reference.object_id,
+                        source_context.lki.controller,
+                        event,
+                        matches!(
+                            trigger_observation_time(t, event),
+                            TriggerObservationTime::ImmediatelyBefore
+                        ),
+                    ) && matcher(event, t, source_context, state)
+                    {
                         return Some((idx, event.clone(), alternative));
                     }
                 }
