@@ -236,6 +236,47 @@ pub(crate) fn strip_first_tap_conditions(value: &mut serde_json::Value) -> usize
     }
 }
 
+/// Answers `runner`'s prompts with the highest-scoring legal action (earliest on ties), passing
+/// at priority, until `stop` holds.
+pub(crate) fn drive_until(
+    runner: &mut crate::game::scenario::GameRunner,
+    stop: impl Fn(&crate::types::game_state::GameState) -> bool,
+    score: impl Fn(&crate::types::actions::GameAction) -> i32,
+) {
+    use crate::types::actions::GameAction;
+    use crate::types::game_state::WaitingFor;
+    for _ in 0..80 {
+        let state = runner.state();
+        if stop(state) {
+            return;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            _ => crate::ai_support::legal_actions(state)
+                .into_iter()
+                .filter(|action| {
+                    !matches!(
+                        action,
+                        GameAction::PassPriority
+                            | GameAction::CancelCast
+                            | GameAction::UntapLandForMana { .. }
+                            | GameAction::UnspendPoolMana { .. }
+                            | GameAction::BackToManaPayment
+                            | GameAction::Concede { .. }
+                    )
+                })
+                .enumerate()
+                .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                .map_or(GameAction::PassPriority, |(_, action)| action),
+        };
+        let shown = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+    }
+    panic!("the drive did not stop: {:?}", runner.state().waiting_for);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::types::ability::{Effect, PlayerFilter, QuantityExpr, TargetFilter};

@@ -3,6 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { waitForPassReady } from "./passReady";
 
 // A drawn card flies to the slot the hand gives it once the draw commits. The
 // flight aims before that commit, so the slot is predicted: this compares the
@@ -214,14 +215,19 @@ async function load(
   await page.mouse.move(10, 10);
 }
 
+const turnPassButton = (page: Page) => page.getByRole("button", { name: /^(Pass Priority|Go to )/ });
+
 /** Pass priority until the active seat has drawn for the turn, and return its flight and settled card. */
 async function drawForTurn(
   page: Page, handCard: string, count: number, during?: () => Promise<void>, before?: () => Promise<void>,
 ) {
+  const pass = turnPassButton(page);
   // An empty hand already matches on the menu: wait for the player's priority.
-  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+  await expect(pass).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
+  // Wait before any test starts a glide that the draw must meet.
+  await waitForPassReady([pass]);
   await before?.();
   await page.keyboard.press("Space");
   // Something checked while the card is in the air.
@@ -265,9 +271,9 @@ function expectSameSlot(parked: Box, slot: Box, tolerance = 1.5) {
 
 /** Pass priority until the active opponent has drawn for the turn: a face-down card flies to the slot their hand gives it. */
 async function opponentDrawForTurn(page: Page, handCard: string, count: number) {
-  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await expect(page.locator(handCard)).toHaveCount(count);
   await recordFlights(page, handCard, count);
+  await waitForPassReady([turnPassButton(page)]);
   await page.keyboard.press("Space");
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
@@ -350,7 +356,9 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
       const frame = () => { setTimeout(read); requestAnimationFrame(frame); };
       requestAnimationFrame(frame);
     });
-    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+    await waitForPassReady([resolve]);
+    await resolve.click();
     await page.mouse.move(10, 10);
     await expect(cards).toHaveCount(7);
     await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
@@ -394,7 +402,9 @@ for (const [width, height] of [[1920, 1080], [2560, 1440]] as const) {
         return animate.call(this, keyframes, options);
       };
     });
-    await page.getByRole("button", { name: "Resolve", exact: true }).click();
+    const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+    await waitForPassReady([resolve]);
+    await resolve.click();
     await page.mouse.move(10, 10);
     await expect(cards).toHaveCount(7);
     await page.waitForTimeout(1200);
@@ -483,7 +493,7 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
           await raise();
           await expect(raisedHand).toHaveCount(1);
         }
-        await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
+        await waitForPassReady([turnPassButton(page)]);
         const frame = await stepFrames(page, phase);
         const path: PathPoint[] = [];
         const advance = async () => {
@@ -598,7 +608,6 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, 1);
-  await expect(page.getByRole("button", { name: /^(Pass Priority|Go to )/ })).toBeEnabled();
   await page.evaluate(() => {
     const seen = { flight: false };
     Object.assign(window, { opponentDraw: seen });
@@ -608,6 +617,7 @@ test("an opponent's draw flies nothing under reduced motion", async ({ page }) =
     };
     requestAnimationFrame(sample);
   });
+  await waitForPassReady([turnPassButton(page)]);
   await page.keyboard.press("Space");
   await expect(page.locator("[data-opponent-hand-card]")).toHaveCount(5);
   await page.waitForTimeout(300);
@@ -703,7 +713,10 @@ for (const [width, height] of [[1920, 1080], [1366, 768]] as const) {
     await check("the drawn card");
     // Passing on to cleanup with eight cards asks for a discard.
     const prompt = page.getByRole("dialog", { name: /^Discard/ });
-    for (let pass = 0; pass < 20 && !(await prompt.isVisible()); pass++) {
+    const advance = turnPassButton(page);
+    for (let pass = 0; pass < 20; pass++) {
+      await waitForPassReady([advance], prompt);
+      if (await prompt.isVisible()) break;
       await page.keyboard.press("Space");
       await page.waitForTimeout(500);
     }
