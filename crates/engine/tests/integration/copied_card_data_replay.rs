@@ -5,6 +5,10 @@
 //! the Crimson Pulse was never solved. Format 14 changes both, so an older recording has to keep
 //! the lookup it was made with. A printed Key and a printed Case are the controls.
 //!
+//! In v0.148.0 the "Solved" triggered ability of a Case also triggered while the Case was not
+//! solved. Format 22 changes that (CR 702.169c), so the recordings with a Case keep the older
+//! reading too (`SolvedTriggerRules`).
+//!
 //! How the recordings were made, with the generator and its output, is in
 //! `tests/fixtures/copied_card_data_v0_148_v12.provenance`. Never regenerate them with a newer
 //! engine.
@@ -18,11 +22,12 @@ use engine::game::printed_cards::{
 };
 use engine::game::replay::{reconstruct_initial_state, ReplayError, ReplayPlayer};
 use engine::types::game_state::{
-    CopiedCardData, GameState, PersistedGameState, PersistedRestoreFinalization,
+    CopiedCardData, GameState, PersistedGameState, PersistedRestoreFinalization, SolvedTriggerRules,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::replay::ReplayLog;
+use engine::types::replay::{ReplayLog, SOLVED_TRIGGER_FORMAT_VERSION};
 
 const P0: PlayerId = PlayerId(0);
 
@@ -138,6 +143,48 @@ fn released_recordings_of_printed_cards_end_as_they_were_played() {
     }
 }
 
+/// The number of recorded actions of the printed Case after which the "Solved" upkeep trigger of
+/// the Case, which is not solved yet, is on the stack.
+const UNSOLVED_UPKEEP: u32 = 244;
+
+/// Whether the "Solved" upkeep trigger of an unsolved Case of the Crimson Pulse waits on the stack.
+fn unsolved_upkeep_trigger_waits(state: &GameState) -> bool {
+    state.phase == Phase::Upkeep
+        && state.stack.iter().any(|entry| {
+            let source = &state.objects[&entry.source_id];
+            source.name == "Case of the Crimson Pulse"
+                && source
+                    .case_state
+                    .as_ref()
+                    .is_some_and(|case| !case.is_solved)
+        })
+}
+
+/// Case of the Crimson Pulse: "Solved — At the beginning of your upkeep, discard your hand, then
+/// draw two cards." In the recording it triggers in the upkeep of an unsolved Case, and the
+/// recorded passes resolve it. The last format before `SOLVED_TRIGGER_FORMAT_VERSION` keeps that
+/// and replays to the recorded end. Under today's rule (CR 702.169c) there is no such trigger, so
+/// the same actions don't fit.
+#[test]
+fn an_older_recording_keeps_the_solved_trigger_of_an_unsolved_case() {
+    for (version, triggers) in [
+        (SOLVED_TRIGGER_FORMAT_VERSION - 1, true),
+        (SOLVED_TRIGGER_FORMAT_VERSION, false),
+    ] {
+        let mut player = loaded(PRINTED_CASE, version).expect("the recording loads");
+        let state = player.seek(UNSOLVED_UPKEEP).expect("the replay gets there");
+        assert_eq!(state.phase, Phase::Upkeep, "{version}");
+        assert_eq!(unsolved_upkeep_trigger_waits(state), triggers, "{version}");
+        let end = player.len();
+        let end = player.seek(end).map(facts).ok();
+        assert_eq!(
+            end.as_deref(),
+            triggers.then_some(PRINTED_CASE_END),
+            "{version}"
+        );
+    }
+}
+
 /// Seeking plays on from a checkpoint. The state has to be the same as when the recording is
 /// played straight through, forwards and backwards, also behind the restart of a match.
 #[test]
@@ -161,33 +208,49 @@ fn seeking_in_an_older_recording_gives_the_state_of_playing_it_through() {
     }
 }
 
-/// The older lookup belongs to the replay alone. A game started from the same header uses the
-/// current one, and so does a save made of a replayed state.
+/// The older rules belong to the replay alone. A game started from the same header uses the
+/// current ones, and so does a save made of a replayed state.
 #[test]
-fn the_older_lookup_stays_inside_the_replay() {
+fn the_older_rules_stay_inside_the_replay() {
     let mut player = loaded(COPIED_KEY, 12).unwrap();
     let end = player.len();
     let replayed = player.seek(end).unwrap().clone();
     assert_eq!(replayed.copied_card_data, CopiedCardData::HeldByPermanent);
+    assert_eq!(
+        replayed.solved_trigger_rules,
+        SolvedTriggerRules::AlsoWhileUnsolved
+    );
 
     let db = Arc::new(CardDatabase::from_integration_fixture().unwrap());
     let live = reconstruct_initial_state(player.header(), Some(&db), &ComboTable::default())
         .expect("the header starts a game");
     assert_eq!(live.copied_card_data, CopiedCardData::BroughtByAbility);
+    assert_eq!(
+        live.solved_trigger_rules,
+        SolvedTriggerRules::OnlyWhileSolved
+    );
 
-    let saved = serde_json::to_string(&PersistedGameState::capture(replayed)).unwrap();
-    let restored = serde_json::from_str::<PersistedGameState>(&saved)
-        .expect("the save decodes")
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .expect("the save prepares")
-        .finalize_after_rehydration(|state| {
-            rehydrate_game_from_card_db_with_finalization(
-                state,
-                &db,
-                CardDbRehydrationFinalization::Defer,
-            );
-            Ok(())
-        })
-        .expect("the save loads");
-    assert_eq!(restored.copied_card_data, CopiedCardData::BroughtByAbility);
+    let restore = |save: PersistedGameState| {
+        save.prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("the save prepares")
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    &db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+            .expect("the save loads")
+    };
+    let saved = serde_json::to_string(&PersistedGameState::capture(replayed.clone())).unwrap();
+    let written = restore(serde_json::from_str(&saved).expect("the save decodes"));
+    assert_eq!(written.copied_card_data, CopiedCardData::BroughtByAbility);
+    // Also a save that was never written out.
+    for restored in [written, restore(PersistedGameState::capture(replayed))] {
+        assert_eq!(
+            restored.solved_trigger_rules,
+            SolvedTriggerRules::OnlyWhileSolved
+        );
+    }
 }
