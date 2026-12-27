@@ -64,6 +64,7 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 # These tests exercise printed cards by parsing their Oracle text at runtime.
 # Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "agrus kos, wojek veteran",
     "alaborn grenadier",
     "arcane heist",
     "ash barrens",
@@ -80,15 +81,19 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "danitha, sword of hope",
     "dawnhand dissident",
     "doran, the siege tower",
+    "drana, kalastria bloodchief",
     "efreet flamepainter",
     "face yourself",
     "flourishing grapple",
     "hog-monkey rampage",
+    "irontread crusher",
     "kaheera, the orphanguard",
     "lake silencio",
     "lion umbra",
     "loot, the anomaly",
+    "moku, meandering drummer",
     "momentary blink",
+    "optimus prime, inspiring leader",
     "orcish captain",
     "pillar of flame",
     "prowl, stoic strategist",
@@ -100,6 +105,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "sakashima of a thousand faces",
     "sanctum lurker",
     "savage offensive",
+    "sigil blessing",
     "sojourner's companion",
     "sphinx of foresight",
     "spoils of the vault",
@@ -108,8 +114,10 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "tracker's instincts",
     "victor timely, wily tycoon",
     "voltaic visionary",
+    "wargling",
     "witherbloom apprentice",
     "yamabushi's flame",
+    "zealous persecution",
     "zimone the calculating",
 }
 

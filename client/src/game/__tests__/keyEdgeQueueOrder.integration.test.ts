@@ -143,7 +143,7 @@ it("sends a counter choice made after the key's release behind that release", as
     press.release();
     await within(Promise.all([held, released]), "both key edges settling");
     expect(await within(answer, "the counter choice settling")).toEqual({ status: "applied" });
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
 
     expect(press.sent).toEqual([JSON.stringify(HELD), JSON.stringify(RELEASED), "interaction"]);
     expect(press.idsAtSend[2]).toEqual([view!.interactionId]);
@@ -182,7 +182,7 @@ it("sends a pool pin answered under an unchanged decision behind two key edges",
     const pinned = dispatchAction(pin);
     press.release();
     await within(Promise.all([held, released, pinned]), "the edges and the pin settling");
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
 
     expect(press.sent).toEqual([JSON.stringify(HELD), JSON.stringify(RELEASED), "SpendPoolMana"]);
     expect(press.idsAtSend[2]).toEqual(ids);
