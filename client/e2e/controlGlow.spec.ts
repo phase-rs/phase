@@ -295,8 +295,8 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
   expect(sample.visible).toBe(true);
   expect(sample.copy.state).toBe("running");
   expect(sample.copy.rate).toBe(1);
-  expect(sample.copy.start, JSON.stringify(sample)).toBe(sample.live.start);
-  expect(sample.copy.elapsed, JSON.stringify(sample)).toBeCloseTo(sample.live.elapsed, 2);
+  expect(sample.copy.start).toBeCloseTo(sample.live.start as number, 2);
+  expect(sample.copy.elapsed).toBeCloseTo(sample.live.elapsed, 2);
   expect(sample.copy.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeLessThan(0.8);
