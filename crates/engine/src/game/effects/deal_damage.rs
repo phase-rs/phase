@@ -2428,7 +2428,8 @@ fn for_each_outside_card_face(
             match &choice.source {
                 // CR 400.11b: an opened pack's cards remain selectable.
                 OutsideGameChoiceSource::BoosterPack { card, .. }
-                | OutsideGameChoiceSource::Companion { card } => read(card),
+                | OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => read(card),
                 // Selecting a sideboard choice takes the pool entry, read
                 // above; a face-up exiled card is an object.
                 OutsideGameChoiceSource::Sideboard { .. }
@@ -5160,6 +5161,7 @@ fn damage_instruction_schedule(
     state: &GameState,
     ability: &ResolvedAbility,
     ctx: &DamageContext,
+    recipients: usize,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
         && replacement::damage_may_have_unpreventable_rider(
@@ -5173,14 +5175,20 @@ fn damage_instruction_schedule(
     };
     // CR 614.9 + CR 616.2: whole redirects can bring multiple hits
     // together before an amount-dependent replacement becomes applicable.
+    // CR 615.8 + CR 608.2f + CR 616.1: a "the next time" shield covers every
+    // recipient of one instruction, even across a replacement-order choice.
+    // Damage to a single recipient, with no excess to redirect, cannot be split.
+    let one_shot_may_be_split = (recipients > 1 || ctx.excess_recipient.is_some())
+        && replacement::damage_may_have_one_shot_shield(state);
     (pause_observers == DamagePauseObservers::All
         || replacement::damage_may_split(state)
-        || (!legacy_damage_portion(ability) && replacement::damage_may_require_allocation(state)))
-    .then_some(DamageBatchSchedule {
-        origin: DamageBatchOrigin::IndividualDamageInstruction,
-        pause_observers,
-        ..DamageBatchSchedule::default()
-    })
+        || (!legacy_damage_portion(ability)
+            && (replacement::damage_may_require_allocation(state) || one_shot_may_be_split)))
+        .then_some(DamageBatchSchedule {
+            origin: DamageBatchOrigin::IndividualDamageInstruction,
+            pause_observers,
+            ..DamageBatchSchedule::default()
+        })
 }
 
 fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
@@ -7392,13 +7400,7 @@ fn pause_for_resolution_division(
         )
         .map(|_| ());
     }
-    let player = ability
-        .target_chooser
-        .as_ref()
-        .and_then(|chooser| {
-            crate::game::targeting::resolve_effect_player_ref(state, ability, chooser)
-        })
-        .unwrap_or(ability.controller);
+    let player = crate::game::targeting::target_choosing_player(state, ability);
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;
@@ -7547,7 +7549,11 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    let recipients = ability
+        .distribution
+        .as_ref()
+        .map_or(effective_targets.len(), Vec::len);
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, recipients) {
         let portions = collect_deal_damage_portions(ability, &ctx, effective_targets, num_dmg);
         return run_object_damage_batch(
             state,
@@ -8275,9 +8281,10 @@ impl<'a> DivisionDamage<'a> {
                 {
                     result.life_loss = delivered;
                     // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
-                    // the applicable life total and honor can't-lose effects.
+                    // the applicable life total and honor effects that keep the
+                    // player in the game at 0 life.
                     result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
-                        && !crate::game::sba::player_has_cant_lose(state, *player);
+                        && !crate::game::sba::player_survives_zero_life(state, *player);
                 }
             }
             TargetRef::Object(id) => {
@@ -8913,7 +8920,9 @@ fn resolve_all_portions(
         return Ok(DamageTail::Caller);
     };
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    if let Some(schedule) =
+        damage_instruction_schedule(state, ability, &ctx, recipient_amounts.len())
+    {
         let portions = recipient_amounts
             .into_iter()
             .map(|(target, amount)| (ctx.clone(), target, amount))
@@ -9533,7 +9542,7 @@ fn resolve_each_player_portions(
     // damage is dealt (a teammate's damage or lifelink moves life totals).
     let portions = collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, portions.len()) {
         return run_object_damage_batch(
             state,
             ability,

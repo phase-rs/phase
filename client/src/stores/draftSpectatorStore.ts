@@ -20,7 +20,11 @@ interface DraftSpectatorState {
    * carried — the authority that listed the draft. Absent → this client's
    * hosting server via `detectServerUrl()`.
    */
-  watchDraft: (draftCode: string, serverUrl?: string) => Promise<void>;
+  watchDraft: (
+    draftCode: string,
+    serverUrl?: string,
+    opened?: { session: DraftSpectatorSession; view: SpectatorDraftView },
+  ) => Promise<void>;
   leave: () => void;
 }
 
@@ -38,21 +42,32 @@ export const useDraftSpectatorStore = create<DraftSpectatorState>((set, get) => 
   error: null,
   session: null,
 
-  watchDraft: async (draftCode, serverUrl) => {
+  watchDraft: async (draftCode, serverUrl, opened) => {
     const requestedCode = normalizeSpectatorDraftCode(draftCode);
-    if (!requestedCode || getEffectiveOffline()) return;
+    if (!requestedCode || getEffectiveOffline()) {
+      opened?.session.close();
+      return;
+    }
 
     get().leave();
     const requestId = ++draftSpectatorRequestId;
-    set({ draftCode: requestedCode, status: "connecting", error: null, view: null });
+    set({
+      draftCode: requestedCode,
+      status: opened ? "connected" : "connecting",
+      error: null,
+      view: opened?.view ?? null,
+    });
     try {
-      const url = import.meta.env.VITE_WS_URL ?? serverUrl ?? (await detectServerUrl());
-      if (
-        requestId !== draftSpectatorRequestId
-        || get().draftCode !== requestedCode
-        || getEffectiveOffline()
-      ) return;
-      const session = await connectDraftSpectator(url, requestedCode);
+      let session = opened?.session;
+      if (!session) {
+        const url = import.meta.env.VITE_WS_URL ?? serverUrl ?? (await detectServerUrl());
+        if (
+          requestId !== draftSpectatorRequestId
+          || get().draftCode !== requestedCode
+          || getEffectiveOffline()
+        ) return;
+        session = await connectDraftSpectator(url, requestedCode);
+      }
       if (requestId !== draftSpectatorRequestId || get().draftCode !== requestedCode) {
         session.close();
         return;

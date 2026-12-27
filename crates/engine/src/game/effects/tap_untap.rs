@@ -49,7 +49,7 @@ fn chosen_group_member_matches(
 ///   A chained "untap him"/"untap it" anaphor after a `SelfRef`-subject head
 ///   (The Incredible Hulk: "put a +1/+1 counter on him ... untap him") is
 ///   rewritten from `ParentTarget` to `SelfRef` at parse time by
-///   `sequence::patch_self_ref_head_tap_anaphor`, so it arrives here as
+///   `lower::patch_self_ref_head_tap_anaphor`, so it arrives here as
 ///   `SelfRef` and binds the source. Resolving the anaphor at parse time (where
 ///   the head's subject is still visible) is mandatory: by resolution time the
 ///   discriminator is erased — a declined "up to one target" anaphor (Tyvar
@@ -366,14 +366,16 @@ fn prompt_resolution_tap_untap_choice(
         // the requested tap state. Controller is deliberately not part of the
         // test: "You untap up to six lands" (Time Spiral) is open to any
         // player's tapped lands. CR 101.2: a permanent that can't become
-        // untapped (Blossombind) is no legal untap pick either, so it is left
-        // out of the pool and the bounds alike.
+        // tapped, or can't become untapped (Blossombind), is no legal pick
+        // either, so it is left out of the pool and the bounds alike.
         .filter(|id| {
             state.objects.get(id).is_some_and(|obj| match effect_kind {
                 EffectKind::Untap => {
                     obj.tapped && !crate::game::replacement::untap_would_be_prevented(state, *id)
                 }
-                EffectKind::Tap => !obj.tapped,
+                EffectKind::Tap => {
+                    !obj.tapped && !crate::game::restrictions::object_cant_tap(state, *id)
+                }
                 _ => true,
             })
         })
@@ -399,14 +401,13 @@ fn prompt_resolution_tap_untap_choice(
         // That is not a no-candidate situation and must NOT be silently treated
         // as resolved — re-check the exact predicate and let it fall through to
         // the normal target path (`return false`) so the unresolved-choice
-        // failure is preserved. A non-empty-but-under-filled pool likewise falls
-        // through so partial selections keep their existing behavior.
+        // failure is preserved.
         Err(_) => {
-            if eligible.is_empty()
-                && !crate::game::ability_utils::multi_target_needs_quantity_choice(
-                    state, ability, spec,
-                )
+            if crate::game::ability_utils::multi_target_needs_quantity_choice(state, ability, spec)
             {
+                return false;
+            }
+            if eligible.is_empty() {
                 events.push(GameEvent::EffectResolved {
                     kind: effect_kind,
                     source_id: ability.source_id,
@@ -414,7 +415,12 @@ fn prompt_resolution_tap_untap_choice(
                 });
                 return true;
             }
-            return false;
+            // CR 609.3: a non-empty pool smaller than the required minimum does
+            // as much as possible: every eligible permanent is picked.
+            crate::game::ability_utils::MultiTargetBounds {
+                min: eligible.len(),
+                max: eligible.len(),
+            }
         }
     };
 
@@ -430,7 +436,7 @@ fn prompt_resolution_tap_untap_choice(
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
         prior_choices: Default::default(),
         performed_by: None,
-        player: ability.controller,
+        player: crate::game::targeting::target_choosing_player(state, ability),
         cards: eligible,
         count: bounds.max,
         min_count: bounds.min,
@@ -703,7 +709,7 @@ mod tests {
     /// referent, so per CR 608.2b the part of the effect that needs it doesn't
     /// happen. (Hulk's `SelfRef`-head "untap him" never reaches this arm — it is
     /// rewritten to `SelfRef` at parse time by
-    /// `sequence::patch_self_ref_head_tap_anaphor`, then binds the source via the
+    /// `lower::patch_self_ref_head_tap_anaphor`, then binds the source via the
     /// `SelfRef` arm above.)
     ///
     /// Discrimination: this is the regression fence for the rejected

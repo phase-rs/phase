@@ -2515,6 +2515,7 @@ fn static_condition_uses_object_population(condition: &StaticCondition) -> bool 
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -2690,6 +2691,7 @@ fn static_condition_characteristic_reads_at(
         | StaticCondition::SourceIsSaddled
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceInZone { .. }
         | StaticCondition::EnchantedIsFaceDown
@@ -2835,6 +2837,7 @@ fn entered_object_perturbs_static_condition(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -3332,6 +3335,14 @@ fn evaluate_condition_inner(
             .objects
             .get(&source_id)
             .is_some_and(|obj| obj.harnessed),
+        // CR 719.3b + CR 702.169b: True when the source permanent has the solved
+        // designation. Same read as `ActivationRestriction::IsSolved`
+        // (`restrictions::check_activation_restrictions`).
+        StaticCondition::SourceIsSolved => state
+            .objects
+            .get(&source_id)
+            .and_then(|obj| obj.case_state.as_ref())
+            .is_some_and(|case| case.is_solved),
         // CR 301.5 + CR 303.4: True when source Aura/Equipment is attached to a
         // creature. A Player host (CR 303.4 + CR 702.5d) is never a creature, so
         // we filter to Object hosts via `as_object`.
@@ -4932,6 +4943,9 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | FilterProp::Cmc { value, .. }
             | FilterProp::PtComparison { value, .. },
         ) => quantity_expr_reads_zone(value, zone),
+        // CR 607.2a + CR 611.3a: the names are read from the linked cards in
+        // exile each time, so exile membership changes can change the answer.
+        FilterGrammarNode::Prop(FilterProp::SameNameAsExiledBySource) => zone == Zone::Exile,
         FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
         // No wildcard: a missed reader leaves a stale board, so a new variant
         // must be classified here. The walker already routes nested filters.
@@ -6142,6 +6156,7 @@ fn static_condition_reads_player_state(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired
@@ -6285,6 +6300,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired
@@ -8865,6 +8881,18 @@ pub(crate) fn collect_shared_active_continuous_effects(
         OffZoneStaticSources::Scan,
         &mut GatherPass::every(),
     )
+}
+
+/// CR 613.1d + CR 613.1e: whether an active effect sets types or colors of cards in
+/// a graveyard (Biotransference: "creature cards you own that aren't on the
+/// battlefield").
+pub(super) fn type_effect_reaches_graveyard(state: &GameState) -> bool {
+    collect_shared_active_continuous_effects(state)
+        .iter()
+        .any(|effect| {
+            matches!(effect.layer, Layer::Type | Layer::Color)
+                && continuous_effect_reaches_zone(state, &effect.affected_filter, Zone::Graveyard)
+        })
 }
 
 /// The shared gather narrowed to the modifications `keep` accepts, in the same
@@ -16630,6 +16658,18 @@ mod tests {
                 "phase {phase:?} with {begin_combat_starts} BeginCombat start(s)"
             );
         }
+    }
+
+    /// CR 607.2a + CR 611.3a: a filter naming the linked exiled cards reads exile
+    /// membership, and no other zone's.
+    #[test]
+    fn linked_exile_name_filter_reads_exile_membership() {
+        use crate::types::ability::{FilterProp, TargetFilter, TypedFilter};
+        let filter = TargetFilter::Typed(
+            TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
+        );
+        assert!(target_filter_reads_zone(&filter, Zone::Exile));
+        assert!(!target_filter_reads_zone(&filter, Zone::Graveyard));
     }
 
     /// CR 201.5a: the predicate is true exactly for grant bodies that name their granter.

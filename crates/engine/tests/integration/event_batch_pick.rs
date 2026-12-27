@@ -10,9 +10,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{
-    AbilityKind, Effect, FilterProp, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
-};
+use engine::types::ability::{AbilityKind, Effect, ResolvedAbility, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
@@ -21,7 +19,6 @@ use engine::types::keywords::{Keyword, KeywordKind, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -193,22 +190,6 @@ fn pick_one(runner: &mut GameRunner, pool: &[ObjectId], pick: ObjectId) {
 
 // ---------------------------------------------------------------- Godsend
 
-/// "with the same name as a card exiled with Godsend" is not read by the parser
-/// yet, so the ability forbids every spell. Give it the qualifier as printed; with
-/// it, Godsend also keeps track of the cards exiled with it (CR 607.2a).
-fn read_godsend_name_qualifier(runner: &mut GameRunner, godsend: ObjectId) {
-    let object = runner.state_mut().objects.get_mut(&godsend).unwrap();
-    let statics = std::sync::Arc::make_mut(&mut object.base_static_definitions);
-    let ban = statics
-        .iter_mut()
-        .find(|def| matches!(def.mode, StaticMode::CantBeCast { .. }))
-        .expect("the casting ban");
-    ban.affected = Some(TargetFilter::Typed(
-        TypedFilter::default().properties(vec![FilterProp::SameNameAsExiledBySource]),
-    ));
-    object.static_definitions = statics.clone().into();
-}
-
 struct Godsend {
     runner: GameRunner,
     godsend: ObjectId,
@@ -269,7 +250,6 @@ fn godsend_blocked_by_three_owned_by(owners: [PlayerId; 3]) -> Godsend {
     let unsummon = [(); 3].map(|()| instant(&mut scenario, P0, "Unsummon", UNSUMMON));
     let theft = instant(&mut scenario, P0, "Magnetic Theft", MAGNETIC_THEFT);
     let mut runner = scenario.build();
-    read_godsend_name_qualifier(&mut runner, godsend);
     attach_to(runner.state_mut(), godsend, bearer);
     attack(&mut runner, &[(bearer, P1), (other_attacker, P1)]);
     block(

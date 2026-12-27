@@ -589,7 +589,10 @@ fn effect_requires_targets(effect: &Effect) -> bool {
         | Effect::BecomeCopy { target, .. }
         | Effect::ExtraTurn { target, .. }
         | Effect::SkipNextStep { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::Animate { target, .. }
@@ -962,6 +965,24 @@ mod tests {
         assert_eq!(draw_count, 3);
     }
 
+    // CR 115.10a: "regenerate each creature you control" declares no target, so
+    // it neither requires nor exposes one.
+    #[test]
+    fn mass_regenerate_requires_and_exposes_no_target() {
+        let single = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::Single,
+        };
+        let mass = Effect::Regenerate {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: EffectScope::All,
+        };
+        assert!(effect_requires_targets(&single));
+        assert!(!effect_requires_targets(&mass));
+        assert!(crate::policies::effect_classify::extract_target_filter(&single).is_some());
+        assert!(crate::policies::effect_classify::extract_target_filter(&mass).is_none());
+    }
+
     // CR 701.60a: mass un-designation ("all suspected creatures are no longer
     // suspected", Absolving Lammasu) is a non-targeting population effect, so it
     // must NOT be scored as target-requiring. Only `EffectScope::Single`
@@ -1020,6 +1041,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: engine::types::ability::RedirectionLifetime::Continuous,
                     },
                 );
                 let mut object = make_object();

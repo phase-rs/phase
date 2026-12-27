@@ -306,6 +306,7 @@ pub fn resolve(
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
+                outside_game_subset: None,
                 suspended_vote: None,
             });
             events.push(GameEvent::EffectResolved {
@@ -357,6 +358,7 @@ pub(crate) fn seat_living_chooser(
         candidates: election.candidates,
         ability: Box::new(ability.clone()),
         purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+        outside_game_subset: None,
         suspended_vote: None,
     });
     None
@@ -1734,6 +1736,7 @@ fn advance_per_player_iteration(
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                        outside_game_subset: None,
                         suspended_vote: None,
                     });
                     state.push_per_player_zone_choice(
@@ -1839,6 +1842,7 @@ fn advance_per_player_iteration(
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                outside_game_subset: None,
                 suspended_vote: None,
             });
         }
@@ -1922,7 +1926,8 @@ fn take_frame_for_prompt(
         }
         ZoneOpponentChooserPurpose::Ordinary
         | ZoneOpponentChooserPurpose::BindReciprocalConsume
-        | ZoneOpponentChooserPurpose::SubstituteArranger => false,
+        | ZoneOpponentChooserPurpose::SubstituteArranger
+        | ZoneOpponentChooserPurpose::OutsideGameSubset => false,
     };
     if !frame_awaits_prompt || frame.ability.source_id != prompt_ability.source_id {
         return Err(EffectError::InvalidParam(
@@ -3220,6 +3225,11 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
 ) -> bool {
     match constraint {
         None => true,
+        Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) => {
+            crate::game::effects::search_library::selection_matches_each_filter(
+                state, chosen, filters,
+            )
+        }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
@@ -3402,7 +3412,8 @@ impl<'a> PreparedChooseFromZoneConstraint<'a> {
                 TotalManaValueReading::OffStackCard,
             )
             | (ChooseFromZoneConstraint::DistinctCardTypes { .. }, _)
-            | (ChooseFromZoneConstraint::SharesQualities { .. }, _) => {
+            | (ChooseFromZoneConstraint::SharesQualities { .. }, _)
+            | (ChooseFromZoneConstraint::MatchEachFilter { .. }, _) => {
                 selection_satisfies_constraint_with_mv_reading(
                     state,
                     chosen,
@@ -3835,6 +3846,101 @@ mod tests {
                 categories: vec![CoreType::Artifact, CoreType::Creature],
             }
         );
+    }
+
+    /// CR 608.2d + CR 205.2b: each chosen card claims its own slot.
+    #[test]
+    fn match_each_filter_assigns_one_card_per_slot() {
+        let mut state = GameState::new_two_player(42);
+        let mut make = |name: &str, types: &[CoreType]| {
+            let card_id = CardId(state.next_object_id);
+            let id = create_object(
+                &mut state,
+                card_id,
+                PlayerId(0),
+                name.to_string(),
+                Zone::Library,
+            );
+            state.objects.get_mut(&id).unwrap().card_types.core_types = types.to_vec();
+            id
+        };
+        let creature = make("Creature", &[CoreType::Creature]);
+        let creature2 = make("Creature B", &[CoreType::Creature]);
+        let land = make("Land", &[CoreType::Land]);
+        let land2 = make("Land B", &[CoreType::Land]);
+        let dual = make("Creature Land", &[CoreType::Land, CoreType::Creature]);
+        let dual2 = make("Creature Land B", &[CoreType::Land, CoreType::Creature]);
+
+        let slot = |filter: TypedFilter| TargetFilter::Typed(filter);
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+        };
+        let legal = |chosen: &[ObjectId], constraint: &ChooseFromZoneConstraint| {
+            selection_satisfies_constraint(&state, chosen, Some(constraint))
+        };
+        for chosen in [
+            vec![],
+            vec![creature],
+            vec![land],
+            vec![creature, land],
+            vec![dual, land],
+            vec![land, dual],
+            vec![dual, creature],
+            vec![creature, dual],
+            vec![dual, dual2],
+        ] {
+            assert!(legal(&chosen, &slots), "{chosen:?}");
+        }
+        for chosen in [
+            vec![creature, creature2],
+            vec![land, land2],
+            vec![dual, creature, land],
+        ] {
+            assert!(!legal(&chosen, &slots), "{chosen:?}");
+        }
+
+        // A repeated slot takes two, and `[creature or land, land]` needs
+        // backtracking when the land is submitted first.
+        let lands = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::land()), slot(TypedFilter::land())],
+        };
+        assert!(legal(&[land, land2], &lands));
+        let either = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![
+                TargetFilter::Or {
+                    filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+                },
+                slot(TypedFilter::land()),
+            ],
+        };
+        assert!(legal(&[land, creature], &either));
+        assert!(!legal(&[creature, creature2], &either));
+    }
+
+    /// Older saved constraints still load, the new tag round-trips, and an
+    /// unknown tag is an error.
+    #[test]
+    fn match_each_filter_serde_is_additive() {
+        let old = serde_json::json!({ "type": "DistinctCardTypes", "categories": ["Land"] });
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(old).unwrap(),
+            ChooseFromZoneConstraint::DistinctCardTypes {
+                categories: vec![CoreType::Land],
+            }
+        );
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Typed(TypedFilter::land())],
+        };
+        let value = serde_json::to_value(&slots).unwrap();
+        assert_eq!(value["type"], "MatchEachFilter");
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(value).unwrap(),
+            slots
+        );
+        assert!(serde_json::from_value::<ChooseFromZoneConstraint>(
+            serde_json::json!({ "type": "NoSuchConstraint" })
+        )
+        .is_err());
     }
 
     /// Regression: `ChooseFromZoneConstraint` must serialize internally tagged
