@@ -3299,7 +3299,6 @@ per-player target announcement.
 - Selfless Squire
 - Seraph
 - Shah of Naar Isle
-- Sharae of Numbing Depths
 - Siona, Captain of the Pyleas
 - Skewer Slinger
 - Skophos Maze-Warden
@@ -4420,7 +4419,6 @@ are outside the detector's class.
 - Nacatl War-Pride
 - Shadow of the Goblin
 - Shifting Shadow
-- Solitary Sanctuary
 - Soul Bleed
 - Stampede Surfer
 - Stormforged Armor

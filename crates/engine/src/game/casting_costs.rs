@@ -9434,7 +9434,7 @@ fn commit_deferred_spell_taps_and_energy(
         for id in tap.object_ids {
             match direction {
                 TapStateChange::Tap => {
-                    super::restrictions::tap_permanent_for_cost(state, id, events)?;
+                    super::restrictions::tap_permanent_for_cost(state, player, id, events)?;
                 }
                 TapStateChange::Untap => {
                     super::restrictions::untap_permanent_for_cost(state, id, events)?;
@@ -12070,6 +12070,7 @@ pub(crate) fn tap_creatures_signed_total_power(state: &GameState, ids: &[ObjectI
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pay_tap_creatures_selection(
     state: &mut GameState,
+    player: PlayerId,
     min_count: usize,
     count: usize,
     mode: TapCreaturesSelectionMode,
@@ -12090,7 +12091,7 @@ pub(crate) fn pay_tap_creatures_selection(
     for &id in chosen {
         match direction {
             TapStateChange::Tap => {
-                crate::game::restrictions::tap_permanent_for_cost(state, id, events)?;
+                crate::game::restrictions::tap_permanent_for_cost(state, player, id, events)?;
             }
             TapStateChange::Untap => {
                 crate::game::restrictions::untap_permanent_for_cost(state, id, events)?;
@@ -12300,6 +12301,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
         }
         pay_tap_creatures_selection(
             state,
+            player,
             min_count,
             count,
             mode,
@@ -25782,7 +25784,12 @@ fn auto_tap_mana_sources_inner(
                 )
                 .expect("auto-tap source must remain a live exact object")
                 {
-                    events.push(GameEvent::permanent_tapped(state, option.object_id, None));
+                    events.push(GameEvent::permanent_tapped(
+                        state,
+                        option.object_id,
+                        Some(player),
+                        None,
+                    ));
                 }
                 // CR 305.6 + CR 605.3: tapping a basic land for mana activates its
                 // intrinsic mana ability. It never moves the land, so it carries no
