@@ -9,7 +9,6 @@
 use crate::game::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::static_abilities::object_crew_power_contribution;
-use crate::types::card_type::CoreType;
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -110,12 +109,7 @@ pub(in crate::game) fn priority_tap_payment_announcements(
 ) -> PriorityTapPaymentAnnouncements {
     let controller = principal.semantic_holder();
     let can_tap_creature = |object_id: ObjectId| {
-        state.objects.get(&object_id).is_some_and(|object| {
-            object.controller == controller
-                && !object.tapped
-                && object.card_types.core_types.contains(&CoreType::Creature)
-                && !super::restrictions::object_cant_tap(state, object_id)
-        })
+        super::engine::is_tappable_creature_for_cost(state, object_id, controller)
     };
     let sorcery_speed = super::restrictions::is_sorcery_speed_window(state, controller);
     let mut crew = Vec::new();
@@ -139,9 +133,9 @@ pub(in crate::game) fn priority_tap_payment_announcements(
         }
         // CR 602.5 + CR 702.61a + CR 702.122a + CR 702.171a + CR 702.184a: Crew,
         // Saddle, and Station are non-mana activated abilities; omit announcements
-        // when split second or a `CantActivateDuring` static prohibits activating
-        // abilities of this permanent so `preflight_priority_window` never hits
-        // `ReducerRejected`.
+        // when split second, phasing (CR 702.26b) or a `CantActivateDuring` static
+        // prohibits activating abilities of this permanent so
+        // `preflight_priority_window` never hits `ReducerRejected`.
         if super::casting::non_mana_keyword_activation_block_reason(
             state,
             controller,

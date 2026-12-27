@@ -1711,8 +1711,11 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi",
+      "subtitleUpToDifferentNames": "Scegli fino a {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",
@@ -2078,8 +2081,8 @@
     },
     "revealUntilBottom": {
       "title": "Metti il resto in fondo",
-      "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
-      "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
+      "subtitle_one": "Metti {{count}} carta in fondo al tuo grimorio",
+      "subtitle_other": "Metti {{count}} carte in fondo al tuo grimorio in qualsiasi ordine",
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {
@@ -3036,6 +3039,7 @@
   "outsideGame": {
     "fromExile": "Dall'esilio",
     "fromCompanion": "Dal compagno",
+    "fromBasicLandSupply": "Dalla riserva di terre base",
     "fromSideboard": "Dalla sideboard",
     "fromBoosterPack": "Da una busta {{setCode}}",
     "fromCubeBoosterPack": "Da una busta del cube"
