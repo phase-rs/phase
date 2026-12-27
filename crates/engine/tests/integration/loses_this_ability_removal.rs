@@ -192,8 +192,9 @@ fn calming_licid_loses_its_own_ability_when_it_becomes_an_aura() {
 /// CR 611.2a: the removal states no duration, so it installs a `Duration::Permanent`
 /// effect and the loss still holds after the turn's cleanup step (CR 514.2).
 ///
-/// Revert probe: disable the `Duration::Permanent` default in `build_continuous_clause`
-/// and the installed effect is `UntilEndOfTurn`.
+/// Calming Licid also takes `Permanent` from the animate-then-attach default, so this test does
+/// not isolate the "loses this ability" default; `flanking_licid_type_exclusion_gets_no_removal`
+/// does.
 #[test]
 fn calming_licid_ability_loss_outlives_the_turn() {
     let mut scenario = GameScenario::new();

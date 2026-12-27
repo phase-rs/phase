@@ -39159,6 +39159,10 @@ fn calming_licid_loses_this_ability_is_a_stamped_single_ability_removal() {
 ///
 /// Revert probe: drop the `static_names_its_own_printed_ability` conjunct in
 /// `sub_targets_moved_card` and `forward_result` comes back `true`.
+///
+/// Synthetic text: Great Fang Chroniclers prints "…onto the battlefield, then this creature
+/// loses this ability", a tail the clause chunker does not cut, so the sentence is split here;
+/// nearest printed card: Great Fang Chroniclers.
 #[test]
 fn loses_this_ability_tail_does_not_forward_the_conjured_card() {
     let parsed = crate::parser::oracle::parse_oracle_text(
@@ -39267,7 +39271,9 @@ fn flanking_licid_type_exclusion_gets_no_removal() {
     );
     assert_eq!(*duration, Some(Duration::Permanent));
 
-    // Paired positive, on a modification set with NO attachable subtype: the
+    // Synthetic paired positive (Great Fang Chroniclers' printed ", then" tail is not
+    // chunked, so it is split into two sentences here; nearest printed card: Great Fang
+    // Chroniclers), on a modification set with NO attachable subtype: the
     // Great Fang Chroniclers tail lowers to a lone `RemoveSourceAbility`, so the
     // `Permanent` below can only come from the CR 113.10 removal arm. (A Licid
     // would be satisfied by the pre-existing animate-then-attach promotion
