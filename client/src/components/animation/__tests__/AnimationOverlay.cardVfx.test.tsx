@@ -33,7 +33,12 @@ import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
 import { CastArcAnimation } from "../CastArcAnimation.tsx";
 import { COUNTER_RIPPLE_MS, COUNTER_WASH_MS } from "../cardVfx/cardFlightSpecs.ts";
-import { BOARD_CAST_MS, boardFlightMs } from "../../../animation/boardMotion.ts";
+import {
+  BOARD_CAST_MS,
+  BOARD_LAND_PRESS_MS,
+  BOARD_LAND_PRESS_PEAK_MS,
+  boardFlightMs,
+} from "../../../animation/boardMotion.ts";
 import type { CardVfxSpec } from "../cardVfx/cardVfxSpecs.ts";
 import type { CardVfxLayerHandle } from "../cardVfx/CardVfxLayer.tsx";
 import type { ParticleCanvasHandle } from "../ParticleCanvas.tsx";
@@ -109,6 +114,8 @@ vi.mock("../ParticleCanvas.tsx", async () => {
 const X = 7;
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 const elves = gameObjectFactory.withId(X).named("Llanowar Elves").creature(1, 1);
+// Colossal Dreadmaw — 6/6 Dinosaur with trample for {4}{G}{G}.
+const dreadmaw = gameObjectFactory.withId(X).named("Colossal Dreadmaw").creature(6, 6);
 
 function stateWith(object: GameObject): GameState {
   return buildGameState({ objects: buildObjectMap({ ...object, display_visible_to_viewer: true }) });
@@ -127,6 +134,26 @@ const spellCast = { type: "SpellCast", data: { card_id: X, controller: 0, object
 
 function seedCast() {
   seed(spellCast, elves.inHand().build(), elves.params({ zone: "Stack" }).build());
+}
+
+function seedResolve(card: typeof elves, manaValue: number) {
+  const before = card.params({ zone: "Stack", incarnation: 3 }).build();
+  const after: GameObject = card.onBattlefield().params({ incarnation: 4 }).build();
+  const event = { type: "ZoneChanged", data: {
+    object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
+  } } as const;
+  seed(event, before, after);
+  const animated = useAnimationStore.getState().animationNewState!;
+  useAnimationStore.getState().setAnimationNewState({ ...animated, derived: { mana_values: { [X]: manaValue } } });
+  return event;
+}
+
+function landingSurface() {
+  const surface = document.createElement("div");
+  Object.defineProperty(surface, "offsetWidth", { configurable: true, value: 63 });
+  Object.defineProperty(surface, "offsetHeight", { configurable: true, value: 88 });
+  surface.getBoundingClientRect = () => new DOMRect(330, 180, 63, 88);
+  return surface;
 }
 
 function renderOverlay() {
@@ -367,6 +394,61 @@ describe("commit-owned cast and arrival", () => {
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
+  });
+
+  it("never raises WebGL landing dust for a Classic or reduced-motion arrival", () => {
+    // Classic: no WebGL layer is mounted, so the DOM landing press carries the mana band.
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    layer.supported = true;
+    const classicEvent = seedResolve(dreadmaw, 6);
+    const classicView = render(<div />);
+    renderOverlay();
+    const classicSurface = landingSurface();
+    const animate = vi.fn((_frames: Keyframe[], _options?: KeyframeAnimationOptions) => ({
+      cancel: vi.fn(),
+      finished: Promise.resolve(),
+    }));
+    Object.defineProperty(classicSurface, "animate", { configurable: true, value: animate });
+    classicView.container.appendChild(classicSurface);
+    commitPresentedState([classicEvent]);
+    const classicGeneration = useGameStore.getState().gameSessionGeneration;
+    act(() => takeCardLanding(X, 4, classicGeneration, 1, classicSurface));
+    expect(layer.present).not.toHaveBeenCalled();
+    expect(overlayCanvas()).toBeNull();
+    expect(castArcs()).toEqual([]);
+    expect(animate).toHaveBeenCalledTimes(1);
+    const [frames, timing] = animate.mock.calls[0]!;
+    expect(frames).toEqual([
+      { scale: "1 1" },
+      { scale: "1.04 0.93", offset: BOARD_LAND_PRESS_PEAK_MS / BOARD_LAND_PRESS_MS },
+      { scale: "1 1" },
+    ]);
+    expect(timing).toEqual({ duration: BOARD_LAND_PRESS_MS, easing: "linear" });
+    act(() => discardPresentationTail(1));
+    cleanup();
+
+    // Reduced motion: no layer and no travel; the still highlight carries the arrival.
+    vi.useFakeTimers();
+    motion.reduced = true;
+    usePreferencesStore.setState({ cardAnimationStyle: "webgl" });
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+    const reducedEvent = seedResolve(dreadmaw, 6);
+    const reducedView = render(<div />);
+    renderOverlay();
+    const reducedSurface = landingSurface();
+    const reducedAnimate = vi.fn();
+    Object.defineProperty(reducedSurface, "animate", { configurable: true, value: reducedAnimate });
+    reducedView.container.appendChild(reducedSurface);
+    commitPresentedState([reducedEvent]);
+    const reducedGeneration = useGameStore.getState().gameSessionGeneration;
+    act(() => takeCardLanding(X, 4, reducedGeneration, 1, reducedSurface));
+    expect(reducedSurface.querySelector("[data-arrival-flash]")).not.toBeNull();
+    expect(reducedAnimate).not.toHaveBeenCalled();
+    expect(layer.present).not.toHaveBeenCalled();
+    expect(castArcs()).toEqual([]);
+    expect(overlayCanvas()).toBeNull();
+    act(() => discardPresentationTail(1));
   });
 
   it.each(["minimal", "reduced motion", "speed zero"] as const)("commits without a cast flight at %s", (mode) => {

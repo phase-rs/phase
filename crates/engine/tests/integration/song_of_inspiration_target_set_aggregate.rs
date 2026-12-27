@@ -1635,6 +1635,7 @@ fn parked_declared_player_recorded_illegal_ignores_lists() {
     let runner = scenario.build();
     let mut state = runner.state().clone();
     state.current_trigger_event = Some(GameEvent::LifeChanged {
+        position: Default::default(),
         player_id: P1,
         amount: 0,
         new_total: engine::types::events::LifeTotalReading::default(),
@@ -3015,6 +3016,7 @@ fn snapshot_pause_illegal_player_contributes_nothing() {
 
     let mut state = runner.state().clone();
     state.current_trigger_event = Some(GameEvent::LifeChanged {
+        position: Default::default(),
         player_id: P1,
         amount: 0,
         new_total: engine::types::events::LifeTotalReading::default(),
