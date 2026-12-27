@@ -27837,6 +27837,7 @@ mod tests {
         );
         pending.trigger_event = Some(crate::types::events::GameEvent::PermanentTapped {
             object_id: member,
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
         });

@@ -3381,6 +3381,7 @@ mod tests {
 
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: ObjectId(7),
+            player: None,
             caused_by: None,
             incarnation: None,
         });
