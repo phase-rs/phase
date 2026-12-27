@@ -60949,6 +60949,7 @@ mod damage_redirect_target_serde_tests {
         );
     }
 }
+
 #[cfg(test)]
 mod cast_origin_serde_tests {
     use super::{ControllerRef, FilterProp, Zone};
