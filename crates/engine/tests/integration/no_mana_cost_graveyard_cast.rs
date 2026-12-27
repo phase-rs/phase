@@ -437,7 +437,8 @@ fn kentaro_keeps_the_cast_from_an_opponents_graveyard() {
 }
 
 /// CR 118.6a: an alternative cost with something to pay, for a cast from the
-/// hand, or for another player's cast doesn't make this cast free.
+/// hand, or for another player's cast doesn't make this cast free. P0's cards do cast
+/// another Lotus Bloom from the hand.
 #[test]
 fn another_alternative_cost_makes_no_graveyard_cast_free() {
     for (player, other) in [
@@ -451,8 +452,21 @@ fn another_alternative_cost_makes_no_graveyard_cast_free() {
             (P0, "Lurrus of the Dream-Den", Zone::Battlefield),
             (player, other, Zone::Battlefield),
             (P0, BLOOM, Zone::Graveyard),
+            (P0, BLOOM, Zone::Hand),
         ]);
         assert_refused(&mut r, ids[2]);
+        let to_pay = other == "Fist of Suns";
+        if to_pay {
+            fund(&mut r, "WUBRG");
+            assert_refused(&mut r, ids[2]);
+        }
+        let from_hand = cast(&mut r, ids[3]);
+        assert_eq!(from_hand.is_ok(), player == P0, "{other}: {from_hand:?}");
+        if player == P0 {
+            settle(&mut r, None);
+            assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
+            assert_eq!(pool(&r), 0, "{other}");
+        }
     }
 }
 
