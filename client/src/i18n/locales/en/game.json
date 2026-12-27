@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
   },
   "animation": {
-    "hiddenCard": "Hidden card"
+    "hiddenCard": "Hidden card",
+    "regenerated": "Regenerated"
   },
   "priorZoneChoices": {
     "heading": "Previous choices",
@@ -2162,8 +2163,8 @@
     },
     "revealUntilBottom": {
       "title": "Order the rest on the bottom",
-      "subtitle_one": "Put {{count}} revealed card on the bottom of your library",
-      "subtitle_other": "Put {{count}} revealed cards on the bottom of your library, in any order",
+      "subtitle_one": "Put {{count}} card on the bottom of your library",
+      "subtitle_other": "Put {{count}} cards on the bottom of your library, in any order",
       "hint": "Drag to reorder · position 1 ends up on top of this pile"
     }
   },
@@ -2772,6 +2773,12 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "payQuestion": "Pay {{cost}}?",
+    "payPlayerQuestion": "Have {{player}} pay {{cost}}?",
+    "pay": "Pay {{cost}}",
+    "dontPay": "Don't pay",
+    "payPlayer": "Have {{player}} pay {{cost}}",
+    "declinePlayer": "Have {{player}} decline",
     "step": {
       "lookAtTop_one": "Look at {{count}}",
       "lookAtTop_few": "Look at {{count}}",

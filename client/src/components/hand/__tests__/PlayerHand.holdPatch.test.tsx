@@ -396,6 +396,37 @@ describe("handHoldPatchGeometry", () => {
     }
   });
 
+  it("ignores a leaving card when looking for a neighbour's edge on the row", () => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x >= 100 && x < 100 + CARD_WIDTH ? card : null);
+    try {
+      handHoldPatchGeometry(layer, { x: 120, y: 600 }, card);
+      const alone = hit.mock.calls.length;
+      hit.mockClear();
+      // Its box still has an edge on the pointer's row, but it is fading out.
+      const leaving = document.createElement("div");
+      leaving.setAttribute("inert", "");
+      const neighbour = document.createElement("div");
+      neighbour.dataset.handCard = "";
+      neighbour.getBoundingClientRect = () => rect(500, 600, CARD_WIDTH, 190);
+      leaving.append(neighbour);
+      document.body.append(leaving);
+      try {
+        handHoldPatchGeometry(layer, { x: 120, y: 600 }, card);
+        expect(hit.mock.calls.length).toBeLessThanOrEqual(alone);
+      } finally {
+        leaving.remove();
+      }
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
   it("stops at something that covers the middle of the card's row", () => {
     appendBar();
     const layer = document.createElement("div");
