@@ -48,7 +48,7 @@ use engine::types::match_config::{
 };
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
-use engine::types::proposed_event::ProposedEvent;
+use engine::types::proposed_event::{CounterPlacement, ProposedEvent};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
@@ -4587,54 +4587,138 @@ fn lethal_damage_after_a_combat_assignment_is_unnamed() {
     assert_eq!(final_blow(runner.state(), P1), None);
 }
 
-/// CR 730.2a: Gemrazer merges underneath the copied Bears. Their current face is
-/// Colossapede, but the printed reference on the merge still names Grizzly Bears.
+/// CR 510.1c + CR 510.4: a division for the blocked Knight holds up the
+/// unblocked Knight's lethal first-strike damage too.
 #[test]
-fn lethal_damage_from_a_merge_with_a_mismatched_printed_face_is_unnamed() {
-    let mut scenario = duel();
-    let bears = on_board(&mut scenario, P0, "Grizzly Bears");
-    let colossapede = on_board(&mut scenario, P1, "Colossapede");
-    let alteration = in_hand(&mut scenario, P0, "Metamorphic Alteration");
-    let gemrazer = in_hand(&mut scenario, P0, "Gemrazer");
-    let mut runner = scenario.build();
-    ready(&mut runner, P0, &[BLUE, ManaType::Colorless]);
-    runner
-        .cast(alteration)
-        .target_object(bears)
-        .copy_target(colossapede)
-        .resolve();
-    assert_eq!(runner.state().objects[&bears].name, "Colossapede");
-    ready(&mut runner, P0, &[GREEN; 3]);
-    runner
-        .cast(gemrazer)
-        .alternative_cast(AlternativeCastDecision::Alternative)
-        .casting_variant(CastingVariant::Mutate)
-        .target_object(bears)
-        .resolve();
-    runner
-        .act(GameAction::ChooseMutateMergeSide {
-            side: MergeSide::Bottom,
-        })
-        .expect("merge below the copy");
-    runner.advance_until_stack_empty();
+fn first_strike_assignment_pause_leaves_the_unblocked_hit_unnamed() {
+    for prompted in [false, true] {
+        let mut scenario = duel();
+        let unblocked = on_board(&mut scenario, P0, "Youthful Knight");
+        let blocked = on_board(&mut scenario, P0, "White Knight");
+        let giant = on_board(&mut scenario, P1, "Hill Giant");
+        let second = on_board(&mut scenario, P1, "Hill Giant");
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], 2);
+        declare_attack(&mut runner, &[unblocked, blocked]);
+        play_until(&mut runner, "declare first-strike blockers", |runner| {
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareBlockers { player: P1, .. }
+            )
+        });
+        let blocks = [(giant, blocked), (second, blocked)];
+        runner
+            .declare_blockers(if prompted { &blocks } else { &blocks[..1] })
+            .expect("block only White Knight");
 
-    let merged = &runner.state().objects[&bears];
-    assert_eq!(merged.merged_components.len(), 2);
-    assert_eq!(merged.name, "Colossapede");
-    assert_ne!(
-        merged
-            .printed_ref
-            .as_ref()
-            .expect("merged printing")
-            .face_name,
-        merged.name
-    );
-    set_life(&mut runner, &[P1], 5);
-    attack(&mut runner, &[bears]);
-    assert_over(&runner, false);
-    assert_eq!(hit_amounts(runner.state(), bears, P1), [5]);
-    assert_eq!(departed_player(runner.state(), P1).life, Some(0));
-    assert_eq!(final_blow(runner.state(), P1), None);
+        if prompted {
+            play_until(&mut runner, "divide first-strike damage", |runner| {
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::AssignCombatDamage { player: P0, attacker_id, total_damage: 2, .. }
+                        if attacker_id == blocked
+                )
+            });
+            let state = runner.state();
+            assert!(!state.combat.as_ref().expect("in combat").first_strike_done);
+            assert_eq!(runner.life(P1), 2);
+            assert!(combat_hits_on(state, P1, unblocked).is_empty());
+            runner
+                .act(GameAction::AssignCombatDamage {
+                    mode: Default::default(),
+                    assignments: vec![(giant, 2)],
+                    trample_damage: 0,
+                    controller_damage: 0,
+                })
+                .expect("assign all of White Knight's damage to the first Giant");
+        }
+
+        play_out_combat(&mut runner);
+        assert_over(&runner, false);
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(
+            combat_hits_on(state, P1, unblocked),
+            [("Youthful Knight", P0, 2)]
+        );
+        assert_eq!(
+            final_blow(state, P1),
+            if prompted {
+                None
+            } else {
+                blow("Youthful Knight", P0, BlowCause::Damage, 2, Some(P1))
+            }
+        );
+    }
+}
+
+/// CR 730.2a: Gemrazer merges underneath the Bears. Neither a matching printed
+/// face nor a copied face makes the pile a single card for the final blow.
+#[test]
+fn lethal_damage_from_a_merged_permanent_is_unnamed() {
+    for copy in [false, true] {
+        let mut scenario = duel();
+        let bears = on_board(&mut scenario, P0, "Grizzly Bears");
+        let alteration = copy.then(|| {
+            let colossapede = on_board(&mut scenario, P1, "Colossapede");
+            (
+                in_hand(&mut scenario, P0, "Metamorphic Alteration"),
+                colossapede,
+            )
+        });
+        let gemrazer = in_hand(&mut scenario, P0, "Gemrazer");
+        let mut runner = scenario.build();
+        if let Some((alteration, colossapede)) = alteration {
+            ready(&mut runner, P0, &[BLUE, ManaType::Colorless]);
+            runner
+                .cast(alteration)
+                .target_object(bears)
+                .copy_target(colossapede)
+                .resolve();
+        }
+        ready(&mut runner, P0, &[GREEN; 3]);
+        runner
+            .cast(gemrazer)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .casting_variant(CastingVariant::Mutate)
+            .target_object(bears)
+            .resolve();
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Bottom,
+            })
+            .expect("merge below the Bears");
+        runner.advance_until_stack_empty();
+
+        let (name, damage) = if copy {
+            ("Colossapede", 5)
+        } else {
+            ("Grizzly Bears", 2)
+        };
+        let merged = &runner.state().objects[&bears];
+        assert_eq!(merged.merged_components.len(), 2);
+        assert_eq!(merged.name, name);
+        assert_eq!(
+            merged
+                .printed_ref
+                .as_ref()
+                .expect("merged printing")
+                .face_name
+                == name,
+            !copy
+        );
+        set_life(&mut runner, &[P1], damage);
+        attack(&mut runner, &[bears]);
+        assert_over(&runner, false);
+        assert_eq!(
+            combat_hits_on(runner.state(), P1, bears),
+            [(name, P0, damage as u32)]
+        );
+        assert_eq!(departed_player(runner.state(), P1).life, Some(0));
+        assert_eq!(final_blow(runner.state(), P1), None);
+    }
 }
 
 /// CR 112.2 + CR 615.5: the borrowed spell's prevention rider deals damage after the
@@ -5781,6 +5865,150 @@ fn a_toxic_hit_names_itself_unless_poison_reaches_ten() {
     assert_eq!(state.players[1].poison_counters, 10);
     assert_eq!(hit_amounts(state, elf, P1), [1]);
     assert_eq!(final_blow(state, P1), None);
+}
+
+/// An unblocked hit gives P1 a CR 616.1 order for its poison counters.
+fn play_to_poison_counter_order(
+    runner: &mut GameRunner,
+    attacker: ObjectId,
+    doubler: ObjectId,
+    halver: ObjectId,
+) {
+    declare_attack(runner, &[attacker]);
+    play_until(runner, "the poison counter order", |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        )
+    });
+    let state = runner.state();
+    let WaitingFor::ReplacementChoice {
+        player: P1,
+        candidates,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("P1 must order the poison counters");
+    };
+    assert_eq!(candidates.len(), 2);
+    assert_eq!(
+        candidates
+            .iter()
+            .map(|candidate| candidate.source_id)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from([doubler, halver])
+    );
+    assert!(matches!(
+        state
+            .pending_replacement
+            .as_ref()
+            .map(|pending| &pending.proposed),
+        Some(ProposedEvent::AddCounter {
+            placement: CounterPlacement::Player {
+                actor: P0,
+                player_id: P1,
+                counter_kind: PlayerCounterKind::Poison,
+                ..
+            },
+            ..
+        })
+    ));
+    assert_eq!(state.players[1].poison_counters, 0);
+    assert!(!state.players[1].is_eliminated);
+}
+
+/// CR 120.3a + CR 120.3g: lethal life loss and the recorded hit are already
+/// present while P1 orders the toxic counters.
+#[test]
+fn toxic_counter_order_keeps_the_recorded_final_blow() {
+    let mut scenario = duel();
+    let name = "Bloodroot Apothecary";
+    let apothecary = on_board(&mut scenario, P0, name);
+    let doubler = on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+    let halver = on_board(&mut scenario, P1, "Vorinclex, Monstrous Raider");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 3);
+
+    play_to_poison_counter_order(&mut runner, apothecary, doubler, halver);
+    assert_eq!(runner.life(P1), 0);
+    assert_eq!(
+        combat_hits_on(runner.state(), P1, apothecary),
+        [(name, P0, 3)]
+    );
+
+    choose_replacement_first(&mut runner, P1, doubler);
+    play_out_combat(&mut runner);
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert_eq!(state.players[1].poison_counters, 2);
+    assert_eq!(combat_hits_on(state, P1, apothecary), [(name, P0, 3)]);
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(
+        final_blow(state, P1),
+        blow(name, P0, BlowCause::Damage, 3, Some(P1))
+    );
+}
+
+/// CR 120.3b + CR 903.10a: infect's poison result can wait, but the recorded
+/// hit already counts as commander damage and names the commander in its note.
+#[test]
+fn commander_counter_order_keeps_recorded_name() {
+    let mut scenario = commander_game(["Swamp", "Forest", "Plains"]);
+    let name = "Skithiryx, the Blight Dragon";
+    let skithiryx = commander_in_command_zone(&mut scenario, P0, name);
+    commander_in_command_zone(&mut scenario, P1, "Ghalta, Primal Hunger");
+    commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let growth = in_hand(&mut scenario, P0, "Giant Growth");
+    let doubler = on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+    let halver = on_board(&mut scenario, P1, "Vorinclex, Monstrous Raider");
+    let mut runner = scenario.build();
+    cast_commander(&mut runner, skithiryx, &[BLACK; 5]);
+    next_round(&mut runner);
+    cast_at(
+        &mut runner,
+        P0,
+        growth,
+        &[GREEN],
+        TargetRef::Object(skithiryx),
+    );
+    let life = runner.life(P1);
+
+    play_to_poison_counter_order(&mut runner, skithiryx, doubler, halver);
+    let state = runner.state();
+    assert_eq!(runner.life(P1), life);
+    assert_eq!(combat_hits_on(state, P1, skithiryx), [(name, P0, 7)]);
+    assert_eq!(commander_damage_on(state, P1, skithiryx), 7);
+    let total = LossTotal::Commander {
+        player: P1,
+        commander: skithiryx,
+    };
+    let note = state
+        .loss_notes
+        .get()
+        .as_ref()
+        .and_then(|kept| kept.notes.iter().find(|note| note.total == total))
+        .expect("the recorded commander hit has a note before poison is applied");
+    assert!(matches!(
+        &note.by,
+        NotedSource::Alone {
+            controller: P0,
+            card,
+            cause: BlowCause::CommanderDamage,
+            amount: 7,
+            taken_by: Some(P1),
+            ..
+        } if card.name == name
+    ));
+
+    choose_replacement_first(&mut runner, P1, doubler);
+    play_out_combat(&mut runner);
+    let state = runner.state();
+    assert_eq!(runner.life(P1), life);
+    assert_eq!(state.players[1].poison_counters, 7);
+    assert_eq!(combat_hits_on(state, P1, skithiryx), [(name, P0, 7)]);
+    assert_eq!(commander_damage_on(state, P1, skithiryx), 7);
 }
 
 /// Lightning Helix is taken back while its hit is still noted: the notes are again those from

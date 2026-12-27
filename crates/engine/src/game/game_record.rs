@@ -419,7 +419,7 @@ fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCar
     {
         return None;
     }
-    let on_battlefield = object.zone == Zone::Battlefield && state.battlefield.contains(&object.id);
+    let on_battlefield = state.battlefield.contains(&object.id);
     let resolving_spell = object.zone == Zone::Stack
         && state.resolving_stack_object == Some(source)
         && state.resolving_stack_entry.as_ref().is_some_and(|entry| {
@@ -428,12 +428,8 @@ fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCar
     if !on_battlefield && !resolving_spell {
         return None;
     }
-    // CR 730.2a: a merged permanent takes its characteristics from its top component.
-    if object
-        .printed_ref
-        .as_ref()
-        .is_some_and(|printed| printed.face_name != object.name)
-    {
+    // CR 730.2a: the top component supplies the face, but the pile is not one card.
+    if !object.merged_components.is_empty() {
         return None;
     }
     let name = visible_damage_name(dealer.name)?;
@@ -1107,6 +1103,32 @@ mod tests {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario
+    }
+
+    #[test]
+    fn final_blow_projection_uses_battlefield_membership() {
+        let mut scenario = main_phase();
+        let name = "Grizzly Bears";
+        let bears = scenario.add_real_card(P0, name, Zone::Battlefield, shared_card_db());
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        crate::game::layers::flush_layers(state);
+        let dealer = DamageDealer {
+            source: ObjectIncarnationRef::of(bears, state.objects[&bears].incarnation),
+            controller: P0,
+            damage: 2,
+            name,
+        };
+
+        // The zone tag alone neither grants nor vetoes battlefield membership.
+        state.objects.get_mut(&bears).unwrap().zone = Zone::Exile;
+        assert_eq!(
+            card_shown_by(state, dealer).map(|card| card.name),
+            Some(name.to_owned())
+        );
+        state.objects.get_mut(&bears).unwrap().zone = Zone::Battlefield;
+        state.battlefield.retain(|id| *id != bears);
+        assert_eq!(card_shown_by(state, dealer), None);
     }
 
     fn fund(runner: &mut GameRunner, mana: &[ManaType]) {
