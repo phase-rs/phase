@@ -3241,6 +3241,17 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return None;
         }
+        // CR 601.2c + CR 115.3: "choose T, then choose another T for each time
+        // ~ was kicked" is one target declaration. The clause parser's own
+        // combinator decides.
+        let sentence = take_until::<_, _, OracleError<'_>>(".")
+            .parse(trimmed_lower.as_str())
+            .map_or(trimmed_lower.as_str(), |(_, sentence)| sentence);
+        if super::lower::parse_choose_then_another_per_kick(&format!("{current_lower}, {sentence}"))
+            .is_ok()
+        {
+            return None;
+        }
         if starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
@@ -9538,12 +9549,14 @@ pub(super) fn parse_dig_from_among(
         // (a public action) vs "put"/"return" (a private look) so the patch arm can
         // promote the Dig to `reveal: true` even when the kept card routes to a
         // fixed destination (Fertile Thicket).
-        let (after_put, verb) = alt((
+        let (after_put, verb, prefix_optional) = alt((
             parse_dig_keep_lead,
             value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_from)
-        .map_or((before_from, None), |(rest, (_, verb))| (rest, Some(verb)));
+        .map_or((before_from, None, false), |(rest, (you_may, verb))| {
+            (rest, Some(verb), you_may.is_some())
+        });
         let reveal_verb = verb == Some(DigKeepVerb::Reveal);
         // CR 701.13a + CR 608.2c: "exile <n> from among them" is the Dig's kept
         // selection; the kept cards go to exile.
@@ -9576,8 +9589,16 @@ pub(super) fn parse_dig_from_among(
         {
             (PutCount::AnyNumber, rest)
         } else if let Ok((rest, _)) = nom_primitives::parse_article.parse(after_put) {
-            // "a creature card" / "an artifact card" — up_to 1 (player may choose none)
-            (PutCount::up(1), rest)
+            // CR 608.2c + CR 609.3: "a <filter> card" must be taken when one is
+            // eligible; only a "you may" lead makes it optional.
+            (
+                if prefix_optional {
+                    PutCount::up(1)
+                } else {
+                    PutCount::exactly(1)
+                },
+                rest,
+            )
         } else if let Some((expr, remainder)) = parse_count_expr(after_put).ok()? {
             // CR 701.20e: explicit count — literal ("two creature cards" → exactly
             // 2, `Fixed`, identical lowering) or dynamic ("X cards from among them"
@@ -17185,6 +17206,65 @@ mod tests {
         assert!(matches!(filter, TargetFilter::Or { .. }), "got {filter:?}");
     }
 
+    /// CR 608.2c + CR 609.3: a single "a/an ... from among" pick must be taken
+    /// unless "you may" leads it (Patient Naturalist, Ripples of Undeath,
+    /// Tracker's Instincts vs Satyr Wayfinder, Birthing Ritual).
+    #[test]
+    fn article_pick_from_among_is_exactly_one_unless_you_may_leads() {
+        let mill = Effect::Mill {
+            count: QuantityExpr::Fixed { value: 3 },
+            target: TargetFilter::Controller,
+            destination: Zone::Graveyard,
+            position: LibraryPosition::Top,
+        };
+        let dig = make_dig_effect();
+        for (text, preceding, expected_quantity, expected_destination) in [
+            (
+                "Put a land card from among the milled cards into your hand.",
+                &mill,
+                PutCount::exactly(1),
+                Zone::Hand,
+            ),
+            (
+                "If you do, put a card from among those cards into your hand.",
+                &mill,
+                PutCount::exactly(1),
+                Zone::Hand,
+            ),
+            (
+                "Put a creature card from among them into your hand and the rest into your graveyard.",
+                &dig,
+                PutCount::exactly(1),
+                Zone::Hand,
+            ),
+            (
+                "You may put a land card from among them into your hand.",
+                &dig,
+                PutCount::up(1),
+                Zone::Hand,
+            ),
+            (
+                "If you do, you may put a creature card with mana value X or less from among those cards onto the battlefield, where X is 1 plus the sacrificed creature's mana value.",
+                &dig,
+                PutCount::up(1),
+                Zone::Battlefield,
+            ),
+        ] {
+            let result =
+                parse_followup_continuation_ast(text, preceding, &mut ParseContext::default());
+            let Some(ContinuationAst::DigFromAmong {
+                quantity,
+                destination,
+                ..
+            }) = result
+            else {
+                panic!("{text:?}: expected DigFromAmong, got {result:?}");
+            };
+            assert_eq!(destination, Some(expected_destination), "{text:?}");
+            assert_eq!(quantity, expected_quantity, "{text:?}");
+        }
+    }
+
     /// CR 701.17c + CR 608.2c: Midnight Tilling uses the equivalent
     /// "return ... from among them to your hand" wording instead of
     /// "put ... from among the milled cards into your hand". It must still
@@ -17751,21 +17831,27 @@ mod tests {
     /// CR 701.20a + CR 701.20e + CR 701.13a: every lead of the filtered
     /// "from among them" keep. "reveal" marks the keep public with or without
     /// "you may", "exile" sends it to exile, and "puts" is accepted only bare.
+    /// Only a "you may" lead makes the single pick optional (CR 608.2c).
     /// A lead outside the vocabulary is left in the filter text, which then
-    /// fails honestly.
+    /// fails honestly. The fragments are synthetic: every lead shares one tail so
+    /// that only the lead varies. The nearest printed cards are Durnan of the
+    /// Yawning Portal ("You may exile a creature card from among them."),
+    /// Adventure Awaits ("You may reveal a creature card from among them and put it
+    /// into your hand.") and Catch-Up Mechanic ("Reveal an artifact card from among
+    /// them and put it into your hand.").
     #[test]
     fn dig_from_among_keep_lead_vocabulary() {
-        for (lead, reveal_verb, destination) in [
-            ("you may reveal ", true, Zone::Hand),
-            ("you may put ", false, Zone::Hand),
-            ("you may return ", false, Zone::Hand),
-            ("you may exile ", false, Zone::Exile),
-            ("reveal ", true, Zone::Hand),
-            ("put ", false, Zone::Hand),
-            ("puts ", false, Zone::Hand),
-            ("return ", false, Zone::Hand),
-            ("exile ", false, Zone::Exile),
-            ("", false, Zone::Hand),
+        for (lead, reveal_verb, destination, expected_quantity) in [
+            ("you may reveal ", true, Zone::Hand, PutCount::up(1)),
+            ("you may put ", false, Zone::Hand, PutCount::up(1)),
+            ("you may return ", false, Zone::Hand, PutCount::up(1)),
+            ("you may exile ", false, Zone::Exile, PutCount::up(1)),
+            ("reveal ", true, Zone::Hand, PutCount::exactly(1)),
+            ("put ", false, Zone::Hand, PutCount::exactly(1)),
+            ("puts ", false, Zone::Hand, PutCount::exactly(1)),
+            ("return ", false, Zone::Hand, PutCount::exactly(1)),
+            ("exile ", false, Zone::Exile, PutCount::exactly(1)),
+            ("", false, Zone::Hand, PutCount::exactly(1)),
         ] {
             let fragment = format!("{lead}a creature card from among them into your hand");
             let mut ctx = ParseContext::default();
@@ -17778,7 +17864,7 @@ mod tests {
                 }) => {
                     assert_eq!(parsed_reveal, reveal_verb, "{fragment:?}");
                     assert_eq!(parsed_destination, Some(destination), "{fragment:?}");
-                    assert_eq!(quantity, PutCount::up(1), "{fragment:?}");
+                    assert_eq!(quantity, expected_quantity, "{fragment:?}");
                 }
                 other => panic!("{fragment:?} must parse as a keep, got {other:?}"),
             }

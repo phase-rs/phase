@@ -10,9 +10,9 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{PreventionAmount, ShieldKind, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, PreventedHit};
 use engine::types::game_state::{
-    CastPaymentMode, CombatDamageAssignmentMode, GameRng, GameState, WaitingFor,
+    CastPaymentMode, CombatDamageAssignmentMode, DamageKind, GameRng, GameState, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -594,7 +594,48 @@ fn a_shield_choice_does_not_split_one_event() {
     shield_against(&mut runner, circle, 1, source);
     assert_eq!(unspent(&runner).len(), 2);
 
-    sweep(&mut runner, P1, source, ManaType::Black);
+    let reports = |events: Vec<GameEvent>| {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    damage_batch_id,
+                    target,
+                    amount,
+                    hits,
+                    is_combat,
+                    ..
+                } => {
+                    assert_eq!(amount, 1, "{target:?}");
+                    assert_eq!(*is_combat.get(), Some(false), "{target:?}");
+                    assert_eq!(
+                        hits.get(),
+                        &im::vector![PreventedHit {
+                            source_id: source,
+                            amount: 1,
+                            kind: Some(DamageKind::Noncombat),
+                            ended: Some(1),
+                        }],
+                        "{target:?}"
+                    );
+                    Some((target, damage_batch_id.into_inner()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let mut first_events = sweep(&mut runner, P1, source, ManaType::Black);
+    let first_batch_id = runner
+        .state()
+        .pending_replacement
+        .as_ref()
+        .expect("the first sweep parked a replacement choice")
+        .damage_batch_id
+        .get()
+        .expect("the parked replacement retained the batch id");
+    assert_ne!(first_batch_id, 0);
+
     let mut runner = reload(runner);
     assert!(
         matches!(
@@ -609,8 +650,24 @@ fn a_shield_choice_does_not_split_one_event() {
         runner.state().waiting_for
     );
     // Candidates are listed oldest first: the Pilgrim's shield, then the Circle's.
-    act(&mut runner, GameAction::ChooseReplacement { index: 0 });
+    first_events.extend(act(&mut runner, GameAction::ChooseReplacement { index: 0 }));
     assert_quiet(&runner);
+    let first_reports = reports(first_events);
+    assert_eq!(first_reports.len(), 4, "{first_reports:?}");
+    for target in [
+        TargetRef::Player(P0),
+        TargetRef::Player(P1),
+        TargetRef::Player(P2),
+        TargetRef::Object(giant),
+    ] {
+        assert!(
+            first_reports
+                .iter()
+                .any(|(recipient, id)| *recipient == target && *id == Some(first_batch_id)),
+            "missing report for {target:?} in batch {first_batch_id}: {first_reports:?}"
+        );
+    }
+
     assert_eq!(lives(&runner), [20, 20, 20]);
     assert_eq!(damage_on(&runner, giant), 0);
     let left: Vec<_> = runner
@@ -625,8 +682,13 @@ fn a_shield_choice_does_not_split_one_event() {
         "the Circle's shield, which protects only P0, is the one left"
     );
 
-    sweep(&mut runner, P1, source, ManaType::Black);
+    let second_events = sweep(&mut runner, P1, source, ManaType::Black);
     assert_quiet(&runner);
+    let second_reports = reports(second_events);
+    let [(TargetRef::Player(P0), Some(second_batch_id))] = second_reports.as_slice() else {
+        panic!("only P0 should have a prevention report with a batch id: {second_reports:?}");
+    };
+    assert_ne!(*second_batch_id, first_batch_id);
     assert_eq!(lives(&runner), [20, 19, 19]);
     assert_eq!(damage_on(&runner, giant), 1);
 }
