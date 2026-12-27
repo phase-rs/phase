@@ -944,7 +944,7 @@ async function runAction(
   // Not `animatedBatches`: a hidden tab asks for the banner but queues no animation.
   let boardPresented = false;
   let skipOwnPhasing = action.type === "SayPhrase";
-  let settlePhasing: ((published: boolean) => void) | undefined;
+  let startPhasing: (() => void) | undefined;
   // Steps 5-7 for this dispatch's own board, at most once (`boardPresented`).
   // `committed`: the store already shows the board, so its beats sound at once, as at instant speed, and nothing moves.
   const presentOwnBoard = async (events: GameEvent[], snapshot: EngineSnapshot, committed: boolean): Promise<RegenerationRingTarget[]> => {
@@ -1029,15 +1029,11 @@ async function runAction(
     else requestLocalMutationPublication(binding, completed);
     const accepted = await publication.promise;
     if (cancelLocalPublication === publication.cancel) cancelLocalPublication = undefined;
-    if (!typedOwnerRetained()) {
-      settlePhasing?.(false);
-      return lost();
-    }
+    if (!typedOwnerRetained()) return lost();
     if (!accepted) {
       // The engine took the action, but its pair was refused publication, so
       // nothing on screen carries its effect: not applied, whether or not the
       // pair could be read.
-      settlePhasing?.(false);
       refusedQueuedPosition = useGameStore.getState().localPosition;
       return decide({ status: "superseded", cause: "stale-commit" });
     }
@@ -1045,7 +1041,7 @@ async function runAction(
     const shown = binding.delivered.get(completed)?.snapshot;
     if (shown && !boardPresented && shown.localPosition?.position === completed.after?.position && canPresentTyped()) {
       const presented = presentOwnBoard(events, shown, true);
-      settlePhasing?.(canPresentTyped() && !skipOwnPhasing);
+      if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
       const rings = await presented;
       // Rings only while the board the store published is still the one shown.
       if (canPresentTyped() && useGameStore.getState().lastCommittedSeq === shown.seq) {
@@ -1053,7 +1049,7 @@ async function runAction(
         commitPresentationTail(shown.seq);
       }
     }
-    settlePhasing?.(canPresentTyped() && !skipOwnPhasing);
+    if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
     if (canPresentTyped()) playGameOverStinger(events);
     else if (events.some((event) => event.type === "GameOver")) {
       const presentationClaim = currentEngineClaim();
@@ -1147,7 +1143,7 @@ async function runAction(
       publication = watchLocalMutationPublication(binding, completed, typedOwnerRetained, (exact) => {
         const delivered = binding.delivered.get(completed);
         if (exact && !skipOwnPhasing && !applied.stale && !applied.delivery && delivered?.batch.receipts.at(-1) === completed) {
-          settlePhasing = preparePhasingCues(delivered.snapshot, applied.events);
+          startPhasing = preparePhasingCues(delivered.snapshot, applied.events);
         }
         decide(exact ? { status: "applied" } : { status: "superseded", cause: "stale-commit" });
       });
@@ -1311,7 +1307,7 @@ async function runAction(
     if (canPresentTyped()) {
       publishLocalMutation(binding, receipt, snapshotResult, turnCheckpoint?.kind === "captured" ? turnCheckpoint : undefined,
         result.delivery === undefined);
-      settlePhasing?.(canPresentTyped() && !skipOwnPhasing);
+      if (canPresentTyped() && !skipOwnPhasing) startPhasing?.();
     }
     const outcome = await finishTyped(receipt, events);
     if (outcome.status === "applied" && useGameStore.getState().lastCommittedSeq === snapshotResult.seq
@@ -1355,13 +1351,13 @@ async function runAction(
       extraState: { restoredStackAutomation: null },
       onAccepted: () => {
         if (shown.status === "applied" && !skipOwnPhasing && !result.stale) {
-          settlePhasing = preparePhasingCues(snapshotResult, events);
+          startPhasing = preparePhasingCues(snapshotResult, events);
         }
         boardAcceptedOutcomes.add(shown);
         decide(shown);
       },
     });
-    settlePhasing?.(committed && isDispatchContextCurrent(generation, session));
+    if (committed && isDispatchContextCurrent(generation, session)) startPhasing?.();
     if (shown.status === "superseded") {
       debugLog(`processAction: ${action.type} answered without a board for it (${shown.cause})`, "warn");
     }
@@ -1952,10 +1948,10 @@ async function processRemoteUpdateInner(
   // This seat's own action comes back as an update too. The commit that answered it
   // recorded it and played its game-over stinger, even when it was not animated.
   const unrecorded = arrivals.filter((arrival) => !isDeliveryRecorded(arrival));
-  let settlePhasing: ((published: boolean) => void) | undefined;
+  let startPhasing: (() => void) | undefined;
   const committed = useGameStore.getState().commitEngineSnapshot(snapshot, {
     onAccepted: () => {
-      if (!skipAnimation && unrecorded.length > 0) settlePhasing = preparePhasingCues(snapshot, events);
+      if (!skipAnimation && unrecorded.length > 0) startPhasing = preparePhasingCues(snapshot, events);
     },
     deliveries: arrivals,
     presentEvents: !skipAnimation,
@@ -1976,7 +1972,7 @@ async function processRemoteUpdateInner(
     discardPresentationTail(snapshot.seq);
     return;
   }
-  settlePhasing?.(isCurrentDispatchGeneration(generation));
+  if (isCurrentDispatchGeneration(generation)) startPhasing?.();
   commitPresentationTail(snapshot.seq);
   if (!isCurrentDispatchGeneration(generation)) return;
   if (snapshot.seq > committedSeqBefore) startRegenerationRings(pendingRegenerationRings, snapshot.seq);

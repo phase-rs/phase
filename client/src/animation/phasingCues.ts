@@ -14,7 +14,6 @@ type Direction = "in" | "out";
 interface PhaseTarget {
   direction: Direction;
   incarnation: number;
-  holdTilt: boolean;
 }
 
 export interface PhasingCue extends PhaseTarget {
@@ -34,8 +33,6 @@ interface PhaseBatch {
   targets: ReadonlyMap<ObjectId, PhaseTarget>;
 }
 
-let prepared: PhaseBatch | undefined;
-
 let bannerFadeUntil = 0;
 let bannerGeneration: number | undefined;
 const unsubscribeBannerClock = useUiStore.subscribe((state, previous) => {
@@ -46,20 +43,14 @@ const unsubscribeBannerClock = useUiStore.subscribe((state, previous) => {
 });
 import.meta.hot?.dispose(unsubscribeBannerClock);
 
-/** The only pre-publication read: keep the old painted angle on the first render. */
-export function preparedPhasingTilt(seq: number, generation: number, id: ObjectId): boolean {
-  return prepared?.seq === seq && prepared.generation === generation
-    && prepared.targets.get(id)?.holdTilt === true;
-}
-
 function canPlay(): boolean {
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
   return animationSpeedMultiplier > 0 && pacingMultipliers.effects > 0
-    && !(typeof document !== "undefined" && document.hidden) && !skipsDrawMotion();
+    && typeof document !== "undefined" && !document.hidden && !skipsDrawMotion();
 }
 
-/** Called at the acceptance boundary, before React sees the board. No cue is started here. */
-export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly GameEvent[]): ((published: boolean) => void) | undefined {
+/** Capture the drawn faces at acceptance; start their cues only after publication. */
+export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly GameEvent[]): (() => void) | undefined {
   const before = useGameStore.getState();
   if (snapshot.seq <= before.lastCommittedSeq || !before.gameState) return;
   let reports: Map<ObjectId, Direction> | undefined;
@@ -74,7 +65,6 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
   if (!reports?.size || !canPlay()) return;
 
   const targets = new Map<ObjectId, PhaseTarget>();
-  let holdsTilt = false;
   for (const [id, direction] of reports) {
     const old = before.gameState.objects[id];
     const next = snapshot.state.objects[id];
@@ -82,21 +72,19 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
     const wasOut = old.phase_status?.status === "PhasedOut";
     const isOut = next.phase_status?.status === "PhasedOut";
     if (wasOut === isOut || isOut !== (direction === "out")) continue;
-    const holdTilt = direction === "in" && old.tapped;
-    holdsTilt ||= holdTilt && !next.tapped;
-    targets.set(id, { direction, incarnation: next.incarnation ?? 0, holdTilt });
+    const incarnation = next.incarnation ?? 0;
+    if (!document.querySelector(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]:not(.invisible)`)) continue;
+    targets.set(id, { direction, incarnation });
   }
   if (!targets.size) return;
 
   const batch = { seq: snapshot.seq, generation: before.gameSessionGeneration, targets };
-  if (holdsTilt) prepared = batch;
   let settled = false;
-  return (published) => {
+  return () => {
     if (settled) return;
     settled = true;
-    if (prepared === batch) prepared = undefined;
     const shown = useGameStore.getState();
-    if (!published || shown.lastCommittedSeq !== batch.seq || shown.gameSessionGeneration !== batch.generation
+    if (shown.lastCommittedSeq !== batch.seq || shown.gameSessionGeneration !== batch.generation
       || shown.rewindCount !== before.rewindCount || !canPlay()) return;
     start(batch, before.rewindCount);
   };

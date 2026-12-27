@@ -6,7 +6,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
-import { PHASING_SWEEP_MS, preparePhasingCues, preparedPhasingTilt, usePhasingCues } from "../phasingCues.ts";
+import { PHASING_SWEEP_MS, preparePhasingCues, usePhasingCues } from "../phasingCues.ts";
 import { cancelPresentationTails } from "../presentationTail.ts";
 import { TURN_BANNER_FADE_MS, type PacingCategory } from "../types.ts";
 
@@ -26,7 +26,12 @@ function board(out: boolean, incarnation = 1, ...others: GameObject[]) {
 }
 
 let previousPacing: { animationSpeedMultiplier: number; pacingMultipliers: Record<PacingCategory, number> };
+let faces: HTMLElement;
 beforeEach(() => {
+  faces = document.createElement("div");
+  faces.innerHTML = `<div data-permanent-card="7" data-object-incarnation="1"></div>
+    <div data-permanent-card="8" data-object-incarnation="1"></div>`;
+  document.body.append(faces);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
@@ -36,6 +41,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  faces.remove();
   cancelPresentationTails();
   useUiStore.getState().resetTurnBanner();
   useGameStore.getState().reset();
@@ -46,22 +52,19 @@ afterEach(() => {
 });
 
 describe("live phasing cues", () => {
-  it("prepares the accepted phase-in tilt and starts both sweeps together after the banner fades", () => {
+  it("starts both sweeps together after the banner fades", () => {
     const other = card.withId(8).build();
     const before = board(true, 1, other);
     useGameStore.getState().commitEngineSnapshot(before);
     useUiStore.setState({ showTurnBanner: true });
     const after = board(false, 1, { ...other, phase_status: { status: "PhasedOut", cause: "Directly" } });
     const settle = preparePhasingCues(after, [IN, { type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
-    const generation = useGameStore.getState().gameSessionGeneration;
-    expect(preparedPhasingTilt(before.seq, generation, 7)).toBe(false);
-    expect(preparedPhasingTilt(after.seq, generation, 7)).toBe(true);
     expect(usePhasingCues.getState().get(7)).toBeUndefined();
     useGameStore.getState().commitEngineSnapshot(after);
-    settle?.(true);
+    settle?.();
     expect(usePhasingCues.getState().get(8)).toMatchObject({ direction: "out", startedAt: null });
     vi.advanceTimersByTime(2_000);
-    expect(usePhasingCues.getState().get(7)).toMatchObject({ holdTilt: true, startedAt: null });
+    expect(usePhasingCues.getState().get(7)).toMatchObject({ direction: "in", startedAt: null });
 
     useUiStore.setState({ showTurnBanner: false });
     vi.advanceTimersByTime(TURN_BANNER_FADE_MS - 1);
@@ -82,7 +85,7 @@ describe("live phasing cues", () => {
     const after = board(true);
     const settle = preparePhasingCues(after, [OUT, OUT]);
     useGameStore.getState().commitEngineSnapshot(after);
-    settle?.(true);
+    settle?.();
     expect(usePhasingCues.getState().get(7)?.direction).toBe("out");
     useGameStore.getState().commitEngineSnapshot(board(false));
     useGameStore.getState().commitEngineSnapshot(board(true));
@@ -94,21 +97,17 @@ describe("live phasing cues", () => {
     expect(preparePhasingCues(board(false, 2), [IN])).toBeUndefined();
     const after = board(false);
     const settle = preparePhasingCues(after, [IN]);
-    settle?.(false);
-    expect(preparedPhasingTilt(after.seq, useGameStore.getState().gameSessionGeneration, 7)).toBe(false);
+    expect(settle).toBeDefined();
+    settle?.();
     expect(usePhasingCues.getState().has(7)).toBe(false);
   });
 
-  it("does not prepare or publish a phase-in hold at effects pacing zero", () => {
+  it("does not decorate at effects pacing zero", () => {
     useGameStore.getState().commitEngineSnapshot(board(true));
     useUiStore.setState({ showTurnBanner: true });
     usePreferencesStore.getState().setPacingMultiplier("effects", 0);
     const after = board(false);
-    const settle = preparePhasingCues(after, [IN]);
-    expect(preparedPhasingTilt(after.seq, useGameStore.getState().gameSessionGeneration, 7)).toBe(false);
-    useGameStore.getState().commitEngineSnapshot(after);
-    settle?.(true);
-    expect(usePhasingCues.getState().has(7)).toBe(false);
+    expect(preparePhasingCues(after, [IN])).toBeUndefined();
   });
 
   it.each(["hidden", "reduced motion", "speed zero"])("does not prepare a visual effect at %s", (mode) => {

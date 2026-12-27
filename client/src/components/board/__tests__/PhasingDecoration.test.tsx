@@ -6,7 +6,7 @@ import { PhasingDecoration } from "../PhasingDecoration.tsx";
 
 const cue: PhasingCue = {
   seq: 1, generation: 1, rewind: 0, incarnation: 1, direction: "in",
-  holdTilt: true, durationMs: 825, startedAt: null,
+  durationMs: 825, startedAt: null,
 };
 
 afterEach(cleanup);
@@ -20,7 +20,8 @@ describe("PhasingDecoration", () => {
     rerender(<PhasingDecoration phasedOut={false} cue={{ ...cue, startedAt: performance.now() }} />);
     const sweep = container.querySelector<HTMLElement>("[data-phasing-sweep='in']");
     expect(sweep).toHaveStyle({ animationDuration: "825ms" });
-    expect(sweep?.querySelector("[data-phasing-tint]")).not.toBeNull();
+    expect(sweep?.querySelector<HTMLElement>("[data-phasing-tint]")?.style.clipPath)
+      .toBe("inset(var(--permanent-phasing-progress) 0 0 0)");
     expect(container.querySelector("[data-phased-out]")).toBeNull();
 
     rerender(<PhasingDecoration phasedOut={false} />);
@@ -32,7 +33,8 @@ describe("PhasingDecoration", () => {
     const { container, rerender } = render(<PhasingDecoration phasedOut cue={waiting} />);
     expect(container.firstChild).toBeNull();
     rerender(<PhasingDecoration phasedOut cue={{ ...waiting, startedAt: 0 }} />);
-    expect(container.querySelector("[data-phasing-sweep='out'] [data-phasing-tint]")).not.toBeNull();
+    expect(container.querySelector<HTMLElement>("[data-phasing-sweep='out'] [data-phasing-tint]")?.style.clipPath)
+      .toBe("inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0)");
     expect(container.querySelector("[data-phased-out]")).toBeNull();
     rerender(<PhasingDecoration phasedOut />);
     expect(container.querySelector("[data-phasing-sweep]")).toBeNull();

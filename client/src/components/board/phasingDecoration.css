@@ -16,14 +16,6 @@
   animation-fill-mode: both;
 }
 
-.permanent-phasing-sweep[data-phasing-sweep="out"] [data-phasing-tint] {
-  clip-path: inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0);
-}
-
-.permanent-phasing-sweep[data-phasing-sweep="in"] [data-phasing-tint] {
-  clip-path: inset(var(--permanent-phasing-progress) 0 0 0);
-}
-
 .permanent-phasing-line {
   top: var(--permanent-phasing-progress);
   height: 3px;

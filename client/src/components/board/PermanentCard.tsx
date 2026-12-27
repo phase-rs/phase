@@ -34,7 +34,7 @@ import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
-import { preparedPhasingTilt, usePhasingCues } from "../../animation/phasingCues.ts";
+import { usePhasingCues } from "../../animation/phasingCues.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -669,14 +669,10 @@ export const PermanentCard = memo(function PermanentCard({
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
   const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
   const cue = usePhasingCues((cues) => cues.get(objectId));
-  const preparedTilt = useGameStore((s) => preparedPhasingTilt(s.lastCommittedSeq, s.gameSessionGeneration, objectId));
   const canAnimateTapOrPhase = tapVisible && !reduceMotion && effectPace > 0;
   const phaseCue = canAnimateTapOrPhase && cue && cue.generation === sessionGeneration && cue.rewind === rewindCount
     && cue.incarnation === (incarnation ?? 0) && isPhasedOut === (cue.direction === "out") ? cue : undefined;
-  // Only the painted angle waits. Slot size, untap state and hit affordances
-  // still use the live object. Release into the existing tap-edge animation.
-  const holdPhaseTilt = canAnimateTapOrPhase && !tapped && !isPhasedOut && (preparedTilt || phaseCue?.holdTilt === true);
-  const restingRotate = tapped || holdPhaseTilt ? tapAngle : 0;
+  const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
   // Each surface consumes sequences independently; later batches do not erase
@@ -749,7 +745,7 @@ export const PermanentCard = memo(function PermanentCard({
   }, [objectId, incarnation, sessionGeneration, rewindCount, tapped, tapVisible, tapEvents, tapEdgeEligible, previousTap?.tapped, coveredIds, gameObjects, pendingTap, tapRemounted, tapAngle, effectPace]);
 
   useEffect(() => {
-    if (!tapEdge || holdPhaseTilt) return;
+    if (!tapEdge) return;
     // The flash keeps the pace its edge started with, as the turn does: a pace
     // change mid-flash must not cut it short or stretch it.
     const { sequence } = tapEdge;
@@ -765,7 +761,7 @@ export const PermanentCard = memo(function PermanentCard({
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", expireIfHidden);
     };
-  }, [tapEdge, holdPhaseTilt]);
+  }, [tapEdge]);
   const seenAttack = useRef<{ generation: number; attacking: boolean } | null>(null);
 
   useLayoutEffect(() => {
@@ -857,12 +853,12 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const tapFlashActive = !holdPhaseTilt && canAnimateTapOrPhase && tapEdge?.tapped === tapped;
+  const tapFlashActive = canAnimateTapOrPhase && tapEdge?.tapped === tapped;
   const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
   const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
   // Keep the last declarative target while the imperative edge owns rotation.
   // Removing the key makes Motion start a competing fallback animation.
-  const tapTurnPending = !holdPhaseTilt && pendingTap !== undefined && tapEdgeEligible && document.visibilityState !== "hidden";
+  const tapTurnPending = pendingTap !== undefined && tapEdgeEligible && document.visibilityState !== "hidden";
   const previousRotate = useRef<number | (number | null)[]>(restingRotate);
   const previousTurnOwned = useRef(false);
   const tapTurnOwned = activeTapTurn !== null || tapTurnPending;
@@ -1135,7 +1131,8 @@ export const PermanentCard = memo(function PermanentCard({
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
   // sky-blue tint reads as "ethereal" rather than overpowering the art.
-  const tapOpacity = isPhasedOut || phaseCue?.startedAt === null ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
+  const showPhasedOpacity = phaseCue?.startedAt === null ? phaseCue.direction === "in" : isPhasedOut;
+  const tapOpacity = showPhasedOpacity ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;

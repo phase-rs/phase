@@ -9,6 +9,9 @@ function PhasingSweep({ direction, durationMs, startedAt }: Pick<PhasingCue, "di
   // A tile can remount when the live board regroups it. Join the same sweep,
   // rather than starting at the top again on the new tile.
   const delay = useMemo(() => Math.min(0, startedAt - performance.now()), [startedAt]);
+  const clipPath = direction === "out"
+    ? "inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0)"
+    : "inset(var(--permanent-phasing-progress) 0 0 0)";
   return (
     <div
       aria-hidden
@@ -16,7 +19,7 @@ function PhasingSweep({ direction, durationMs, startedAt }: Pick<PhasingCue, "di
       data-phasing-sweep={direction}
       style={{ animationDuration: `${durationMs}ms`, animationDelay: `${delay}ms` }}
     >
-      <div className={TINT} data-phasing-tint />
+      <div className={TINT} data-phasing-tint style={{ clipPath }} />
       <div className="permanent-phasing-line absolute inset-x-0 z-30" />
     </div>
   );

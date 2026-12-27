@@ -16,6 +16,7 @@ const PHASE_IN: GameEvent = { type: "PermanentPhasedIn", data: { object_id: 7 } 
 
 function board(out = false) {
   const card = gameObjectFactory.land().onBattlefield().withId(7).params({
+    incarnation: 1,
     phase_status: out ? { status: "PhasedOut", cause: "Directly" } : { status: "PhasedIn" },
   }).build();
   return {
@@ -26,7 +27,12 @@ function board(out = false) {
 }
 
 let previousSpeed: number;
+let face: HTMLElement;
 beforeEach(() => {
+  face = document.createElement("div");
+  face.dataset.permanentCard = "7";
+  face.dataset.objectIncarnation = "1";
+  document.body.append(face);
   useGameStore.getState().reset();
   previousSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
@@ -36,6 +42,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  face.remove();
   cancelPresentationTails();
   useGameStore.getState().reset();
   usePreferencesStore.setState({ animationSpeedMultiplier: previousSpeed });
