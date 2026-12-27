@@ -39567,9 +39567,17 @@ fn basalt_golem_delayed_sacrifice_names_the_blocker_and_its_controller() {
         } => {
             assert_eq!(
                 *target,
-                TargetFilter::ParentTarget,
-                "CR 608.2c: 'sacrifices it' names the blocker the subject's possessive \
-                 introduced, never the trigger source"
+                TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(
+                            TypedFilter::permanent()
+                                .controller(ControllerRef::ParentTargetController)
+                        ),
+                    ]
+                },
+                "CR 608.2c + CR 701.21a: 'sacrifices it' names the blocker, sacrificed by \
+                 its controller, never the trigger source"
             );
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
         }
@@ -49476,10 +49484,9 @@ fn granted_casting_permission_indicated_action_strict_fails() {
     );
 }
 
-/// P-G4: casting a spell copy the chain put on the stack (Spellbinder's
-/// copy-then-cast body, with the copy made mandatory so the cast is the only "you
-/// may") completes in place, outside the CR 601.2i finalization that spends the
-/// limit (CR 707.12), so the CR 603.2h line strict-fails.
+/// P-G4: the CR 603.2h limit is not carried to every cast of a copy that the chain made
+/// (CR 707.12), so a copy-then-cast body strict-fails. This is Spellbinder's, with the
+/// copy made mandatory so the cast is the only "you may".
 #[test]
 fn stack_spell_copy_cast_indicated_action_strict_fails() {
     const NAME: &str = "Synthetic Copy Caster";

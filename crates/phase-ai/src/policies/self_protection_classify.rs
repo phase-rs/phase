@@ -29,6 +29,7 @@ use engine::game::effects::effect::generic_effect_application_filter;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{object_has_effective_keyword_kind, source_matches_protection_target};
 use engine::game::lethal_damage::is_lethal_damage;
+use engine::game::players;
 use engine::game::static_abilities::prohibition_scope_matches_player_anchored;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::TargetRef;
@@ -69,7 +70,7 @@ pub(crate) fn any_immediate_threat(state: &GameState, ai_player: PlayerId) -> bo
     if life_ratio < 0.4 {
         return true;
     }
-    if state.active_player == ai_player {
+    if players::is_turn_player(state, ai_player) {
         return false;
     }
     state.players.iter().any(|p| {

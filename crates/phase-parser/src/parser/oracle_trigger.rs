@@ -6181,10 +6181,12 @@ fn has_single_indicated_action_instruction(def: &AbilityDefinition) -> bool {
                 Some(TargetFilter::TriggeringSource)
             ))
     };
-    // CR 707.12 + CR 603.2h: casting a copy this chain put on the stack (Spellbinder's
-    // "copy the exiled card … you may cast the copy") is a cast, but the engine completes
-    // it through `cast_stack_spell_copy_during_resolution` → `casting_costs::commit_copy_cast`,
-    // which carries no indicated-action limit, so the guard fails closed.
+    // CR 707.12 + CR 603.2h: casting a copy this chain made is a cast, but the engine does
+    // not carry the indicated-action limit to every such cast: a copy that a chain put on the
+    // stack completes through `cast_stack_spell_copy_during_resolution` →
+    // `casting_costs::commit_copy_cast`, which has none. The guard fails closed for all of them,
+    // also for a copy made in exile (Spellbinder's "copy the exiled card … you may cast the
+    // copy").
     let chain_copies_a_spell = nodes.iter().any(|node| {
         matches!(
             &*node.effect,
@@ -18167,7 +18169,7 @@ fn subject_ends_with_card_noun(consumed: &str) -> bool {
 
 /// CR 109.2: add the `Card` type qualifier to every typed leaf of a subject
 /// filter whose printed phrase carried the word "card".
-fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
+pub(crate) fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(mut typed) => {
             if !typed.type_filters.contains(&TypeFilter::Card) {
@@ -18363,19 +18365,6 @@ fn parse_taps_for_mana_actor_line(
     let (subject_text, produced_filter) =
         split_taps_for_mana_for_clause(rest).ok_or_else(|| oracle_err(rest))?;
     Ok(("", (actor_controller, subject_text, produced_filter)))
-}
-
-/// CR 605.1b: Parse a passive "a land ... is tapped for mana" trigger subject.
-/// This is structurally distinct from the actor-led forms above because it
-/// constrains the mana source, not who performed the tap.
-fn parse_passive_taps_for_mana_line(i: &str) -> OracleResult<'_, String> {
-    let (rest, _) = opt(alt((tag("whenever "), tag("when ")))).parse(i)?;
-    let (rest, subject) = terminated(
-        take_until(" is tapped for mana"),
-        tag(" is tapped for mana"),
-    )
-    .parse(rest)?;
-    Ok((rest, subject.to_string()))
 }
 
 /// CR 608.2p + CR 106.12: Matches resolution of a source's mana ability,
@@ -24298,26 +24287,6 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         def.valid_target = Some(TargetFilter::Controller);
         def.mana_ability_produced = Some(ManaAbilityProducedFilter::SourceChosenColor);
         return Some((TriggerMode::ManaAbilityProduced, def));
-    }
-
-    if let Ok((_, subject_text)) = parse_passive_taps_for_mana_line(lower) {
-        let suffix = " with the same name as the exiled card";
-        if let Ok((_, subject)) =
-            terminated(take_until::<_, _, OracleError<'_>>(suffix), tag(suffix))
-                .parse(subject_text.as_str())
-        {
-            if all_consuming(tag::<_, _, OracleError<'_>>("a land"))
-                .parse(subject)
-                .is_ok()
-            {
-                let mut def = make_base();
-                def.mode = TriggerMode::TapsForMana;
-                def.valid_card = Some(TargetFilter::Typed(
-                    TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
-                ));
-                return Some((TriggerMode::TapsForMana, def));
-            }
-        }
     }
 
     for prefix in ["whenever you tap ", "when you tap "] {
