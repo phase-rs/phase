@@ -6,8 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, Zone } from "../../../adapter/types.ts";
 import { clearCardLandings } from "../../../animation/cardLanding.ts";
-import { rememberCommanderReturn } from "../../../animation/commanderReturn.ts";
+import { presentEffect } from "../../../animation/choreography/index.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { createCardVfxPresenter } from "../../../animation/presenters/cardVfx.ts";
+import type { ClassicPresenter } from "../../../animation/presenters/types.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -30,18 +34,27 @@ const state = gameStateFactory.withPlayers(0, 1).commander().priority(0);
 
 function stage(...moves: [GameObject, Zone][]) {
   const home = moves.map(([card]) => card);
-  const away = moves.map(([card, zone]) => ({ ...card, zone, incarnation: 1 }));
+  const before = moves.map(([card, zone]) => zone === "Command" ? card : { ...card, zone, incarnation: 1 });
+  const pre = state.withObjects(...before).build({ command_zone: before.filter(c => c.zone === "Command").map(c => c.id) });
   const post = state.withObjects(...home).build({ command_zone: home.map(({ id }) => id) });
-  const events: GameEvent[] = moves.map(([{ id }, from]) => ({
+  const events: GameEvent[] = moves.filter(([, from]) => from !== "Command").map(([{ id, owner }, from]) => ({
     type: "ZoneChanged",
-    data: { object_id: id, from, to: "Command", record: { entered_incarnation: 2 } },
+    data: { object_id: id, from, to: "Command", record: { owner } },
   }));
-  setGameStoreForTest({ gameState: state.withObjects(...away).build(), lastCommittedSeq: 0, presentedEvents: null });
+  setGameStoreForTest({ gameState: pre, lastCommittedSeq: 0, presentedEvents: null });
   const dock = () => <div data-testid="dock-port"><CommandDock playerId={0} isMirrored={false} /></div>;
   const { rerender } = render(dock());
-  for (const event of events) rememberCommanderReturn(event, post, 1, false);
-  return () => {
+  return (reduceMotion = false) => {
     act(() => {
+      useAnimationStore.getState().setAnimationNewState(post);
+      const { animationSpeedMultiplier: pace, vfxQuality } = usePreferencesStore.getState();
+      for (const step of normalizeEvents(events, { preEventState: pre, postEventState: post })) {
+        const context = {
+          stepEffects: step.effects, owningStepMs: step.duration * pace, snapshotSeq: 1, pace, vfxQuality, reduceMotion,
+          classic: {} as ClassicPresenter, cardVfx: createCardVfxPresenter(() => null),
+        };
+        for (const effect of step.effects) presentEffect(effect, context);
+      }
       useGameStore.getState().commitEngineSnapshot({ state: post, seq: 1, legalResult: buildLegalActionsResult() }, {
         presentedEvents: events,
       });
@@ -75,13 +88,18 @@ async function advance(ms: number) {
 const style = document.createElement("style");
 style.textContent = readFileSync(join(__dirname, "../commanderReturn.css"), "utf8");
 
-function hasLine(picture: HTMLElement) {
-  return Array.from(style.sheet!.cssRules).some((rule) =>
+function lineRule(picture: HTMLElement) {
+  return Array.from(style.sheet!.cssRules).find((rule): rule is CSSStyleRule =>
     rule instanceof CSSStyleRule && rule.selectorText.endsWith("::after")
     && rule.style.animation.includes("commander-return-line")
     && picture.parentElement!.matches(rule.selectorText.slice(0, -"::after".length)));
 }
 
+function hasLine(picture: HTMLElement) {
+  return lineRule(picture) !== undefined;
+}
+
+const originalAnimation = useAnimationStore.getState();
 const originalPrefs = usePreferencesStore.getState();
 const originalGame = useGameStore.getState();
 beforeEach(() => {
@@ -105,6 +123,7 @@ afterEach(() => {
   style.remove();
   usePreferencesStore.setState(originalPrefs);
   useGameStore.setState(originalGame);
+  useAnimationStore.setState(originalAnimation);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -143,6 +162,38 @@ describe("a commander returning to its tile", () => {
     },
   );
 
+  it.each([1, 0.5])("scales the wipe, line, glow and pop together at speed %s", async (speed) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+    const commander = COMMANDER.build();
+    stage([commander, "Graveyard"])();
+    const picture = art(commander.name);
+    const tax = screen.getByText("Tax: +2");
+    supplyImage(commander.name);
+    await advance(32); // decode on the first frame, start on the second
+    const duration = 350 * speed;
+    // jsdom doesn't inherit custom properties or apply media rules. Check the
+    // common ancestor and the matching CSSOM rules, including the pseudo-element.
+    const tile = picture.parentElement!.closest<HTMLElement>('[style*="--commander-return-duration"]')!;
+    expect(tile).toContainElement(tax);
+    expect(tile.style.getPropertyValue("--commander-return-duration")).toBe(`${duration}ms`);
+    const time = "var(--commander-return-duration)";
+    expect(getComputedStyle(picture).animation).toContain(`commander-return-wipe ${time}`);
+    expect(lineRule(picture)?.style.animation).toContain(`commander-return-line ${time}`);
+    expect(getComputedStyle(tax).animation).toContain(`commander-return-glow ${time}`);
+    const media = Array.from(style.sheet!.cssRules).find(rule => rule.type === CSSRule.MEDIA_RULE) as CSSMediaRule;
+    const pop = Array.from(media.cssRules).find((rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && tax.matches(rule.selectorText));
+    expect(pop?.style.animation).toContain(`commander-return-glow ${time}`);
+    expect(pop?.style.animation).toContain(`commander-return-pop calc(${time} * 0.14)`);
+    await advance(duration + 29);
+    expect(hasLine(picture)).toBe(true);
+    expect(tax).toHaveAttribute("data-commander-return-glow", "pop");
+    await advance(1);
+    expect(hasLine(picture)).toBe(false);
+    expect(tax).not.toHaveAttribute("data-commander-return-glow");
+    expect(tile.style.getPropertyValue("--commander-return-duration")).toBe("");
+  });
+
   it("starts both partners' blue wipes together, after both images decode", async () => {
     const first = COMMANDER.build();
     const second = PARTNER.build();
@@ -160,15 +211,15 @@ describe("a commander returning to its tile", () => {
     expect(screen.getByRole("button", { name: /Second Commander/ })).toHaveAttribute("data-commander-return-glow", "pop");
   });
 
-  it.each(["reduced motion", "minimal effects"] as const)("lights only the tax for %s", async (mode) => {
+  it.each(["reduced motion", "context.reduceMotion", "minimal effects"] as const)("lights only the tax for %s", async (mode) => {
     if (mode === "reduced motion") {
       vi.stubGlobal("matchMedia", (query: string) => ({
         media: query, matches: query === "(prefers-reduced-motion: reduce)",
         addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
       }));
-    } else usePreferencesStore.setState({ vfxQuality: "minimal" });
+    } else if (mode === "minimal effects") usePreferencesStore.setState({ vfxQuality: "minimal" });
     const commander = COMMANDER.build();
-    stage([commander, "Hand"])();
+    stage([commander, "Hand"])(mode === "context.reduceMotion");
     const picture = art(commander.name);
     const tax = screen.getByText("Tax: +2");
     expect(picture).not.toHaveAttribute("data-commander-phase");
@@ -184,6 +235,7 @@ describe("a commander returning to its tile", () => {
   });
 
   it("shows the picture at one second and never starts a late line", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0.5 });
     const commander = COMMANDER.build();
     stage([commander, "Graveyard"])();
     const picture = art(commander.name);
@@ -241,6 +293,33 @@ describe("a commander returning to its tile", () => {
     expect(screen.getByText("Tax: +2")).toHaveAttribute("data-commander-return-glow", "still");
     await advance(40);
     expect(hasLine(picture)).toBe(false);
+  });
+
+  it("runs the line on the returning commander's closed compact thumbnail", async () => {
+    usePreferencesStore.setState({ commandZoneDisplay: "compact" });
+    const commander = COMMANDER.build();
+    stage([commander, "Graveyard"])();
+    expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    supplyImage(commander.name);
+    await advance(40);
+    expect(hasLine(art(commander.name))).toBe(true);
+  });
+
+  it("keeps the closed thumbnail still when only its hidden partner returns", async () => {
+    usePreferencesStore.setState({ commandZoneDisplay: "compact" });
+    const first = COMMANDER.build();
+    const commit = stage([first, "Command"], [PARTNER.build(), "Exile"]);
+    const picture = art(first.name);
+    supplyImage(first.name);
+    commit();
+    expect(screen.getByRole("button")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("×2")).toBeVisible();
+    expect(picture).toBeVisible();
+    expect(picture).not.toHaveAttribute("data-commander-phase");
+    await advance(40);
+    expect(art(first.name)).toBe(picture);
+    expect(hasLine(picture)).toBe(false);
+    expect(document.querySelector("[data-commander-return-glow]")).toBeNull();
   });
 
   it("does not flash the closed compact thumbnail in tax-only mode", () => {

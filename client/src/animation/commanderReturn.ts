@@ -8,8 +8,7 @@ import { visibleSlotBand } from "./stackAnchor.ts";
 import type { AnimationEvent } from "./types.ts";
 
 const DECODE_WAIT_MS = 1_000;
-// CSS runs for 350 ms; leave one paint of slack before retiring its end state.
-const CLEAR_PHASE_MS = 380;
+const PHASE_MS = 350;
 
 type ReturnEvent = Extract<AnimationEvent, { type: "ZoneChanged" }>;
 
@@ -61,6 +60,7 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   const glow = tax ?? surface.querySelector<HTMLElement>("[data-commander-return-place]");
   if (!glow || (taxOnly && !tax)) return;
 
+  const durationMs = PHASE_MS * animationSpeedMultiplier;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const stop = () => {
@@ -68,15 +68,18 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
     clearTimeout(timer);
     delete art.dataset.commanderPhase;
     delete glow.dataset.commanderReturnGlow;
+    surface.style.removeProperty("--commander-return-duration");
     finish();
   };
   const finish = trackFlight(seq, stop);
   const start = (decoded: boolean) => {
     if (stopped || !art.isConnected || (!decoded && !tax)) return stop();
+    // The line is on the picture's parent; it and the tax inherit from the tile.
+    surface.style.setProperty("--commander-return-duration", `${durationMs}ms`);
     if (decoded) art.dataset.commanderPhase = "line";
     else delete art.dataset.commanderPhase;
     glow.dataset.commanderReturnGlow = decoded ? "pop" : "still";
-    timer = setTimeout(stop, CLEAR_PHASE_MS);
+    timer = setTimeout(stop, durationMs + 30);
   };
   if (taxOnly) {
     start(false);
