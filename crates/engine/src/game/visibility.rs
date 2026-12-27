@@ -2224,6 +2224,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;
     filtered.activation_reversal = None;
+    filtered.exile_window_memo = Default::default();
     // CR 707.13 + CR 400.11: an object created outside the game (Garth One-Eye's copy)
     // is staged in exile for the casting pipeline while its "you may cast" prompt is
     // pending, but outside the game is not a zone — no viewer's exile list shows it.
@@ -4366,21 +4367,55 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let WaitingFor::OutsideGameChoice {
         player,
         source_id,
+        ref choices,
+        count,
         reveal,
         up_to,
         destination,
-        ..
+        ref constraint,
+        stage,
+        selection_mode,
     } = state.waiting_for
     {
-        if !can_view_private_for_player(player) {
+        // CR 723.4 + CR 406.3 + CR 701.20a + CR 400.11a: Information about cards
+        // outside the game is visible only to that player, NOT to a turn
+        // controller (Mindslaver / Emrakul). Stage 2 (`ChooseRevealedSubset`)
+        // shows only cards already publicly revealed at Stage 1, so visibility
+        // filtering must NOT redact them. On Stage 1 and `Direct`, a turn
+        // controller with private access still sees in-game public sources
+        // (`FaceUpExile`) and already-revealed `BoosterPack` entries while all
+        // private outside-game pools (`Sideboard`, `LimitedBasicLand`,
+        // `Companion`) stay hidden; unrelated viewers/spectators see nothing.
+        if !stage.choices_are_public() && viewer != Some(player) {
+            let (visible_choices, visible_count) = if viewer
+                .is_some_and(|v| viewer_has_private_access_to_player(state, v, player))
+            {
+                let retained: Vec<_> = choices
+                    .iter()
+                    .filter(|entry| source_accessible_to_turn_controller(&entry.source))
+                    .cloned()
+                    .collect();
+                let retained_total: usize = retained.iter().map(|entry| entry.count as usize).sum();
+                let clamped_count = if retained.is_empty() {
+                    0
+                } else {
+                    count.min(retained_total)
+                };
+                (retained, clamped_count)
+            } else {
+                (Vec::new(), 0)
+            };
             filtered.waiting_for = WaitingFor::OutsideGameChoice {
                 player,
                 source_id,
-                choices: Vec::new(),
-                count: 0,
+                choices: visible_choices,
+                count: visible_count,
                 reveal,
                 up_to,
                 destination,
+                constraint: constraint.clone(),
+                stage,
+                selection_mode,
             };
         }
     }
@@ -4542,7 +4577,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // (e.g. which cards match a required color or type, and how many matching
                 // cards are in hand). Drop candidate IDs and candidate set cardinality entirely
                 // for viewers without private access, preserving public required count metadata.
-                PayCostKind::Reveal { .. } | PayCostKind::Discard => Some(vec![]),
+                PayCostKind::Reveal { .. }
+                | PayCostKind::Discard
+                | PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Hand,
+                    ..
+                } => Some(vec![]),
+                // CR 400.2: cards chosen from a graveyard are public.
+                PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Graveyard,
+                    ..
+                } => None,
                 // Hand-pitch exile cost (Force of Will family): hand is hidden,
                 // so opaque every choice. Graveyard exile is public — no redaction.
                 PayCostKind::ExileFromZone {
@@ -5334,6 +5379,23 @@ pub(crate) fn viewer_has_private_access_to_player(
     player: PlayerId,
 ) -> bool {
     player == viewer || turn_control::authorized_submitter_for_player(state, player) == viewer
+}
+
+/// CR 723.4 + CR 406.3 + CR 701.20a: Sources visible to a turn controller
+/// making decisions for the controlled player (`Direct` / `RevealForSubsetChoice`).
+/// Public in-game face-up exile and already-revealed booster packs remain
+/// accessible; private/sideboard outside-game pools stay hidden.
+fn source_accessible_to_turn_controller(
+    source: &crate::types::game_state::OutsideGameChoiceSource,
+) -> bool {
+    use crate::types::game_state::OutsideGameChoiceSource;
+    match source {
+        OutsideGameChoiceSource::FaceUpExile { .. }
+        | OutsideGameChoiceSource::BoosterPack { .. } => true,
+        OutsideGameChoiceSource::Sideboard { .. }
+        | OutsideGameChoiceSource::LimitedBasicLand { .. }
+        | OutsideGameChoiceSource::Companion { .. } => false,
+    }
 }
 
 /// CR 723.4: Snapshot the seats that can see a player's private information.
@@ -10632,6 +10694,7 @@ mod tests {
                     candidates: vec![opponent_id],
                     ability: effect(),
                     purpose: Default::default(),
+                    outside_game_subset: None,
                     suspended_vote: None,
                 }),
             ),
@@ -17354,6 +17417,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinishPending,
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
@@ -17373,6 +17437,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                     phyrexian_choices: None,
                     pre_payment_checks: None,

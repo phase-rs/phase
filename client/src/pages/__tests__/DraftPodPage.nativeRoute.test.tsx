@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MotionGlobalConfig } from "framer-motion";
 import { clear as idbClear, createStore } from "idb-keyval";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -40,6 +41,7 @@ vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => {
 
 vi.mock("../../adapter/wasm-adapter", () => ({
   WasmAdapter: class {},
+  subscribeSharedCardDbReady: () => () => {},
   getSharedAdapter: () => ({
     openStateCodecSession: async () => null,
     getCardFaceData: async (name: string) => ({ scryfall_oracle_id: name }),
@@ -1250,7 +1252,14 @@ async function attachedThenReloaded(): Promise<NativeDraftCapabilityHold> {
 }
 
 describe("a native match that ends by its terminal", () => {
+  // The game-over buttons mount when the title's spring comes to rest, about a second by itself: the whole of the
+  // default wait. These rows test what the terminal does, not the animation.
+  afterEach(() => {
+    MotionGlobalConfig.skipAnimations = false;
+  });
+
   beforeEach(async () => {
+    MotionGlobalConfig.skipAnimations = true;
     useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map(), playerAvatars: new Map() });
     await idbClear(createStore("phase-full-terminal", "phase-full-terminal"));
   });

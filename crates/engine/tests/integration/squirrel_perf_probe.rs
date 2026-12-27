@@ -99,6 +99,9 @@ fn probe_squirrel_board() {
     let mut da = state.clone();
     da.waiting_for = WaitingFor::DeclareAttackers {
         player: active,
+        declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attacker_ids,
         valid_attack_targets,
         valid_attack_targets_by_attacker: None,

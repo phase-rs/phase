@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { DraftWorkspaceDeckAnalysis } from "../../adapter/draft-adapter";
@@ -33,10 +34,12 @@ export function AverageManaCost({ mean }: { mean: number | null }) {
 }
 
 /**
- * The engine's statistics for the projected Deck: mana symbols per color and
- * card counts per type, basic lands included. Every count, percentage and the
- * total come from the one `analysis` snapshot (which may trail the live Deck
- * while the next answer is pending), so the table never mixes two readings.
+ * The engine's statistics for the projected Deck: mana symbols and land mana
+ * sources per color, plus card counts per type, basic lands included. Sources
+ * counts only the colors each land's card alone gives (`color_sources`), and the
+ * note under it says so. Every count, percentage and the total come from the one
+ * `analysis` snapshot (which may trail the live Deck while the next answer is
+ * pending), so the table never mixes two readings.
  * The rows are withheld while there is no snapshot or the engine has not
  * classified every Deck card in it.
  */
@@ -48,6 +51,7 @@ export function DeckStatistics({
   unavailableLabel: string;
 }) {
   const { t } = useTranslation("draft");
+  const sourcesNoteId = useId();
   const statistics = analysis?.statistics ?? null;
   const total = analysis?.total ?? 0;
   const percent = (count: number) => total === 0 ? "0%" : `${Math.round((count / total) * 100)}%`;
@@ -67,6 +71,7 @@ export function DeckStatistics({
               <tr className="border-b border-white/10 text-left text-[0.68rem] uppercase tracking-[0.12em] text-slate-500">
                 <th className="pb-2 font-semibold">{t("limitedDeck.manaColor")}</th>
                 <th className="pb-2 text-right font-semibold">{t("limitedDeck.countInCost")}</th>
+                <th aria-describedby={sourcesNoteId} className="pb-2 text-right font-semibold">{t("limitedDeck.manaSources")}</th>
               </tr>
             </thead>
             <tbody>
@@ -79,10 +84,14 @@ export function DeckStatistics({
                     </span>
                   </th>
                   <td className="py-1.5 text-right tabular-nums text-white">{statistics.color_pips[index] ?? 0}</td>
+                  <td className="py-1.5 text-right tabular-nums text-white/80">{statistics.color_sources[index] ?? 0}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <p id={sourcesNoteId} data-mana-sources-note className="-mt-3 text-xs text-white/55">
+            {t("limitedDeck.manaSourcesNote")}
+          </p>
 
           <table className="w-full text-sm">
             <thead>

@@ -9,8 +9,9 @@ use engine::game::game_object::{AttachTarget, PhaseOutCause};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, ManaProduction,
-    ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef, ZoneRef,
+    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, EffectKind,
+    ManaProduction, ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -1341,7 +1342,7 @@ fn fissure_retarget_prompt(scope: RetargetScope) -> (FissureTrigger, ObjectId) {
     let (name, text) = match scope {
         RetargetScope::Single => ("Bolt Bend", BOLT_BEND),
         RetargetScope::All => ("Deflecting Swat", DEFLECTING_SWAT),
-        RetargetScope::ForcedTo(_) => panic!("interactive fixture"),
+        RetargetScope::OneOf | RetargetScope::ForcedTo(_) => panic!("interactive fixture"),
     };
     let (mut fissure, spell) = fissure_trigger_with(2, |scenario| {
         scenario
@@ -4209,6 +4210,119 @@ fn muck_drubbs_trigger_can_target_a_spell_that_targets_one_creature_three_times(
         trigger.map(|trigger| declared_of(runner.state(), trigger)),
         Some(vec![TargetRef::Object(seeds)])
     );
+}
+
+/// CR 115.7a: "change the target of target spell" changes every target of that
+/// spell. Muck Drubb's trigger finds Seeds of Strength because its three targets
+/// are one creature (CR 115.9c), and all three become Muck Drubb with nothing to
+/// choose.
+#[test]
+fn muck_drubbs_trigger_changes_all_three_targets_of_one_spell() {
+    let mut scenario = GameScenario::new();
+    let drubb = scenario
+        .add_creature_to_hand(P0, "Muck Drubb", 3, 3)
+        .from_oracle_text_with_keywords(&["Flash", "Madness"], MUCK_DRUBB)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let (mut runner, seeds) = seeds_on_the_stack(scenario, [0, 0, 0]);
+    let bear = match declared_of(runner.state(), seeds)[0] {
+        TargetRef::Object(id) => id,
+        TargetRef::Player(_) => unreachable!("Seeds of Strength targets creatures"),
+    };
+    runner.cast(drubb).commit();
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_some()
+    });
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_none()
+    });
+    assert_eq!(
+        declared_of(runner.state(), seeds),
+        vec![TargetRef::Object(drubb); 3]
+    );
+    pass_until(&mut runner, |state| state.stack.is_empty());
+    let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+    assert_eq!((power(drubb), power(bear)), (Some(6), Some(2)));
+}
+
+/// How many of a spell's targets change is read from the wording, whatever the instruction says
+/// about the spell it finds. Seeds of Strength targets one creature three times, which Muck Drubb's
+/// "that targets only a single creature" finds (CR 115.9c). "Change the target of" (Muck Drubb)
+/// changes all three with nothing to choose (CR 115.7a). "Change a target of" (Mizzium Meddler)
+/// changes the one its controller chooses (CR 115.7b). Either way the finished instruction names the
+/// creature whose trigger it is. No card prints the last three texts: they are Muck Drubb's with its
+/// restriction left out, with Mizzium Meddler's wording, and with both.
+#[test]
+fn the_wording_says_how_many_targets_of_one_spell_change() {
+    let any_spell = MUCK_DRUBB.replace(" that targets only a single creature", "");
+    for (oracle, all) in [
+        (MUCK_DRUBB.to_string(), true),
+        (any_spell.clone(), true),
+        (MUCK_DRUBB.replace("the target of", "a target of"), false),
+        (any_spell.replace("the target of", "a target of"), false),
+    ] {
+        let mut scenario = GameScenario::new();
+        let drubb = scenario
+            .add_creature_to_hand(P0, "Muck Drubb", 3, 3)
+            .from_oracle_text_with_keywords(&["Flash", "Madness"], &oracle)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let (mut runner, seeds) = seeds_on_the_stack(scenario, [0, 0, 0]);
+        let bear = match declared_of(runner.state(), seeds)[0] {
+            TargetRef::Object(id) => id,
+            TargetRef::Player(_) => unreachable!("Seeds of Strength targets creatures"),
+        };
+        runner.cast(drubb).commit();
+        pass_until(&mut runner, |state| {
+            pending_trigger_of(state, drubb).is_some()
+        });
+        let mut events = pass_until(&mut runner, |state| {
+            pending_trigger_of(state, drubb).is_none()
+        });
+        let [drubb_target, bear_target] = [drubb, bear].map(TargetRef::Object);
+        let expected = if all {
+            vec![drubb_target; 3]
+        } else {
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RetargetChoice { current_targets, .. }
+                        if *current_targets == vec![bear_target.clone(); 3]
+                ),
+                "{oracle}: {:?}",
+                runner.state().waiting_for
+            );
+            let answered = runner
+                .act(GameAction::RetargetSpell {
+                    new_targets: vec![None, Some(drubb_target.clone()), None],
+                })
+                .expect("one of the three targets");
+            events.extend(answered.events);
+            vec![bear_target.clone(), drubb_target, bear_target]
+        };
+        assert_eq!(declared_of(runner.state(), seeds), expected, "{oracle}");
+        let sources: Vec<ObjectId> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::EffectResolved {
+                    kind: EffectKind::ChangeTargets,
+                    source_id,
+                    ..
+                } => Some(*source_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, [drubb], "{oracle}");
+
+        pass_until(&mut runner, |state| state.stack.is_empty());
+        let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+        let powers = if all { (6, 2) } else { (4, 4) };
+        assert_eq!(
+            (power(drubb), power(bear)),
+            (Some(powers.0), Some(powers.1)),
+            "{oracle}"
+        );
+    }
 }
 
 const LOKI: &str = "Whenever you cast a spell that targets only a single creature, gain control of that creature until end of turn. If it's your turn, untap that creature and it gains haste until end of turn.";

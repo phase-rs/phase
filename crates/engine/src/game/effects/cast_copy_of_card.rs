@@ -36,7 +36,8 @@ fn face_constraint_from_budget(
             ..
         }
         | ChooseFromZoneConstraint::DistinctCardTypes { .. }
-        | ChooseFromZoneConstraint::SharesQualities { .. } => None,
+        | ChooseFromZoneConstraint::SharesQualities { .. }
+        | ChooseFromZoneConstraint::MatchEachFilter { .. } => None,
     }
 }
 

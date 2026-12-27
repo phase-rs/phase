@@ -181,7 +181,8 @@ enum HumanResponseModel {
 
 /// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
 /// paid, so canceling is the only answer to it. A restored prompt gets here when
-/// split second (CR 702.61a) forbids the activation; see
+/// split second (CR 702.61a) forbids the activation, or when its source or a
+/// creature it listed is phased out (CR 702.26b); see
 /// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
 /// selection projection both ask this, so what is published can be submitted.
 fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
@@ -1572,12 +1573,20 @@ struct DamageAssignmentProjection {
     has_controller_target: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TargetSequenceAction {
     ChooseTarget,
     SelectObjects,
     SelectTargets,
     Retarget,
+    /// CR 115.7b: the pick names the announced target that changes to
+    /// `new_target`. Candidate `i` is the target at `positions[i]` of the
+    /// `target_count` announced ones.
+    ReplaceOneTarget {
+        new_target: TargetRef,
+        positions: Vec<usize>,
+        target_count: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1686,6 +1695,7 @@ struct OutsideSelectionProjection {
     min: usize,
     max: usize,
     source_id: ObjectId,
+    constraint: SearchSelectionConstraint,
 }
 
 #[derive(Debug, Clone)]
@@ -1905,11 +1915,7 @@ fn target_sequence_projection(
             legal_new_targets,
             ..
         } => {
-            let keep = match scope {
-                crate::types::game_state::RetargetScope::All => current_targets.clone(),
-                _ => Vec::new(),
-            };
-            let (candidates, count) = match scope {
+            let (candidates, count, keep, action) = match scope {
                 // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review
                 // finding MED-2): admission for a `Single` submission is
                 // `slot_pools[0]` (`engine::apply_retarget`'s `pool_for(0)`),
@@ -1919,18 +1925,45 @@ fn target_sequence_projection(
                 // empty is the deliberate outer-empty compat fallback
                 // (INVARIANT SC), where the union already equals the sole
                 // position's real pool.
-                crate::types::game_state::RetargetScope::Single => (
+                crate::types::game_state::RetargetScope::Single
+                | crate::types::game_state::RetargetScope::OneOf => (
                     slot_pools
                         .first()
                         .cloned()
                         .unwrap_or_else(|| legal_new_targets.clone()),
                     1,
+                    Vec::new(),
+                    TargetSequenceAction::Retarget,
                 ),
-                crate::types::game_state::RetargetScope::All => {
-                    (legal_new_targets.clone(), current_targets.len())
-                }
-                crate::types::game_state::RetargetScope::ForcedTo(target) => {
-                    (vec![target.clone()], 1)
+                crate::types::game_state::RetargetScope::All => (
+                    legal_new_targets.clone(),
+                    current_targets.len(),
+                    current_targets.clone(),
+                    TargetSequenceAction::Retarget,
+                ),
+                // CR 115.7b: the new target is known; the pick is the announced
+                // target that changes to it.
+                crate::types::game_state::RetargetScope::ForcedTo(new_target) => {
+                    let (positions, candidates) = current_targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| {
+                            slot_pools
+                                .get(*position)
+                                .is_some_and(|pool| pool.contains(new_target))
+                        })
+                        .map(|(position, target)| (position, target.clone()))
+                        .unzip();
+                    (
+                        candidates,
+                        1,
+                        Vec::new(),
+                        TargetSequenceAction::ReplaceOneTarget {
+                            new_target: new_target.clone(),
+                            positions,
+                            target_count: current_targets.len(),
+                        },
+                    )
                 }
             };
             TargetSequenceProjection {
@@ -1938,7 +1971,7 @@ fn target_sequence_projection(
                 min: count,
                 max: count,
                 unique: false,
-                action: TargetSequenceAction::Retarget,
+                action,
                 keep,
                 // CR 115.7: retargeting changes an existing spell's targets. The
                 // intent belongs to that spell, not to this choice, and this
@@ -2424,6 +2457,7 @@ fn outside_selection_projection(
         count,
         up_to,
         source_id,
+        constraint,
         ..
     } = waiting_for
     else {
@@ -2435,6 +2469,11 @@ fn outside_selection_projection(
         } else {
             total.checked_add(match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                // Cap the Limited basic-land supply (MTR 7.2) to the
+                // prompt's selection count so `candidate_count` stays small.
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 // CR 400.11b + CR 406.3: a single physical card each.
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
@@ -2467,9 +2506,17 @@ fn outside_selection_projection(
                     }
                 }
                 OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                    OutsideGameSelection::LimitedBasicLand {
+                        land_type: *land_type,
+                    }
+                }
             };
             let copies = match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
                 | OutsideGameChoiceSource::Companion { .. } => 1,
@@ -2485,6 +2532,7 @@ fn outside_selection_projection(
         min: if *up_to { 0 } else { *count },
         max: *count,
         source_id: *source_id,
+        constraint: constraint.clone(),
     }))
 }
 
@@ -2608,14 +2656,10 @@ fn mana_payment_direct_actions(
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        super::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-    });
+    let has_delve = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| super::casting::pending_has_delve_payment(state, player, pending));
     let activation_upper_bound = state
         .battlefield
         .iter()
@@ -5008,7 +5052,8 @@ fn chosen_set_selection_constraint(
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
         | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
-        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. })
+        | Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5182,7 +5227,9 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
-        PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
+        PayCostKind::UnattachFrom { .. } | PayCostKind::PutIntoLibrary { .. } => {
+            InteractionIntentCode::Choose
+        }
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
@@ -5428,6 +5475,7 @@ fn selection_projection(
                 | PayCostKind::Sacrifice
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileFromManaZone { .. }
@@ -7034,6 +7082,11 @@ fn project_action_payload(
                     OutsideGameSelection::Companion => {
                         push_value_surface(surfaces, InteractionRoleCode::Companion, "companion")
                     }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => push_value_surface(
+                        surfaces,
+                        InteractionRoleCode::CardName,
+                        land_type.as_subtype_str(),
+                    ),
                 }
             }
         }
@@ -8761,6 +8814,13 @@ fn outside_selection_choices(
                         &candidate.name,
                     );
                 }
+                OutsideGameSelection::LimitedBasicLand { .. } => {
+                    push_value_surface(
+                        &mut surfaces,
+                        InteractionRoleCode::CardName,
+                        &candidate.name,
+                    );
+                }
             }
             InteractionChoice {
                 id: interaction_choice_id(interaction_id, 'w', index),
@@ -9598,12 +9658,23 @@ fn opportunity_for_slot(
             };
             let min = projection.min.min(u32::MAX as usize) as u32;
             let max = projection.max.min(u32::MAX as usize) as u32;
+            // CR 608.2c: Constrained outside-game prompts require engine-side
+            // set validation (e.g., "with different names"), so emit
+            // `EngineValidatedCount` consistently on BOTH `response` and `surfaces`.
+            let selection_constraint = match projection.constraint {
+                SearchSelectionConstraint::None => SelectionConstraint::Count { min, max },
+                SearchSelectionConstraint::SharesQualities { .. }
+                | SearchSelectionConstraint::TotalManaValue { .. }
+                | SearchSelectionConstraint::MatchEachFilter { .. } => {
+                    SelectionConstraint::EngineValidatedCount { min, max }
+                }
+            };
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
                     response: InteractionOpportunityResponse::Schema {
                         spec: InteractionResponseSpec::Select {
-                            constraint: SelectionConstraint::Count { min, max },
+                            constraint: selection_constraint.clone(),
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates: outside_selection_choices(
@@ -9614,7 +9685,7 @@ fn opportunity_for_slot(
                     },
                     surfaces: std::iter::once(InteractionPresentationSurface::Selection {
                         intent: InteractionIntentCode::Choose,
-                        constraint: SelectionConstraint::Count { min, max },
+                        constraint: selection_constraint,
                         confirm: ConfirmSemantics::Explicit,
                     })
                     .chain(object_surface(
@@ -11520,7 +11591,7 @@ fn materialize_target_sequence_response(
     {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let action = match projection.action {
+    let action = match &projection.action {
         TargetSequenceAction::ChooseTarget => match targets.as_slice() {
             [] => GameAction::ChooseTarget { target: None },
             [target] => GameAction::ChooseTarget {
@@ -11539,6 +11610,29 @@ fn materialize_target_sequence_response(
         },
         TargetSequenceAction::SelectTargets => GameAction::SelectTargets { targets },
         TargetSequenceAction::Retarget => GameAction::RetargetSpell { new_targets: picks },
+        TargetSequenceAction::ReplaceOneTarget {
+            new_target,
+            positions,
+            target_count,
+        } => {
+            // Two positions can hold the same target, so the choice id and not
+            // the target says which one changes.
+            let position = positions
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    choice_ids.first() == Some(&interaction_choice_id(interaction_id, 't', *index))
+                })
+                .map(|(_, position)| *position)
+                .ok_or(InteractionReasonCode::UnknownChoice)?;
+            GameAction::RetargetSpell {
+                new_targets: crate::game::effects::change_targets::one_new_target(
+                    *target_count,
+                    position,
+                    new_target,
+                ),
+            }
+        }
     };
     Ok((
         action,
@@ -13861,6 +13955,45 @@ mod tests {
         );
     }
 
+    /// CR 115.7b: "change a target ... to this creature" offers the announced
+    /// targets that can change, and the pick is answered by position, so two
+    /// positions with the same target stay apart. The middle one can't change.
+    #[test]
+    fn retarget_choice_named_target_projection_answers_the_picked_position() {
+        let named = TargetRef::Object(ObjectId(9));
+        let shared = TargetRef::Object(ObjectId(1));
+        let other = TargetRef::Object(ObjectId(2));
+        let pool = vec![named.clone()];
+        let waiting = WaitingFor::RetargetChoice {
+            keep_is_distinct: Vec::new(),
+            player: PlayerId(0),
+            stack_entry_index: 0,
+            stack_entry_id: None,
+            scope: crate::types::game_state::RetargetScope::ForcedTo(named.clone()),
+            current_targets: vec![shared.clone(), other, shared.clone()],
+            slots: vec![],
+            slot_pools: vec![pool.clone(), vec![], pool.clone()],
+            legal_new_targets: pool,
+        };
+        let projection = target_sequence_projection(&waiting)
+            .expect("projection must succeed")
+            .expect("RetargetChoice is a target sequence");
+        assert_eq!(projection.candidates, vec![shared.clone(), shared]);
+        assert_eq!((projection.min, projection.max), (1, 1));
+        let id = InteractionId("1".to_string());
+        for (pick, new_targets) in [
+            (0, vec![Some(named.clone()), None, None]),
+            (1, vec![None, None, Some(named)]),
+        ] {
+            let response = InteractionResponse::Sequence {
+                choice_ids: vec![interaction_choice_id(&id, 't', pick)],
+            };
+            let (action, _) = materialize_target_sequence_response(&id, &projection, &response)
+                .expect("a replaceable target");
+            assert_eq!(action, GameAction::RetargetSpell { new_targets });
+        }
+    }
+
     /// F4 — the preview is budgeted like every other outbound list on the shortcut spec, at
     /// all THREE of the levels it now has: the count-keyed element list, each element's
     /// entries, and each element's allocation.
@@ -14250,6 +14383,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

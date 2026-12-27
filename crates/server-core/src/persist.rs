@@ -58,6 +58,9 @@ pub struct PersistedSession {
     pub ai_difficulties: HashMap<u8, AiDifficulty>,
     /// Whether the game has been started (all seats filled, engine initialized).
     pub game_started: bool,
+    /// Whether the started game's lobby required a password.
+    #[serde(default)]
+    pub password_protected: bool,
     /// Whether the room should auto-start when every configured seat is occupied.
     #[serde(default = "default_true")]
     pub start_when_full: bool,
@@ -95,7 +98,7 @@ impl PersistedSession {
     /// read from the payload before its decode stamps an admitted unrecorded
     /// state `Recorded`. The payload decodes first, so its own refusals keep
     /// their message precedence, as they do inside the engine's admission.
-    /// Then the pools pass the same graveyard limit check as the payload.
+    /// Then the pools use the same trigger limit restoration as the payload.
     pub fn decode_row(session_state_json: &str, deck_pools_json: &str) -> Result<Self, String> {
         let payload: serde_json::Value =
             serde_json::from_str(session_state_json).map_err(|error| error.to_string())?;
@@ -105,10 +108,10 @@ impl PersistedSession {
             .and_then(PersistedEntryOnsetRecord::of_persisted_state);
         let mut persisted: Self =
             serde_json::from_value(payload).map_err(|error| error.to_string())?;
-        let pools: serde_json::Value =
+        let mut pools: serde_json::Value =
             serde_json::from_str(deck_pools_json).map_err(|error| error.to_string())?;
         onset_record?.admit_detached_carrier(&pools)?;
-        engine::types::game_state::admit_graveyard_trigger_limits(&pools)?;
+        engine::types::game_state::restore_trigger_limits(&mut pools)?;
         persisted.deck_pools = serde_json::from_value(pools).map_err(|error| error.to_string())?;
         Ok(persisted)
     }
