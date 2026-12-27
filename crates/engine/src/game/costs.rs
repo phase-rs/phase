@@ -2661,6 +2661,7 @@ fn pay_ability_cost_inner(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
+                    entry_withheld: None,
                 });
                 return Ok(PaymentOutcome::Paused {
                     remaining_cost: None,

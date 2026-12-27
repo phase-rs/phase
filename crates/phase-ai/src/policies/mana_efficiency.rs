@@ -85,7 +85,7 @@ impl TacticalPolicy for ManaEfficiencyPolicy {
 }
 
 fn is_own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    turn_control::turn_decision_maker(ctx.state) == ctx.ai_player
+    turn_control::decides_turn(ctx.state, ctx.ai_player)
         && matches!(
             ctx.state.phase,
             Phase::PreCombatMain | Phase::PostCombatMain
