@@ -4082,26 +4082,47 @@ fn reset_remote_layer_recipients(
     apply_prototype_characteristics(state, reset_ids);
 }
 
-/// CR 400.7 + CR 613.1f: Restore a remote Layer-6 recipient's live ability
-/// baseline before from-zone consumers read it (LKI capture, counter
-/// persistence at `reset_departing_object`). The cache entry deliberately
-/// survives until [`restore_remote_ability_recipient_on_zone_exit`] after face
-/// restoration, where retained ability stickers are re-applied.
-pub(crate) fn restore_remote_ability_recipient_baseline_on_zone_exit(
+/// CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: refresh a tracked-zone remote
+/// Layer-6 recipient's live ability state from the effects active at exit
+/// (including still-live removals/grants and retained public-zone stickers)
+/// before from-zone consumers read it (LKI capture, counter persistence at
+/// `reset_departing_object`). The cache entry deliberately survives until
+/// [`restore_remote_ability_recipient_on_zone_exit`] after face restoration,
+/// where the destination baseline reset and retained ability-sticker
+/// reapplication run.
+pub(crate) fn refresh_remote_ability_recipient_for_exit(
     state: &mut GameState,
     object_id: ObjectId,
-    to: Zone,
 ) {
-    if !state.remote_ability_layer_recipients.contains(&object_id) {
+    if !state.layers_dirty.is_dirty() || !state.remote_ability_layer_recipients.contains(&object_id)
+    {
         return;
     }
+    let Some(zone) = state.objects.get(&object_id).map(|object| object.zone) else {
+        return;
+    };
+    if !remote_ability_layer_tracks_zone(zone) {
+        return;
+    }
+    let mut refreshed = state.clone();
+    refreshed.layers_dirty.mark_full();
+    flush_layers(&mut refreshed);
+    let Some(live) = refreshed.objects.get(&object_id) else {
+        return;
+    };
     let Some(object) = state.objects.get_mut(&object_id) else {
         return;
     };
-    if !remote_ability_layer_tracks_zone(object.zone) {
-        return;
-    }
-    reset_remote_ability_recipient_to_base(object, to);
+    object.keywords = live.keywords.clone();
+    object.protection_start_grants = live.protection_start_grants.clone();
+    object.protection_provenance = live.protection_provenance.clone();
+    object.keyword_origins = live.keyword_origins.clone();
+    object.abilities = Arc::clone(&live.abilities);
+    object.granted_abilities_from = live.granted_abilities_from;
+    object.trigger_definitions = live.trigger_definitions.clone();
+    object.replacement_definitions = live.replacement_definitions.clone();
+    object.static_definitions = live.static_definitions.clone();
+    object.static_grant_timestamps = live.static_grant_timestamps.clone();
 }
 
 /// CR 400.7 + CR 123.5 + CR 613.1f: An object in a tracked zone whose live

@@ -123,13 +123,13 @@ pub(super) fn copy_of_card_outside_battlefield_and_stack(
 ///    with a different active/excluded split would need an explicit
 ///    `active_zones` check added here.
 ///
-/// 2. Layer-6 ability removal now runs through the layer pass on tracked
-///    off-battlefield recipients (`layers.rs`), and the zone-exit baseline
-///    restore (`restore_remote_ability_recipient_baseline_on_zone_exit`) runs
-///    before this helper reads the from-zone state, so the helper observes
-///    restored printed characteristics and any still-live effect. Retain
-///    limitation 1 (`active_zones`); any remaining stale-layer timing risk
-///    belongs beside that gate rather than a future Layer-6 prerequisite.
+/// 2. Layer-6 ability removal and grants now run through the layer pass on
+///    tracked off-battlefield recipients (`layers.rs`), and the exit refresh
+///    (`layers::refresh_remote_ability_recipient_for_exit`) re-derives that
+///    from-zone state from the effects active at exit before this helper reads
+///    it. Retain limitation 1 (`active_zones`); any remaining stale-layer
+///    timing risk belongs beside that gate rather than a future Layer-6
+///    prerequisite.
 fn counters_persist_on_move(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -470,14 +470,13 @@ fn apply_zone_exit_cleanup(
         .expect("zone-exit cleanup must reference a live object");
     clear_exert_history_on_zone_change(state, object_id, from, to);
 
-    // CR 400.7 + CR 613.1f + CR 608.2h: restore a tracked-zone remote Layer-6
-    // recipient's ability baseline before the exit snapshot reads its
-    // keywords/characteristics. The later zone-exit pass retires the cache entry
-    // and re-applies retained ability stickers after any face restoration.
+    // CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: re-derive a tracked-zone
+    // remote Layer-6 recipient's live ability state from the effects active at
+    // exit before the exit snapshot reads its keywords/characteristics. The
+    // later zone-exit pass retires the cache entry and applies the destination
+    // baseline plus retained ability stickers after any face restoration.
     if from != to {
-        crate::game::layers::restore_remote_ability_recipient_baseline_on_zone_exit(
-            state, object_id, to,
-        );
+        crate::game::layers::refresh_remote_ability_recipient_for_exit(state, object_id);
     }
 
     // CR 608.2h + CR 109.4: record characteristics (including controller)
@@ -561,14 +560,12 @@ pub(crate) fn finish_object_departure(
     to: Zone,
 ) {
     // CR 400.7 + CR 113.6b + CR 613.1f: from-zone consumers (for example
-    // `counters_persist_on_move`) must read the restored printed ability
-    // baseline after the applying remote Layer-6 source stopped, not the stale
-    // stripped live list. The cache entry remains for the post-face sticker
-    // reapplication and retirement at the end of this function.
+    // `counters_persist_on_move`) must read the live ability state derived from
+    // the effects active at exit, not a stale pre-pass list. The cache entry
+    // remains for the post-face destination reset and sticker reapplication at
+    // the end of this function.
     if from != to {
-        crate::game::layers::restore_remote_ability_recipient_baseline_on_zone_exit(
-            state, object_id, to,
-        );
+        crate::game::layers::refresh_remote_ability_recipient_for_exit(state, object_id);
     }
     reset_departing_object(state, object_id, from, to);
     if from == Zone::Battlefield && to != Zone::Battlefield {

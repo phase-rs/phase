@@ -1126,11 +1126,29 @@ fn graveyard_ability_sticker_survives_remote_layer_six_zone_exit_to_stack() {
         "reach guard: Underworld Breach's Layer-6 graveyard grant applied and cached the card"
     );
 
+    let pre_incarnation = runner.state().objects[&prowler].incarnation;
     runner
         .cast(prowler)
         .casting_variant(CastingVariant::Escape)
         .pay_cost_with(&fodder)
         .commit();
+    let graveyard_lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&prowler)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("Graveyard -> Stack records the departing graveyard incarnation's LKI");
+    assert!(
+        graveyard_lki.keywords.contains(&Keyword::Flying),
+        "CR 608.2h: LKI must retain the ability sticker's keyword in the public origin zone"
+    );
+    assert!(
+        graveyard_lki
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "CR 608.2h: LKI must retain Underworld Breach's live Layer-6 keyword"
+    );
     let assert_stack_sticker_grants = |state: &GameState, context: &str| {
         let spell = &state.objects[&prowler];
         assert_eq!(spell.zone, Zone::Stack, "{context}");
@@ -2078,6 +2096,77 @@ fn yixlid_jailer_leaving_and_stripped_skullbriar_move_keep_counters_and_lki() {
     assert!(
         lki.keywords.contains(&Keyword::Haste),
         "CR 608.2h: LKI must capture the restored printed keyword after Jailer leaves"
+    );
+}
+
+/// CR 122.2 + CR 113.6b + CR 608.2h + CR 613.1f: while Yixlid Jailer remains
+/// on the battlefield, a stripped Skullbriar leaving the graveyard still loses
+/// its counter and its graveyard-exit LKI does not regain stripped keywords.
+#[test]
+fn yixlid_jailer_active_stripped_skullbriar_move_loses_counters_and_lki_keyword() {
+    let db = shared_card_db().expect("Skullbriar witness requires the CardDB");
+    let mut scenario = main_phase();
+    let skullbriar =
+        scenario.add_real_card(P0, "Skullbriar, the Walking Grave", Zone::Graveyard, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&skullbriar)
+        .unwrap()
+        .counters_mut(Reader::Bookkeeping)
+        .insert(CounterType::Plus1Plus1, 1);
+    flush_layers_full(&mut runner);
+    let pre_incarnation = runner.state().objects[&skullbriar].incarnation;
+    {
+        let object = &runner.state().objects[&skullbriar];
+        assert!(
+            !object
+                .static_definitions
+                .iter_all()
+                .any(|definition| matches!(
+                    definition.mode,
+                    StaticMode::CountersPersistAcrossZones { .. }
+                )),
+            "reach guard: Yixlid Jailer stripped the persistence static"
+        );
+        assert!(!object.has_keyword(&Keyword::Haste));
+    }
+
+    runner.cast(farewell).modes(&[3]).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
+    let exiled = &runner.state().objects[&skullbriar];
+    assert_eq!(
+        exiled
+            .counters(Reader::Bookkeeping)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        None,
+        "CR 122.2 + CR 113.6b: the still-live Yixlid Jailer removal keeps the counter from persisting"
+    );
+    let lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&skullbriar)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("graveyard exit captures Skullbriar's look-back snapshot");
+    assert!(
+        !lki.keywords.contains(&Keyword::Haste),
+        "CR 608.2h: LKI must record the stripped from-zone keywords while Jailer remains active"
     );
 }
 
