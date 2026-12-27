@@ -12712,7 +12712,7 @@ mod tests {
         assert_eq!(link_store_work().scans, 1);
         assert_eq!(counters(), baseline);
         r.act(scores[0].0.clone()).unwrap();
-        // CR 701.25a: the actual return reveals the top card for surveil.
+        // CR 701.25a: after the return, the controller looks at the top card for surveil.
         assert!(
             matches!(&r.state().waiting_for,WaitingFor::SurveilChoice{player:P0,cards} if cards==&[top])
         );

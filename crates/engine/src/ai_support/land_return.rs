@@ -14,7 +14,7 @@ use crate::types::{
     actions::GameAction,
     card_type::CoreType,
     game_state::{GameState, StackEntryKind, WaitingFor},
-    identifiers::{ObjectId, ObjectIncarnationRef},
+    identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION},
     player::PlayerId,
     triggers::TriggerMode,
     zones::Zone,
@@ -102,7 +102,9 @@ pub fn mandatory_land_return_prompt(
     let snapshot = ability.trigger_source.as_ref()?;
     // CR 113.7a + CR 400.7: entry identity survives departure, including a later return.
     let entering = snapshot.identity.reference;
-    if entering.object_id != *source_id
+    // An unknown incarnation cannot tell the entering land from an earlier or later one.
+    if entering.incarnation == LEGACY_INCARNATION
+        || entering.object_id != *source_id
         || entry.source_id != *source_id
         || trigger_id != source_id
         || ability.source_id != *source_id
@@ -260,6 +262,28 @@ mod tests {
         };
         ability.trigger_source = None;
         assert!(mandatory_land_return_prompt(&bad, P0).is_none());
+        let mut unknown = st.clone();
+        let StackEntryKind::TriggeredAbility { ability, .. } =
+            &mut unknown.resolving_stack_entry.as_mut().unwrap().kind
+        else {
+            panic!()
+        };
+        // Both references agree on the sentinel, so only its rejection declines.
+        ability
+            .trigger_source
+            .as_mut()
+            .unwrap()
+            .identity
+            .reference
+            .incarnation = LEGACY_INCARNATION;
+        ability
+            .trigger_definition_ref
+            .as_mut()
+            .unwrap()
+            .source
+            .incarnation = LEGACY_INCARNATION;
+        ability.source_incarnation = None;
+        assert!(mandatory_land_return_prompt(&unknown, P0).is_none());
         let mut stale = st.clone();
         stale.objects.get_mut(&other).unwrap().controller = P1;
         assert!(mandatory_land_return_prompt(&stale, P0)
@@ -272,5 +296,35 @@ mod tests {
             r.state().stack.is_empty()
                 && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
         );
+    }
+
+    /// Only a choice to pay life as the land enters is a replay cost. Life paid to
+    /// activate (Ifnir Deadlands) and a conditional entry (Dragonskull Summit) are not.
+    #[test]
+    fn life_to_activate_and_conditional_entry_are_not_replay_life() {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source=s.add_land_to_hand(P0,"Guildless Commons").from_oracle_text(
+            "This land enters tapped.\nWhen this land enters, return a land you control to its owner's hand.\n{T}: Add {C}{C}."
+        ).id();
+        let deadlands=s.add_land_from_oracle(P0,"Ifnir Deadlands","{T}: Add {C}.\n{T}, Pay 1 life: Add {B}.\n{2}{B}{B}, {T}, Sacrifice a Desert: Put two -1/-1 counters on target creature an opponent controls. Activate only as a sorcery.").id();
+        let summit=s.add_land_from_oracle(P0,"Dragonskull Summit","This land enters tapped unless you control a Swamp or a Mountain.\n{T}: Add {B} or {R}.").id();
+        let mut r = s.build();
+        r.act(GameAction::PlayLand {
+            object_id: source,
+            card_id: r.state().objects[&source].card_id,
+        })
+        .unwrap();
+        r.resolve_top();
+        let st = r.state();
+        let c = AiDecisionContract::issue(st, P0);
+        let options = mandatory_land_return_prompt(st, P0)
+            .unwrap()
+            .options(&c, Deadline::none())
+            .unwrap();
+        for land in [deadlands, summit] {
+            let option = options.iter().find(|o| o.land.object_id == land).unwrap();
+            assert_eq!(option.replay_life(), None);
+        }
     }
 }

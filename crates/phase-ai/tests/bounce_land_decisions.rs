@@ -366,6 +366,15 @@ fn farm_stable_tie() {
         );
     }
 }
+/// Neither land has a life payment to re-enter untapped: Ifnir Deadlands pays life to
+/// activate, Dragonskull Summit enters tapped on a condition. Issued first, each wins the tie.
+#[test]
+fn life_to_activate_and_conditional_entry_do_not_lose_the_tie() {
+    for earlier in ["Ifnir Deadlands", "Dragonskull Summit"] {
+        check(&[Untapped(earlier), Untapped(M), Entering(FARM)], &[], 0);
+        check(&[Tapped(earlier), Tapped(M), Entering(FARM)], &[], 0);
+    }
+}
 #[test]
 fn farm_returns_swamp() {
     check(
