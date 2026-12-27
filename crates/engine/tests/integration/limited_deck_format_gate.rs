@@ -248,6 +248,8 @@ fn check_registration(
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::Archenemy
             | GameFormat::ArchenemyCommander

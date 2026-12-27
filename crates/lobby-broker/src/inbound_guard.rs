@@ -373,7 +373,7 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_create_guard_rejects_limited_range_until_supported() {
+    fn borrowed_create_guard_accepts_limited_range_of_influence() {
         let mut format_config = FormatConfig::standard();
         format_config.range_of_influence =
             Some(Box::new(engine::types::format::RangeOfInfluenceConfig {
@@ -381,7 +381,7 @@ mod tests {
                 player_overrides: std::collections::BTreeMap::new(),
             }));
 
-        let err = guard_create_game_settings_inbound(CreateGameSettingsInbound {
+        guard_create_game_settings_inbound(CreateGameSettingsInbound {
             deck: &deck(1, 0),
             display_name: "Host",
             password: None,
@@ -393,9 +393,7 @@ mod tests {
             draft_metadata: None,
             requested_code: None,
         })
-        .unwrap_err();
-
-        assert!(err.contains("range_of_influence"));
+        .expect("CR 801 limited range of influence ingress is open");
     }
 
     /// Phase 1d production seam: `guard_create_game_settings_inbound` is the
