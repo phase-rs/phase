@@ -194,6 +194,7 @@ fn probe_declare_blockers() {
                 | StaticMode::MaxBlockersEachCombat { .. }
                 | StaticMode::ExtraBlockers { .. }
                 | StaticMode::CanBlockShadow
+                | StaticMode::CanBlockWhileTapped
                 | StaticMode::IgnoreLandwalkForBlocking { .. }
                 | StaticMode::Menace
         ) {

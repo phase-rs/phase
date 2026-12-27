@@ -429,6 +429,7 @@ mod maraxus_team_pump_anthem;
 mod martial_impetus_other_attacker_exclusion_6017;
 mod martyr_reveal_x_cost;
 mod marvin_hidden_zone_provider_grant;
+mod masako_tapped_blockers;
 mod mass_counter_removal;
 mod mass_library_order_restore;
 mod mass_manipulation_x_target_count_7862;

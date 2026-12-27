@@ -10064,6 +10064,41 @@ fn static_block_shadow_does_not_match_plain_shadow_grant() {
 }
 
 #[test]
+fn static_tapped_creatures_can_block_keeps_subject_scope() {
+    // CR 509.1a + CR 609.4: Masako the Humorless, then Siege Elemental.
+    for (line, affected) in [
+        (
+            "Tapped creatures you control can block as though they were untapped.",
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::Tapped]),
+        ),
+        (
+            "Tapped creatures can block.",
+            TypedFilter::creature().properties(vec![FilterProp::Tapped]),
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap();
+        assert_eq!(def.mode, StaticMode::CanBlockWhileTapped, "{line}");
+        assert_eq!(def.affected, Some(TargetFilter::Typed(affected)), "{line}");
+        assert!(def.condition.is_none(), "{line}");
+    }
+}
+
+#[test]
+fn static_other_block_lines_do_not_lift_tapped_status() {
+    for (line, mode) in [
+        ("Untapped creatures can't block.", StaticMode::CantBlock),
+        (
+            "~ can block creatures with shadow as though it had shadow.",
+            StaticMode::CanBlockShadow,
+        ),
+    ] {
+        assert_eq!(parse_static_line(line).unwrap().mode, mode, "{line}");
+    }
+}
+
+#[test]
 fn static_can_attack_despite_defender_self_conditional() {
     // CR 702.3b + CR 611.3a: ~ subject + "as long as" condition
     // (Bristlepack Sentry pattern).
