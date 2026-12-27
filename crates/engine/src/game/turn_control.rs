@@ -200,6 +200,18 @@ pub fn turn_decision_maker(state: &GameState) -> PlayerId {
         .unwrap_or(state.active_player)
 }
 
+/// Whether `player` makes decisions for the current turn.
+///
+/// CR 805.4 + CR 805.4a: with shared team turns the active team takes the turn, so each of
+/// its members does. CR 723.5 + CR 805.8: while a player controls the active
+/// player, and with them the whole active team, only that controller does.
+pub fn decides_turn(state: &GameState, player: PlayerId) -> bool {
+    match state.turn_decision_controller {
+        Some(controller) => controller == player,
+        None => super::players::is_turn_player(state, player),
+    }
+}
+
 /// CR 117 + CR 723: The player who currently *holds* priority — the semantic
 /// seat — as opposed to `state.priority_player`, which is the authorized
 /// submitter. Under a turn-control effect (CR 723, e.g. Mindslaver) these
@@ -812,6 +824,7 @@ mod tests {
     const P0: PlayerId = PlayerId(0);
     const P1: PlayerId = PlayerId(1);
     const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
 
     fn two_hg_priority_state() -> GameState {
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
@@ -819,6 +832,21 @@ mod tests {
         state.priority_player = P0;
         state.waiting_for = WaitingFor::Priority { player: P0 };
         state
+    }
+
+    #[test]
+    fn every_member_of_the_active_team_decides_its_turn() {
+        let mut state = two_hg_priority_state();
+        let deciders = |state: &GameState| [P0, P1, P2, P3].map(|seat| decides_turn(state, seat));
+        assert_eq!(deciders(&state), [true, true, false, false]);
+
+        state.turn_decision_controller = Some(P2);
+        assert_eq!(deciders(&state), [false, false, true, false]);
+
+        let mut solo = GameState::new_two_player(42);
+        solo.active_player = P0;
+        assert!(decides_turn(&solo, P0));
+        assert!(!decides_turn(&solo, P1));
     }
 
     /// CR 805.10b: the combined attack declaration parked on the attacking

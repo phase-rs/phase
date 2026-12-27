@@ -292,7 +292,7 @@
         "choice_presentation": {
           "default_answer": null,
           "done_steps": [],
-          "interaction_id": "kicker.0.4",
+          "interaction_id": "kicker.0.5",
           "later_steps": [],
           "outcomes": [
             {
