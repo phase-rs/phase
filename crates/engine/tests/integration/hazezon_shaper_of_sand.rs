@@ -13,19 +13,14 @@
 //! red, green, and white", each reached through its printed ability.
 //!
 //! It does not deliver resolution for every card whose text prints such a list.
-//! Two of the brief's named cards stay outside this seam because the gap sits
-//! before the token clause, not in it:
+//! One of the brief's named cards stays outside this seam because the gap sits
+//! before the token clause:
 //!
 //! - Desert Warfare — "if you control five or more Deserts, create that many 1/1
 //!   red, green, and white Sand Warrior creature tokens": the count binder
 //!   (`positive_count_gate_qty`, `crates/phase-parser/src/parser/oracle_trigger.rs`)
 //!   has no comparison-gate shape for "five or more", and "create that many"
 //!   needs that bound quantity.
-//! - Wasitora, Nekoru Queen — "If the player can't, you create a 3/3 black, red,
-//!   and green Cat Dragon creature token with flying": the outcome reader
-//!   (`crates/phase-parser/src/parser/oracle_effect/conditions.rs`) accepts "you
-//!   can't" / "they can't", not "the player can't", so the token clause is
-//!   unreachable in resolution.
 //!
 //! Hazezon Tamar is deferred: its `where X is … at that time` count binder fails
 //! before the colour reader is reached (`Unimplemented("unparsed_quantity")`), a

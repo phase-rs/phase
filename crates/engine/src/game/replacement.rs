@@ -38,13 +38,14 @@ use crate::types::ability::{
     EffectError, JoinedDamageRunIdentity,
 };
 use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
-use crate::types::events::GameEvent;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::{GameEvent, PreventedHit};
 use crate::types::game_state::{
     CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
     PayableResource, PendingCombatDamageEntry, PendingCombatLegChoice, PendingCombatLegProgress,
     PendingCostMoveResume, PendingReplacement, PendingTokenSubstitute, PostReplacementDrain,
-    PostReplacementDrainStack, PreventedDamage, ReplacementAutoChoiceId,
+    PostReplacementDrainStack, PreventedDamage, PreventedShares, ReplacementAutoChoiceId,
     ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
     ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
     ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
@@ -1520,6 +1521,11 @@ pub(crate) fn abandon_departed_substitute_continuation(
 /// The substitute is found by a surviving player's draw still in flight beneath it, or,
 /// once that draw has finished, by the leaver's own replacement continuation.
 ///
+/// A token copy's as-enters choice (CR 614.12a) is no such substitute, though its
+/// continuation is the token controller's: Saw in Half asks the creature's controller
+/// inside its caster's resolution. That token and its copy batch go as a whole
+/// (`stack::abandon_active_resolution_carrier`).
+///
 /// Read it before the departure takes the leavers' objects off the stack: an ability a
 /// leaver controls ceases to exist, with everything it still owed. A staged payment
 /// re-materializes its own draws (`payment_transaction::settle_after_outside_action`).
@@ -1545,7 +1551,11 @@ pub(crate) fn departed_choice_sits_in_surviving_work(
         {
             false
         }
-        Some(_) => surviving_draw || state.active_replacement_tail_belongs_to(leaving),
+        Some(_) => {
+            surviving_draw
+                || (state.active_replacement_tail_belongs_to(leaving)
+                    && !state.active_replacement_tail_is_a_copy_token_entry())
+        }
         None => surviving_draw,
     }
 }
@@ -3826,6 +3836,7 @@ pub(crate) fn accumulate_batch_prevention(
     source: ObjectId,
     recipient: &TargetRef,
     prevented_amount: u32,
+    is_combat: bool,
 ) -> bool {
     if prevented_amount == 0 {
         return false;
@@ -3837,11 +3848,21 @@ pub(crate) fn accumulate_batch_prevention(
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
         runtime_execute: None,
+        // Clamped like `amount` above, so the two always agree.
+        hits: DisplayOnly::new(PreventedShares::unit(
+            source,
+            prevented_amount.min(i32::MAX as u32),
+        )),
+        is_combat: DisplayOnly::new(Some(is_combat)),
     };
-    tally
-        .entry((applied_key, recipient.clone()))
-        .and_modify(|previous| previous.merge(prevented))
-        .or_insert(prevented);
+    match tally.entry((applied_key, recipient.clone())) {
+        std::collections::hash_map::Entry::Occupied(mut previous) => {
+            previous.get_mut().merge(prevented)
+        }
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(prevented);
+        }
+    }
     true
 }
 
@@ -3886,6 +3907,7 @@ fn prevention_rider_is_held(
 
 /// CR 615.7 + CR 615.13: whole hits and individual points spend the same
 /// shield and contribute to the same simultaneous prevention application.
+#[allow(clippy::too_many_arguments)]
 fn debit_next_prevention(
     state: &mut GameState,
     key: AppliedReplacementKey,
@@ -3894,6 +3916,7 @@ fn debit_next_prevention(
     target: &TargetRef,
     capacity: u32,
     prevented: u32,
+    is_combat: bool,
 ) -> bool {
     let remaining = capacity
         .checked_sub(prevented)
@@ -3903,7 +3926,7 @@ fn debit_next_prevention(
         key.as_replacement_id(),
         (remaining > 0).then_some(PreventionAmount::Next(remaining)),
     );
-    if !accumulate_batch_prevention(state, key, source, target, prevented) {
+    if !accumulate_batch_prevention(state, key, source, target, prevented, is_combat) {
         return false;
     }
     if let Some(handle) = rider {
@@ -4482,6 +4505,7 @@ fn damage_done_applier(
                             source_id,
                             &target,
                             prevented,
+                            is_combat,
                         );
                     }
                     let per_event_execute_followup =
@@ -4492,6 +4516,8 @@ fn damage_done_applier(
                                 source_id,
                                 target: target.clone(),
                                 amount: prevented,
+                                hits: PreventedHit::alone(source_id, prevented),
+                                is_combat: DisplayOnly::new(Some(is_combat)),
                             });
                         }
                         // CR 615.5: the prevented-amount handoff for follow-up
@@ -4698,6 +4724,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        is_combat,
                     ) {
                         accumulated_in_batch = true;
                     }
@@ -4730,6 +4757,7 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        is_combat,
                     ) {
                         accumulated_in_batch = true;
                     }
@@ -4743,6 +4771,7 @@ fn damage_done_applier(
                         &target,
                         n,
                         prevented_amount,
+                        is_combat,
                     );
                     result = if dmg <= n {
                         ApplyResult::Prevented
@@ -4802,6 +4831,8 @@ fn damage_done_applier(
                         source_id,
                         target,
                         amount: prevented_amount,
+                        hits: PreventedHit::alone(source_id, prevented_amount),
+                        is_combat: DisplayOnly::new(Some(is_combat)),
                     });
                 }
                 // CR 615.5: Stash the prevented amount as the chain's last effect
@@ -4864,7 +4895,7 @@ fn damage_done_applier(
             // accumulator (tuple key + parked-record write-back), not the
             // bare-key inline tally upstream's fork uses.
             let accumulated_in_batch = if !reflects_per_event {
-                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg)
+                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg, is_combat)
             } else {
                 false
             };
@@ -4878,6 +4909,8 @@ fn damage_done_applier(
                     source_id,
                     target: target.clone(),
                     amount: dmg,
+                    hits: PreventedHit::alone(source_id, dmg),
+                    is_combat: DisplayOnly::new(Some(is_combat)),
                 });
             }
             // CR 615.13 + CR 615.5: only the runtime rider's amount is
@@ -5546,6 +5579,8 @@ fn apply_shield_counter_replacement(
                             amount: 0,
                             damage_source: None,
                             runtime_execute: None,
+                            hits: DisplayOnly::default(),
+                            is_combat: DisplayOnly::new(Some(is_combat)),
                         });
                 } else {
                     consume_shield_counter(state, rid.source, events);
@@ -5561,7 +5596,14 @@ fn apply_shield_counter_replacement(
             // it parked, so the resumed entry joins the SAME aggregate
             // application (one counter at drain) instead of burning a counter
             // immediately plus a second at drain.
-            if accumulate_batch_prevention(state, applied_key, source_id, &target, amount) {
+            if accumulate_batch_prevention(
+                state,
+                applied_key,
+                source_id,
+                &target,
+                amount,
+                is_combat,
+            ) {
                 return Err(ApplyResult::Prevented);
             }
 
@@ -5570,6 +5612,8 @@ fn apply_shield_counter_replacement(
                     source_id,
                     target,
                     amount,
+                    hits: PreventedHit::alone(source_id, amount),
+                    is_combat: DisplayOnly::new(Some(is_combat)),
                 });
                 Err(ApplyResult::Prevented)
             } else {
@@ -5625,7 +5669,7 @@ fn apply_protection_replacement(
                 });
             }
             crate::game::effects::deal_damage::emit_or_accumulate_protection_prevention(
-                state, source_id, &target, amount, quality, events,
+                state, source_id, &target, amount, is_combat, quality, events,
             );
             Err(ApplyResult::Prevented)
         }
@@ -9437,8 +9481,16 @@ fn commit_prevention_point(
         .definition
         .as_ref()
         .and_then(|def| def.runtime_execute);
-    let accumulated =
-        debit_next_prevention(state, key, rider, leg.source, &leg.target, capacity, 1);
+    let accumulated = debit_next_prevention(
+        state,
+        key,
+        rider,
+        leg.source,
+        &leg.target,
+        capacity,
+        1,
+        leg.is_combat,
+    );
     debug_assert!(accumulated);
     dirty_replacement_index(state);
     let leg = &mut legs[member.index];
@@ -9623,7 +9675,14 @@ fn commit_damage_amount(
                 return apply(event, rid, state, events);
             }
             for &share in prevention.iter().flatten() {
-                accumulate_batch_prevention(state, key, anchor.source, &anchor.target, share);
+                accumulate_batch_prevention(
+                    state,
+                    key,
+                    anchor.source,
+                    &anchor.target,
+                    share,
+                    anchor.is_combat,
+                );
             }
             if prevented > 0
                 && (shield_has_per_event_execute_followup(state, rid)
@@ -10045,6 +10104,28 @@ pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
 /// type, and the per-production lookup can be skipped.
 pub(crate) fn produced_mana_may_be_replaced(state: &GameState) -> bool {
     any_production_watching_replacement(state, |_| true)
+}
+
+/// CR 614.1a + CR 106.12b: whether some replacement applies when an ability of
+/// `source` adds mana of one of `types` for `player`, `tapped_for_mana` when its
+/// activation cost has {T} (CR 106.12).
+pub(crate) fn mana_from_source_may_be_replaced(
+    state: &GameState,
+    source: ObjectId,
+    player: PlayerId,
+    types: &[ManaType],
+    tapped_for_mana: bool,
+) -> bool {
+    produced_mana_may_be_replaced(state)
+        && types.iter().any(|&mana_type| {
+            let production = ProposedEvent::produce_mana_with_context(
+                source,
+                player,
+                mana_type,
+                tapped_for_mana,
+            );
+            !find_applicable_replacements(state, &production, replacement_registry()).is_empty()
+        })
 }
 
 /// Whether a definition in the stores [`produced_mana_may_be_replaced`]
@@ -12525,17 +12606,18 @@ fn replacement_condition_affected_object_id(event: &ProposedEvent) -> Option<Obj
     }
 }
 
-/// CR 102.1: Whether the replacement source controller's relative turn role
-/// (`You` / `Opponent`) matches the current active player. Undefined scopes fail
-/// closed at replacement-check time (no resolution context).
+/// CR 102.1 + CR 805.4a: Whether the replacement source controller's relative turn
+/// role (`You` / `Opponent`), read for the controller's team, matches the current
+/// turn. Undefined scopes fail closed at replacement-check time (no resolution
+/// context).
 fn replacement_active_player_matches(
     active_player_req: Option<ControllerRef>,
     state: &GameState,
     controller: PlayerId,
 ) -> bool {
     match active_player_req {
-        Some(ControllerRef::You) => state.active_player == controller,
-        Some(ControllerRef::Opponent) => state.active_player != controller,
+        Some(ControllerRef::You) => super::players::is_turn_player(state, controller),
+        Some(ControllerRef::Opponent) => super::players::is_opponents_turn(state, controller),
         Some(ControllerRef::ScopedPlayer) => false,
         Some(
             ControllerRef::TargetPlayer
@@ -12858,8 +12940,9 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count < *minimum as usize
         }
-        // CR 614.1d + CR 500: "unless it's your turn" — suppressed on controller's turn.
-        ReplacementCondition::UnlessYourTurn => state.active_player != controller,
+        // CR 614.1d + CR 500 + CR 805.4a: "unless it's your turn" — suppressed on the
+        // controller's (team's) turn.
+        ReplacementCondition::UnlessYourTurn => !super::players::is_turn_player(state, controller),
         // CR 614.1d: General quantity comparison — suppressed when comparison is true.
         ReplacementCondition::UnlessQuantity {
             lhs,
@@ -12869,43 +12952,8 @@ fn evaluate_replacement_condition_on(
         } => {
             // Optional active-player gate: "it's your Nth turn" requires controller's turn;
             // "it's an opponent's Nth turn" requires opponent's turn; None = no gate.
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return true; // Turn requirement not met → replacement applies
             }
@@ -12930,43 +12978,8 @@ fn evaluate_replacement_condition_on(
             rhs,
             active_player_req,
         } => {
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return false;
             }
@@ -13304,7 +13317,7 @@ fn evaluate_replacement_condition_on(
         }
         // CR 504.1 + CR 614.1a: draw-step gate. The turn-based draw (CR 504.1)
         // occurs during the active player's draw step; "during your draw step"
-        // scopes to `active_player == controller`.
+        // scopes to the controller's team's turn (CR 805.4a).
         ReplacementCondition::DuringDrawStep { active_player_req } => {
             state.phase == crate::types::phase::Phase::Draw
                 && replacement_active_player_matches(active_player_req.clone(), state, controller)
@@ -17432,6 +17445,23 @@ pub(super) fn current_self_enter_replacement_choice(
         })
         .find(|ability| matches!(&*ability.effect, Effect::Choose { persist: true, .. }))
         .cloned()
+}
+
+/// CR 614.12a + CR 707.6: [`current_self_enter_replacement_choice`], only when it
+/// is "as this enters, choose a color".
+pub(super) fn current_self_enter_color_choice(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AbilityDefinition> {
+    current_self_enter_replacement_choice(state, source_id).filter(|choice| {
+        matches!(
+            &*choice.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Color { .. },
+                ..
+            }
+        )
+    })
 }
 
 /// CR 614.1c + CR 607.2d: the linked-path choice, without the counter tail the
@@ -38144,9 +38174,10 @@ mod tests {
             other => panic!("Expected Modified Damage, got {other:?}"),
         }
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 2, .. })),
+            events.iter().any(|e| matches!(e,
+                GameEvent::DamagePrevented { amount: 2, hits, is_combat, .. }
+                    if hits.get().iter().map(|hit| (hit.source_id, hit.amount)).eq([(ObjectId(50), 2)])
+                        && *is_combat.get() == Some(false))),
             "prevention provenance must emit DamagePrevented for the prevented 2"
         );
         assert_eq!(
@@ -38501,11 +38532,17 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
+                    hits: DisplayOnly::new(PreventedShares::unit(ObjectId(50), 2)),
+                    is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
             "the prevented amount must accumulate into the batch tally keyed by \
              (shield, recipient), carrying the recipient the damage was headed at"
         );
+        // Display-only values always compare equal, so read them.
+        let shown = tally.values().next().unwrap();
+        assert_eq!(shown.hits.get(), &PreventedShares::unit(ObjectId(50), 2));
+        assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
     /// T18: huge damage/prevention amounts must saturate — not wrap — when
@@ -38521,7 +38558,8 @@ mod tests {
             key,
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
-            u32::MAX
+            u32::MAX,
+            true,
         ));
         assert_eq!(
             state
@@ -38541,7 +38579,8 @@ mod tests {
             key,
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
-            3
+            3,
+            true,
         ));
         assert_eq!(
             state

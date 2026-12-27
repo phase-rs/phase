@@ -6,7 +6,8 @@
     "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
   },
   "animation": {
-    "hiddenCard": "未公开的牌"
+    "hiddenCard": "未公开的牌",
+    "regenerated": "重生"
   },
   "priorZoneChoices": {
     "heading": "先前的选择",
@@ -1326,6 +1327,10 @@
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
+    "shortenExplain": "如果你缩短循环，你指定的位置将成为新的终点。若捷径在该处结束，你必须做出与提议不同的游戏选择；现在无需决定是什么选择。",
+    "watchSubtitle": "{{proposer}} 提议了循环捷径。正在等待 {{responder}} 接受或缩短。",
+    "shortenedBy": "已由 {{player}} 缩短。",
+    "inFlight": "正在更新游戏…",
     "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",
@@ -2430,6 +2435,12 @@
     "keep": "不弃地牌"
   },
   "choicePrompt": {
+    "payQuestion": "支付{{cost}}？",
+    "payPlayerQuestion": "让{{player}}支付{{cost}}？",
+    "pay": "支付{{cost}}",
+    "dontPay": "不支付",
+    "payPlayer": "让{{player}}支付{{cost}}",
+    "declinePlayer": "让{{player}}拒绝",
     "step": {
       "lookAtTop_one": "检视牌库顶的{{count}}张牌",
       "lookAtTop_few": "检视牌库顶的{{count}}张牌",
@@ -2863,9 +2874,12 @@
   },
   "retargetChoice": {
     "badgeNewTarget": "新目标",
+    "badgeReplaced": "改为{{target}}",
     "confirm": "确认",
     "keep": "保留",
+    "positionLabel": "目标{{index}}",
     "scopeMulti": "为该咒语选择新目标",
+    "scopeNamed": "选择一个目标改为{{target}}",
     "scopeSingle": "为该咒语选择新目标",
     "slotLabel": "目标{{index}}：{{current}} → {{chosen}}",
     "subtitle": "{{scope}}。当前：{{current}}",

@@ -341,7 +341,8 @@ pub(crate) fn quantity_ref_reads_battlefield(qty: &QuantityRef) -> bool {
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::VoteCount { .. }
-        | QuantityRef::DieResultCount { .. } => false,
+        | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. } => false,
     }
 }
 

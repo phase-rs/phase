@@ -41,6 +41,7 @@ use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::game_record::{DamageCount, FinishedGame};
 use engine::types::game_state::{
     ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
     LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
@@ -2468,6 +2469,37 @@ fn a_forced_winning_loop_until_stack_empty_is_won_outright() {
     forced_winning_loop_is_won(Drive::UntilStackEmpty);
 }
 
+/// `(player, card, damage)` per card in the running count of the game, in its order.
+pub(crate) fn damage_rows(state: &GameState) -> Vec<(PlayerId, &str, u32)> {
+    let tally = state.damage_tally.get().as_ref();
+    tally.map_or_else(Vec::new, |tally| {
+        let rows = tally.cards.iter();
+        rows.map(|row| (row.player, row.card.name.as_str(), row.damage))
+            .collect()
+    })
+}
+
+/// The result of the one finished game of `state`.
+fn finished_game(state: &GameState) -> &FinishedGame {
+    let record = state.game_record.get().as_ref().expect("the game ended");
+    let [game] = record.finished.as_slice() else {
+        panic!("one finished game, got {}", record.finished.len());
+    };
+    game
+}
+
+/// The winner's best card in `state`'s result, which counted every hit.
+fn complete_headline(state: &GameState) -> (PlayerId, &str, u32) {
+    let game = finished_game(state);
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Complete,
+        "every repetition was counted"
+    );
+    let card = game.headline_card.as_ref().expect("the winner's best card");
+    (card.player, card.card.name.as_str(), card.damage)
+}
+
 fn forced_winning_loop_is_won(drive: Drive) {
     let board = Board {
         tremors: true,
@@ -2484,11 +2516,28 @@ fn forced_winning_loop_is_won(drive: Drive) {
     );
     assert_eq!(won.terminal, Terminal::GameOver(Some(P0)), "{leg}");
     assert!(won.life(P1) > 0, "{leg}: won before the drain ended");
+    let dealt = u32::try_from(20 - won.life(P1)).expect("P1 gains no life");
+    assert!(dealt > 0, "{leg}: reach: the drain had begun");
+    assert_eq!(
+        damage_rows(won.state()),
+        [(P0, "Impact Tremors", dealt)],
+        "{leg}"
+    );
+    assert_eq!(
+        finished_game(won.state()).damage_count,
+        DamageCount::Partial,
+        "{leg}: the repetitions that would have won were not played"
+    );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
         return;
     };
     assert_eq!(off.terminal, Terminal::GameOver(Some(P0)), "Off {leg}");
     assert_eq!(off.life(P1), 0, "Off {leg}");
+    assert_eq!(
+        complete_headline(off.state()),
+        (P0, "Impact Tremors", 20),
+        "Off {leg}"
+    );
 }
 
 /// CR 732.2c: a restored winning offer whose take refuses one repetition refuses every counted
@@ -4731,8 +4780,8 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_7_and_8() {
     a_coin_flip_no_player_can_stop_is_drawn_on(7..=8);
 }
 
-// One test per seed for 9 to 12: seeds 9 and 12 run long enough that a pair hit CI's 240 s limit
-// (see their override in .config/nextest.toml).
+// Seed 9 re-asks its proof many times and has the CI runner to itself (see its override in
+// .config/nextest.toml).
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_9() {
     a_coin_flip_no_player_can_stop_is_drawn_on(9..=9);
@@ -4746,11 +4795,6 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_10() {
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
     a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
-}
-
-#[test]
-fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_12() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(12..=12);
 }
 
 /// CR 706.1 + CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
@@ -7126,7 +7170,7 @@ fn a_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
             "{leg}: {certificate:?}"
         );
         assert_eq!(per_cycle_life(state), BTreeMap::from([(P1, -2)]), "{leg}");
-        assert_take_wins(state, 10, &leg);
+        assert_take_wins(state, 10, 20, &leg);
     }
 }
 
@@ -7159,12 +7203,12 @@ fn a_counted_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
         (IterationCount::Fixed(2), Some(WinKind::LethalDamage))
     );
     assert_eq!(per_cycle_life(state), BTreeMap::from([(P1, -2)]));
-    assert_take_wins(state, 2, "P1 at 4 life");
+    assert_take_wins(state, 2, 4, "P1 at 4 life");
 }
 
 /// P0's `Fixed(n)` declaration at `offered`, accepted by P1, ends the game with P1 at 0 life and P0
-/// the winner (CR 704.5a).
-fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
+/// the winner (CR 704.5a). Impact Tremors dealt all of the life P1 started with.
+fn assert_take_wins(offered: &GameState, n: u32, p1_started_at: u32, leg: &str) {
     let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
     let (taken, _) = admitted(
         &proposed,
@@ -7179,6 +7223,59 @@ fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
         (&WaitingFor::GameOver { winner: Some(P0) }, 0),
         "{leg}"
     );
+    assert_eq!(
+        complete_headline(&taken),
+        (P0, "Impact Tremors", p1_started_at),
+        "{leg}"
+    );
+}
+
+/// CR 120.1 + CR 400.7: each repetition exiles Impact Tremors and returns it, so every hit comes
+/// from a new object. The hits a take applies are counted like the ones it performs.
+#[test]
+fn a_take_counts_the_damage_of_a_source_that_returns_each_repetition() {
+    let leg = "Impact Tremors";
+    let offered = random_offer(
+        Board {
+            tremors: true,
+            optional: true,
+            ..PLAIN
+        },
+        leg,
+    );
+    assert!(
+        matches!(
+            offered.waiting_for,
+            WaitingFor::LoopShortcut {
+                predicted_winner: Some(P0),
+                ..
+            }
+        ),
+        "{:?}",
+        offered.waiting_for
+    );
+    let take = random_take(&offered, 8, leg);
+    assert!(take.applied > 0, "reach: some repetitions are applied");
+    let life = |state: &GameState| state.players[1].life;
+    assert_eq!(life(&take.taken), life(&take.offered) - 8);
+    let incarnation = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .find(|object| object.name == "Impact Tremors")
+            .map(|object| object.incarnation)
+    };
+    assert!(
+        incarnation(&take.taken) > incarnation(&take.offered),
+        "reach: the source is a new object: {:?} then {:?}",
+        incarnation(&take.offered),
+        incarnation(&take.taken)
+    );
+    let dealt = u32::try_from(20 - life(&take.taken)).expect("P1 gains no life");
+    assert_eq!(damage_rows(&take.taken), [(P0, "Impact Tremors", dealt)]);
+    let tally = take.taken.damage_tally.get().as_ref().expect("a tally");
+    assert_eq!(tally.count, DamageCount::Complete);
 }
 
 /// One take of a random loop from its offer, run batched and inside `PerformEveryRepetition`

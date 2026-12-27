@@ -73,6 +73,83 @@ describe("free attack room: an attacker stays inside its own area", () => {
   });
 });
 
+/** A box that scrolls the cards in it and cuts them off at `top` and `bottom`. */
+function scroller(parent: Element, top: number, bottom: number, cards: HTMLElement[]) {
+  const box = document.createElement("div");
+  box.setAttribute("data-card-swing-clip", "");
+  box.getBoundingClientRect = () => new DOMRect(0, top, 800, bottom - top);
+  parent.append(box);
+  box.append(...cards);
+  return box;
+}
+
+describe("free attack room: an attacker in a scrolling grid is not cut off", () => {
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+  });
+
+  it("stops at the edge of the grid, which cuts it off before its seat's edge does", () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 364);
+    expect(freeAttackRoom(card, -1)).toBe(64);
+    scroller(seat, 360, 500, [card]);
+    expect(freeAttackRoom(card, -1)).toBe(4);
+    // Stepping down, the grid's lower edge is the nearer one.
+    expect(freeAttackRoom(card, 1)).toBe(500 - 444);
+  });
+
+  it("takes no step from a line that is already partly scrolled away", () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 340);
+    scroller(seat, 360, 500, [card]);
+    expect(freeAttackRoom(card, -1)).toBe(0);
+  });
+
+  it("keeps the seat's edge when that is the nearer one", () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 310);
+    scroller(seat, 280, 500, [card]);
+    expect(freeAttackRoom(card, -1)).toBe(10);
+  });
+
+  it("stops at the edge of an opened pile's row that scrolls in place", () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 364);
+    const row = scroller(seat, 360, 500, [card]);
+    row.removeAttribute("data-card-swing-clip");
+    row.setAttribute("data-battlefield-row", "creatures");
+    expect(freeAttackRoom(card, -1)).toBe(64);
+    row.style.overflowY = "auto";
+    expect(freeAttackRoom(card, -1)).toBe(4);
+  });
+
+  it("is measured again when the grid scrolls in a seat", async () => {
+    const seat = area(0, { left: 0, top: 300, right: 800, bottom: 900 });
+    const card = permanent(0, 350, 400);
+    const box = scroller(seat, 360, 700, [card]);
+    const ref = { current: card };
+    const { result } = renderHook(() => useAttackRoom(ref, true, -1, 0));
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    // The watcher reads once as it starts; the reading after that is the scroll's.
+    await act(async () => { await frames(); });
+    expect(result.current.room).toBe(40);
+    await act(async () => {
+      card.getBoundingClientRect = () => new DOMRect(350, 375, 100, 80);
+      box.dispatchEvent(new Event("scroll"));
+      await frames();
+    });
+    expect(result.current.room).toBe(15);
+  });
+
+  it("lets a card in a scrolling box outside every player area take its usual step", () => {
+    area(0, { left: 0, top: 300, right: 800, bottom: 600 });
+    const card = permanent(0, 350, 364);
+    scroller(document.body, 360, 500, [card]);
+    expect(freeAttackRoom(card, -1)).toBe(Infinity);
+  });
+});
+
 describe("attack step", () => {
   afterEach(() => {
     cleanup();

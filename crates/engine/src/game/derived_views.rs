@@ -46,7 +46,7 @@ use crate::game::game_object::{
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::printed_cards::effective_case_state;
 use crate::game::stack::{
-    effective_stack_ability, stack_display_controller, stack_display_groups,
+    effective_stack_ability, is_spell_copy, stack_display_controller, stack_display_groups,
     stack_display_groups_revealing, stack_revealed_card_names, StackDisplayGroup,
 };
 use crate::game::token_presets::known_token_preset_by_id;
@@ -162,6 +162,10 @@ pub struct StackEntryDisplay {
     pub selected_mode_labels: Vec<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub is_pending: bool,
+    /// CR 707.10 + CR 707.12: whether this row is a spell no card represents
+    /// (a copied spell, or a cast copy of a card).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_copy: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub targets: Vec<StackTargetDisplay>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -896,6 +900,12 @@ pub enum RepeatableCostKeyword {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 603.5 + CR 608.2g: an optional mana payment offered during resolution.
+    PayResolutionMana {
+        payer: PlayerRef,
+        cost: ManaCost,
+        description: String,
+    },
     /// CR 601.2b: announce this addition before payment.
     PayKeywordCost {
         family: KeywordCostFamily,
@@ -936,6 +946,10 @@ pub struct FixedDamageInstruction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 118.12: choose whether to pay, without promising a later instruction.
+    ResolutionPayment {
+        answer: AutoMayChoice,
+    },
     /// CR 702.33d: declare this kicker.
     Kick {
         family: KickerFamily,
@@ -1092,7 +1106,8 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::PayKeywordCost { .. }
+        ChoiceQuestion::PayResolutionMana { .. }
+        | ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
         | ChoiceQuestion::Generic { .. }
         | ChoiceQuestion::PayLifeForEntry { .. } => None,
@@ -1559,7 +1574,7 @@ fn choice_presentation(
         })
         .unwrap_or_default();
     let (question, outcomes) = frame
-        .and_then(|frame| typed_choice(state, frame, viewer, remember))
+        .and_then(|frame| typed_choice(state, &filtered.waiting_for, frame, viewer, remember))
         .unwrap_or_else(|| {
             use ChoiceOutcomeLabel as Label;
             (
@@ -1676,8 +1691,129 @@ fn direct_draw(
     })
 }
 
+/// CR 603.5 + CR 608.2c–d: quote only the entire optional cost at this
+/// instruction, in the ordinary suspended firing selected by the answer handler.
+/// CR 118.3 + CR 608.2g: funding can change before payment. This view neither
+/// probes affordability nor predicts whether a later instruction will run.
+///
+/// Refused shapes keep the generic question: a price that is scaled, contains
+/// X or repeats, a payer other than the controller or triggering player (such
+/// as Mtenda Lion's defending player), and a condition on the payment itself
+/// (Springheart Nantuko).
+fn resolution_payment(
+    state: &GameState,
+    filtered: &WaitingFor,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    payer: &TargetFilter,
+    viewer: PlayerId,
+) -> Option<ChoiceQuestion> {
+    use super::{effects, targeting};
+    use crate::types::ability::TriggerConstraint;
+    use crate::types::ability_visit::ability_tree_any;
+    use crate::types::triggers::TriggerMode;
+
+    let WaitingFor::OptionalEffectChoice {
+        player,
+        source_id,
+        description: Some(description),
+        ..
+    } = filtered
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalEffectChoice {
+        player: asked,
+        source_id: source,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    if player != asked || source_id != source || description.trim().is_empty() {
+        return None;
+    }
+    let head = &frame.ability;
+    let captured = head.trigger_source.as_ref()?;
+    let event = frame.trigger_event.as_ref()?;
+    if frame.replacement_action.is_some()
+        || head.delayed_origin.is_some()
+        || !head.optional
+        || !super::engine_resolution_choices::has_direct_execution(head)
+        || effects::bound_to_a_player_by_an_instruction(head)
+        || head.condition.is_some()
+    {
+        return None;
+    }
+    let cost = effects::synchronous_mana_operand(&head.effect)?;
+    if !matches!(cost, ManaCost::Cost { .. }) {
+        return None;
+    }
+    // CR 118.12: a conjoined step can require more than the quoted mana. An
+    // unparsed one can hide part of the cost, such as "any number of times".
+    if let Some(child) = head.sub_ability.as_deref() {
+        if effects::is_step_of_optional_instruction(child)
+            || matches!(child.effect, Effect::Unimplemented { .. })
+        {
+            return None;
+        }
+    }
+
+    // CR 109.5: a phase binding alone cannot prove "your" turn. Descendants
+    // inherit the occurrence stamp, so require a unique matching execute root.
+    if matches!(
+        event,
+        GameEvent::PhaseChanged { .. } | GameEvent::PhaseChangedFor { .. }
+    ) {
+        if head.trigger_definition_ref.as_ref()?.source != captured.identity.reference {
+            return None;
+        }
+        let definition = head.triggered_definition()?;
+        let root = definition.execute.as_deref()?;
+        if definition.mode != TriggerMode::Phase
+            || definition.constraint != Some(TriggerConstraint::OnlyDuringYourTurn)
+            || !root.optional
+            || *root.effect != head.effect
+            || ability_tree_any(root, &|node| {
+                !std::ptr::eq(node, root) && node.effect == root.effect
+            })
+        {
+            return None;
+        }
+    }
+
+    // CR 723.5 + CR 723.5a: the submitter may decide for the payer and must use
+    // that player's resources. Use the singular event restored on answer to
+    // identify the payer.
+    let seat = match payer {
+        TargetFilter::Controller => targeting::resolve_effect_player_ref(state, head, payer)?,
+        TargetFilter::TriggeringPlayer => {
+            // allow-raw-event-referent: a player referent, read from the event the answer restores
+            let TargetRef::Player(id) = targeting::resolve_event_context_target_for_event_or_state(
+                state,
+                payer,
+                head.source_id,
+                Some(event),
+            )?
+            else {
+                return None;
+            };
+            id
+        }
+        _ => return None,
+    };
+    if seat != *player || !super::players::is_alive(state, seat) {
+        return None;
+    }
+    Some(ChoiceQuestion::PayResolutionMana {
+        payer: PlayerRef::relative(seat, viewer),
+        cost: cost.clone(),
+        description: description.clone(),
+    })
+}
+
 fn typed_choice(
     state: &GameState,
+    filtered: &WaitingFor,
     frame: &crate::types::resolution::OptionalEffectFrame,
     viewer: PlayerId,
     remember: bool,
@@ -1686,6 +1822,23 @@ fn typed_choice(
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
     match &ability.effect {
+        Effect::PayCost { payer, .. } => {
+            let question = resolution_payment(state, filtered, frame, payer, viewer)?;
+            Some((
+                question,
+                neutral_outcomes(
+                    remember,
+                    Label::ResolutionPayment {
+                        answer: AutoMayChoice::Accept,
+                    },
+                    Label::AlwaysAccept,
+                    Label::ResolutionPayment {
+                        answer: AutoMayChoice::Decline,
+                    },
+                    Label::AlwaysDecline,
+                ),
+            ))
+        }
         Effect::Shuffle { target } if !matches!(target, TargetFilter::TrackedSet { .. }) => {
             let holder = super::effects::resolve_player_for_context_ref(state, ability, target)?;
             let library = PlayerRef::relative(holder, viewer);
@@ -2430,6 +2583,18 @@ pub struct DerivedViews {
     /// draw, and between games of a match. Viewer-independent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_winners: Vec<PlayerId>,
+
+    /// CR 104.1 + CR 104.3: who has left the game on the board, and the result of every
+    /// finished game of the match. Absent until a player has left or a game has ended.
+    /// Unlike `game_winners` it stays available between games. Viewer-independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_record: Option<std::sync::Arc<crate::types::game_record::GameRecord>>,
+
+    /// The index in `game_record.finished` of the result to show for the game on the board.
+    /// Absent during a game, and when a match forfeit or settlement decided the match. A
+    /// settlement that agrees with a match its games already completed leaves it in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_result: Option<usize>,
 }
 
 /// CR 701.20a + CR 701.20e: The face assignment and unindexed display of the chooser's piles.
@@ -4053,6 +4218,8 @@ fn derive_views_with_authority(
         },
         teammates: teammate_seats(state),
         game_winners: crate::game::elimination::game_winners(authority),
+        game_record: authority.game_record.get().clone(),
+        shown_result: crate::game::game_record::result_on_board(authority),
         ..DerivedViews::default()
     };
 
@@ -5612,6 +5779,8 @@ fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDispla
             .map(|ability| ability.selected_mode_labels.clone())
             .unwrap_or_default(),
         is_pending: effective_ability.is_pending,
+        // CR 707.10 + CR 707.12: the same identity the display group key reads.
+        is_copy: is_spell_copy(state, entry),
         targets: stack_entry_targets(state, entry),
         paid: stack_paid_facts(state.stack_paid_facts.get(&entry.id)),
         trigger_context: stack_trigger_context(state, entry),
@@ -5654,7 +5823,7 @@ struct StackRowSource {
 /// Mirrors image identity precedence without looking up the creator. Emblems without their
 /// own printed identity use captured provenance, including authoritative absence. Ordinary
 /// nameless sources (face-down objects and uncast Rooms) disclose no printing.
-fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
+pub(super) fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrinting>> {
     if object.name.is_empty() {
         DisplayOnly::default()
     } else if object.printed_ref.is_none() && object.is_emblem {
@@ -5669,7 +5838,7 @@ fn live_source_printing(object: &GameObject) -> DisplayOnly<Option<SharedPrintin
 }
 
 /// Uses the same own-card / captured-emblem authority as `live_source_printing`.
-fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
+pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCardRef> {
     if object.printed_ref.is_none() && object.is_emblem {
         object.emblem_source.as_ref()?.printed_ref.as_ref()
     } else {
@@ -9523,6 +9692,7 @@ mod tests {
             ability_description: None,
             selected_mode_labels: Vec::new(),
             is_pending: false,
+            is_copy: false,
             targets: Vec::new(),
             paid: Vec::new(),
             trigger_context: Vec::new(),
@@ -9531,7 +9701,9 @@ mod tests {
         };
         let empty_json = serde_json::to_string(&empty).expect("serialize empty display");
         assert!(
-            !empty_json.contains("selected_mode_labels") && !empty_json.contains("is_pending"),
+            !empty_json.contains("selected_mode_labels")
+                && !empty_json.contains("is_pending")
+                && !empty_json.contains("is_copy"),
             "empty additions must preserve the legacy wire shape",
         );
         assert!(
@@ -9543,14 +9715,17 @@ mod tests {
                 .expect("legacy display payload deserializes");
         assert!(legacy.selected_mode_labels.is_empty());
         assert!(!legacy.is_pending);
+        assert!(!legacy.is_copy);
         assert!(legacy.ability_kind.is_none());
 
         let mut selected = empty;
         selected.selected_mode_labels = vec!["Choose this mode.".to_string()];
         selected.is_pending = true;
+        selected.is_copy = true;
         let copied = selected.clone();
         let selected_json = serde_json::to_string(&selected).expect("serialize selected modes");
         assert!(selected_json.contains("selected_mode_labels"));
+        assert!(selected_json.contains("\"is_copy\":true"));
         assert_eq!(
             copied, selected,
             "derived display copies retain selected modes"
@@ -13480,6 +13655,9 @@ mod tests {
         let declare_window = || WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

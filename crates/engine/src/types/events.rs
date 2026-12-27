@@ -9,8 +9,8 @@ use crate::types::ability::AttackRelationReading;
 
 use super::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AttachmentKind, CoinFace, CoinFlipCall,
-    CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter, TargetRef,
-    ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
+    CoinFlipFilter, CoinFlipResult, CostPaidObjectSnapshot, EffectKind, FilterProp, TargetFilter,
+    TargetRef, ThisWayCause, TriggerDefinitionRef, TypeFilter, TypedFilter,
 };
 use super::card::PrintedCardRef;
 use super::card_printing::SharedPrinting;
@@ -1162,6 +1162,22 @@ impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
     }
 }
 
+/// CR 119.3 + CR 603.2c: position among this player's gains or losses this turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeChangePosition {
+    #[default]
+    Unreported,
+    First,
+    Later,
+}
+
+impl LifeChangePosition {
+    /// Older events and zero changes have no position.
+    fn is_unreported(&self) -> bool {
+        *self == Self::Unreported
+    }
+}
+
 /// A life total reported alongside the change that produced it, for display.
 ///
 /// Outside `RenderingStrict` its `PartialEq` is always true, which is what makes it safe to carry
@@ -1357,6 +1373,21 @@ impl LibraryPileDisclosure {
     }
 }
 
+/// CR 615.13: one source's share of the damage a [`GameEvent::DamagePrevented`]
+/// reports. Display only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreventedHit {
+    pub source_id: ObjectId,
+    pub amount: u32,
+}
+
+impl PreventedHit {
+    /// The breakdown of a prevention that stopped one source's damage.
+    pub(crate) fn alone(source_id: ObjectId, amount: u32) -> DisplayOnly<im::Vector<Self>> {
+        DisplayOnly::new(im::vector![Self { source_id, amount }])
+    }
+}
+
 /// Digital-only (no CR entry for conjure): whether the instruction itself tells
 /// every player which card it conjures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1410,6 +1441,18 @@ pub enum CoinFlipReading {
 }
 
 impl CoinFlipReading {
+    /// CR 705.2 + CR 705.3: whether this flip is one that `filter` counts.
+    pub(crate) fn matches(self, filter: CoinFlipFilter) -> bool {
+        match (filter, self) {
+            (CoinFlipFilter::Result(wanted), Self::Called { result }) => result == wanted,
+            (CoinFlipFilter::Result(wanted), Self::FaceOnly { result, .. }) => {
+                result == Some(wanted)
+            }
+            (CoinFlipFilter::Face(wanted), Self::FaceOnly { face, .. }) => face == wanted,
+            (CoinFlipFilter::Face(_), Self::Called { .. }) => false,
+        }
+    }
+
     pub(crate) fn from_outcome(
         call: CoinFlipCall,
         won_or_heads: bool,
@@ -1634,6 +1677,8 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        #[serde(default, skip_serializing_if = "LifeChangePosition::is_unreported")]
+        position: LifeChangePosition,
         /// CR 119.3: the life gained (positive) or lost (negative). The rules
         /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
@@ -1999,6 +2044,15 @@ pub enum GameEvent {
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
+        /// Display only: who would have dealt this damage, and how much each. Empty
+        /// or adds up to `amount`; empty on events saved before the field existed.
+        /// No rule reads it: `source_id` and `amount` stay what rules see.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_empty")]
+        hits: DisplayOnly<im::Vector<PreventedHit>>,
+        /// Display only: CR 510 combat damage or not. Absent when unknown, and when one
+        /// event covers both kinds.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        is_combat: DisplayOnly<Option<bool>>,
     },
     SpellCountered {
         object_id: ObjectId,
@@ -4083,6 +4137,7 @@ mod damage_result_source_tests {
     #[test]
     fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
         let loss = |amount, source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount,
             new_total: Default::default(),
@@ -4102,6 +4157,7 @@ mod damage_result_source_tests {
     #[test]
     fn an_unnamed_life_change_omits_the_damage_source_key_and_a_named_gain_round_trips() {
         let gain = |source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 2,
             new_total: Default::default(),

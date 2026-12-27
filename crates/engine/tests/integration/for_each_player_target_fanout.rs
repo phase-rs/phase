@@ -765,9 +765,12 @@ fn helvault_all_illegal_does_not_resolve() {
     assert!(!helvault_chapter_resolved(&mut runner, saga, chapter));
 }
 
-/// CR 115.7d: existing targets may stay unchanged, but a replacement must be legal.
+/// "For each player, put a +1/+1 counter on up to one target creature that player controls."
+/// CR 115.7d + CR 115.7e: existing targets may stay unchanged, even one Ray of Command moved to
+/// another player, and the final set holds at most one target for each player. The third target may
+/// then become P2's other creature, but not one of P0's while the target chosen for P0 is kept.
 #[test]
-fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
+fn nils_deflecting_swat_keeps_one_target_for_each_player() {
     let (mut scenario, nils, ids) = nils_scenario(false);
     let ids = ids.map(Option::unwrap);
     for _ in 0..4 {
@@ -823,10 +826,11 @@ fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
         panic!("Swat must ask for new targets");
     };
     assert_eq!(current_targets, &ids.map(TargetRef::Object));
-    assert!(slot_pools[2].contains(&TargetRef::Object(replacement)));
-    assert!(!slot_pools[2].contains(&TargetRef::Object(nils)));
-    assert!(!slot_pools[2].contains(&TargetRef::Object(ids[2])));
-    assert!(slot_pools[0].contains(&TargetRef::Object(ids[2])));
+    for pool in slot_pools {
+        for offered in [nils, ids[0], ids[1], ids[2], replacement] {
+            assert!(pool.contains(&TargetRef::Object(offered)), "{offered:?}");
+        }
+    }
     assert!(
         runner
             .act(GameAction::RetargetSpell {
@@ -840,11 +844,23 @@ fn nils_deflecting_swat_keeps_the_announced_seat_binding() {
             new_targets: vec![None, None, Some(TargetRef::Object(nils))],
         })
         .is_err());
+    assert!(
+        runner
+            .act(GameAction::RetargetSpell {
+                new_targets: vec![
+                    Some(TargetRef::Object(nils)),
+                    None,
+                    Some(TargetRef::Object(ids[0]))
+                ],
+            })
+            .is_err(),
+        "two of P0's creatures",
+    );
     runner
         .act(GameAction::RetargetSpell {
             new_targets: vec![None, None, Some(TargetRef::Object(replacement))],
         })
-        .expect("retarget to a creature controlled by the same seat");
+        .expect("one creature for each player");
     complete(&mut runner);
     assert_eq!(counters(&runner, replacement), 1);
     assert_eq!(counters(&runner, nils), 0);
@@ -1173,27 +1189,248 @@ fn desecrate_reality_still_announces_only_opponent_slots() {
     );
 }
 
-/// CR 115.6: declining every optional slot leaves the Adamant instruction
-/// free to resolve.
-#[test]
-fn desecrate_reality_all_declined_resolves_adamant() {
+fn desecrate_table(colorless: usize) -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    // CR 107.4b: fund {7} exactly, with multiple units per source.
     scenario.with_mana_pool(
         P0,
-        (0..7)
-            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(9900), false, vec![]))
+        std::iter::repeat_n(ManaType::Colorless, colorless)
+            .chain(ManaColor::ALL.into_iter().cycle().map(ManaType::from))
+            .zip(0..7)
+            .map(|(kind, i)| ManaUnit::new(kind, ObjectId(9900 + i / 2), false, vec![]))
             .collect(),
     );
     let spell = printed(&mut scenario, P0, DESECRATE, Zone::Hand);
+    (scenario, spell)
+}
+
+fn assert_desecrate_payment(runner: &GameRunner, spell: ObjectId, colored: [u32; 5]) {
+    let paid = &runner.state().objects[&spell];
+    assert_eq!(paid.zone, Zone::Stack);
+    assert_eq!(paid.mana_spent_to_cast_amount, 7);
+    assert_eq!(
+        ManaColor::ALL.map(|c| paid.colors_spent_to_cast.get(c)),
+        colored
+    );
+}
+
+/// CR 601.2h + CR 608.2c: actual payment gates only the second instruction.
+#[test]
+fn desecrate_reality_counts_colorless_before_choosing_an_odd_permanent() {
+    for (colorless, colored, returns) in [
+        (2, [1; 5], false),
+        (3, [1, 1, 1, 1, 0], true),
+        (0, [2, 2, 1, 1, 1], false),
+        (7, [0; 5], true),
+    ] {
+        let (mut scenario, spell) = desecrate_table(colorless);
+        let own = bear(&mut scenario, P0);
+        let even = bear(&mut scenario, P1);
+        let odd = printed(&mut scenario, P1, "Llanowar Elves", Zone::Battlefield);
+        // CR 202.3a + CR 202.3e: no cost and X off the stack both give zero here.
+        let land = printed(&mut scenario, P2, "Forest", Zone::Battlefield);
+        let eligible = ["Elvish Mystic", "Sol Ring"]
+            .map(|name| printed(&mut scenario, P0, name, Zone::Graveyard));
+        let excluded = [
+            printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard),
+            printed(&mut scenario, P0, "Stonecoil Serpent", Zone::Graveyard),
+            printed(&mut scenario, P0, "Lightning Bolt", Zone::Graveyard),
+            printed(&mut scenario, P1, "Elvish Mystic", Zone::Graveyard),
+        ];
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        assert_slots(&runner, &[(P1, &[even]), (P2, &[land])]);
+        choose_seats(&mut runner, &[(P1, Some(even)), (P2, Some(land))]);
+        assert_eq!(
+            targets(&runner, spell).1,
+            [even, land].map(TargetRef::Object)
+        );
+        assert_desecrate_payment(&runner, spell, colored);
+        runner.resolve_top();
+        assert_eq!(zones(&runner, [even, land]), [Zone::Exile; 2]);
+        assert_eq!(zones(&runner, [own, odd]), [Zone::Battlefield; 2]);
+        assert_eq!(zones(&runner, eligible), [Zone::Graveyard; 2]);
+        if returns {
+            // CR 109.5 + CR 608.2d: the controller must choose one legal card now.
+            let prompt = runner.state().waiting_for.clone();
+            let WaitingFor::EffectZoneChoice {
+                player: P0,
+                source_id,
+                cards,
+                zone: Zone::Graveyard,
+                destination: Some(Zone::Battlefield),
+                count: 1,
+                up_to: false,
+                ..
+            } = &prompt
+            else {
+                panic!("expected a mandatory graveyard choice: {prompt:?}");
+            };
+            assert_eq!(*source_id, spell);
+            assert_eq!(cards.len(), 2);
+            assert!(eligible.iter().all(|id| cards.contains(id)));
+            for invalid in [vec![], vec![excluded[0]]] {
+                assert!(runner
+                    .act(GameAction::SelectCards { cards: invalid })
+                    .is_err());
+                assert_eq!(runner.state().waiting_for, prompt);
+            }
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![cards[1]],
+                })
+                .unwrap();
+            assert_eq!(
+                zones(&runner, [cards[0], cards[1]]),
+                [Zone::Graveyard, Zone::Battlefield]
+            );
+        } else {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+        }
+        complete(&mut runner);
+        assert_eq!(zones(&runner, excluded), [Zone::Graveyard; 4]);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    }
+}
+
+/// CR 115.6: declining every optional slot leaves the Adamant instruction
+/// free to resolve, but doesn't waive its payment condition.
+#[test]
+fn desecrate_reality_all_declined_resolves_adamant() {
+    for (colorless, colored, destination) in
+        [(7, [0; 5], Zone::Battlefield), (2, [1; 5], Zone::Graveyard)]
+    {
+        let (mut scenario, spell) = desecrate_table(colorless);
+        let returned = printed(&mut scenario, P0, "Elvish Mystic", Zone::Graveyard);
+        let creatures = [bear(&mut scenario, P1), bear(&mut scenario, P2)];
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        assert_slots(&runner, &[(P1, &[creatures[0]]), (P2, &[creatures[1]])]);
+        choose_seats(&mut runner, &[(P1, None), (P2, None)]);
+        assert!(targets(&runner, spell).1.is_empty());
+        assert_desecrate_payment(&runner, spell, colored);
+        complete(&mut runner);
+        assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 2]);
+        assert_eq!(
+            zones(&runner, [spell, returned]),
+            [Zone::Graveyard, destination]
+        );
+    }
+}
+
+/// CR 609.3: either instruction can have no eligible object.
+#[test]
+fn desecrate_reality_does_as_much_as_possible() {
+    for can_exile in [false, true] {
+        let (mut scenario, spell) = desecrate_table(7);
+        let (object, destination) = if can_exile {
+            (bear(&mut scenario, P1), Zone::Exile)
+        } else {
+            (
+                printed(&mut scenario, P0, "Elvish Mystic", Zone::Graveyard),
+                Zone::Battlefield,
+            )
+        };
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        if can_exile {
+            assert_slots(&runner, &[(P1, &[object])]);
+            choose_seats(&mut runner, &[(P1, Some(object))]);
+            assert_eq!(targets(&runner, spell).1, [TargetRef::Object(object)]);
+        } else {
+            assert!(targets(&runner, spell).1.is_empty());
+        }
+        assert_desecrate_payment(&runner, spell, [0; 5]);
+        complete(&mut runner);
+        assert_eq!(
+            zones(&runner, [spell, object]),
+            [Zone::Graveyard, destination]
+        );
+    }
+}
+
+/// CR 608.2b: losing the last declared target also stops the untargeted return.
+#[test]
+fn desecrate_reality_rechecks_the_announced_opponent_after_turn_against() {
+    for (count, expected) in [
+        (1, [Zone::Battlefield, Zone::Graveyard]),
+        (2, [Zone::Exile, Zone::Battlefield]),
+    ] {
+        let (mut scenario, spell) = desecrate_table(7);
+        let returned = printed(&mut scenario, P0, "Elvish Mystic", Zone::Graveyard);
+        let taken = bear(&mut scenario, P1);
+        let other = bear(&mut scenario, P2);
+        let response = printed(&mut scenario, P0, "Turn Against", Zone::Hand);
+        for _ in 0..5 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        let mut runner = scenario.build();
+        cast(&mut runner, spell);
+        assert_slots(&runner, &[(P1, &[taken]), (P2, &[other])]);
+        choose_seats(
+            &mut runner,
+            &[(P1, Some(taken)), (P2, (count == 2).then_some(other))],
+        );
+        assert_desecrate_payment(&runner, spell, [0; 5]);
+        runner.cast(response).target_object(taken).commit();
+        runner.resolve_top();
+        assert_eq!(zones(&runner, [response, returned]), [Zone::Graveyard; 2]);
+        assert_eq!(runner.state().objects[&taken].owner, P1);
+        assert_eq!(runner.state().objects[&taken].controller, P0);
+        let declared = [taken, other].map(TargetRef::Object);
+        assert_eq!(targets(&runner, spell).1, declared[..count]);
+        complete(&mut runner);
+        assert_eq!(
+            zones(&runner, [spell, taken]),
+            [Zone::Graveyard, Zone::Battlefield]
+        );
+        assert_eq!(zones(&runner, [other, returned]), expected);
+    }
+}
+
+/// CR 707.10: the copy keeps zero declared targets but wasn't cast.
+#[test]
+fn desecrate_reality_twincast_does_not_inherit_payment() {
+    let (mut scenario, spell) = desecrate_table(7);
     let returned = printed(&mut scenario, P0, "Elvish Mystic", Zone::Graveyard);
-    let creatures = [bear(&mut scenario, P1), bear(&mut scenario, P2)];
+    let creature = bear(&mut scenario, P1);
+    let twincast = printed(&mut scenario, P0, "Twincast", Zone::Hand);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
     let mut runner = scenario.build();
     cast(&mut runner, spell);
-    assert_slots(&runner, &[(P1, &[creatures[0]]), (P2, &[creatures[1]])]);
-    choose_seats(&mut runner, &[(P1, None), (P2, None)]);
+    assert_slots(&runner, &[(P1, &[creature])]);
+    choose_seats(&mut runner, &[(P1, None)]);
     assert!(targets(&runner, spell).1.is_empty());
+    runner.cast(twincast).target_object(spell).commit();
+    // Resolving Twincast replaces the top entry without shrinking the stack.
+    for _ in 0..3 {
+        pass(&mut runner);
+    }
+    assert_eq!(runner.state().objects[&twincast].zone, Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 2);
+    let copy = runner.state().stack[1].source_id;
+    assert_ne!(copy, spell);
+    assert_eq!(runner.state().objects[&copy].name, DESECRATE);
+    assert_eq!(runner.state().objects[&copy].mana_spent_to_cast_amount, 0);
+    assert!(targets(&runner, copy).1.is_empty());
+    assert_desecrate_payment(&runner, spell, [0; 5]);
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, spell);
+    assert_eq!(runner.state().objects[&returned].zone, Zone::Graveyard);
     complete(&mut runner);
-    assert_eq!(zones(&runner, creatures), [Zone::Battlefield; 2]);
-    assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
+    assert_eq!(
+        zones(&runner, [spell, creature, returned]),
+        [Zone::Graveyard, Zone::Battlefield, Zone::Battlefield]
+    );
 }

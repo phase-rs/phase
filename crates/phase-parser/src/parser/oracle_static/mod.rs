@@ -181,6 +181,7 @@ pub(crate) use grammar::is_all_creature_types_phrase;
 pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;
+pub(crate) use grammar::source_cant_be_blocked_by_population;
 pub(crate) use grammar::typed_filter_for_subtype;
 pub use keyword_grant::{classify_quoted_inner, parse_quoted_ability_modifications};
 pub(crate) use keyword_grant::{
@@ -195,6 +196,7 @@ pub(crate) use mana_transform::{
 pub(crate) use restriction::parse_cant_be_activated_exemption_in_text;
 pub(crate) use restriction::parse_passive_cant_be_cast_spell_filter;
 pub(crate) use restriction::try_parse_top_of_library_cast_permission;
+pub(crate) use same_is_true::is_compound_owned_card_type_static;
 pub(crate) use shared::canonicalize_anchor_label;
 pub(crate) use shared::parse_activated_abilities_cant_be_activated;
 pub(crate) use shared::parse_block_object_filter;
@@ -212,6 +214,7 @@ pub(crate) use shared::{
     parse_tiered_enters_with_additional_counters_pattern,
 };
 pub(crate) use static_helpers::apply_raw_parenthetical_cant_cast_gate;
+pub(crate) use static_helpers::bind_shares_quality_to_linked_exile;
 pub(crate) use static_helpers::parse_basic_land_type_plural;
 pub(crate) use static_helpers::parse_leading_turn_scope;
 pub(crate) use static_helpers::peel_compound_all_quantified_conjuncts;

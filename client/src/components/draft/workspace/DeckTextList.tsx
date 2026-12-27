@@ -1,4 +1,5 @@
 import type { CardHoverInfo } from "../../card/CardPreview";
+import { CardSupportBadge } from "../CardSupportBadge";
 import { RichLabel } from "../../mana/RichLabel";
 
 /** One row of the Deck's text list: every copy of one card in one section. */
@@ -77,24 +78,27 @@ export function DeckTextList({
           </h3>
           <ul className={columns === 2 ? "grid grid-cols-2 gap-1" : "flex flex-col gap-0.5"}>
             {section.rows.map((row) => (
-              <li key={row.key}>
+              <li key={row.key} className="flex items-center gap-1">
                 {rowAction === "row" ? (
-                  <button
-                    type="button"
-                    data-deck-text-row={row.name}
-                    data-deck-row-instance-ids={row.instanceIds.join(" ")}
-                    disabled={disabled}
-                    aria-label={row.actionLabel}
-                    title={row.actionLabel}
-                    onClick={row.onActivate}
-                    onMouseEnter={() => onCardHover?.(row.preview)}
-                    onMouseLeave={() => onCardHover?.(null)}
-                    onFocus={() => onCardHover?.(row.preview)}
-                    onBlur={() => onCardHover?.(null)}
-                    className={`${rowClass} pr-2 transition-colors hover:border-hairline-hover hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-40`}
-                  >
-                    {cardFace(row)}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      data-deck-text-row={row.name}
+                      data-deck-row-instance-ids={row.instanceIds.join(" ")}
+                      disabled={disabled}
+                      aria-label={row.actionLabel}
+                      title={row.actionLabel}
+                      onClick={row.onActivate}
+                      onMouseEnter={() => onCardHover?.(row.preview)}
+                      onMouseLeave={() => onCardHover?.(null)}
+                      onFocus={() => onCardHover?.(row.preview)}
+                      onBlur={() => onCardHover?.(null)}
+                      className={`${rowClass} flex-1 pr-2 transition-colors hover:border-hairline-hover hover:bg-white/[0.06] focus-visible:outline-2 focus-visible:outline-amber-300 disabled:cursor-not-allowed disabled:opacity-40`}
+                    >
+                      {cardFace(row)}
+                    </button>
+                    <CardSupportBadge cardName={row.name} placement="inline" />
+                  </>
                 ) : (
                   <div data-deck-text-row={row.name} className={rowClass}>
                     <button
@@ -104,6 +108,7 @@ export function DeckTextList({
                     >
                       {cardFace(row)}
                     </button>
+                    <CardSupportBadge cardName={row.name} placement="inline" />
                     <button
                       type="button"
                       data-deck-row-instance-ids={row.instanceIds.join(" ")}

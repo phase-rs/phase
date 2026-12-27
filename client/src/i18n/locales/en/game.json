@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
   },
   "animation": {
-    "hiddenCard": "Hidden card"
+    "hiddenCard": "Hidden card",
+    "regenerated": "Regenerated"
   },
   "priorZoneChoices": {
     "heading": "Previous choices",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.",
+    "watchSubtitle": "{{proposer}} proposed a loop shortcut. Waiting for {{responder}} to accept it or shorten it.",
+    "shortenedBy": "Shortened by {{player}}.",
+    "inFlight": "Updating the game…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -2768,6 +2773,12 @@
     "keep": "Don't discard a land"
   },
   "choicePrompt": {
+    "payQuestion": "Pay {{cost}}?",
+    "payPlayerQuestion": "Have {{player}} pay {{cost}}?",
+    "pay": "Pay {{cost}}",
+    "dontPay": "Don't pay",
+    "payPlayer": "Have {{player}} pay {{cost}}",
+    "declinePlayer": "Have {{player}} decline",
     "step": {
       "lookAtTop_one": "Look at {{count}}",
       "lookAtTop_few": "Look at {{count}}",
@@ -2948,9 +2959,12 @@
     "title": "Change Target",
     "scopeSingle": "Choose a new target for the spell",
     "scopeMulti": "Choose new targets for the spell",
+    "scopeNamed": "Choose a target to change to {{target}}",
     "subtitle": "{{scope}}. Current: {{current}}",
     "confirm": "Confirm",
     "badgeNewTarget": "New target",
+    "badgeReplaced": "Changes to {{target}}",
+    "positionLabel": "Target {{index}}",
     "slotLabel": "Target {{index}}: {{current}} → {{chosen}}",
     "unselected": "unchanged",
     "keep": "Keep"

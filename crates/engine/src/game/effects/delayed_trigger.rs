@@ -1245,6 +1245,14 @@ pub fn resolve(
             }
         }
         delayed_ability.set_trigger_source_recursive(source_context);
+        // CR 603.7d + CR 603.7e: the delayed ability is controlled by the player
+        // who controlled its creator as it resolved. The source-context setter
+        // stamps the source's controller, which is another player when the creator
+        // is a copy of a triggered ability (CR 707.10: Return the Favor on
+        // Ashling, the Limitless).
+        delayed_ability.set_ability_controller_recursive(
+            ability.original_controller.unwrap_or(ability.controller),
+        );
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.
     let copied_face = crate::game::token_presets::token_face(state, ability).cloned();

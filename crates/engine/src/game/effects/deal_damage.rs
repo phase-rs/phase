@@ -34,13 +34,15 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
-    EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
-    PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
-    ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
-    WaitingFor,
+    prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -679,6 +681,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     source_id: ObjectId,
     target: &TargetRef,
     amount: u32,
+    is_combat: bool,
     quality: MatchedProtectionQuality,
     events: &mut Vec<GameEvent>,
 ) {
@@ -689,12 +692,15 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            is_combat,
         );
     } else {
         events.push(GameEvent::DamagePrevented {
             source_id,
             target: target.clone(),
             amount,
+            hits: PreventedHit::alone(source_id, amount),
+            is_combat: DisplayOnly::new(Some(is_combat)),
         });
     }
 }
@@ -3309,10 +3315,17 @@ pub(crate) fn tally_map_from_record_entries(
             amount: entry.amount,
             damage_source: entry.damage_source,
             runtime_execute: entry.runtime_execute,
+            hits: DisplayOnly::new(prevented_shares(entry.hits.get())),
+            is_combat: entry.is_combat,
         };
-        map.entry((entry.key, entry.recipient.clone()))
-            .and_modify(|previous| previous.merge(prevented))
-            .or_insert(prevented);
+        match map.entry((entry.key, entry.recipient.clone())) {
+            std::collections::hash_map::Entry::Occupied(mut previous) => {
+                previous.get_mut().merge(prevented)
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(prevented);
+            }
+        }
     }
     map
 }
@@ -9515,9 +9528,12 @@ fn resolve_each_player_portions(
         return Ok(DamageTail::Caller);
     };
 
+    // CR 608.2f + CR 608.2h: the damage is dealt simultaneously and each
+    // player's amount is determined once, so work out every amount before any
+    // damage is dealt (a teammate's damage or lifelink moves life totals).
+    let portions = collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
+
     if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
-        let portions =
-            collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
         return run_object_damage_batch(
             state,
             ability,
@@ -9530,42 +9546,18 @@ fn resolve_each_player_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
-    for (i, pid) in player_ids.iter().enumerate() {
-        // CR 120.3: Resolve quantity scoped to this player. Thread the ability's
-        // object targets so an `ObjectManaValue { scope: Target }` leaf (Lady
-        // Loki's "that nonland card's mana value" — the injected exile-until hit)
-        // resolves against the hit rather than to 0.
-        let dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-            state,
-            amount_expr,
-            ability,
-            *pid,
-        )
-        .max(0) as u32;
-        if dmg > 0 {
-            let result =
-                apply_damage_to_target(state, &ctx, TargetRef::Player(*pid), dmg, false, events)?;
+    for (i, (_, target, dmg)) in portions.iter().enumerate() {
+        if *dmg > 0 {
+            let result = apply_damage_to_target(state, &ctx, target.clone(), *dmg, false, events)?;
             let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
             if matches!(result, DamageResult::NeedsChoice) || rider_paused {
                 // CR 120.3 + CR 616.1e: Remaining players must resume after the
-                // replacement choice resolves. Pre-resolve per-player amounts now
-                // so each continuation node carries a Fixed quantity.
-                let remaining: Vec<(TargetRef, u32)> = player_ids[i + 1..]
+                // replacement choice resolves; each continuation node carries its
+                // already-determined amount as a Fixed quantity.
+                let remaining: Vec<(TargetRef, u32)> = portions[i + 1..]
                     .iter()
-                    .filter_map(|&next_pid| {
-                        // Thread `ability.targets` here too — otherwise every
-                        // opponent AFTER the first (once a replacement pause
-                        // occurs) would pre-resolve an `ObjectManaValue
-                        // { scope: Target }` leaf to 0.
-                        let next_dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-                            state,
-                            amount_expr,
-                            ability,
-                            next_pid,
-                        )
-                        .max(0) as u32;
-                        (next_dmg > 0).then_some((TargetRef::Player(next_pid), next_dmg))
-                    })
+                    .filter(|(_, _, amount)| *amount > 0)
+                    .map(|(_, target, amount)| (target.clone(), *amount))
                     .collect();
                 // CR 608.2c + CR 616.1: this player's rider left its prompt standing; the
                 // remaining players wait behind it. With none left, the chain already
@@ -9944,6 +9936,10 @@ fn collect_player_damage_portions(
     players
         .into_iter()
         .map(|player| {
+            // CR 120.3: Resolve quantity scoped to this player. Thread the
+            // ability's object targets so an `ObjectManaValue { scope: Target }`
+            // leaf (Lady Loki's "that nonland card's mana value" — the injected
+            // exile-until hit) resolves against the hit rather than to 0.
             let amount = crate::game::quantity::resolve_quantity_scoped_for_ability(
                 state, amount, ability, player,
             )

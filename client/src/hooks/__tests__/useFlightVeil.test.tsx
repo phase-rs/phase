@@ -81,6 +81,19 @@ describe("useFlightVeil", () => {
     expect(hiddenAttr()).toBe("true");
   });
 
+  it("stays hidden when one commit lifts its veil and removes it", () => {
+    useAnimationStore.getState().veilFlight(OBJECT_ID);
+    const { rerender } = render(<Host show />);
+
+    act(() => {
+      useAnimationStore.getState().unveilFlight(OBJECT_ID);
+      rerender(<Host show={false} />);
+    });
+
+    expect(screen.getByTestId("surface")).toBeInTheDocument();
+    expect(hiddenAttr()).toBe("true");
+  });
+
   it("releases the exit latch when the surface re-enters mid-exit", () => {
     useAnimationStore.getState().veilFlight(OBJECT_ID);
     const { rerender } = render(<Host show />);

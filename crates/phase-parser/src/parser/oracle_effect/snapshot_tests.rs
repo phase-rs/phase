@@ -5205,3 +5205,336 @@ fn literal_reveal_requires_singular_agreement_and_complete_guard() {
         );
     }
 }
+
+const HAUNTING: &str = "Each player reveals the top card of their library. For each creature card revealed this way, create a token that's a copy of that card, except it's 1/1, it's a Spirit in addition to its other types, and it has flying. If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+
+fn assert_printed_revealed_copies() {
+    let parsed = parse_card(HAUNTING, "Haunting Imitation", &[], &["Sorcery"]);
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let [reveal] = parsed.abilities.as_slice() else {
+        panic!("expected one spell")
+    };
+    assert_eq!(reveal.kind, AbilityKind::Spell);
+    assert_eq!(reveal.player_scope, Some(PlayerFilter::All));
+    assert!(matches!(
+        *reveal.effect,
+        Effect::RevealTop {
+            player: TargetFilter::ScopedPlayer,
+            count: 1
+        }
+    ));
+    let copy = reveal.sub_ability.as_deref().unwrap();
+    assert_eq!(copy.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(
+        copy.repeat_for.is_none() && copy.player_scope.is_none(),
+        "unexpected copy iteration in {:#?}",
+        parse_effect_chain_ir(
+            &normalize_card_name_refs(HAUNTING, "Haunting Imitation"),
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        )
+        .clauses
+    );
+    assert_eq!(copy.repeat_timing, RepeatForTiming::Sequential);
+    let Effect::CopyTokenOf {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: None,
+            },
+        source_filter: None,
+        count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller,
+        ..
+    } = &*copy.effect
+    else {
+        panic!("{copy:?}")
+    };
+    assert!(
+        matches!(filter.as_ref(), TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature])
+    );
+    let guard = copy.sub_ability.as_deref().unwrap();
+    assert_eq!(guard.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(guard.player_scope.is_none() && guard.sub_ability.is_none());
+    assert!(matches!(
+        *guard.effect,
+        Effect::Bounce {
+            target: TargetFilter::SelfRef,
+            destination: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&guard.condition, Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter: checked, caused_by: None, destination: None } },
+        comparator: Comparator::EQ, rhs: QuantityExpr::Fixed { value: 0 },
+    }) if checked == filter)
+    );
+}
+
+// Synthetic: no printed Haunting Imitation omits, scopes differently or
+// interrupts the reveal, changes the copy operand/verb, or tests another type.
+#[test]
+fn plural_reveal_refuses_unproved_population_and_operand() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    for (from, to) in [
+        ("Each player reveals the top card of their library. ", ""),
+        ("Each player reveals", "Each opponent reveals"),
+        ("Each player reveals", "Each player may reveal"),
+        ("the top card", "the top two cards"),
+        ("For each", "Draw a card. For each"),
+        ("If no", "Reveal the top card of your library. If no"),
+        ("If no creature", "If no land"),
+        ("card revealed", "card exiled"),
+        ("return ~ to its owner's hand", "each player draws a card"),
+    ] {
+        let altered = text.replace(from, to);
+        assert_ne!(altered, text);
+        let def = parse_effect_chain(&altered, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{altered}: {def:?}");
+    }
+}
+
+// Synthetic: no printed Haunting Imitation combines the scalar repeat with
+// an independent copy source_filter. Inject it in IR to isolate that check.
+#[test]
+fn plural_reveal_refuses_competing_copy_source() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    let mut ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
+    let [_, copy, guard] = ir.clauses.as_mut_slice() else {
+        panic!("expected three clauses")
+    };
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        panic!("expected check")
+    };
+    copy.repeat_for = Some(lhs.clone());
+    copy.repeat_timing = RepeatForTiming::SimultaneousInstances;
+    let Effect::CopyTokenOf {
+        target,
+        source_filter,
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        panic!("expected copy")
+    };
+    let TargetFilter::TrackedSetFiltered { filter, .. } =
+        std::mem::replace(target, TargetFilter::ParentTarget)
+    else {
+        panic!("expected filtered set")
+    };
+    *source_filter = Some(TargetFilter::Any);
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_none());
+    let Effect::CopyTokenOf { source_filter, .. } = &mut ir.clauses[1].parsed.effect else {
+        unreachable!()
+    };
+    *source_filter = None;
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_some());
+}
+
+// Synthetic: no printed Haunting Imitation uses these mismatched nouns,
+// verbs, unparsed modifiers or trailing words.
+#[test]
+fn plural_reveal_requires_agreement_and_complete_description() {
+    let printed = "If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+    let (filter, body) = conditions::plural_reveal_guard(printed).unwrap();
+    assert!(matches!(filter, TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature]));
+    assert_eq!(body, "return Haunting Imitation to its owner's hand.");
+    assert!(
+        conditions::single_reveal_guard(printed, conditions::single_reveal_object_condition)
+            .is_none()
+    );
+    for (from, to) in [
+        ("cards", "card"),
+        ("were", "was"),
+        ("were", "is"),
+        ("cards", "painted yesterday cards"),
+        ("this way", "this way twice"),
+    ] {
+        assert!(
+            conditions::plural_reveal_guard(&printed.replace(from, to)).is_none(),
+            "{to}"
+        );
+    }
+}
+
+fn name_gate() -> AbilityCondition {
+    AbilityCondition::RevealedHasCardType {
+        card_types: Vec::new(),
+        additional_filter: None,
+        subtype_filter: Some(Box::new(TargetFilter::HasChosenName)),
+    }
+}
+
+fn instructions(head: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(head), |def| def.sub_ability.as_deref()).collect()
+}
+
+fn condition_if_warning(parsed: &crate::parser::oracle::ParsedAbilities) -> bool {
+    parsed.parse_warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                detector,
+                ..
+            } if detector == "Condition_If"
+        )
+    })
+}
+
+/// CR 201.2a + CR 608.2c: the chosen-name guard gates the first instruction
+/// after the one-card reveal, and only that one.
+#[test]
+fn chosen_name_guard_gates_the_first_instruction_after_the_reveal() {
+    let gate = name_gate();
+    for (oracle, name, types, expected_len) in [
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+            "Cursed Scroll",
+            "Artifact",
+            3,
+        ),
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this creature deals 2 damage to any target.",
+            "Magus of the Scroll",
+            "Creature",
+            3,
+        ),
+        (
+            "Choose a nonland card name, then reveal the top card of your library. If that card has the chosen name, you draw three cards.",
+            "Mise",
+            "Instant",
+            3,
+        ),
+        (
+            "{1}, {T}: Choose a card name, then reveal the top card of your library. If that card has the chosen name, sacrifice this artifact and draw three cards. Activate only as a sorcery.",
+            "Diviner's Lockbox",
+            "Artifact",
+            4,
+        ),
+    ] {
+        let parsed = parse_card(oracle, name, &[], &[types]);
+        let nodes = instructions(&parsed.abilities[0]);
+        assert_eq!(nodes.len(), expected_len, "{name}");
+        assert!(matches!(nodes[0].effect.as_ref(), Effect::Choose { .. }));
+        for (index, node) in nodes.iter().enumerate() {
+            assert_eq!(
+                node.condition.as_ref(),
+                (index == 2).then_some(&gate),
+                "{name} instruction {index}"
+            );
+        }
+        assert!(!condition_if_warning(&parsed), "{name}");
+    }
+}
+
+#[test]
+fn chosen_name_guard_and_its_opposite_on_petra_sphinx() {
+    let parsed = parse_card(
+        "{T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. If it doesn't, the player puts it into their graveyard.",
+        "Petra Sphinx",
+        &[],
+        &["Creature"],
+    );
+    let nodes = instructions(&parsed.abilities[0]);
+    let [_, _, put] = nodes.as_slice() else {
+        panic!("expected choose, reveal and one gated move: {nodes:?}")
+    };
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Hand,
+            ..
+        }
+    ));
+    assert_eq!(put.condition, Some(name_gate()));
+    let otherwise = put.else_ability.as_deref().expect("the opposite branch");
+    assert!(matches!(
+        otherwise.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            ..
+        }
+    ));
+    assert_eq!(
+        otherwise.condition,
+        Some(AbilityCondition::Not {
+            condition: Box::new(name_gate())
+        })
+    );
+    assert!(!condition_if_warning(&parsed));
+}
+
+#[test]
+fn chosen_name_guard_inside_dementia_slivers_granted_ability() {
+    let parsed = parse_card(
+        "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"",
+        "Dementia Sliver",
+        &[],
+        &["Creature"],
+    );
+    let [crate::types::ability::ContinuousModification::GrantAbility { definition }] =
+        parsed.statics[0].modifications.as_slice()
+    else {
+        panic!("expected one granted ability");
+    };
+    let nodes = instructions(definition);
+    let [_, _, discard] = nodes.as_slice() else {
+        panic!("expected choose, reveal and discard: {nodes:?}")
+    };
+    assert!(matches!(
+        discard.effect.as_ref(),
+        Effect::DiscardCard { .. }
+    ));
+    assert_eq!(discard.condition, Some(name_gate()));
+    assert!(!condition_if_warning(&parsed));
+}
+
+/// Vexing Arcanix's "Otherwise" and Conundrum Sphinx's per-player names are
+/// not supported, so neither gets the gate.
+#[test]
+fn chosen_name_guard_leaves_unsupported_cards_alone() {
+    let arcanix = parse_card(
+        "{3}, {T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. Otherwise, they put it into their graveyard and this artifact deals 2 damage to them.",
+        "Vexing Arcanix",
+        &[],
+        &["Artifact"],
+    );
+    let json = serde_json::to_string(&arcanix).unwrap();
+    assert!(json.contains("ChangeZone"));
+    assert!(json.contains("\"name\":\"otherwise\""), "{json}");
+    assert!(!json.contains("RevealedHasCardType"));
+
+    let conundrum = parse_card(
+        "Flying\nWhenever this creature attacks, each player chooses a card name. Then each player reveals the top card of their library. If the card a player revealed has the name they chose, that player puts it into their hand. If it doesn't, that player puts it on the bottom of their library.",
+        "Conundrum Sphinx",
+        &["Flying"],
+        &["Creature"],
+    );
+    let json = serde_json::to_string(&conundrum).unwrap();
+    assert!(json.contains("PutAtLibraryPosition"));
+    assert!(!json.contains("RevealedHasCardType"));
+    assert!(condition_if_warning(&conundrum));
+}
+
+// Synthetic: no printed card has these shapes. Nearest: Cursed Scroll with no
+// name choice, Mise with a draw in between, Diviner's Lockbox revealing two.
+#[test]
+fn chosen_name_guard_requires_a_named_single_reveal() {
+    for oracle in [
+        "{3}, {T}: Reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+        "{1}, {T}: Choose a card name, then reveal the top card of your library. Draw a card. If that card has the chosen name, sacrifice this artifact.",
+        "{1}, {T}: Choose a card name, then reveal the top two cards of your library. If that card has the chosen name, sacrifice this artifact.",
+    ] {
+        let parsed = parse_card(oracle, "Test Relic", &[], &["Artifact"]);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(!json.contains("HasChosenName"), "{oracle}");
+        assert!(condition_if_warning(&parsed), "{oracle}");
+    }
+}

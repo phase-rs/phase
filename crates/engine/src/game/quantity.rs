@@ -25,19 +25,20 @@ use crate::game::speed::effective_speed;
 use crate::game::targeting::StackTriggerContext;
 use crate::game::targeting::TriggeringSpell;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
     CastManaSpentMetric, CastPermissionConstraint, CastingPermission, CombatHistoryScope,
-    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, Duration,
-    Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint, NameStickerSet,
-    ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter, PlayerScope,
-    PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation, ResolvedAbility,
-    RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition, SubtypeExclusion,
-    TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause, TrackedAnaphorSource,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow, TypeFilter, TypedFilter,
-    ZoneChangeOccurrence, ZoneRef,
+    ContinuousModification, ControllerRef, CountScope, CrewRelation, DamageChannel, DieResultTally,
+    Duration, Effect, FilterProp, ModalSelectionCondition, ModalSelectionConstraint,
+    NameStickerSet, ObjectProperty, ObjectScope, ObjectScopeRead, ParsedCondition, PlayerFilter,
+    PlayerScope, PossessionAxis, QuantityExpr, QuantityRef, RecipientRead, RepeatContinuation,
+    ResolvedAbility, RoundingMode, SpellCastingOption, StaticCondition, StaticDefinition,
+    SubtypeExclusion, TargetDamageSourceBinding, TargetFilter, TargetRef, ThisWayCause,
+    TrackedAnaphorSource, TriggerCondition, TriggerDefinition, TurnJournalKind, TurnWindow,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
@@ -1892,7 +1893,7 @@ pub fn trigger_definition_is_cast_stable_for_pre_cast(definition: &TriggerDefini
         expend_threshold: _,
         attack_target_filter: _,
         attack_declaration_ordinal: _,
-        zone_change_occurrence: None | Some(ZoneChangeOccurrence::Any),
+        event_occurrence: None | Some(EventOccurrence::Any),
         // CR 509.3e: a blocker filter, checked like the other matcher filters.
         blocker_count,
         player_actions: _,
@@ -2733,6 +2734,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
@@ -3091,6 +3093,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -3435,6 +3438,7 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => CharacteristicKinds::EMPTY,
     }
 }
@@ -3738,6 +3742,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CommanderCastFromCommandZoneCount => false,
     }
@@ -4530,9 +4535,17 @@ fn mana_spent_metric(
         CastManaSpentMetric::DistinctColors => {
             usize_to_i32_saturating(spent_colors.distinct_colors())
         }
-        // CR 106.3 + CR 601.2h: how much mana of exactly this color paid the
-        // cost, read off the same per-color payment tally.
-        CastManaSpentMetric::OfColor { color } => u32_to_i32_saturating(spent_colors.get(*color)),
+        // CR 601.2h + CR 609.4b: count actual payment, not as-though types.
+        // CR 106.1a + CR 106.1b: the five colored tallies omit only colorless.
+        CastManaSpentMetric::OfColor { color } => {
+            let amount = match crate::game::mana_sources::mana_type_to_color(*color) {
+                Some(c) => spent_colors.get(c),
+                None => ManaColor::ALL.into_iter().fold(spent_amount, |left, c| {
+                    left.saturating_sub(spent_colors.get(c))
+                }),
+            };
+            u32_to_i32_saturating(amount)
+        }
         CastManaSpentMetric::FromSource { source_filter } => usize_to_i32_saturating(
             source_snapshots
                 .iter()
@@ -7314,12 +7327,26 @@ fn resolve_ref_exact(
         // most recent completed roll instruction in this resolution that pass
         // `filter` — "for each even result", "if you rolled 6 exactly seven
         // times". The ledger holds post-modifier results (CR 706.2) of the
-        // surviving dice only.
-        QuantityRef::DieResultCount { filter } => usize_to_i32_saturating(
-            state
+        // surviving dice only. `tally` says whether equal results count
+        // separately or once ("for each different result").
+        QuantityRef::DieResultCount { filter, tally } => {
+            let matching = state
                 .die_results_this_resolution
                 .iter()
-                .filter(|&&result| filter.matches(result))
+                .copied()
+                .filter(|&result| filter.as_ref().is_none_or(|filter| filter.matches(result)));
+            usize_to_i32_saturating(match tally {
+                DieResultTally::EveryResult => matching.count(),
+                DieResultTally::DifferentResults => matching.collect::<HashSet<u8>>().len(),
+            })
+        }
+        // CR 705.2 + CR 608.2c: count the kept flips of this resolution's most
+        // recent coin-flip instruction that match `filter`.
+        QuantityRef::CoinFlipCount { filter } => usize_to_i32_saturating(
+            state
+                .coin_flips_this_resolution
+                .iter()
+                .filter(|flip| flip.matches(*filter))
                 .count(),
         ),
         // CR 305.6: Count distinct basic land types among lands controlled by
@@ -7760,6 +7787,23 @@ fn resolve_ref_exact(
             *channel,
             *window,
         ),
+        // CR 500.1 + CR 805.4: a shared team turn is taken by the whole team but counted on the one
+        // seat that held it, so the seats' counts add up to the team's turns. A departed member's
+        // turns still count.
+        QuantityRef::TurnsTaken if super::topology::side_takes_shared_turn(state, controller) => {
+            let seats = super::topology::team_members_admitting(
+                state,
+                controller,
+                super::topology::SeatAdmission::IncludingDeparted,
+            );
+            u32_to_i32_saturating(
+                state
+                    .players
+                    .iter()
+                    .filter(|p| seats.contains(&p.id))
+                    .fold(0u32, |turns, p| turns.saturating_add(p.turns_taken)),
+            )
+        }
         // CR 500: Cumulative turns taken by this player.
         QuantityRef::TurnsTaken => player.map_or(0, |p| u32_to_i32_saturating(p.turns_taken)),
         // Chosen number stored on the source object via ChosenAttribute::Number.
@@ -7953,8 +7997,10 @@ fn resolve_ref_exact(
             u32_to_i32_saturating(
                 state
                     .counter_added_this_turn
+                    .entries()
                     .iter()
-                    .filter(|record| {
+                    .filter(|entry| {
+                        let record = &entry.record;
                         let recipient = match self_identity {
                             Some((id, incarnation)) => {
                                 record.object_id == id
@@ -7979,7 +8025,9 @@ fn resolve_ref_exact(
                             )
                             && counters.matches(&record.counter_type)
                     })
-                    .fold(0, |total: u32, record| total.saturating_add(record.count)),
+                    .fold(0, |total: u32, entry| {
+                        total.saturating_add(entry.counters_placed())
+                    }),
             )
         }
         // CR 701.9 + CR 603.4: Cards discarded this turn, scoped via PlayerScope.
@@ -12110,7 +12158,7 @@ mod tests {
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
-    use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
+    use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
     use crate::types::phase::Phase;
     use crate::types::zones::Zone;
     use crate::types::{LandPlayRecord, SpellCastRecord};
@@ -14955,7 +15003,7 @@ mod tests {
             QuantityRef::ManaSpentToCast {
                 scope: CastManaObjectScope::SelfObject,
                 metric: CastManaSpentMetric::OfColor {
-                    color: ManaColor::Green,
+                    color: ManaType::Green,
                 },
             },
             QuantityRef::TargetObjectManaValue {
@@ -30136,6 +30184,32 @@ mod tests {
         );
     }
 
+    /// CR 706.4 + CR 706.2: `DieResultCount` applies its filter and its tally
+    /// independently. The ledger holds post-modifier results, so 0 and 7 are
+    /// results of a six-sided die too.
+    #[test]
+    fn die_result_count_composes_filter_and_tally() {
+        use crate::types::ability::{DieResultFilter, Parity};
+        let mut state = GameState::new_two_player(42);
+        state.die_results_this_resolution = vec![0, 7, 7, 2, 2];
+        let even = Some(DieResultFilter::Parity(Parity::Even));
+        for (filter, tally, expected) in [
+            (None, DieResultTally::EveryResult, 5),
+            (None, DieResultTally::DifferentResults, 3),
+            (even.clone(), DieResultTally::EveryResult, 3),
+            (even, DieResultTally::DifferentResults, 2),
+        ] {
+            let expr = QuantityExpr::Ref {
+                qty: QuantityRef::DieResultCount { filter, tally },
+            };
+            assert_eq!(
+                resolve_quantity(&state, &expr, PlayerId(0), ObjectId(0)),
+                expected,
+                "{expr:?}"
+            );
+        }
+    }
+
     /// CR 506.2 + CR 508.6 + CR 603.4 (issue #2924, Bug A): Suppressor Skyguard's
     /// `PlayerCount { OpponentOfTriggeringPlayerNotAttacked }` intervening-if must
     /// resolve through the trigger-DETECTION path, where `current_trigger_event`
@@ -31635,6 +31709,7 @@ mod tests {
 
         state.push_vote_ballot(crate::types::game_state::PendingVoteBallotIteration {
             ability_template: Box::new(ballot_template),
+            current_voter: Some(root.controller),
             remaining_voters: vec![root.controller],
             source_id: spell,
             controller: root.controller,

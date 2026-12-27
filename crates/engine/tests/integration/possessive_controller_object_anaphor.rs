@@ -764,10 +764,7 @@ fn assert_edict_replacement_owner(name: &str, size: i32, oracle: &str) {
 /// CR 608.2c + CR 400.3: the source owner, not the preceding exile target's
 /// owner or the trigger controller, shuffles Etrata.
 ///
-/// Etrata's printed "That player loses the game if they own three or more
-/// exiled cards with hit counters on them" currently loses its condition in a
-/// pre-existing misparse (FU-4). This owner-binding row passes with or without
-/// that loss; if it occurs, the targeted exile must precede it.
+/// P1 owns only one exiled card with a hit counter, so nobody loses.
 #[test]
 fn etrata_three_player_shuffles_into_owner_library() {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -811,7 +808,7 @@ fn etrata_three_player_shuffles_into_owner_library() {
     while !runner.state().stack.is_empty() {
         events.extend(runner.act(GameAction::PassPriority).unwrap().events);
     }
-    let exile = events
+    events
         .iter()
         .position(|event| {
             matches!(
@@ -825,18 +822,10 @@ fn etrata_three_player_shuffles_into_owner_library() {
             )
         })
         .expect("the targeted exile, not elimination, moves the victim");
-    if let Some(loss) = events.iter().position(|event| {
-        matches!(
-            event,
-            GameEvent::PlayerLost { player_id, .. } | GameEvent::PlayerEliminated { player_id }
-                if *player_id == P1
-        )
-    }) {
-        assert!(
-            exile < loss,
-            "the printed exile precedes the unrelated FU-4 loss"
-        );
-    }
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        GameEvent::PlayerLost { .. } | GameEvent::PlayerEliminated { .. }
+    )));
     assert_eq!(runner.state().objects[&etrata].zone, Zone::Library);
     assert!(runner.state().players[2].library.contains(&etrata));
     assert!(!runner.state().players[0].library.contains(&etrata));
