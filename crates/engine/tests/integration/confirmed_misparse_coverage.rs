@@ -1692,7 +1692,7 @@ fn fixture_minus_x_cost(key: &str) -> AbilityCost {
 #[test]
 fn minus_x_loyalty_census_rows_are_retired() {
     for key in ["chandra, awakened inferno", "dyfed, the guiding hand"] {
-        assert_counter_card_row_retired(key, MisparseClass::CostWrong);
+        assert_released_census_row_retired(key, MisparseClass::CostWrong);
         let minus_x = fixture_minus_x_cost(key);
         assert!(is_loyalty_ability_cost(&minus_x), "{key}: {minus_x:?}");
         assert!(
