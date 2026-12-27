@@ -36659,6 +36659,14 @@ fn previous_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
     })
 }
 
+/// CR 115.10a + CR 608.2d: whether the chain's latest clause chooses its object
+/// while the ability resolves, so it announces no target a later "it" could name.
+fn previous_clause_chooses_on_resolution(clauses: &[ClauseIr]) -> bool {
+    clauses.last().is_some_and(|clause| {
+        lower::target_choice_timing_for_clause(clause) == TargetChoiceTiming::Resolution
+    })
+}
+
 /// [`chain_declared_object_target`], also naming WHICH clause declared the
 /// antecedent (its index in `clauses`). Same walk, same exclusions: the only
 /// difference is that the declaring clause's position is returned alongside the
@@ -59126,9 +59134,17 @@ fn parse_effect_chain_ir_body(
         // if it's a <type>" (either voice), after a battlefield move, gates an entry
         // replacement on the moved permanent, not a later instruction.
         let guard_condition = match guard_condition {
-            Some(cond) if previous_clause_moves_to_battlefield(builder.clauses()) => {
-                Some(conditions::anaphoric_entry_counter_gate(&cond, &text).unwrap_or(cond))
-            }
+            Some(cond) if previous_clause_moves_to_battlefield(builder.clauses()) => Some(
+                conditions::anaphoric_entry_counter_gate(&cond, &text)
+                    .or_else(|| {
+                        // CR 608.2d: the previous instruction announced no object, so
+                        // a kind gate reads what it put onto the battlefield.
+                        previous_clause_chooses_on_resolution(builder.clauses())
+                            .then(|| conditions::referent_gate_as_entry_this_way(&cond))
+                            .flatten()
+                    })
+                    .unwrap_or(cond),
+            ),
             other => other,
         };
         // CR 603.12 + CR 603.4 + CR 608.2a: A `When you do, if <guard>, ...` rider is
