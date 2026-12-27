@@ -7480,6 +7480,7 @@ fn bind_parent_chain_context(
     let child_settled_guards = std::mem::take(&mut child.context.settled_damage_guards);
     // CR 616.1 + CR 101.4: so does a parked batch's outstanding work.
     let child_parked_batch = std::mem::take(&mut child.context.parked_damage_batch);
+    let child_damage_batch_id = child.context.damage_batch_id;
     // CR 616.1 + CR 608.2c: and a node's wait for its paused damage instruction's
     // delivery (`DamageInstructionResult::AwaitingDelivery` / `ContinuationPortion`).
     let child_damage_delivery_owner = child.context.damage_delivery_owner;
@@ -7518,6 +7519,7 @@ fn bind_parent_chain_context(
         child_resolving_controller.or(child.context.resolving_controller);
     child.context.settled_damage_guards = child_settled_guards;
     child.context.parked_damage_batch = child_parked_batch;
+    child.context.damage_batch_id = child_damage_batch_id;
     child.context.face_down_in_exile |= child_face_down_in_exile;
     child.context.discard_cause = child_discard_cause;
     // CR 608.2c: a phase action's resolved population is a one-hop input to
@@ -58211,6 +58213,7 @@ mod tests {
             Zone::Battlefield,
         );
         let events = vec![GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(creature),
             amount: 3,
@@ -58247,6 +58250,7 @@ mod tests {
         );
         let events = vec![
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(a),
                 amount: 1,
@@ -58256,6 +58260,7 @@ mod tests {
                 target_incarnation: None,
             },
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(b),
                 amount: 1,
@@ -58274,6 +58279,7 @@ mod tests {
     fn damaged_object_context_ignores_player_damage() {
         let state = GameState::new_two_player(42);
         let events = vec![GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -86896,6 +86902,7 @@ mod resolution_progress_contract_tests {
             }
             state.die_result_this_resolution = Some(9);
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(100),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 20,
@@ -91248,6 +91255,7 @@ mod saturating_amount_tests {
 
     fn damage(amount: u32, excess: u32) -> GameEvent {
         GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: SOURCE,
             target: TargetRef::Object(FOUGHT),
             amount,

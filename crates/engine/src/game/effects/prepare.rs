@@ -2800,6 +2800,7 @@ mod tests {
         let dealer = add_prepare_creature(&mut state, PlayerId(0), "Dealer", true);
         let ability = ResolvedAbility::new(event_referent_prepare(), vec![], source, PlayerId(0));
         let damage = |state: &GameState| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -2853,6 +2854,7 @@ mod tests {
                 ..Default::default()
             });
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Object(recipient),
             amount: 2,
