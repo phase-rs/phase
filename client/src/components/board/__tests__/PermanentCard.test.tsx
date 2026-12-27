@@ -2685,6 +2685,42 @@ describe("PermanentCard", () => {
       expect(useUiStore.getState().inspectedObjectId).toBe(1);
     });
 
+    it("ends the wait when the pointer leaves the card from its face", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: document.body });
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+    });
+
+    it("ends the wait when the pointer goes on to an attachment, which previews at once", () => {
+      const { face, symbol } = renderMarkers();
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      cross(face, attachment);
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+      act(() => vi.advanceTimersByTime(400));
+      expect(useUiStore.getState().inspectedObjectId).toBe(2);
+    });
+
+    it("ends the wait when the card goes away", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expectNoPreview();
+      cleanup();
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+    });
+
     it("highlights the card again when the pointer comes back from the list", () => {
       renderHook(usePreviewDismiss);
       const { symbol } = renderMarkers();
@@ -2811,7 +2847,7 @@ describe("PermanentCard", () => {
       expectNoPreview();
       fireEvent.pointerOut(symbol, { pointerType: "pen", relatedTarget: face });
       fireEvent.pointerOver(face, { pointerType: "pen", relatedTarget: symbol });
-      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+      expectNoPreview();
       act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS));
       expect(useUiStore.getState().inspectedObjectId).toBe(1);
     });
