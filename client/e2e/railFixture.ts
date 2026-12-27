@@ -21,6 +21,11 @@ const casketName = "Glass Casket";
 const casketText = "When this artifact enters, exile target creature an opponent controls with mana value 3 or less until this artifact leaves the battlefield.";
 const auraName = "Steal Artifact";
 const auraText = "Enchant artifact\nYou control enchanted artifact.";
+const wildGrowthText = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+const forest = gameObjectFactory.land().named("Forest")
+  .params({ card_types: { supertypes: ["Basic"], subtypes: ["Forest"] } });
+const wildGrowth = gameObjectFactory.enchantment().named("Wild Growth").withCost(["Green"], 1)
+  .colored("Green").params({ card_types: { subtypes: ["Aura"] } });
 
 function island(id: number, owner: number, counter = 0) {
   return gameObjectFactory.land().withId(id).ownedBy(owner).named("Island")
@@ -48,13 +53,14 @@ const stealArtifact = gameObjectFactory.enchantment().named(auraName).withCost([
   .colored("Blue").params({ card_types: { subtypes: ["Aura"] } });
 const database = Object.fromEntries([
   ...artifacts.map((name) => artifact(1, name, 0)), glassCasket(1, 0), island(1, 0).build(), bear(1, 0).build(), stealArtifact.build(),
+  forest.build(), wildGrowth.build(),
   gameObjectFactory.commander().creature().withCost(["White"]).colored("White").named(commanderName)
     .params({ card_types: { subtypes: ["Dog"] } }).build(),
 ].map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: card.power == null ? null : { type: "Fixed", value: card.power },
   toughness: card.toughness == null ? null : { type: "Fixed", value: card.toughness },
-  loyalty: null, defense: null, oracle_text: card.name === casketName ? casketText : card.name === auraName ? auraText : null,
+  loyalty: null, defense: null, oracle_text: card.name === casketName ? casketText : card.name === auraName ? auraText : card.name === "Wild Growth" ? wildGrowthText : null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
@@ -133,16 +139,19 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
 
 export async function openRailAttachmentBoard(page: Page, hostId: number, count: number) {
   const state = crowdedBoard(20, 2, 6);
+  const landHost = state.objects[hostId].card_types.core_types.includes("Land");
+  const host = landHost ? forest.withId(hostId).build() : state.objects[hostId];
+  const aura = landHost ? wildGrowth : stealArtifact;
   const attachments = Array.from({ length: count }, (_, i) => state.next_object_id + i);
-  const cards = attachments.map((id) => stealArtifact.withId(id)
+  const cards = attachments.map((id) => aura.withId(id)
     .params({ attached_to: { type: "Object", data: hostId } }).build());
   await openOnlineFixture(page, {
     ...state, next_object_id: state.next_object_id + count, battlefield: [...state.battlefield, ...attachments],
-    objects: { ...state.objects, [hostId]: { ...state.objects[hostId], attachments },
+    objects: { ...state.objects, [hostId]: { ...host, attachments },
       ...Object.fromEntries(cards.map((card) => [card.id, card])) },
   }, {
     database, playerCount: state.players.length,
-    preferences: { ...railPreferences, collapseSupport: "off", battlefieldCardDisplay: "full_card" },
+    preferences: { ...railPreferences, ...(landHost ? { collapseLands: "off" } : {}), collapseSupport: "off", battlefieldCardDisplay: "full_card" },
     viewerInteraction: {
       waitingForKind: { code: "choose", terminal: false, simultaneous: null },
       authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [],

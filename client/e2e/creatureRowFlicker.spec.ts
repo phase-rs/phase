@@ -292,22 +292,30 @@ test("a large collapsed support stack leaves a usable line and opens its attachm
   expect(await usableShare()).toBeGreaterThan(0.5);
 });
 
-test("a selected 32-Aura support stack does not push the column into the dock", async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 768 });
-  const ids = await openRailAttachmentBoard(page, 1085, 32);
-  const host = page.locator(`${support} [data-permanent-card='1085']`);
-  const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
-  const peeks = host.locator(":scope > [data-attach-peek]");
-  await expect(docked).toBeVisible();
-  await expect(peeks).toHaveCount(1);
-  await host.click();
-  await expect(peeks).toHaveCount(ids.length);
-  await expect.poll(() => peeks.last().locator("[data-permanent-card]").evaluate((last) => {
-    const column = last.closest("[data-flex-zone='support-col']")!;
-    const row = column.closest("[data-debug-label='Middle Row']")!;
-    return Math.max(column.getBoundingClientRect().right, last.getBoundingClientRect().right) - row.getBoundingClientRect().right;
-  })).toBeLessThanOrEqual(1);
-});
+for (const [zone, hostId] of [["support", 1085], ["lands", 1000]] as const) {
+  test(`a selected 32-Aura ${zone} stack stays actionable beside the dock`, async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const ids = await openRailAttachmentBoard(page, hostId, 32);
+    const host = page.locator(`${viewer} [data-flex-zone='${zone}-col'] [data-permanent-card='${hostId}']`);
+    const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
+    const peeks = host.locator(":scope > [data-attach-peek]");
+    await expect(docked).toBeVisible();
+    await expect(peeks).toHaveCount(1);
+    await host.click();
+    await expect(peeks).toHaveCount(ids.length);
+    const middle = docked.locator("[data-debug-label='Middle Row']");
+    await expect.poll(() => middle.evaluate((row) => {
+      const column = row.querySelector("[data-flex-zone='support-col']")!;
+      return column.getBoundingClientRect().right - row.getBoundingClientRect().right;
+    })).toBeLessThanOrEqual(1);
+    const control = host.getByRole("button", { name: /^View .+ 32 attached cards$/ });
+    await expect(host).toBeInViewport({ ratio: 0.5 });
+    await expect(control).toBeInViewport({ ratio: 0.9 });
+    await host.click({ trial: true });
+    await control.click();
+    await expect(page.locator("[data-attachment-fan] [data-object-id]")).toHaveCount(ids.length + 1);
+  });
+}
 
 function expectSupportFrames(frames: RailSample[], choosing: boolean) {
   expect(frames.length).toBeGreaterThan(1);
