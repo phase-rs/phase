@@ -4,7 +4,7 @@ import type { GameEvent, GameObject, ObjectId, Zone } from "../../../adapter/typ
 import type { PileSlideEvents, PileSlidePlan, PileSlideRequest } from "../../../components/animation/pileSlide.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { heldPictureFor, usePileLossStore } from "../../../stores/pileLossStore.ts";
+import { goneFromPile, heldPictureFor, usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -170,7 +170,7 @@ describe("part of a pile leaves", () => {
 
   it("veils a returned card in the hand it lands in while it slides, and unveils it when the cue ends", () => {
     const ids = range(100, 5);
-    seed(ids.map(runeclawBear));
+    seed(ids.map((id) => ({ ...runeclawBear(id), owner: 0, controller: 0 })));
     pileOnBoard(ids);
     present(effects(moved(100, "Hand")));
     expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(true);
@@ -182,16 +182,15 @@ describe("part of a pile leaves", () => {
   });
 
   it.each([
-    ["another player's card", () => useGameStore.setState(({ gameState }) => ({ gameState: { ...gameState!,
-      objects: { ...gameState!.objects, 100: { ...gameState!.objects[100], owner: 1 } } } }))],
-    ["a slide with nowhere to go, so no copy flies", () => { board.spot = false; }],
-    ["reduced motion, so no copy flies", () => usePreferencesStore.setState({ animationSpeedMultiplier: 1 })],
-  ])("veils nothing in a hand for %s", (name, arrange) => {
+    ["another player's card", 1, true, false],
+    ["a slide with nowhere to go, so no copy flies", 0, false, false],
+    ["reduced motion, so no copy flies", 0, true, true],
+  ] as const)("veils nothing in a hand for %s", (_name, owner, spot, reduceMotion) => {
     const ids = range(100, 5);
-    seed(ids.map(runeclawBear));
+    seed(ids.map((id) => ({ ...runeclawBear(id), owner, controller: owner })));
     pileOnBoard(ids);
-    arrange();
-    present(effects(moved(100, "Hand")), { reduceMotion: name.startsWith("reduced motion") });
+    board.spot = spot;
+    present(effects(moved(100, "Hand")), { reduceMotion });
     expect(flightVeilCovers(useAnimationStore.getState(), 100, "Hand")).toBe(false);
   });
 
@@ -217,13 +216,13 @@ describe("part of a pile leaves", () => {
 });
 
 /** A row whose measured client box excludes any scrollbar gutter. */
-function swingRow(pile: HTMLElement, box: DOMRect, clientWidth = box.width) {
+function clippedRow(pile: HTMLElement, attribute: "data-card-swing-clip" | "data-seat-rows-scroller", box: DOMRect, clientWidth = box.width) {
   const row = boxed(document.createElement("div"), box);
   Object.defineProperties(row, {
     clientWidth: { value: clientWidth },
     clientHeight: { value: box.height },
   });
-  row.setAttribute("data-card-swing-clip", "");
+  row.setAttribute(attribute, "");
   row.append(pile.parentElement!);
   document.body.append(row);
 }
@@ -284,10 +283,7 @@ describe("what keeps today's look", () => {
     const ids = range(100, 5);
     seed(ids.map(runeclawBear));
     const { pile } = pileOnBoard(ids);
-    const scroller = boxed(document.createElement("div"), new DOMRect(400, 100, PILE_W, 40));
-    scroller.setAttribute("data-seat-rows-scroller", "");
-    scroller.append(pile.parentElement!);
-    document.body.append(scroller);
+    clippedRow(pile, "data-seat-rows-scroller", new DOMRect(400, 100, PILE_W, 40));
     const { queuePendingDeath } = present(effects(destroyed(100)));
     expect(slides).toHaveLength(0);
     expect(queuePendingDeath).toHaveBeenCalledTimes(1);
@@ -298,14 +294,16 @@ describe("what keeps today's look", () => {
     seed(ids.map(runeclawBear));
     const { pile, count } = pileOnBoard(ids);
     const before = count.textContent;
-    swingRow(pile, new DOMRect(400, 100, PILE_W / 2, PILE_H));
+    clippedRow(pile, "data-card-swing-clip", new DOMRect(400, 100, PILE_W / 2, PILE_H));
     const { queuePendingDeath } = present(effects(destroyed(100)));
     expect(slides).toHaveLength(0);
     expect(queuePendingDeath).toHaveBeenCalledTimes(1);
     // Main's number stands until the commit: nothing counts it down early or late.
     expect(count.textContent).toBe(before);
-    expect(usePileLossStore.getState().departedIds.has(100)).toBe(true);
+    expect(goneFromPile(100)).toBe(true);
+    expect(usePileLossStore.getState().departedIds.has(100)).toBe(false);
     vi.runAllTimers();
+    expect(usePileLossStore.getState().departedIds.has(100)).toBe(false);
     expect(count.textContent).toBe(before);
   });
 
@@ -317,7 +315,7 @@ describe("what keeps today's look", () => {
     const ids = range(100, 5);
     seed(ids.map(runeclawBear));
     const { pile } = pileOnBoard(ids);
-    swingRow(pile, rowBox, clientWidth);
+    clippedRow(pile, "data-card-swing-clip", rowBox, clientWidth);
     const { queuePendingDeath } = present(effects(destroyed(100)));
     expect(slides).toHaveLength(0);
     expect(queuePendingDeath).toHaveBeenCalledTimes(1);
@@ -329,7 +327,7 @@ describe("what keeps today's look", () => {
     const { pile } = pileOnBoard(ids);
     pile.dataset.tapAngle = "90";
     boxed(pile, new DOMRect(388, 112, PILE_H, PILE_W));
-    swingRow(pile, pile.getBoundingClientRect());
+    clippedRow(pile, "data-card-swing-clip", pile.getBoundingClientRect());
     present(effects(destroyed(100)));
     expect(slides).toHaveLength(1);
   });
