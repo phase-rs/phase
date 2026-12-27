@@ -1,4 +1,4 @@
-//! CR 400.7e + CR 715.3a: the dies trigger finds the card in the graveyard
+//! CR 400.7e + CR 716.3a: the dies trigger finds the card in the graveyard
 //! and lets its controller cast the Adventure as a spell from there.
 
 use engine::ai_support::{legal_actions, validated_candidate_actions_for_semantic_owner};
@@ -265,7 +265,7 @@ fn cast_adventure_and_resolve(
     let spell = &runner.state().objects[&card];
     assert_eq!(spell.name, adventure);
     assert_eq!(spell.color, [ManaColor::Black]);
-    // CR 715.3b: only the Adventure characteristics are on the stack.
+    // CR 716.3b: only the Adventure characteristics are on the stack.
     let spell_type = if instant {
         CoreType::Instant
     } else {
@@ -316,7 +316,7 @@ fn cast_adventure_and_resolve(
         assert_eq!(runner.state().players[0].life, life_before - 1);
     }
 
-    // CR 715.3d: resolving the Adventure exiles it with permission to recast
+    // CR 716.3d: resolving the Adventure exiles it with permission to recast
     // its permanent face.
     let exiled = &runner.state().objects[&card];
     assert_eq!(exiled.zone, Zone::Exile);
@@ -387,7 +387,7 @@ fn death_trigger_grants_adventure(creature: &str, adventure: &str, instant: bool
     assert!(offers_cast(&restored, card));
     cast_adventure_and_resolve(&mut restored, card, adventure, instant, 1 + generic);
 
-    // CR 715.3a + CR 601.2f: The cost is the Adventure's even without mana.
+    // CR 716.3a + CR 601.2f: The cost is the Adventure's even without mana.
     let printed_cost = ManaCost::Cost {
         shards: vec![ManaCostShard::Black],
         generic,
@@ -493,7 +493,7 @@ fn death_trigger_grants_adventure(creature: &str, adventure: &str, instant: bool
     assert!(runner.act(cast_action(&runner, card)).is_err());
 
     // Exercise the instant on the opponent's turn and the sorcery in the
-    // next own main phase. CR 715.3a: the front-face action cannot use the grant.
+    // next own main phase. CR 716.3a: the front-face action cannot use the grant.
     cast_adventure_and_resolve(&mut cast, card, adventure, instant, 1 + generic);
     assert_eq!(
         lands
@@ -897,7 +897,7 @@ fn mosswood_casts_adventure_as_the_second_seat_on_its_shared_turn() {
             ..
         }
     )));
-    // CR 715.3d: the resolved Adventure goes to exile.
+    // CR 716.3d: the resolved Adventure goes to exile.
     assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
@@ -1126,7 +1126,7 @@ fn choosing_mosswoods_creature_face_keeps_the_permission_election() {
         .contains(&(muldrotha, CoreType::Creature)));
 }
 
-/// CR 715.2a + CR 601.2f: Beluna reduces the selected permanent spell
+/// CR 716.2a + CR 601.2f: Beluna reduces the selected permanent spell
 /// because it still has an Adventure while using its own characteristics.
 #[test]
 fn mosswoods_discounted_creature_face_keeps_its_adventure_characteristics() {

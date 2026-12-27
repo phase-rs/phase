@@ -236,7 +236,7 @@ fn paradoxical_outcome_counts_returned_cards_after_commander_pause() {
     }
 }
 
-/// CR 730.3 + CR 903.9b: Returning a merged permanent to hand puts every
+/// CR 731.3 + CR 903.9b: Returning a merged permanent to hand puts every
 /// component card there, so "for each card returned to your hand this way"
 /// counts the component too even when the return batch paused for a commander
 /// choice.

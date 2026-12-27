@@ -216,12 +216,12 @@ fn soldier_tokens(runner: &GameRunner) -> Vec<ObjectId> {
     soldiers
 }
 
-/// CR 730.3c: "If an effect can find the new object that a merged permanent
+/// CR 731.3c: "If an effect can find the new object that a merged permanent
 /// becomes as it leaves the battlefield, it finds all of those objects."
 /// Bringer of the Last Gift's "weren't put there this way" reads the set its
 /// sacrifice published; the card-topped merged creature P0 controls is
 /// sacrificed, and its component Gemrazer (put into the graveyard by the same
-/// leave, CR 730.3) is found with it and excluded from the return.
+/// leave, CR 731.3) is found with it and excluded from the return.
 ///
 /// SYNTHETIC STEP: the merge is staged with `merge_object_onto` (real Bringer
 /// and Gemrazer Oracle text; the host is a vanilla Beast, standing in for any
@@ -274,11 +274,11 @@ fn merged_component_of_a_sacrificed_creature_is_excluded_card_topped() {
     assert_eq!(
         zone_of(&runner, gemrazer),
         Some(Zone::Graveyard),
-        "CR 730.3c: the component put there by the same leave is found with it and excluded"
+        "CR 731.3c: the component put there by the same leave is found with it and excluded"
     );
 }
 
-/// CR 730.3c + CR 111.8 + CR 704.5d: the token-topped sibling. P0's Soldier
+/// CR 731.3c + CR 111.8 + CR 704.5d: the token-topped sibling. P0's Soldier
 /// token is the survivor; the sacrifice moves it, it ceases to exist, and its
 /// component Gemrazer is the one card left in the graveyard "this way".
 ///
@@ -341,11 +341,11 @@ fn merged_component_of_a_sacrificed_creature_is_excluded_token_topped() {
     assert_eq!(
         zone_of(&runner, gemrazer),
         Some(Zone::Graveyard),
-        "CR 730.3c: the component put there by the same leave is found with it and excluded"
+        "CR 731.3c: the component put there by the same leave is found with it and excluded"
     );
 }
 
-/// CR 730.3c + CR 400.7 (B2): a component split at an EARLIER departure of the
+/// CR 731.3c + CR 400.7 (B2): a component split at an EARLIER departure of the
 /// same host id is not "put there this way". Murder destroys the merged
 /// creature (host and Gemrazer to the graveyard; Gemrazer pinned to the host's
 /// first successor), Zombify returns only the host (a new object), and Bringer
@@ -414,6 +414,6 @@ fn b2_zombify_returns_host_then_bringer_leaves_the_earlier_component_returning()
     assert_eq!(
         zone_of(&runner, gemrazer),
         Some(Zone::Battlefield),
-        "CR 730.3c: Gemrazer was not put into the graveyard this way, so it returns"
+        "CR 731.3c: Gemrazer was not put into the graveyard this way, so it returns"
     );
 }

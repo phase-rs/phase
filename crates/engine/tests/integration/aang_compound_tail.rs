@@ -508,7 +508,7 @@ fn aang_impossible_transform_auto_declines_after_the_trigger_reaches_stack() {
     assert!(f.runner.state().objects[&f.source].back_face.is_none());
     let hand_before = f.runner.state().players[0].hand.len();
     let events = finish_upkeep(&mut f, None);
-    // CR 608.2d + CR 701.27c: an impossible transform cannot be chosen as a cost.
+    // CR 608.2d + CR 701.27d: an impossible transform cannot be chosen as a cost.
     assert_no_payoffs(&f, hand_before, &events);
 }
 
@@ -539,7 +539,7 @@ fn aang_stale_transform_auto_declines_after_a_response_changes_the_same_source()
         generation + 1
     );
     let events = finish_upkeep(&mut f, None);
-    // CR 701.27f + CR 608.2d: the stale transform cannot be chosen or fund its payoffs.
+    // CR 701.27g + CR 608.2d: the stale transform cannot be chosen or fund its payoffs.
     assert_eq!(f.runner.state().objects[&f.source].name, AVATAR);
     assert_eq!(f.runner.state().players[0].hand.len(), hand_before);
     assert_eq!(

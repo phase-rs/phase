@@ -2,9 +2,9 @@
 //! Adventure with "As an additional cost to cast this spell, sacrifice a
 //! creature") locked the game in an Adventure `CastOffer` with zero legal
 //! answers. `CastSpell` was listed in the controller's upkeep, the cast opened
-//! the CR 715.3a face prompt, and neither face could be chosen.
+//! the CR 716.3a face prompt, and neither face could be chosen.
 //!
-//! CR 715.3: the player chooses whether to cast the card as an Adventure — the
+//! CR 716.3: the player chooses whether to cast the card as an Adventure — the
 //! prompt must expose exactly the faces that are castable now (CR 601.2,
 //! CR 301.1 / CR 307.1 timing, CR 601.2b/601.2h additional costs), and it must
 //! never be issued with none.
@@ -190,7 +190,7 @@ fn main_phase_without_creature_casts_only_the_artifact_face() {
     );
 }
 
-/// Main phase with a creature: both faces are offered (CR 715.3).
+/// Main phase with a creature: both faces are offered (CR 716.3).
 #[test]
 fn main_phase_with_creature_offers_both_faces() {
     let Some((mut runner, precious)) = setup(Phase::PreCombatMain, true) else {

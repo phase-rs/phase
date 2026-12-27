@@ -607,11 +607,11 @@ pub struct CopiedDoubleFaces {
 /// object showed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopiedFaceUp {
-    /// CR 712.8d: the front face.
+    /// CR 712.6c: the front face.
     Front,
-    /// CR 712.8e: a nonmodal double-faced permanent's back face (`transformed`).
+    /// CR 712.6d: a nonmodal double-faced permanent's back face (`transformed`).
     TransformedBack,
-    /// CR 712.8f: a modal double-faced permanent's back face (`modal_back_face`).
+    /// CR 712.6e: a modal double-faced permanent's back face (`modal_back_face`).
     ModalBack,
 }
 
@@ -868,7 +868,7 @@ pub enum ProposedEvent {
         /// interactive route) stays the ownership input.
         #[serde(default, skip_serializing_if = "EntryOwnershipActor::is_unrecorded")]
         ownership_actor: EntryOwnershipActor,
-        /// CR 701.24a + CR 730.3: whether this move is the move component of a
+        /// CR 701.24a + CR 731.3: whether this move is the move component of a
         /// "shuffle [set] into [library]" operation whose chained `Shuffle`
         /// randomizes the library. Its library position is then transient, so
         /// a merged permanent's components share it instead of each taking the
@@ -879,7 +879,7 @@ pub enum ProposedEvent {
             skip_serializing_if = "phase_ast::types::ability::LibraryShuffleMode::is_per_object"
         )]
         library_shuffle: crate::types::ability::LibraryShuffleMode,
-        /// CR 730.3 + CR 903.9c: a physical move approved separately from
+        /// CR 731.3 + CR 903.9c: a physical move approved separately from
         /// this permanent's logical departure, which has not yet happened.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merged_departure: Option<ObjectIncarnationRef>,

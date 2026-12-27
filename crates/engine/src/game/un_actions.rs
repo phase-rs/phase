@@ -352,7 +352,7 @@ fn offer_is_still_valid(state: &GameState, offer: &GotchaOffer) -> bool {
 /// Whether `object_id` has a functioning `TriggerMode::Touched` ability in its
 /// current zone — something happens when a player touches it.
 ///
-/// CR 730.2 + CR 702.26b: only an object that is itself a member of its zone
+/// CR 731.2 + CR 702.26b: only an object that is itself a member of its zone
 /// can be touched. A merged permanent's absorbed components are one permanent
 /// with the survivor, not separate objects on the battlefield, and a
 /// phased-out permanent is treated as though it does not exist; neither is in
@@ -654,7 +654,7 @@ fn touch_object(
     // collector, so neither the priority pass below nor a spell or ability
     // announcement paused under a pending decision collects it again. The touch
     // is not part of that announcement either — cancelling the announcement
-    // (CR 733.1) must not undo it.
+    // (CR 734.1) must not undo it.
     super::engine_priority::queue_collected_triggers(state, &events, collection);
     if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         let settled = settle_triggers_at_priority(state, &mut events)?;

@@ -20,7 +20,7 @@
 //!
 //! CR 608.2c: "read the whole text ... apply the rules of English" — the
 //! anaphor "him" binds to the named antecedent in the preceding clause.
-//! CR 712.14 / 712.14a: a double-faced card put onto the battlefield
+//! CR 712.11 / 712.11a: a double-faced card put onto the battlefield
 //! transformed enters with its back face up.
 
 use engine::game::object_reads::Reader;
@@ -144,7 +144,7 @@ fn ajani_nacatl_pariah_returns_transformed_when_another_cat_dies() {
     );
     assert!(
         ajani_obj.transformed,
-        "Ajani must enter transformed (CR 712.14)"
+        "Ajani must enter transformed (CR 712.11)"
     );
     assert!(
         ajani_obj

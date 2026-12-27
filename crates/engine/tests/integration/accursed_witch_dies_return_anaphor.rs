@@ -1,7 +1,7 @@
 //! Accursed Witch: the dying source returns transformed and attached to the
 //! selected opponent, through the production zone-change and trigger pipeline.
 //! CR 400.7e + CR 603.6: the trigger finds its source in the destination zone.
-//! CR 712.14a: returning a double-faced card transformed uses its back face.
+//! CR 712.11a: returning a double-faced card transformed uses its back face.
 //!
 //! The same self-return class also covers a chain that moves the source first
 //! (Lamplight Phoenix, CR 400.7j) and an otherwise branch (Bogardan Phoenix).

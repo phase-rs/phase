@@ -16,7 +16,7 @@
 //!
 //! CR 608.2c: the anaphor "him" in clause 2 binds to Ajani (`exile ~` in
 //! clause 1), not the sacrificed Cat.
-//! CR 712.14a: a double-faced card put onto the battlefield transformed
+//! CR 712.11a: a double-faced card put onto the battlefield transformed
 //! enters with its back face up.
 
 use engine::game::object_reads::Reader;
@@ -169,7 +169,7 @@ fn ajani_returns_transformed_when_cat_token_sacrificed_to_outlet() {
     );
     assert!(
         ajani_obj.transformed,
-        "Ajani must enter transformed (CR 712.14a)"
+        "Ajani must enter transformed (CR 712.11a)"
     );
     assert!(
         ajani_obj

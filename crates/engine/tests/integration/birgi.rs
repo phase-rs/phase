@@ -550,7 +550,7 @@ fn opponents_cast_does_not_trigger_birgi_mana() {
 // Test 4b — MDFC back-face cast of the REAL card, pinning the modal face choice.
 // ---------------------------------------------------------------------------
 
-/// CR 712.11b: Birgi // Harnfel is a modal DFC, so its BACK face Harnfel is cast
+/// CR 712.8b: Birgi // Harnfel is a modal DFC, so its BACK face Harnfel is cast
 /// directly from hand by choosing it at cast time (`ChooseModalFace{back_face:
 /// true}`). Harnfel enters as a Legendary Artifact; its "Discard a card: exile
 /// the top two, you may play those cards this turn" activated ability then exiles
@@ -593,7 +593,7 @@ fn harnfel_back_face_cast_grants_play_from_exile_this_turn() {
     assert_eq!(back.name, "Harnfel, Horn of Bounty");
     assert_eq!(back.layout_kind, Some(LayoutKind::Modal));
 
-    // Cast the modal DFC and choose the back face (CR 712.11b).
+    // Cast the modal DFC and choose the back face (CR 712.8b).
     let card_id = runner.state().objects[&card].card_id;
     let result = runner
         .act(GameAction::CastSpell {
@@ -675,7 +675,7 @@ fn harnfel_back_face_cast_grants_play_from_exile_this_turn() {
     assert_play_from_exile_consumed_then_expires(&mut runner, top_two[0], top_two[1]);
 }
 
-/// H2 (priority-window MDFC face choice, CR 712.11b + CR 117.3c): P0 is active;
+/// H2 (priority-window MDFC face choice, CR 712.8b + CR 117.3c): P0 is active;
 /// P1 casts the real Birgi // Harnfel front face at P0's precombat main through
 /// Vedalken Orrery, choosing the front face. P0's Pyrostatic Pillar watches the
 /// cast. This is a regression guard: the auto-payment finalizer's drain already

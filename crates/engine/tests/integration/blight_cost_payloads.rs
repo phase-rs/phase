@@ -471,7 +471,7 @@ fn soul_immolation_recipient_owner_concession_rolls_back() {
     runner.act(select(recipient)).unwrap();
     counter_order_index(&runner, P0, "Vorinclex, Monstrous Raider");
 
-    // CR 800.4a + CR 733.1: the owner leaves with the recipient and the
+    // CR 800.4a + CR 734.1: the owner leaves with the recipient and the
     // surviving caster must reverse the incomplete cast.
     let result = runner.act(GameAction::Concede { player_id: P2 }).unwrap();
     assert!(!result.events.iter().any(|event| matches!(event,

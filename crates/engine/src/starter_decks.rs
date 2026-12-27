@@ -16,7 +16,7 @@ pub struct DeckData {
     /// Commander-family companion kept outside the 100-card deck.
     #[serde(default)]
     pub companion: Vec<String>,
-    /// CR 717.2: Supplementary Attraction deck (Unfinity) as card names.
+    /// CR 718.2: Supplementary Attraction deck (Unfinity) as card names.
     #[serde(default)]
     pub attraction_deck: Vec<String>,
     /// CR 901.15a: Supplementary Planechase planar deck as card names.

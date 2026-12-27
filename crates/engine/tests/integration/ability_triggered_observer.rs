@@ -2756,7 +2756,7 @@ fn saga_on_battlefield(
         .with_mana_cost(cost)
         .from_oracle_text(oracle)
         .id();
-    // CR 714.3a: the scenario seeds the Saga with the lore counters it has.
+    // CR 715.3a: the scenario seeds the Saga with the lore counters it has.
     scenario.with_counter(id, CounterType::Lore, 2);
     id
 }
@@ -2769,7 +2769,7 @@ fn lore(runner: &GameRunner, id: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
-/// CR 603.3b + CR 714.2e: Historian's Boon's "the final chapter ability of a
+/// CR 603.3b + CR 715.2e: Historian's Boon's "the final chapter ability of a
 /// Saga you control triggers" is a second-part trigger: it goes on the stack
 /// after chapter III, whichever permanent was created first.
 #[test]
@@ -4700,7 +4700,7 @@ fn eldest_reborn_target_prompt(
     (runner, reborn, boon, deepmuck, theirs)
 }
 
-/// CR 603.3b + CR 700.13 + CR 714.2e: The Eldest Reborn's chapter III waits for
+/// CR 603.3b + CR 700.13 + CR 715.2e: The Eldest Reborn's chapter III waits for
 /// its target with Historian's Boon's second-part trigger parked behind it. A
 /// production save there restores and finishes III, Boon, then the crime
 /// trigger. The same save without the placement-process record cannot tell

@@ -87,7 +87,7 @@ pub enum RewindRefusal {
 /// draw, or when the game is restarted. An installed game that has ended is
 /// not rewound. The engine holds an ended game in `WaitingFor::GameOver`, for
 /// a win (CR 104.2) and a draw (CR 104.4) alike; it implements no restart
-/// (CR 727). A player leaving a multiplayer game that goes on (CR 800.4) does
+/// (CR 728). A player leaving a multiplayer game that goes on (CR 800.4) does
 /// not end it. Between the games of a match the installed state has left
 /// `GameOver` (`match_flow::handle_game_over_transition`), so this rule does
 /// not keep a rewind out of an earlier game; the takeback ledger does that by
@@ -383,7 +383,7 @@ impl TakebackLedger {
     /// While a vote is open the authoritative state must not move out from
     /// under it; only a concession and a loop-recording key are admitted.
     pub fn admit_action(&self, action: &GameAction) -> Result<(), ActionRejection> {
-        // CR 732.2a: the key is a player's live input, not a move of the game.
+        // CR 733.2a: the key is a player's live input, not a move of the game.
         if matches!(
             action,
             GameAction::Concede { .. } | GameAction::SetLoopRecordingKey { .. }
