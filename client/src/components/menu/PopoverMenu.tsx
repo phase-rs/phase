@@ -82,8 +82,6 @@ interface PopoverMenuProps {
   dismissWhenClipped?: RefObject<HTMLElement | null>;
   /** Treat a press on an owned surface outside the panel (e.g. a nested portal) as an inside press. */
   isInsidePress?: (target: Element, panel: HTMLElement) => boolean;
-  /** Let Escape from another dialog through, unless `isInsidePress` identifies it as owned. */
-  yieldEscapeToOtherDialogs?: boolean;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
    *  of its live controls stays in the page. */
@@ -117,7 +115,6 @@ export function PopoverMenu({
   dismissed = false,
   dismissWhenClipped,
   isInsidePress,
-  yieldEscapeToOtherDialogs = false,
   fadeOnClose = false,
   returnFocus,
   children,
@@ -294,18 +291,12 @@ export function PopoverMenu({
     // as cancelling an auto-pass or a cast. Tab is left to bubble.
     const onEscapeFirst = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      const target = event.target;
-      if (yieldEscapeToOtherDialogs && target instanceof Element) {
-        const dialog = target.closest("dialog, [role=dialog], [role=alertdialog]");
-        const panel = menuRef.current;
-        if (dialog && dialog !== panel && !(panel && isInsidePress?.(target, panel))) return;
-      }
       event.stopPropagation();
       closeOnEscape();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        if (!ownsActivationKeys) closeOnEscape();
+        closeOnEscape();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
@@ -349,7 +340,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, isInsidePress, ownsActivationKeys, position, variant, yieldEscapeToOtherDialogs]);
+  }, [open, close, focusTrigger, isInsidePress, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;
@@ -434,7 +425,6 @@ export function PopoverMenu({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={variant === "dialog" ? (event) => {
-              if (event.key === "Escape" && ownsActivationKeys) return; // Already routed in capture.
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
               if (event.key === "Escape") close();

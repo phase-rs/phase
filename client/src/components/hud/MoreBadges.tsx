@@ -20,10 +20,11 @@ interface MoreBadgesProps {
   badgeCap?: number;
   tabRef?: RefObject<HTMLButtonElement | null>;
   faces?: ReactNode;
+  pickerOpen?: boolean;
   children: ReactNode;
 }
 
-export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
+export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, pickerOpen, children }: MoreBadgesProps) {
   const boardInputGated = useContext(BoardInputGatedContext);
   const dismissed = !!tabRef && boardInputGated;
 
@@ -36,10 +37,9 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       matchTriggerScale
       panelLayerClassName={tabRef ? GAME_Z_LAYER.boardOverlay : undefined}
       fadeOnClose
-      dismissed={dismissed}
+      dismissed={dismissed || pickerOpen}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
-      yieldEscapeToOtherDialogs={!!tabRef}
       returnFocus={tabRef && !dismissed ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
       renderTrigger={({ ref, open, toggle }) => (
         <button

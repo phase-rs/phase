@@ -386,21 +386,21 @@ for (const { width, height, seats } of [
       await expect(dialog).toHaveCount(0);
 
       await tapRow(page, row);
+      await expect(dialog).toBeVisible();
       const seat = await tab.getAttribute("data-player-hud");
       const aura = tab.getByTestId(`opponent-aura-badge-${seat}`);
       await aura.focus();
       await expect(aura).toBeFocused();
-      await expect(dialog).toBeVisible();
       await page.keyboard.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
-      await expectAboveAtOverlap(picker, dialog);
-      const closePicker = picker.getByRole("button", { name: "Close", exact: true });
-      await closePicker.focus();
-      await expect(closePicker).toBeFocused();
+      await expect(picker).toBeVisible();
+      await expect(dialog).toHaveCount(0);
       await page.keyboard.press("Escape");
       await expect(picker).toHaveCount(0);
-      await expect(dialog).toBeVisible();
-      await expect(row).not.toBeFocused();
+      await expect(dialog).toHaveCount(0);
+
+      await tapRow(page, row);
+      await expect(dialog).toBeFocused();
       await page.evaluate((seat) => {
         const button = document.querySelector(`[data-opponent-strip] button[data-player-hud="${seat}"]`)!;
         button.parentElement!.style.transform = "translateY(-200vh)";
