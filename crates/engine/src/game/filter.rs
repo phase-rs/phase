@@ -10281,7 +10281,16 @@ fn zone_change_filter_inner(
                 ctx.granting_object,
             );
             source_ctx.chosen_attributes.iter().any(|a| match a {
-                ChosenAttribute::CardName(n) => card_names_match(&record.name, n),
+                ChosenAttribute::CardName(n) => {
+                    card_names_match(&record.name, n)
+                        // CR 709.4a: outside the stack a split card has both names.
+                        // The record keeps only the front one, so read the other
+                        // half from the card, as the live arm does.
+                        || state.objects.get(&record.object_id).is_some_and(|obj| {
+                            obj.split_half_to_combine(record.from_zone.unwrap_or(obj.zone))
+                                .is_some_and(|half| card_names_match(&half.name, n))
+                        })
+                }
                 _ => false,
             })
         }
@@ -12311,7 +12320,7 @@ fn source_context_from_filter<'a>(
         )
     } else {
         let source_obj = state.targeting_source_object(source_id);
-        let lki = source_obj
+        let mut lki = source_obj
             .map(GameObject::snapshot_public_characteristics)
             .or_else(|| state.lki_cache.get(&source_id).cloned())
             .unwrap_or_else(|| LKISnapshot {
@@ -12339,6 +12348,18 @@ fn source_context_from_filter<'a>(
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
             });
+        // CR 113.7a + CR 608.2c: a source that has ceased to exist could not
+        // store the name this resolution chose, and its last known information
+        // may hold an earlier one. With no choice in this resolution, a name
+        // chosen before it left still counts.
+        if source_obj.is_none() && ability.is_some() {
+            if let Some(name) = &state.named_card_name_this_resolution {
+                lki.chosen_attributes
+                    .retain(|attribute| !matches!(attribute, ChosenAttribute::CardName(_)));
+                lki.chosen_attributes
+                    .push(ChosenAttribute::CardName(name.clone()));
+            }
+        }
         (
             lki,
             source_obj.and_then(|source| source.attached_to),
@@ -15399,7 +15420,7 @@ fn is_land_type(subtype: &str) -> bool {
 }
 
 struct SharedQualitySource<'a> {
-    name: &'a str,
+    names: smallvec::SmallVec<[&'a str; 2]>,
     power: Option<i32>,
     toughness: Option<i32>,
     mana_value: u32,
@@ -15419,16 +15440,24 @@ fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-/// CR 201.2a: the name value set of a single name. A nameless object yields the
-/// EMPTY set (via `name_value`, the single nameless test), which
-/// `quality_sets_overlap` can never intersect; a named object yields its
-/// ASCII-folded name. Delegating to `name_value` keeps the value-set answer
-/// identical to `names_shared`.
+/// CR 201.2a + CR 709.4a: the name value set of all names an object carries
+/// (both halves of a split card off the stack or fused on the stack). A
+/// nameless object yields the EMPTY set (via `name_value`, the single nameless
+/// test), which `quality_sets_overlap` can never intersect; each non-empty name
+/// is ASCII-folded.
+fn shared_names_values(names: &[&str]) -> HashSet<String> {
+    names
+        .iter()
+        .filter_map(|name| name_value(name))
+        .map(|name| name.to_ascii_lowercase())
+        .collect()
+}
+
+/// CR 201.2a: single-name wrapper used by unit tests pinning equivalence with
+/// `names_shared`.
+#[cfg(test)]
 fn shared_name_values(name: &str) -> HashSet<String> {
-    match name_value(name) {
-        Some(name) => HashSet::from([name.to_ascii_lowercase()]),
-        None => HashSet::new(),
-    }
+    shared_names_values(&[name])
 }
 
 /// CR 201.2a: the one same-name test for the object-to-object name predicates
@@ -15453,7 +15482,10 @@ fn shared_quality_values(
     all_creature_types: &[String],
 ) -> HashSet<String> {
     match quality {
-        SharedQuality::Name => shared_name_values(source.name),
+        // CR 201.2a + CR 709.4a: Each non-empty name of the object (both halves
+        // of a split card off the stack or fused on the stack) belongs to its
+        // name set.
+        SharedQuality::Name => shared_names_values(&source.names),
         SharedQuality::ManaValue => HashSet::from([source.mana_value.to_string()]),
         SharedQuality::Power => source
             .power
@@ -15522,6 +15554,93 @@ fn shared_quality_values(
     }
 }
 
+/// CR 202.3d + CR 709.4b + CR 712.8a: Off-stack mana value of a bare `CardFace`,
+/// honoring the combined split-card / front-face override when present.
+pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
+    face.metadata
+        .off_stack_mana_value_override
+        .unwrap_or_else(|| face.mana_cost.mana_value())
+}
+
+/// CR 109.3 + CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
+/// Shared-quality extractor for a bare `CardFace` (sideboard, revealed companion,
+/// or opened booster pack card outside the game). Delegates directly to the
+/// single `shared_quality_values` authority so all 10 `SharedQuality` variants
+/// stay in lockstep with live `GameObject`s.
+pub(crate) fn face_shared_quality_values(
+    face: &CardFace,
+    quality: &SharedQuality,
+    all_creature_types: &[String],
+) -> HashSet<String> {
+    let eff = face.metadata.off_stack_face.as_deref().unwrap_or(face);
+    let card_type = face
+        .metadata
+        .off_stack_card_type
+        .as_ref()
+        .unwrap_or(&eff.card_type);
+    // CR 105.2 + CR 202.2 + CR 604.3 + CR 709.4b: Explicit color override wins;
+    // otherwise split cards union colors across all off-stack halves, and single
+    // faces read `face_colors`.
+    let colors: Vec<ManaColor> = if let Some(override_colors) = &eff.color_override {
+        override_colors.clone()
+    } else if !face.metadata.off_stack_mana_costs.is_empty() {
+        [
+            ManaColor::White,
+            ManaColor::Blue,
+            ManaColor::Black,
+            ManaColor::Red,
+            ManaColor::Green,
+        ]
+        .into_iter()
+        .filter(|color| {
+            face.metadata.off_stack_mana_costs.iter().any(|cost| {
+                matches!(
+                    cost,
+                    ManaCost::Cost { shards, .. }
+                        if shards.iter().any(|shard| shard.contributes_to(*color))
+                )
+            })
+        })
+        .collect()
+    } else {
+        face_colors(eff)
+    };
+    // CR 208.1 + CR 208.2a: Variable (`*`) power/toughness outside the game
+    // evaluates to 0 without live board state.
+    let resolve_pt = |pt: &Option<crate::types::ability::PtValue>| -> Option<i32> {
+        pt.as_ref().map(|val| match val {
+            crate::types::ability::PtValue::Fixed(n) => *n,
+            crate::types::ability::PtValue::Variable(_)
+            | crate::types::ability::PtValue::Quantity(_) => 0,
+        })
+    };
+    // CR 709.4a + CR 712.8a: A split card off the stack has the names of both
+    // halves (`off_stack_names`); a DFC/flip/adventure reads its front face's name.
+    let names: smallvec::SmallVec<[&str; 2]> = if !face.metadata.off_stack_names.is_empty() {
+        face.metadata
+            .off_stack_names
+            .iter()
+            .map(String::as_str)
+            .collect()
+    } else {
+        smallvec::smallvec![eff.name.as_str()]
+    };
+    shared_quality_values(
+        SharedQualitySource {
+            names,
+            power: resolve_pt(&eff.power),
+            toughness: resolve_pt(&eff.toughness),
+            mana_value: face_effective_mana_value(face),
+            core_types: &card_type.core_types,
+            subtypes: &card_type.subtypes,
+            colors: &colors,
+            keywords: &eff.keywords,
+        },
+        quality,
+        all_creature_types,
+    )
+}
+
 /// CR 201.2 + CR 603.4: Public re-export of the per-object quality extractor.
 /// Used by the `QuantityRef::ObjectCountDistinct` resolver so the
 /// count-expression side and the constraint side share one vocabulary for
@@ -15548,9 +15667,15 @@ fn object_shared_quality_values(
     // value and combined colors; both no-op for single-face cards. Bound to a
     // local because `SharedQualitySource.colors` borrows a slice.
     let effective_colors = obj.effective_colors();
+    // CR 709.4a + CR 709.4d: A split card off the stack (or fused on the stack)
+    // carries both halves' names.
+    let mut names: smallvec::SmallVec<[&str; 2]> = smallvec::smallvec![obj.name.as_str()];
+    if let Some(half) = obj.split_half_to_combine(obj.zone) {
+        names.push(half.name.as_str());
+    }
     shared_quality_values(
         SharedQualitySource {
-            name: &obj.name,
+            names,
             power: obj.power(Reader::Ability),
             toughness: obj.toughness(Reader::Ability),
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
@@ -15575,7 +15700,7 @@ pub(crate) fn lki_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &lki.name,
+            names: smallvec::smallvec![lki.name.as_str()],
             power: lki.power.read(Reader::Ability),
             toughness: lki.toughness.read(Reader::Ability),
             mana_value: lki.mana_value,
@@ -15623,7 +15748,7 @@ fn record_shared_quality_values(
 ) -> HashSet<String> {
     shared_quality_values(
         SharedQualitySource {
-            name: &record.name,
+            names: smallvec::smallvec![record.name.as_str()],
             power: record.power.read(Reader::Ability),
             toughness: record.toughness.read(Reader::Ability),
             mana_value: record.mana_value,
@@ -16179,7 +16304,7 @@ pub fn objects_have_common_quality_value(
 
 /// CR 201.2b: in a multiple-object selection with different names, every
 /// object has a name and no name belongs to two of the selected objects.
-pub(super) fn chosen_quality_sets_satisfy_relation(
+pub(crate) fn chosen_quality_sets_satisfy_relation(
     sets: &[HashSet<String>],
     quality: &SharedQuality,
     relation: SharedQualityRelation,
@@ -16412,6 +16537,8 @@ pub fn player_matches_target_filter(
         // / `TriggeringPlayer` siblings already carry, and pinned by
         // `player_matching_fails_closed_without_state`.
         &|_, _| false,
+        // CR 303.4b: the source's attachment is game state too; fail closed.
+        &|| None,
     )
 }
 
@@ -16505,6 +16632,10 @@ pub(crate) fn player_matches_target_filter_in_trigger_context(
             }
             _ => false,
         },
+        &|| {
+            source_id
+                .and_then(|source| crate::game::effects::enchanted_player_anchor(state, source))
+        },
     )
 }
 
@@ -16514,6 +16645,7 @@ fn player_matches_target_filter_with(
     source_controller: Option<PlayerId>,
     is_opponent: &impl Fn(PlayerId, PlayerId) -> bool,
     matches_player_scope: &impl Fn(&PlayerFilter, PlayerId) -> bool,
+    enchanted_player: &impl Fn() -> Option<PlayerId>,
 ) -> bool {
     match filter {
         TargetFilter::Any | TargetFilter::Player => true,
@@ -16582,6 +16714,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         TargetFilter::And { filters } => filters.iter().all(|f| {
@@ -16591,6 +16724,7 @@ fn player_matches_target_filter_with(
                 source_controller,
                 is_opponent,
                 matches_player_scope,
+                enchanted_player,
             )
         }),
         // CR 102.1 + CR 103.1: seating-neighbor resolution requires
@@ -16599,6 +16733,8 @@ fn player_matches_target_filter_with(
         // (`gain_control::unique_recipient_from_filter`). Fail closed here —
         // mirrors the `TriggeringPlayer` / `TargetPlayer` fail-closed arms.
         TargetFilter::Neighbor { .. } => false,
+        // CR 303.4b + CR 303.4m: "enchanted player" is the player the source is attached to.
+        TargetFilter::AttachedTo => enchanted_player() == Some(player_id),
         _ => false,
     }
 }

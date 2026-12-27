@@ -1461,6 +1461,9 @@ fn build_prompt_input(
         WaitingFor::DeclareAttackers {
             player: _,
             valid_attacker_ids,
+            declarer_valid_attacker_ids: _,
+            valid_attacker_ids_by_owner: _,
+            reopened_reason: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             attacker_constraints,
@@ -6386,6 +6389,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -6449,6 +6455,9 @@ mod tests {
         let some_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6477,6 +6486,9 @@ mod tests {
         let none_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -7405,11 +7417,16 @@ mod tests {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                 count: 1,
                 name: "Lesson Card".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: false,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");

@@ -532,6 +532,8 @@ function PackList({
         </div>
       </div>
 
+      <p className="text-xs text-white/45">{t("setSelector.supportNotice")}</p>
+
       {packs.length === 0 ? (
         <p className="rounded-[16px] border border-dashed border-white/10 bg-black/12 px-4 py-5 text-sm text-white/40">
           {candidatePool

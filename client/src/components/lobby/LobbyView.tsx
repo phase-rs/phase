@@ -1,5 +1,5 @@
 import type { ParseKeys } from "i18next";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { FormatGroup, GameFormat } from "../../adapter/types";
@@ -129,6 +129,9 @@ export function LobbyView({
   const [listings, setListings] = useState<
     Map<string, { source: LobbySource; games: LobbyGame[] }>
   >(new Map());
+  // A game drops out of the public list as it starts. Keep recent Watch
+  // origins for this lobby visit, with no historical guess for collisions.
+  const watchOrigins = useRef(new Map<string, LobbySource | null>());
   const [joinCode, setJoinCode] = useState("");
   const [passwordModal, setPasswordModal] = useState<{
     gameCode: string;
@@ -166,6 +169,7 @@ export function LobbyView({
   useEffect(() => {
     let cancelled = false;
     let lobbyDetach: (() => void) | null = null;
+    const previousCodes = new Map<string, Set<string>>();
 
     // `PlayerCount` and reactive `PasswordRequired` are ambient on each
     // source's subscription socket, beside the `LobbyUpdate` family. The
@@ -218,6 +222,19 @@ export function LobbyView({
     (async () => {
       const detach = await subscribeLobby((games, source) => {
         if (cancelled) return;
+        const codes = new Set(games.map((game) => game.game_code));
+        const origins = watchOrigins.current;
+        for (const code of previousCodes.get(source.url) ?? []) {
+          if (codes.has(code)) continue;
+          const previous = origins.get(code);
+          origins.delete(code);
+          origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
+        }
+        previousCodes.set(source.url, codes);
+        while (origins.size > 256) {
+          const oldest = origins.keys().next();
+          if (!oldest.done) origins.delete(oldest.value);
+        }
         setListings((prev) => new Map(prev).set(source.url, { source, games }));
       });
       if (cancelled) {
@@ -317,6 +334,7 @@ export function LobbyView({
     (
       code: string,
       address?: string,
+      lastWatchOrigin?: LobbySource,
     ): { ok: true; origin: LobbySource | null } | { ok: false } => {
       if (address !== undefined) {
         const origin = adHocLobbySource(address);
@@ -325,7 +343,8 @@ export function LobbyView({
       return {
         ok: true,
         origin:
-          findLobbyGameByCode(code)?.source
+          lastWatchOrigin
+          ?? findLobbyGameByCode(code)?.source
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
     },
@@ -354,7 +373,12 @@ export function LobbyView({
     if (!raw || !onSpectate) return;
     const parsed = parseJoinCode(raw);
     const code = parsed.code.toUpperCase();
-    const resolved = resolveTypedOrigin(code, parsed.serverAddress);
+    const lastOrigin = watchOrigins.current.get(code);
+    const resolved = resolveTypedOrigin(
+      code,
+      parsed.serverAddress,
+      sources.find((source) => source.url === lastOrigin?.url),
+    );
     if (!resolved.ok) {
       showToast(t("lobbyView.invalidJoinServer"));
       return;
@@ -364,7 +388,7 @@ export function LobbyView({
     // a colliding code on another source. A `null` origin (hosting "None")
     // is refused by `onSpectate` before the context is ever read.
     onSpectate(code, resolved.origin, findLobbyGameByCode(code, resolved.origin?.url)?.game);
-  }, [joinCode, onSpectate, resolveTypedOrigin, showToast, t]);
+  }, [joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
 
   const handlePasswordSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
