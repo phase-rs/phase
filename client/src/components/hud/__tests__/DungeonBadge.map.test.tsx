@@ -161,6 +161,13 @@ describe("DungeonBadge map panel", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
+  it("pins the HUD map below the dialog host so an arriving prompt stays on top", async () => {
+    render(<DungeonBadge room={lostMine()} />);
+    fireEvent.click(screen.getByRole("button", { name: /venturing in/i }));
+    const map = await screen.findByRole("dialog");
+    expect(map).toHaveClass("z-[39]");
+  });
+
   it("stays open after a click, so touch devices and pinning work", async () => {
     render(<DungeonBadge room={lostMine()} />);
     const chip = screen.getByRole("button", { name: /venturing in/i });

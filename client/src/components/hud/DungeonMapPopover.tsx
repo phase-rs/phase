@@ -97,7 +97,8 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
   return createPortal(
     <div
       ref={panelRef}
-      className="fixed z-[130]"
+      // Only the dungeon-choice prompt's own preview belongs above the dialog host (z-40).
+      className={announceAllRooms ? "fixed z-[130]" : "fixed z-[39]"}
       style={{ left: pos.left, top: pos.top, transform }}
       role="dialog"
       aria-label={t("badges.dungeonAriaLabel", {

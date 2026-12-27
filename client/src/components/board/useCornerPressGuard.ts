@@ -2,22 +2,29 @@ import { type MouseEvent, type PointerEvent, useRef } from "react";
 
 const buttonOf = (target: EventTarget) => (target as Element).closest<HTMLElement>("button[data-corner-press]");
 
+// Corner fades run linearly on the document timeline. A queued pointer event
+// can predate the midpoint even though the current frame is already past it.
+function beforeHalf(animation: Animation, at?: number) {
+  const timing = animation.effect?.getComputedTiming();
+  if (at != null && at > 0 && typeof animation.startTime === "number" && typeof timing?.duration === "number") {
+    return at < animation.startTime + timing.duration / 2;
+  }
+  return timing?.progress == null ? undefined : timing.progress < 0.5;
+}
+
 /** An opacity animation still in its first half: the words it brings in are not showing yet. */
-const hidesWords = (animation: Animation) => {
+const hidesWords = (animation: Animation, at?: number) => {
   const effect = animation.effect as KeyframeEffect | null;
   if (animation.playState !== "running" || typeof effect?.getKeyframes !== "function") return false;
-  const progress = effect.getComputedTiming().progress;
-  return progress != null && progress < 0.5 && effect.getKeyframes().some((frame) => "opacity" in frame);
+  return beforeHalf(animation, at) && effect.getKeyframes().some((frame) => "opacity" in frame);
 };
 
 /** True while the crossfade still shows the button's old words over it (or nothing yet, for a new button). */
-export const wordsHidden = (button: HTMLElement) =>
+const wordsHiddenAt = (button: HTMLElement, at?: number) =>
   [button, ...button.querySelectorAll<HTMLElement>("[data-corner-label]")]
-    .some((el) => el.getAnimations?.().some(hidesWords) ?? false);
+    .some((el) => el.getAnimations?.().some((animation) => hidesWords(animation, at)) ?? false);
 
-/** A picture in the second half of its fade: the words under it are showing. */
-const pastHalf = (picture: HTMLElement) =>
-  picture.getAnimations?.().some((animation) => (animation.effect?.getComputedTiming().progress ?? 0) >= 0.5) ?? false;
+export const wordsHidden = (button: HTMLElement) => wordsHiddenAt(button);
 
 /** Whether a picture of an old label is still showing where the pointer went down: the press would land on words not yet shown. */
 const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
@@ -31,8 +38,10 @@ const coveredByFading = (event: PointerEvent, button: HTMLElement | null) => {
     // A picture inside the offers list shows only where the list does.
     const host = picture.parentElement?.parentElement;
     // A picture of the very button under the pointer (only its look changes, as when an online game answers) hides no words.
-    return !sameAsButton(picture) && Number(getComputedStyle(picture).opacity) > 0 && !pastHalf(picture) && within(picture.getBoundingClientRect())
-      && (!host || host === panel || within(host.getBoundingClientRect()));
+    if (sameAsButton(picture) || !within(picture.getBoundingClientRect())
+      || (host && host !== panel && !within(host.getBoundingClientRect()))) return false;
+    const fade = picture.getAnimations?.()[0];
+    return (fade && beforeHalf(fade, event.timeStamp)) ?? Number(getComputedStyle(picture).opacity) > 0;
   });
 };
 
@@ -59,12 +68,12 @@ export function useCornerPressGuard() {
   return {
     onPointerDownCapture: (event: PointerEvent) => {
       const button = buttonOf(event.target);
-      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHidden(button) || coveredByFading(event, button)) };
+      down.current = { press: button?.dataset.cornerPress ?? null, early: !!button && (wordsHiddenAt(button, event.timeStamp) || coveredByFading(event, button)) };
     },
     onClickCapture: (event: MouseEvent) => {
       const button = buttonOf(event.target);
       // A keyboard or scripted click has no pointer press behind it: only the combat confirmations and
-      // End turn / Pass All opt in, and only while their words are still hidden.
+      // pass controls opt in, and only while their words are still hidden.
       if (event.detail === 0) {
         if (!button?.hasAttribute("data-corner-guard-keys") || !wordsHidden(button)) return;
         event.preventDefault();

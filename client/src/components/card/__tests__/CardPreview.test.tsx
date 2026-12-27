@@ -95,6 +95,19 @@ describe("CardPreview chosen attributes", () => {
     expect(screen.getAllByAltText("Pithing Needle").length).toBeGreaterThan(0);
   });
 
+  it("keeps the parsed back face when dismissal clears Alt and Ctrl is released during exit", () => {
+    useUiStore.setState({ inspectedCardName: "Delver of Secrets // Insectile Aberration" });
+    render(<GameCardPreview />);
+    fireEvent.keyDown(window, { key: "Control" });
+    act(() => useUiStore.getState().setAltHeld(true));
+    expect(screen.getByText("Insectile Aberration")).toBeInTheDocument();
+
+    act(() => useUiStore.getState().dismissPreview());
+    fireEvent.keyUp(window, { key: "Control" });
+    expect(screen.getByText("Insectile Aberration")).toBeInTheDocument();
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+  });
+
   it("keeps the desktop preview mounted while its exit easing completes", async () => {
     const { container, rerender } = render(
       <CardPreview cardName="Pithing Needle" position={{ x: 20, y: 20 }} />,

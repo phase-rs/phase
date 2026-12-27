@@ -695,9 +695,10 @@ function CardPreviewInner({
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
-  const altHeld = useUiStore((s) => s.altHeld);
+  const altHeld = useRetainedWhileStale(useUiStore((s) => s.altHeld), isPresent);
   const previewSticky = useUiStore((s) => s.previewSticky);
-  const [ctrlHeld, setCtrlHeld] = useState(false);
+  const [liveCtrlHeld, setCtrlHeld] = useState(false);
+  const ctrlHeld = useRetainedWhileStale(liveCtrlHeld, isPresent);
   const narrowViewport = useIsMobile();
   const isMobile = narrowViewport && mobileLayout !== "hover";
   const isCompactHeight = useIsCompactHeight();

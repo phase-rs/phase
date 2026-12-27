@@ -101,6 +101,32 @@ afterEach(() => {
 });
 
 describe("one press passes one window", () => {
+  it("judges a queued pointer at press time and blocks keyboard activation while the pass label is hidden", () => {
+    const label = main().querySelector<HTMLElement>("[data-corner-label]")!;
+    let progress = 0.75;
+    const startTime = performance.now();
+    label.getAnimations = () => [{
+      playState: "running", startTime,
+      effect: {
+        getComputedTiming: () => ({ duration: 200, progress }),
+        getKeyframes: () => [{ opacity: 0 }, { opacity: 1 }],
+      },
+    } as unknown as Animation];
+    later(150);
+    const event = new MouseEvent("pointerdown", { bubbles: true });
+    Object.defineProperty(event, "timeStamp", { value: startTime + 99 });
+    fireEvent(label, event);
+    up();
+    expect(passes()).toBe(0);
+
+    progress = 0.25;
+    expect(fireEvent.click(main(), { detail: 0 })).toBe(false);
+    expect(passes()).toBe(0);
+    progress = 0.75;
+    press();
+    expect(passes()).toBe(1);
+  });
+
   it("keeps the last label and drops presses until the controller answers the new offer", () => {
     act(() => publishPassDecision(passWindowKey(useGameStore.getState()), false));
     expect(main()).toHaveTextContent("Go to Combat");
