@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerCondition gains SourceIsSolved (CR 702.169c: a Case's Solved triggered ability triggers only if the Case is solved). It is serialized in GameState trigger definitions and in card data; an older full-game or P2P peer cannot deserialize it."
+}

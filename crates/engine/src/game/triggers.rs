@@ -26420,6 +26420,11 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 719.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation.
+        TriggerCondition::SourceIsSolved => {
+            source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+        }
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),

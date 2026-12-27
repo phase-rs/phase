@@ -269,7 +269,12 @@ expression: "&ir"
               "constraint": {
                 "type": "OnlyDuringYourTurn"
               },
-              "condition": null,
+              "condition": {
+                "type": "EventTime",
+                "condition": {
+                  "type": "SourceIsSolved"
+                }
+              },
               "batched": false
             },
             "body": {
