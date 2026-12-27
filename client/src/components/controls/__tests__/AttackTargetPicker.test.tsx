@@ -214,6 +214,32 @@ describe("AttackTargetPicker", () => {
     ]);
   });
 
+  it.each(["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"])(
+    "renders %s literally for both player and card targets in Attack All",
+    (name) => {
+      const state = makeState();
+      const walker = gameObjectFactory.planeswalker().onBattlefield().controlledBy(1).withId(201).named(name).build();
+      state.objects = { ...state.objects, [walker.id]: walker };
+      useGameStore.setState({ gameState: state });
+      useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={[P1, { type: "Planeswalker", data: walker.id }]}
+          selectedAttackers={ATTACKERS}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", { name: /Attack .* \(Player/ }).textContent).toBe(
+        `Attack ${name} (Player — 20 life) with 3 creatures`,
+      );
+      expect(screen.getByRole("button", { name: /Attack .* \(Planeswalker/ }).textContent).toBe(
+        `Attack ${name} (Planeswalker) with 3 creatures`,
+      );
+    },
+  );
+
   it("updates player names after mount while preserving the live life total", () => {
     const planeswalker = buildGameObjectWithCoreTypes(["Planeswalker"], {
       id: 201,
