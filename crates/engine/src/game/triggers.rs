@@ -9103,6 +9103,38 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
     .expect("consumed-before-priority trigger journal cause must be live");
 }
 
+/// CR 603.2 + CR 603.2c + CR 603.7b: offer delayed triggers the battlefield
+/// entries a resumed logical owner is about to claim for every collector. Entries
+/// `collector` hands off stay with the post-action scan; `already_offered` and
+/// entries a delayed claim already names are not offered again.
+pub(crate) fn collect_logical_zone_entry_delayed_observers(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    collector: EntryOccurrenceCollector,
+    already_offered: &[GameEvent],
+) {
+    let entries: Vec<GameEvent> = group
+        .all_origin_occurrences
+        .iter()
+        .map(|occurrence| &occurrence.event)
+        .filter(|event| {
+            battlefield_entry_key(event).is_some_and(|key| {
+                !already_offered
+                    .iter()
+                    .any(|offered| battlefield_entry_key(offered) == Some(key))
+            }) && owner_collects_occurrence(collector, event)
+                && !claimed_for_delayed_watchers(
+                    event,
+                    &state.consumed_before_priority_trigger_events,
+                )
+        })
+        .cloned()
+        .collect();
+    if !entries.is_empty() {
+        collect_delayed_trigger_contexts_into_deferred(state, &entries);
+    }
+}
+
 /// Collect the one final observer pass owned by a completed logical zone-change
 /// group. Segment collection already admitted each moved member's own
 /// event-subject trigger, so settlement replays a member only over the other
@@ -16277,6 +16309,63 @@ pub(crate) fn seed_batched_attack_parent_targets(
     }
 }
 
+/// CR 603.2c + CR 608.2d: bind the objects a batched trigger's event(s) name to
+/// a root "one of them" choice as the ability is put on the stack; the choice is
+/// made from them on resolution. They are not targets (CR 115.10a), so no slot is
+/// recorded as chosen.
+///
+/// CR 400.7: each is pinned to the incarnation the event recorded, else to the
+/// live one. No player has priority between the event and this push, so the live
+/// object is the event's unless another trigger's placement moved it first. Only
+/// the root is pinned: the chosen object becomes a new one once it moves.
+fn seed_event_batch_pick(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    trigger_event: Option<&GameEvent>,
+    trigger_events: &[GameEvent],
+) {
+    if !super::effects::choose_from_zone::chooses_from_parent_targets(&ability.effect)
+        || !ability.targets.is_empty()
+        || ability.has_authoritative_empty_binding()
+    {
+        return;
+    }
+    let subject = ability
+        .trigger_source
+        .as_ref()
+        .and_then(|source| source.attached_to)
+        .and_then(|host| match host {
+            crate::game::game_object::AttachTarget::Object(id) => Some(id),
+            crate::game::game_object::AttachTarget::Player(_) => None,
+        })
+        .unwrap_or(ability.source_id);
+    let events = if trigger_events.is_empty() {
+        trigger_event.map(std::slice::from_ref).unwrap_or_default()
+    } else {
+        trigger_events
+    };
+    let mut targets = Vec::new();
+    let mut pins = Vec::new();
+    for (id, recorded) in events
+        .iter()
+        .flat_map(|event| super::targeting::event_batch_members(event, subject))
+    {
+        let target = TargetRef::Object(id);
+        if targets.contains(&target) {
+            continue;
+        }
+        targets.push(target);
+        pins.extend(recorded.or_else(|| {
+            state
+                .objects
+                .get(&id)
+                .map(ObjectIncarnationRef::from_object)
+        }));
+    }
+    ability.set_unpinned_targets(targets);
+    ability.target_incarnations = pins;
+}
+
 /// CR 603.6 + CR 608.2c + CR 702.184a/702.122/702.171: Zone-change and
 /// Stationed/VehicleCrewed/Saddled
 /// triggers whose effect anaphorically binds `ParentTarget` ("that creature",
@@ -17070,6 +17159,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     ability.context.triggering_spell = triggering_spell_pin(state, trigger_event.as_ref());
     // CR 603.3d: the targets this ability declares are only those chosen for it.
     ability.start_target_record_recursive();
+    seed_event_batch_pick(state, &mut ability, trigger_event.as_ref(), &trigger_events);
     seed_batched_attack_parent_targets(&mut ability, trigger_event.as_ref());
     seed_event_context_parent_targets(
         state,
@@ -31861,6 +31951,7 @@ pub mod tests {
             &mut untouched,
             Some(&GameEvent::PermanentTapped {
                 object_id: milled,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }),
@@ -47179,6 +47270,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47187,6 +47279,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47196,6 +47289,7 @@ pub mod tests {
             &state,
             &GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -47228,6 +47322,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: cancelled_tap,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -48122,6 +48217,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let event = GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48160,6 +48256,7 @@ pub mod tests {
         state.object_tap_count_this_turn.insert(key, 1);
         let other_event = GameEvent::PermanentTapped {
             object_id: ObjectId(99),
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48204,6 +48301,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let tap = |incarnation| GameEvent::PermanentTapped {
             object_id: ObjectId(42),
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
         };
@@ -48245,16 +48343,19 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: b,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -48289,11 +48390,13 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -49945,6 +50048,7 @@ pub mod tests {
         move_to_zone(&mut state, subject, Zone::Graveyard, &mut Vec::new());
         let event = GameEvent::PermanentTapped {
             object_id: subject,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -60865,6 +60969,7 @@ pub mod tests {
         let victim = make_creature(&mut state, PlayerId(1), "Tapped victim", 2, 2);
         let events = vec![GameEvent::PermanentTapped {
             object_id: victim,
+            player: None,
             caused_by: Some(tapper),
             incarnation: None,
         }];
@@ -73604,6 +73709,7 @@ mod legacy_object_tap_tally_restore_tests {
             .current_trigger_events
             .push(GameEvent::PermanentTapped {
                 object_id: id,
+                player: None,
                 caused_by: None,
                 incarnation,
             });

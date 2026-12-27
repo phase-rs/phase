@@ -21,7 +21,7 @@
 5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_library_top	resolve_zone_owner.unwrap_or_default	1
 5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_random_in_chain	let Ok = of	1
 5b	crates/engine/src/game/effects/choose_from_zone.rs	resolve_random_in_chain	resolve_candidate_cards.unwrap_or_default	1
-5b	crates/engine/src/game/effects/choose_from_zone.rs	zone_choice_has_candidates	resolve_candidate_cards.is_ok_and	1
+5b	crates/engine/src/game/effects/choose_from_zone.rs	zone_choice_candidates	resolve_candidate_cards.unwrap_or_default	1
 5b	crates/engine/src/game/effects/deal_damage.rs	apply_damage_after_replacement	match deliver_legacy_excess Err(_)	1
 5b	crates/engine/src/game/effects/deal_damage.rs	collect_joined_damage_portions	collect_all_damage.ok	1
 5b	crates/engine/src/game/effects/deal_damage.rs	collect_joined_damage_portions	collect_each_player_damage.ok	1

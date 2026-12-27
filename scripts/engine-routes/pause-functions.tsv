@@ -88,6 +88,7 @@ kept:route	crates/engine/src/game/effects/deal_damage.rs	park_recipients_behind_
 kept:route	crates/engine/src/game/effects/deal_damage.rs	stash_remaining_damage_chain	fn	1
 kept:route	crates/engine/src/game/effects/deal_damage.rs	stash_remaining_distribution	fn	1
 kept:route	crates/engine/src/game/effects/each_player_copy_chosen.rs	park_each_player_copy_chosen_after_current_step	fn	1
+kept:route	crates/engine/src/game/effects/mod.rs	park_continuation_around_interrupted_draw	fn	1
 kept:route	crates/engine/src/game/effects/mod.rs	park_following_instruction_after_repetition	fn	1
 kept:route	crates/engine/src/game/effects/mod.rs	park_forwarded_zone_result_on_active_continuation	fn	1
 kept:route	crates/engine/src/game/effects/mod.rs	park_player_scope_queue_end	fn	1

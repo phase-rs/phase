@@ -2806,7 +2806,7 @@ export type KickerFamily =
   | { type: "Independent"; position: "First" | "Second"; retained: ManaCost | null }
   | { type: "Repeatable"; declared: number; next_total: number };
 export type ChoiceQuestion =
-  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string }
+  | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
   | {
       type: "PayKeywordCost";
       family:
@@ -2841,7 +2841,14 @@ export interface ChoiceSourceView {
   name: string;
 }
 export type DoneStep = { type: "LookAtTop"; library: PlayerRef; count: number };
-export type LaterStep = { type: "Draw"; player: PlayerRef; count: number };
+export type ChoiceInstruction =
+  | { type: "Draw"; player: PlayerRef; count: number }
+  | { type: "GainLife"; player: PlayerRef; amount: number }
+  | { type: "UntapSource" }
+  | { type: "TransformSource" }
+  | { type: "CreateToken"; player: PlayerRef; count: number; kind: "Treasure" };
+export type LaterStep = Extract<ChoiceInstruction, { type: "Draw" }>;
+export type PaymentConsequence = { answer: AutoMayChoice; instruction: ChoiceInstruction };
 
 export interface ChoiceRulesText {
   before: string;

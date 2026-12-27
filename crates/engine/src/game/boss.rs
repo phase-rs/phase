@@ -1963,8 +1963,9 @@ fn apply_one_hero_event_step(
             }
         }
         HeroEventApplyStep::Tap { card } => {
-            let _ =
-                crate::game::effects::tap_untap::process_one_tap(state, *card, event_id, events);
+            let _ = crate::game::effects::tap_untap::process_one_tap(
+                state, horde, *card, event_id, events,
+            );
         }
         HeroEventApplyStep::AddCounters {
             card,
