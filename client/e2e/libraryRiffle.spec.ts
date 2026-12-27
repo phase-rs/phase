@@ -93,9 +93,9 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
     if (!spread?.effect) throw new Error("Riffle spread animation is missing");
     await spread.ready;
     const { delay, duration: spreadMs } = spread.effect.getComputedTiming();
-    spread.currentTime = delay;
+    spread.currentTime = delay ?? null;
     const resting = getComputedStyle(back).transform;
-    spread.currentTime = delay + Number(spreadMs) * 0.4;
+    spread.currentTime = Number(delay ?? 0) + Number(spreadMs) * 0.4;
     const moved = getComputedStyle(back).transform !== resting;
 
     const pile = wrapper.parentElement!;
