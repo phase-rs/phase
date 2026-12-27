@@ -3,25 +3,18 @@ import { create } from "zustand";
 interface LibraryRiffleEntry {
   id: number;
   startedAt: number;
+  duration: number;
 }
 
 export const useLibraryRiffleStore = create<{ bySeat: ReadonlyMap<number, LibraryRiffleEntry> }>(() => ({ bySeat: new Map() }));
 let nextId = 0;
 
-export function libraryRiffleDuration({ animationSpeedMultiplier, pacingMultipliers }: {
-  animationSpeedMultiplier: number;
-  pacingMultipliers: { effects: number };
-}): number {
-  const pace = animationSpeedMultiplier * pacingMultipliers.effects;
-  return pace > 0 ? Math.max(600, 600 * pace) : 0;
-}
-
 export function startLibraryRiffle(seat: number, duration: number): void {
   const { bySeat } = useLibraryRiffleStore.getState();
   const startedAt = performance.now();
   const previous = bySeat.get(seat);
-  if (previous && startedAt - previous.startedAt < duration) return;
-  useLibraryRiffleStore.setState({ bySeat: new Map(bySeat).set(seat, { id: ++nextId, startedAt }) });
+  if (previous && startedAt - previous.startedAt < previous.duration) return;
+  useLibraryRiffleStore.setState({ bySeat: new Map(bySeat).set(seat, { id: ++nextId, startedAt, duration }) });
 }
 
 export function clearLibraryRiffles(): void {

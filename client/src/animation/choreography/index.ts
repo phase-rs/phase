@@ -16,6 +16,7 @@ import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
 import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
@@ -52,6 +53,14 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   TokenCreated: presentTokenCreated,
   CardsRevealed: presentCardsRevealed,
   AbilityActivated: presentActivationCopy,
+  PlayerPerformedAction: ({ event }, { reduceMotion, pace }) => {
+    if (event.type !== "PlayerPerformedAction" || event.data.action !== "ShuffledLibrary" || reduceMotion || pace <= 0) return;
+    const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+    const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
+    if (effectsPace <= 0) return;
+    const state = useAnimationStore.getState().animationNewState ?? useGameStore.getState().gameState;
+    startLibraryRiffle(resolvePileSeat(state, "library", event.data.player_id), 600 * Math.max(1, effectsPace));
+  },
 };
 
 function presentClassicEffect(effect: StepEffect, context: Parameters<Choreography>[1]): void {

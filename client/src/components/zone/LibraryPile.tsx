@@ -13,8 +13,7 @@ import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from ".
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { finishLibraryRiffle, libraryRiffleDuration, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { finishLibraryRiffle, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../viewmodel/boardAffordance.ts";
 import {
@@ -127,7 +126,6 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
   const perspectiveId = usePerspectivePlayerId();
   const riffle = useLibraryRiffleStore((s) => s.bySeat.get(pileSeat));
-  const riffleDuration = usePreferencesStore((s) => riffle ? libraryRiffleDuration(s) : 0);
   const sleeve = useGameStore(useShallow((s) => libraryBack(s.gameState, pileSeat)));
   const count = useGameStore(
     (s) => s.gameState?.players[pileSeat]?.library?.length ?? 0,
@@ -275,9 +273,9 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
           <CardBackFallback sleeve={sleeve} className={`${backClass} rounded-lg`} />
         )}
       </button>
-      {riffle && riffleAge < riffleDuration && !faceUp && count >= 2 && (
+      {riffle && riffleAge < riffle.duration && !faceUp && count >= 2 && (
         <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
-          duration={riffleDuration} sleeve={sleeve} backClass={backClass}
+          duration={riffle.duration} sleeve={sleeve} backClass={backClass}
           facing={playerId === perspectiveId ? 1 : -1} />
       )}
       <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />

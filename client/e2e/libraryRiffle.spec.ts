@@ -66,27 +66,51 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   await page.getByRole("button", { name: "Resolve", exact: true }).filter({ visible: true }).click();
   const search = page.getByRole("dialog", { name: "Search Library", exact: true });
   await search.getByRole("button").filter({ has: page.getByRole("img", { name: "Forest", exact: true }) }).click();
+  // Hold from the first CSS frame, before the report can mount the riffle.
+  const pause = await page.addStyleTag({ content: "[data-library-riffle] { animation-play-state: paused !important; }" });
   await search.getByRole("button", { name: "Confirm", exact: true }).click();
 
   const riffle = page.locator('[data-library-pile="0"] > [data-library-riffle]');
-  await expect(riffle).toHaveCSS("animation-name", "library-riffle-spread, library-riffle-bump");
+  await expect(riffle).toBeVisible();
+  const activeRiffle = await riffle.elementHandle();
   await expect(search).toHaveCount(0);
-  const { duration, hitsPile } = await riffle.locator(":scope > div").first().evaluate((back) => {
-    // The spread and bump share a CSS clock on the backs' wrapper.
-    const wrapper = back.parentElement!;
+  const { duration, moved, hitsPile } = await activeRiffle.evaluate(async (wrapper) => {
+    const back = wrapper.firstElementChild!;
+    const spread = wrapper.getAnimations().find((animation) =>
+      animation instanceof CSSAnimation && animation.animationName === "library-riffle-spread");
+    if (!spread?.effect) throw new Error("Riffle spread animation is missing");
+    await spread.ready;
+    const { delay, duration: spreadMs } = spread.effect.getComputedTiming();
+    spread.currentTime = delay;
+    const resting = getComputedStyle(back).transform;
+    spread.currentTime = delay + Number(spreadMs) * 0.4;
+    const moved = getComputedStyle(back).transform !== resting;
+
     const pile = wrapper.parentElement!;
     const { x, y, width, height } = pile.getBoundingClientRect();
     const hit = document.elementFromPoint(x + width / 2, y + height / 2);
     return {
       duration: Math.min(...getComputedStyle(wrapper).animationDuration.split(",").map(parseFloat)),
+      moved,
       hitsPile: hit?.closest("[data-library-pile]") === pile && !hit.closest("[data-library-riffle]"),
     };
   });
   expect(duration).toBeGreaterThanOrEqual(0.6);
+  expect(moved).toBe(true);
   expect(hitsPile).toBe(true);
   const secondLand = page.locator('[data-permanent-card="16"]');
-  await expect(riffle).toBeVisible();
+  const clickProof = await secondLand.evaluateHandle((land, wrapper) => {
+    const proof = { landedDuringRiffle: false };
+    land.addEventListener("click", (event) => {
+      proof.landedDuringRiffle = event.isTrusted && wrapper.isConnected && wrapper.getAnimations().some(
+        (animation) => animation.playState === "paused" && animation.effect?.getComputedTiming().progress != null,
+      );
+    }, { capture: true, once: true });
+    return proof;
+  }, activeRiffle);
   await secondLand.click();
+  expect((await clickProof.jsonValue()).landedDuringRiffle).toBe(true);
+  await pause.evaluate((style) => style.remove());
   await expect(secondLand).toHaveCount(0);
   await expect(riffle).toHaveCount(0);
 });

@@ -139,15 +139,42 @@ it("cancels a live riffle on tab hide after the step drains and on game reset", 
   expect(useLibraryRiffleStore.getState().bySeat.size).toBe(0);
 });
 
-it("resumes a rebuilt pile at the original age and leaves an expired pile alone without animationend", () => {
+it("keeps its launch length across pace changes, overlap and a pile rebuild, and never replays after expiry", () => {
   usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
   const { rerender } = start();
+  const first = riffle();
+  act(() => usePreferencesStore.setState({ animationSpeedMultiplier: 1 }));
   now += 700;
+  reportShuffle();
+  expect(riffle()).toBe(first);
   rerender(tree("split"));
   expect(riffle()?.style.animationDelay).toBe("-700ms");
   expect(riffle()?.style.getPropertyValue("--riffle-length")).toBe("1200ms");
   now += 500;
-  rerender(tree("split"));
+  act(() => usePreferencesStore.setState({ pacingMultipliers: { effects: 2, combat: 1, banners: 1 } }));
+  rerender(tree("focused"));
+  expect(riffle()).toBeNull();
+});
+
+it.each(["instant preference", "media query"])("clears a running riffle when motion turns off via %s", (source) => {
+  const query = Object.assign(new EventTarget(), { media: "(prefers-reduced-motion: reduce)", matches: false });
+  const matchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((media) =>
+    media === query.media ? query as MediaQueryList : matchMedia(media));
+  start();
+  expect(riffle()).toBeInTheDocument();
+
+  const setMotion = (enabled: boolean) => act(() => {
+    if (source === "instant preference") {
+      usePreferencesStore.setState({ animationSpeedMultiplier: enabled ? 1 : 0 });
+    } else {
+      query.matches = !enabled;
+      query.dispatchEvent(new Event("change"));
+    }
+  });
+  setMotion(false);
+  expect(riffle()).toBeNull();
+  setMotion(true);
   expect(riffle()).toBeNull();
 });
 
