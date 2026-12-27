@@ -52050,13 +52050,13 @@ fn independent_copy_of_a_targeted_exile_has_one_paid_offer() {
     let cases = [
         ("Founding the Third Path",
          "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may cast an instant or sorcery spell with mana value 1 or 2 from your hand without paying its mana cost.\nII — Target player mills four cards.\nIII — Exile target instant or sorcery card from your graveyard. Copy it. You may cast the copy.",
-         "Enchantment", vec!["Saga".to_string()], None),
+         vec!["mill".to_string(), "read ahead".to_string()], "Enchantment", vec!["Saga".to_string()], None),
         ("Demilich",
          "This spell costs {U} less to cast for each instant and sorcery spell you've cast this turn.\nWhenever this creature attacks, exile up to one target instant or sorcery card from your graveyard. Copy it. You may cast the copy.\nYou may cast this card from your graveyard by exiling four instant and/or sorcery cards from your graveyard in addition to paying its other costs.",
-         "Creature", vec!["Skeleton".to_string(), "Wizard".to_string()], Some(MultiTargetSpec::fixed(0, 1))),
+         vec![], "Creature", vec!["Skeleton".to_string(), "Wizard".to_string()], Some(MultiTargetSpec::fixed(0, 1))),
     ];
-    for (name, text, kind, subtypes, bounds) in cases {
-        let parsed = parse_oracle_text(text, name, &[], &[kind.to_string()], &subtypes);
+    for (name, text, keywords, kind, subtypes, bounds) in cases {
+        let parsed = parse_oracle_text(text, name, &keywords, &[kind.to_string()], &subtypes);
         assert!(outer_gap_names(&parsed).is_empty(), "{name}");
         let exile = parsed
             .triggers

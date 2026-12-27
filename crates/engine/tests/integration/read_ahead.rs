@@ -20,7 +20,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, GameState, NamedChoiceSourceBinding, PendingReplacement,
-    ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    ReplacementChoiceKind, StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use engine::types::identifiers::ObjectIncarnationRef;
 use engine::types::keywords::Keyword;
@@ -419,6 +419,57 @@ fn finish_search(
     assert_eq!(after.life, starting_life - 3);
 }
 
+// CR 112.1 + CR 614.12a: the spell is still on the stack during entry choices,
+// even though the engine has popped it for resolution.
+fn assert_resolving_spell(state: &GameState, spell: ObjectIncarnationRef) {
+    let object = &state.objects[&spell.object_id];
+    assert_eq!(object.zone, Zone::Stack);
+    assert_eq!(ObjectIncarnationRef::from_object(object), spell);
+    assert!(state.stack.is_empty());
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .expect("resolving spell");
+    assert_eq!(entry.id, spell.object_id);
+    assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+}
+
+// CR 800.4a + CR 608.3: the spell leaves with its owner before it can enter.
+fn assert_entry_left_game(state: &GameState, gix: ObjectId, events: &[GameEvent]) {
+    assert_complete(state);
+    assert!(state
+        .objects
+        .get(&gix)
+        .is_none_or(|o| o.zone == Zone::Exile));
+    assert!(state.pending_replacement.is_none());
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.active_spell_resolution().is_none());
+    let moves: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from,
+                to,
+                record,
+                ..
+            } if *object_id == gix => Some((*from, *to, record.departure)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [(Some(Zone::Stack), Zone::Exile, ZoneDeparture::LeftGame)]
+    );
+    assert!(!state
+        .battlefield_entries_this_turn
+        .iter()
+        .any(|entry| entry.object_id == gix));
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == gix)
+    ));
+}
+
 // CR 800.4a: the control effect ends with its recipient. The owner's
 // departure instead removes the spell, and a bystander's changes neither.
 #[test]
@@ -438,6 +489,7 @@ fn stolen_gix_reconsults_the_surviving_entrant_after_departure() {
         let mut runner = scenario.build();
         let spell = steal_gix(&mut runner, gix, snatch);
         let rid = chapter_prompt(runner.state(), spell, P1);
+        assert_resolving_spell(runner.state(), spell);
         let actor = if departed == P1 { P0 } else { P1 };
         let life = runner.state().players[actor.0 as usize].life;
         let bystander = &runner.state().players[2];
@@ -446,19 +498,14 @@ fn stolen_gix_reconsults_the_surviving_entrant_after_departure() {
             bystander.hand.clone(),
             bystander.library.clone(),
         );
-        runner
+        let events = runner
             .act(GameAction::Concede {
                 player_id: departed,
             })
-            .unwrap();
+            .unwrap()
+            .events;
         if departed == P0 {
-            assert_complete(runner.state());
-            assert!(runner
-                .state()
-                .objects
-                .get(&gix)
-                .is_none_or(|o| o.zone == Zone::Exile));
-            assert!(runner.state().pending_replacement.is_none());
+            assert_entry_left_game(runner.state(), gix, &events);
             continue;
         }
         assert_eq!(chapter_prompt(runner.state(), spell, actor), rid);
@@ -475,6 +522,76 @@ fn stolen_gix_reconsults_the_surviving_entrant_after_departure() {
                 (untouched.0, &untouched.1, &untouched.2)
             );
         }
+    }
+}
+
+#[test]
+fn gix_leaves_with_its_owner_during_the_casters_replacement_order() {
+    const P2: PlayerId = PlayerId(2);
+    let db = shared_card_db().expect("integration cards");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let archelos = scenario.add_real_card(P2, "Archelos, Lagoon Mystic", Zone::Battlefield, db);
+    let orb = scenario.add_real_card(P2, "Orb of Dreams", Zone::Battlefield, db);
+    let insight = scenario.add_real_card(P0, "Siphon Insight", Zone::Hand, db);
+    let gix = scenario.add_real_card(P1, GIX, Zone::Library, db);
+    let island = scenario.add_real_card(P1, "Island", Zone::Library, db);
+    fund_spell(
+        &mut scenario,
+        P0,
+        [
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+        ],
+        3,
+    );
+    let mut runner = scenario.build();
+    runner.cast(insight).target_player(P1).commit();
+    pass_until_prompt(&mut runner);
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::DigChoice { player: P0, library_owner: P1, cards, .. }
+            if cards.len() == 2 && cards.contains(&gix) && cards.contains(&island)
+    ));
+    let select = GameAction::SelectCards { cards: vec![gix] };
+    assert!(legal_actions(runner.state()).contains(&select));
+    runner.act(select).unwrap();
+    assert_complete(runner.state());
+    assert_eq!(runner.state().objects[&gix].zone, Zone::Exile);
+
+    // CR 112.2 + CR 601.2a: P0 casts the spell from exile, but P1 still owns it.
+    runner.cast(gix).commit();
+    let spell = ObjectIncarnationRef::from_object(&runner.state().objects[&gix]);
+    pass_until_prompt(&mut runner);
+    let state = runner.state();
+    assert!(!state.objects[&archelos].tapped);
+    let choices = order(state, spell, P0, [gix, archelos, orb]);
+    let actions = legal_actions(state);
+    for (index, _) in choices {
+        assert!(actions.contains(&GameAction::ChooseReplacement { index }));
+    }
+    assert_resolving_spell(state, spell);
+    let object = &state.objects[&gix];
+    assert_eq!((object.owner, object.controller), (P1, P0));
+    let frame = state.active_spell_resolution().expect("pending Gix entry");
+    assert_eq!(frame.object_id, gix);
+    assert_eq!(frame.cast_controller, Some(P0));
+    assert_eq!(frame.cast_from_zone, Some(Zone::Exile));
+
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .unwrap()
+        .events;
+    let state = runner.state();
+    assert_entry_left_game(state, gix, &events);
+    // CR 400.7: the departed object must not inherit the canceled entry's cast origin.
+    assert!(state
+        .objects
+        .get(&gix)
+        .is_none_or(|o| o.cast_from_zone.is_none()));
+    for source in [archelos, orb] {
+        assert_eq!(state.objects[&source].zone, Zone::Battlefield);
     }
 }
 

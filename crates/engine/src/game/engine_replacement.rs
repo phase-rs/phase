@@ -1531,29 +1531,65 @@ fn replacement_departure_settlement(
     }
 }
 
+fn retire_abandoned_spell_move(state: &mut GameState, boundary: &ProposedEvent) {
+    use crate::types::game_state::{StackEntryKind, StackReportDebt};
+
+    let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = boundary
+    else {
+        return;
+    };
+    match state.resolving_stack_outcome {
+        // CR 608.2n: cancellation does not deliver a terminal spell move.
+        Some(StackReportDebt::SpellDelivery {
+            spell, destination, ..
+        }) => {
+            if *object_id != spell.object_id || *to != destination || spell.is_current(state) {
+                return;
+            }
+        }
+        // CR 608.3 + CR 614.12a + CR 800.4a: only the permanent spell's own
+        // undelivered entry ends its resolution when it leaves with its owner.
+        Some(StackReportDebt::Instructions { entry }) => {
+            if *object_id != entry
+                || *to != Zone::Battlefield
+                || !state.resolving_stack_entry.as_ref().is_some_and(|carrier| {
+                    carrier.id == entry && matches!(carrier.kind, StackEntryKind::Spell { .. })
+                })
+                || !state
+                    .resolving_stack_object
+                    .is_some_and(|pin| pin.object_id == entry && !pin.is_current(state))
+            {
+                return;
+            }
+            // CR 400.7: if the caster survived, discard the entry frame before
+            // the epilogue can restore cast metadata on the departed card.
+            if state
+                .active_spell_resolution()
+                .is_some_and(|frame| frame.object_id == entry)
+            {
+                let _ = state.take_active_spell_resolution();
+            }
+        }
+        None => return,
+    }
+    super::stack::finish_resolving_stack_entry(
+        state,
+        super::lifecycle::DelayedTerminalDisposition::Eliminated,
+    );
+    state.resolution_source_relatch = None;
+}
+
 fn finish_abandoned_replacement(
     state: &mut GameState,
     boundary: &ProposedEvent,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 608.2n: cancellation does not deliver a terminal spell move.
-    if let Some(crate::types::game_state::StackReportDebt::SpellDelivery {
-        spell,
-        destination,
-        ..
-    }) = state.resolving_stack_outcome
-    {
-        if matches!(boundary, ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
-            if *object_id == spell.object_id && *to == destination)
-            && !spell.is_current(state)
-        {
-            super::stack::finish_resolving_stack_entry(
-                state,
-                super::lifecycle::DelayedTerminalDisposition::Eliminated,
-            );
-            state.resolution_source_relatch = None;
-        }
-    }
+    retire_abandoned_spell_move(state, boundary);
     // This is cancellation, not replacement prevention: no paid-cost completion,
     // occurrence, or Prevented staged terminal is fabricated for the lost member.
     // CR 800.4j + CR 500.8: a continuing game's BeginPhase menu is obsolete,
