@@ -1,0 +1,45 @@
+name: Browser tests
+
+# The whole browser suite on a branch, started by hand. Pull requests do not run
+# it, to leave runners for the merge queue, which runs the browser tests a change
+# owes in ci.yml.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  wasm:
+    name: Build WASM
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/build-browser-wasm
+
+  suite:
+    name: Suite (shard ${{ matrix.shard }}/8)
+    needs: wasm
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/run-browser-tests
+        with:
+          shard: ${{ matrix.shard }}/8
+          traces: browser-test-results-shard-${{ matrix.shard }}
