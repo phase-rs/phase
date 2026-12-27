@@ -9597,8 +9597,9 @@ mod tests {
             &BoundActivationCost::Costless
         ));
         // Nested `Composite[Composite[Tap]]` flattens the way the payment path
-        // does: every leaf is `{T}`. No printed card parses this way; the row
-        // pins `count_leaf_components`'s flattening.
+        // does: every leaf is `{T}`. No printed card parses this way; the nearest
+        // is Llanowar Elves "{T}: Add {G}.", parsed as a bare `Tap`. The row pins
+        // `count_leaf_components`'s flattening.
         assert!(undo_can_refund_activation_cost(&bound(composite(vec![
             composite(vec![AbilityCost::Tap])
         ]))));
@@ -9640,8 +9641,10 @@ mod tests {
                 "Ruins parsed",
                 parsed_with("{U/B}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
             ),
-            // No printed mana ability's cost parses to `ManaDynamic`; the row pins
-            // that a dynamic mana cost is refused like Cabal Coffers' fixed {2}.
+            // No printed mana ability's cost parses to `ManaDynamic`; the nearest is
+            // Cabal Coffers "{2}, {T}: Add {B} for each Swamp you control.", whose
+            // fixed {2} the rows above refuse. The row pins that a dynamic mana cost
+            // is refused the same way.
             (
                 "dynamic mana, {T}",
                 bound(composite(vec![
@@ -9652,6 +9655,9 @@ mod tests {
                     AbilityCost::Tap,
                 ])),
             ),
+            // CR 701.21a: Lotus Petal "{T}, Sacrifice this artifact: Add one mana of
+            // any color." Production refuses it first on the penalty axis
+            // (`ManaSourcePenalty::Sacrifices`).
             (
                 "{T}, Sacrifice",
                 bound(composite(vec![

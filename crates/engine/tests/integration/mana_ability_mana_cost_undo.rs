@@ -591,7 +591,10 @@ fn survivors_encampment_tap_creature_ability_is_not_undoable() {
     assert!(tapped(&runner, elves));
     assert_eq!(pool(&runner).values().sum::<usize>(), 1);
 
-    // CR 602.1a: undo would leave the Elves tapped, so it is refused.
+    // CR 602.1a: undo would leave the Elves tapped, so it is refused. The
+    // activation paused on the tap-creature prompt, so no undo was recorded
+    // (as at base); the cost-axis gate backs it, pinned by the
+    // `TapCreatures` row of `undo_refunds_only_activation_costs_whose_every_leaf_is_tap`.
     assert_refused(&mut runner, encampment, "Encampment");
     assert!(tapped(&runner, elves), "the Elves stay tapped");
 
