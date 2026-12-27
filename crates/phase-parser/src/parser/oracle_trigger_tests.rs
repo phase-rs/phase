@@ -27278,20 +27278,83 @@ fn as_transforms_into_with_unreadable_body_stays_coverage_red() {
 
 // ── Work Item 5: Tap Opponent's Creature ──────────────────────
 
+/// CR 701.26a + CR 603.2c: the printed "whenever you tap" lines. "Untapped" is not
+/// part of the filter, which is read after the tap.
 #[test]
 fn trigger_you_tap_opponent_creature() {
-    let def = parse_trigger_line(
-        "Whenever you tap an untapped creature an opponent controls, you gain 1 life.",
-        "Hylda of the Icy Crown",
+    for (name, line, batched) in [
+        (
+            "Hylda of the Icy Crown",
+            "Whenever you tap an untapped creature an opponent controls, you may pay {1}. When you do, choose one —\n• Create a 4/4 white and blue Elemental creature token.\n• Put a +1/+1 counter on each creature you control.\n• Scry 2, then draw a card.",
+            false,
+        ),
+        (
+            "Icewrought Sentry",
+            "Whenever you tap an untapped creature an opponent controls, this creature gets +2/+1 until end of turn.",
+            false,
+        ),
+        (
+            "Solitary Sanctuary",
+            "Whenever you tap an untapped creature an opponent controls, put a +1/+1 counter on target creature you control.",
+            false,
+        ),
+        (
+            "Sharae of Numbing Depths",
+            "Whenever you tap one or more untapped creatures your opponents control, draw a card. This ability triggers only once each turn.",
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::Taps, "{name}");
+        assert_eq!(
+            def.valid_card,
+            Some(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent)
+            )),
+            "{name}"
+        );
+        assert_eq!(def.valid_target, Some(TargetFilter::Controller), "{name}");
+        assert_eq!(def.batched, batched, "{name}");
+        assert_eq!(
+            matches!(def.constraint, Some(TriggerConstraint::OncePerTurn { .. })),
+            batched,
+            "{name}"
+        );
+        let execute = def.execute.as_deref().expect(name);
+        assert!(
+            !matches!(execute.effect.as_ref(), Effect::Unimplemented { .. }),
+            "{name}: {:?}",
+            execute.effect
+        );
+    }
+}
+
+/// Neighbors of the "you tap" arm keep their own readings.
+#[test]
+fn trigger_you_tap_neighbors_are_unchanged() {
+    let wake = parse_trigger_line(
+        "Whenever you tap a land for mana, add one mana of any type that land produced.",
+        "Mirari's Wake",
     );
-    assert_eq!(def.mode, TriggerMode::Taps);
-    assert!(matches!(
-        def.valid_card,
-        Some(TargetFilter::Typed(TypedFilter {
-            controller: Some(ControllerRef::Opponent),
-            ..
-        }))
-    ));
+    assert_eq!(wake.mode, TriggerMode::TapsForMana);
+
+    for (name, line, batched) in [
+        (
+            "Gideon's Avenger",
+            "Whenever a creature an opponent controls becomes tapped, put a +1/+1 counter on this creature.",
+            false,
+        ),
+        (
+            "Deeproot Pilgrimage",
+            "Whenever one or more nontoken Merfolk you control become tapped, create a 1/1 blue Merfolk creature token with hexproof.",
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::Taps, "{name}");
+        assert_eq!(def.valid_target, None, "{name}");
+        assert_eq!(def.batched, batched, "{name}");
+    }
 }
 
 // ── Work Item 6: Expend Triggers ──────────────────────────────
@@ -39459,9 +39522,17 @@ fn basalt_golem_delayed_sacrifice_names_the_blocker_and_its_controller() {
         } => {
             assert_eq!(
                 *target,
-                TargetFilter::ParentTarget,
-                "CR 608.2c: 'sacrifices it' names the blocker the subject's possessive \
-                 introduced, never the trigger source"
+                TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(
+                            TypedFilter::permanent()
+                                .controller(ControllerRef::ParentTargetController)
+                        ),
+                    ]
+                },
+                "CR 608.2c + CR 701.21a: 'sacrifices it' names the blocker, sacrificed by \
+                 its controller, never the trigger source"
             );
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
         }
@@ -49368,10 +49439,9 @@ fn granted_casting_permission_indicated_action_strict_fails() {
     );
 }
 
-/// P-G4: casting a spell copy the chain put on the stack (Spellbinder's
-/// copy-then-cast body, with the copy made mandatory so the cast is the only "you
-/// may") completes in place, outside the CR 601.2i finalization that spends the
-/// limit (CR 707.12), so the CR 603.2h line strict-fails.
+/// P-G4: the CR 603.2h limit is not carried to every cast of a copy that the chain made
+/// (CR 707.12), so a copy-then-cast body strict-fails. This is Spellbinder's, with the
+/// copy made mandatory so the cast is the only "you may".
 #[test]
 fn stack_spell_copy_cast_indicated_action_strict_fails() {
     const NAME: &str = "Synthetic Copy Caster";

@@ -9,17 +9,16 @@
 //! must drive the trigger onto the stack as `auto_advance` enters
 //! `Phase::PreCombatMain` (CR 603.6 / CR 603.2b).
 //!
-//! These tests pin the end-to-end flow against real parsed card data: load
-//! Ripples of Undeath from the database, place it on the battlefield, run
-//! `auto_advance` from `Phase::Untap`, and assert the Mill effect lands the
-//! trigger on the stack with the expected `Effect::Mill` resolution shape.
+//! These tests drive Ripples of Undeath, and the reveal-path mandatory pick
+//! (Tracker's Instincts), through the production entry points, from database
+//! records or live-parsed Oracle text.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
-use engine::types::identifiers::CardId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -367,6 +366,7 @@ fn ripples_of_undeath_decline_optional_keeps_milled_cards_in_graveyard() {
 
     let mut scenario = GameScenario::new();
     let _ripples = scenario.add_real_card(P0, "Ripples of Undeath", Zone::Battlefield, db);
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
@@ -386,14 +386,22 @@ fn ripples_of_undeath_decline_optional_keeps_milled_cards_in_graveyard() {
     let _ = runner.act(GameAction::PassPriority);
 
     // Decline the optional pay+life prompt.
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::OptionalEffectChoice { .. }
-    ) {
-        runner
-            .act(GameAction::DecideOptionalEffect { accept: false })
-            .expect("decline optional should succeed");
-    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "the payable offer must prompt P0, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline optional should succeed");
+    assert_eq!(runner.life(P0), 20, "declining pays no life");
+    assert!(
+        !runner.state().objects[&swamp].tapped,
+        "declining pays no mana"
+    );
 
     // After declining, all 3 milled cards must remain in the graveyard.
     // (The 1 drawn card from the draw step is in hand and is NOT part of the
@@ -403,4 +411,374 @@ fn ripples_of_undeath_decline_optional_keeps_milled_cards_in_graveyard() {
         3,
         "3 milled cards must remain in graveyard when payment declined"
     );
+}
+
+/// A Swamp-funded Ripples board whose trigger has milled three cards and whose
+/// controller has accepted the "pay {1} and 3 life" offer.
+struct PaidRipples {
+    runner: GameRunner,
+    ripples: ObjectId,
+    swamp: ObjectId,
+    milled: Vec<ObjectId>,
+    /// A graveyard card that was there before the mill, so not among "those cards".
+    bystander: ObjectId,
+}
+
+const RIPPLES_OF_UNDEATH: &str = "At the beginning of your first main phase, mill three cards. Then you may pay {1} and 3 life. If you do, put a card from among those cards into your hand.";
+
+/// Ripples is parsed from its Oracle text here, not loaded from the fixture, so the paid
+/// rider's pick count comes from the live parser.
+fn accept_ripples_payment() -> PaidRipples {
+    let mut scenario = GameScenario::new();
+    let ripples = scenario
+        .add_enchantment_from_oracle(P0, "Ripples of Undeath", RIPPLES_OF_UNDEATH)
+        .id();
+    let swamp = scenario.add_basic_land(P0, ManaColor::Black);
+    let mut runner = scenario.build();
+
+    runner.state_mut().turn_number = 2;
+    runner.state_mut().phase = Phase::Untap;
+    runner.state_mut().active_player = P0;
+    runner.state_mut().priority_player = P0;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+
+    seed_library(&mut runner, 6);
+    let bystander = {
+        let state = runner.state_mut();
+        let card_id = CardId(state.next_object_id);
+        engine::game::zones::create_object(
+            state,
+            card_id,
+            P0,
+            "Graveyard Bystander".to_string(),
+            Zone::Graveyard,
+        )
+    };
+
+    let _ = runner.auto_advance_to_main_phase();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Ripples trigger is on the stack"
+    );
+    let graveyard_before = runner.state().players[0].graveyard.clone();
+    let _ = runner.act(GameAction::PassPriority);
+    let _ = runner.act(GameAction::PassPriority);
+
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "the payable offer must prompt P0, got {:?}",
+        runner.state().waiting_for
+    );
+    let milled: Vec<ObjectId> = runner.state().players[0]
+        .graveyard
+        .iter()
+        .copied()
+        .filter(|id| !graveyard_before.contains(id))
+        .collect();
+    assert_eq!(milled.len(), 3, "the trigger milled three cards");
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting the offer should succeed");
+    PaidRipples {
+        runner,
+        ripples,
+        swamp,
+        milled,
+        bystander,
+    }
+}
+
+/// CR 118.12 + CR 701.17c: once {1} and 3 life are paid, Ripples can find the cards
+/// it milled in their public destination. In this fixture, that zone is the graveyard.
+#[test]
+fn ripples_of_undeath_paid_cost_puts_a_milled_card_into_hand() {
+    let PaidRipples {
+        mut runner,
+        ripples,
+        swamp,
+        milled,
+        bystander,
+    } = accept_ripples_payment();
+
+    assert_eq!(runner.life(P0), 17, "3 life was paid");
+    assert!(runner.state().objects[&swamp].tapped, "{{1}} was paid");
+    let WaitingFor::EffectZoneChoice {
+        player,
+        destination,
+        cards,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the paid rider must offer the milled cards, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(destination, Some(Zone::Hand));
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = milled.clone();
+    expected.sort();
+    assert_eq!(offered, expected, "the offer is exactly the milled cards");
+    assert!(!cards.contains(&bystander));
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![milled[1]],
+        })
+        .expect("picking a milled card should succeed");
+    assert_eq!(runner.state().objects[&milled[1]].zone, Zone::Hand);
+    for id in [milled[0], milled[2], bystander] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        runner
+            .state()
+            .ability_resolutions_this_turn
+            .get(&(ripples, 0))
+            .copied(),
+        Some(1),
+        "the staged payment continues the resolution instead of counting a second one"
+    );
+}
+
+/// CR 608.2c + CR 609.3 + CR 118.12: "put a card" has no "may", so once paid
+/// the controller must take one of the milled cards.
+#[test]
+fn ripples_of_undeath_paid_cost_must_take_a_milled_card() {
+    let PaidRipples {
+        mut runner, milled, ..
+    } = accept_ripples_payment();
+
+    let prompt = runner.state().waiting_for.clone();
+    let WaitingFor::EffectZoneChoice {
+        ref cards,
+        count,
+        up_to,
+        ..
+    } = prompt
+    else {
+        panic!("the paid rider must offer the milled cards, got {prompt:?}");
+    };
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = milled.clone();
+    expected.sort();
+    assert_eq!(offered, expected, "the offer is exactly the milled cards");
+
+    assert!(
+        runner
+            .act(GameAction::SelectCards { cards: vec![] })
+            .is_err(),
+        "an empty pick is refused"
+    );
+    assert_eq!(runner.state().waiting_for, prompt);
+    assert_eq!(count, 1);
+    assert!(!up_to, "the pick is mandatory");
+    for id in &milled {
+        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+    }
+
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![milled[0]],
+        })
+        .expect("picking a milled card should succeed");
+    assert_eq!(runner.state().objects[&milled[0]].zone, Zone::Hand);
+}
+
+const TRACKERS_INSTINCTS: &str = "Reveal the top four cards of your library. Put a creature card from among them into your hand and the rest into your graveyard.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+
+/// Tracker's Instincts resolved from hand down to its `DigChoice`. The library holds a
+/// creature below the top four, so it must never be offered.
+struct TrackersReveal {
+    runner: GameRunner,
+    spell: ObjectId,
+    revealed: Vec<ObjectId>,
+    creatures: Vec<ObjectId>,
+    below: ObjectId,
+}
+
+fn cast_trackers_instincts(with_creatures: bool) -> TrackersReveal {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![]),
+        ],
+    );
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Tracker's Instincts", false, TRACKERS_INSTINCTS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id();
+    let below = scenario
+        .add_creature_to_library_top(P0, "Buried Creature", 1, 1)
+        .id();
+    let mut revealed = vec![scenario.add_card_to_library_top(P0, "Library Padding 0")];
+    let mut creatures = Vec::new();
+    if with_creatures {
+        creatures.push(
+            scenario
+                .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                .id(),
+        );
+        revealed.push(scenario.add_card_to_library_top(P0, "Library Padding 1"));
+        creatures.push(
+            scenario
+                .add_creature_to_library_top(P0, "Llanowar Elves", 1, 1)
+                .id(),
+        );
+        revealed.extend(creatures.iter().copied());
+    } else {
+        for i in 1..4 {
+            revealed.push(scenario.add_card_to_library_top(P0, &format!("Library Padding {i}")));
+        }
+    }
+    let mut runner = scenario.build();
+
+    let outcome = runner.cast(spell).resolve();
+    let WaitingFor::DigChoice {
+        player,
+        cards,
+        selectable_cards,
+        kept_destination,
+        rest_destination,
+        ..
+    } = outcome.final_waiting_for().clone()
+    else {
+        panic!(
+            "Tracker's Instincts must ask which revealed card to keep, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    assert_eq!(player, P0);
+    let mut offered = cards.clone();
+    offered.sort();
+    let mut expected = revealed.clone();
+    expected.sort();
+    assert_eq!(offered, expected, "exactly the top four cards are revealed");
+    let mut selectable = selectable_cards.clone();
+    selectable.sort();
+    let mut expected_selectable = creatures.clone();
+    expected_selectable.sort();
+    assert_eq!(
+        selectable, expected_selectable,
+        "only creature cards can be kept"
+    );
+    assert_eq!(kept_destination, Some(Zone::Hand));
+    assert_eq!(rest_destination, Some(Zone::Graveyard));
+
+    TrackersReveal {
+        runner,
+        spell,
+        revealed,
+        creatures,
+        below,
+    }
+}
+
+fn assert_resolved(runner: &GameRunner, spell: ObjectId, below: ObjectId) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&below].zone, Zone::Library);
+}
+
+/// CR 608.2c + CR 609.3: "put a creature card" has no "may", so a revealed creature must be
+/// taken; the other revealed cards go to the graveyard.
+#[test]
+fn trackers_instincts_must_take_a_revealed_creature() {
+    let TrackersReveal {
+        mut runner,
+        spell,
+        revealed,
+        creatures,
+        below,
+    } = cast_trackers_instincts(true);
+    let prompt = runner.state().waiting_for.clone();
+
+    assert!(
+        runner
+            .act(GameAction::SelectCards { cards: vec![] })
+            .is_err(),
+        "an empty keep is refused while a revealed creature is eligible"
+    );
+    assert_eq!(runner.state().waiting_for, prompt);
+    assert!(
+        matches!(
+            prompt,
+            WaitingFor::DigChoice {
+                keep_count: 1,
+                up_to: false,
+                ..
+            }
+        ),
+        "the keep is exactly one creature"
+    );
+
+    let kept = creatures[0];
+    runner
+        .act(GameAction::SelectCards { cards: vec![kept] })
+        .expect("keeping a revealed creature should succeed");
+    assert_eq!(runner.state().objects[&kept].zone, Zone::Hand);
+    for id in revealed.iter().filter(|id| **id != kept) {
+        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+    }
+    assert_resolved(&runner, spell, below);
+}
+
+/// CR 609.3: with no creature among the revealed cards, nothing is kept and all four go to the
+/// graveyard.
+#[test]
+fn trackers_instincts_keeps_nothing_when_no_creature_is_revealed() {
+    let TrackersReveal {
+        mut runner,
+        spell,
+        revealed,
+        below,
+        ..
+    } = cast_trackers_instincts(false);
+
+    // The caster's client confirms an exact pick only once `keep_count` cards are selected.
+    let client_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P0);
+    assert!(
+        matches!(
+            client_view.waiting_for,
+            WaitingFor::DigChoice {
+                keep_count: 0,
+                up_to: false,
+                ..
+            }
+        ),
+        "the prompt must be confirmable with nothing selected, got {:?}",
+        client_view.waiting_for
+    );
+
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("an empty keep is the only answer when no creature is revealed");
+    for id in &revealed {
+        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+    }
+    assert!(runner.state().players[0].hand.is_empty());
+    assert_resolved(&runner, spell, below);
 }

@@ -476,9 +476,11 @@ export function openPhaseSocket(
       // it gates on that instead, which is what decouples the lobby handshake
       // from full-game churn. Servers that predate the field ignore it (nothing
       // sets `deny_unknown_fields`).
-      const localWireFormats: WireFormat[] = supportsGzipEnvelope() && "binaryType" in ws
-        ? ["GzipEnvelopeV1"]
-        : [];
+      const localWireFormats: WireFormat[] = ws instanceof NativeEngineSocket
+        ? ["ChunkedTextV1"]
+        : supportsGzipEnvelope() && "binaryType" in ws
+          ? ["GzipEnvelopeV1"]
+          : [];
       // Mutual opt-in needs all three: a prepared decoder, the full-game
       // surface, and a Full server that offered the codec. Initial
       // advertisement is not confirmation; the codec transport waits for the
