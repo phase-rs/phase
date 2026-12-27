@@ -236,30 +236,47 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
     const seat = mark.closest('[data-testid="player-area-0"]');
     const content = seat?.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col");
     if (!seat || !content) throw new Error("Missing seat fitter content");
-    // Observe the switch itself: the still can disappear after only a few frames.
-    const readPulse = (node: Element) => {
-      const opacity = Number(getComputedStyle(node).opacity);
+    const pulse = (node: Element) => {
       const animation = node.getAnimations().find((entry) =>
         entry instanceof CSSAnimation && entry.animationName === "control-glow");
-      const time = animation?.currentTime;
-      const timing = animation?.effect?.getTiming();
-      // A freshly attached copy starts its own clock at zero; the negative delay carries the pulse's age.
-      const elapsed = typeof time === "number" && timing ? time - (timing.delay ?? 0) : NaN;
-      return { opacity, elapsed, state: animation?.playState, rate: animation?.playbackRate };
+      if (!animation) throw new Error("Missing CSS control glow");
+      return animation;
     };
-    type Pulse = ReturnType<typeof readPulse>;
+    type Pulse = {
+      opacity: number; elapsed: number; delay: number | undefined; start: Animation["startTime"];
+      state: AnimationPlayState; rate: number;
+    };
+    const readPulse = (node: Element, animation: Animation): Pulse => {
+      const opacity = Number(getComputedStyle(node).opacity);
+      const time = animation.currentTime;
+      const delay = animation.effect?.getTiming().delay;
+      const elapsed = typeof time === "number" && delay !== undefined ? time - delay : NaN;
+      return { opacity, elapsed, delay, start: animation.startTime, state: animation.playState, rate: animation.playbackRate };
+    };
     const { promise, resolve, reject } = Promise.withResolvers<{ visible: boolean; live: Pulse; copy: Pulse }>();
-    const observer = new MutationObserver(() => {
+    const observer = new MutationObserver(async () => {
       const copy = seat.querySelector(":scope > [data-seat-hold] .control-glow");
       if (!copy || !content.hasAttribute("data-seat-held")) return;
       observer.disconnect();
-      clearTimeout(timer);
-      const visible = copy.checkVisibility({ visibilityProperty: true, opacityProperty: true });
-      resolve({ visible, live: readPulse(mark), copy: readPulse(copy) });
+      try {
+        const live = pulse(mark), carried = pulse(copy);
+        // Attachment precedes the copy's first animation frame. Sample the two running
+        // clocks together as soon as the copy starts, while the picture is still up.
+        await Promise.all([live.ready, carried.ready]);
+        if (!copy.isConnected || !content.hasAttribute("data-seat-held")) {
+          throw new Error("Held seat disappeared before the pulse could be sampled");
+        }
+        const visible = copy.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+        resolve({ visible, live: readPulse(mark, live), copy: readPulse(copy, carried) });
+      } catch (error) {
+        reject(error);
+      } finally {
+        clearTimeout(timer);
+      }
     });
     const timer = window.setTimeout(() => {
       observer.disconnect();
-      reject(new Error("No pulse on a held seat"));
+      reject(new Error("No running pulse sampled on a held seat"));
     }, 2500);
     observer.observe(seat, { childList: true });
     // Request the same full-size trial as opening a group in a zoomed seat.
@@ -270,8 +287,7 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
   expect(sample.visible).toBe(true);
   expect(sample.copy.state).toBe("running");
   expect(sample.copy.rate).toBe(1);
-  // The live timeline samples on frames, while the copy's delay is set between frames.
-  expect(Math.abs(sample.copy.elapsed - sample.live.elapsed)).toBeLessThan(50);
+  expect(Math.abs(sample.copy.elapsed - sample.live.elapsed), JSON.stringify(sample)).toBeLessThan(50);
   expect(sample.copy.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeLessThan(0.8);
@@ -372,7 +388,8 @@ test("an approved seated takeback of the opponent's priority pass cancels the li
   deliver(beforePass, [handoff]);
   deliver({ ...resolved, phase: "BeginCombat", combat: emptyCombat },
     [{ type: "PhaseChanged", data: { phase: "BeginCombat" } }]);
-  const phase = page.getByTestId("bar-step-name-slot");
+  // This fixture omits derived.turn, so the HUD omits the separate step-name slot.
+  const phase = page.getByTestId("bar-phase-tiles").locator('[data-phase-now="true"] .two-mains-step-name');
   await expect(phase).toHaveText("Combat");
   send({ type: "TakebackRequested", data: { requester: 1, requester_name: "Rowan", voters: [0] } });
   await page.getByRole("button", { name: "Approve", exact: true }).press("Enter");
