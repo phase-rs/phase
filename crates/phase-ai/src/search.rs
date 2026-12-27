@@ -1806,7 +1806,14 @@ fn large_board_main_phase_fast_action_from_actions(
         .filter(|candidate| !session.repeats_reversed_cast(state, ai_player, &candidate.action))
         .cloned()
         .collect();
-    admitted_scores(state, &decision, ai_player, candidates, config, session)
+    best_admitted(admitted_scores(
+        state, &decision, ai_player, candidates, config, session,
+    ))
+}
+
+/// The highest of `scored`, ties broken by `cmp_stable`, so the pick is deterministic.
+fn best_admitted(scored: Vec<(engine::ai_support::CandidateAction, f64)>) -> Option<GameAction> {
+    scored
         .into_iter()
         .max_by(|(left, left_score), (right, right_score)| {
             left_score
@@ -1815,6 +1822,37 @@ fn large_board_main_phase_fast_action_from_actions(
                 .then_with(|| right.action.cmp_stable(&left.action))
         })
         .map(|(candidate, _)| candidate.action)
+}
+
+/// CR 732.2a: `ai_player`'s answer to the loop offer it proposes, the best of its issued
+/// `candidates` the policies admit and the legality gate accepts, taken directly so every
+/// difficulty answers it the same way.
+fn proposer_loop_answer(
+    state: &GameState,
+    ai_player: PlayerId,
+    candidates: impl FnOnce() -> Vec<engine::ai_support::CandidateAction>,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+    prompt_answers: PromptAnswerValidation,
+) -> Option<GameAction> {
+    if !matches!(
+        &state.waiting_for,
+        WaitingFor::LoopShortcut { proposer, .. } if *proposer == ai_player
+    ) {
+        return None;
+    }
+    let mut scored = admitted_scores(
+        state,
+        &build_decision_context(state),
+        ai_player,
+        candidates(),
+        config,
+        session,
+    );
+    scored.retain(|(candidate, _)| {
+        PlannerServices::candidate_is_valid(state, candidate, prompt_answers)
+    });
+    best_admitted(scored)
 }
 
 /// `candidates` with their scores, in their order, kept when the tactical gate admits them, the
@@ -4666,6 +4704,17 @@ fn score_candidates_core_for_root(
         return fallback_action(state, config, &contract)
             .map(|action| vec![(action, 1.0)])
             .unwrap_or_default();
+    }
+    // Both choosers reach this point, so the proposer's own loop offer is answered here, once.
+    if let Some(action) = proposer_loop_answer(
+        state,
+        ai_player,
+        || root_issued_candidates(state, ai_player, root),
+        config,
+        session,
+        pass.prompt_answers,
+    ) {
+        return vec![(action, 1.0)];
     }
     if matches!(
         state.waiting_for,
