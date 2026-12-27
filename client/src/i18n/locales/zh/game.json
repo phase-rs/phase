@@ -862,9 +862,12 @@
       "title": "选择目标"
     },
     "outsideGame": {
+      "subtitleDifferentNames": "选择{{count}}张不同牌名的牌",
       "subtitleExact": "选择{{count}}张",
       "subtitleUpTo": "至多选择{{count}}张",
-      "title": "从备牌中选择"
+      "subtitleUpToDifferentNames": "至多选择{{count}}张不同牌名的牌",
+      "title": "从备牌中选择",
+      "titleRevealed": "从展示的牌中选择"
     },
     "pair": {
       "subtitle": "与你操控的一个未搭档的生物组搭档",
@@ -916,8 +919,8 @@
     },
     "revealUntilBottom": {
       "hint": "拖动以重新排序 · 第1位将位于此牌堆顶部",
-      "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
-      "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
+      "subtitle_one": "将{{count}}张牌置于你的牌库底",
+      "subtitle_other": "将{{count}}张牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
     },
     "libraryArrangement": {
@@ -2501,6 +2504,7 @@
     "fromCubeBoosterPack": "来自 Cube 补充包",
     "fromExile": "来自放逐区",
     "fromCompanion": "来自伙伴",
+    "fromBasicLandSupply": "来自基本地供应",
     "fromSideboard": "来自备牌"
   },
   "markers": {
