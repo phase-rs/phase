@@ -8159,15 +8159,15 @@ fn replacement_condition_from_static(
             GatePolarity::OnlyIf => Some(ReplacementCondition::HasMaxSpeed),
             GatePolarity::Unless => None,
         },
-        // CR 725.1 + CR 301.5a: read live by the static-condition authority.
-        condition @ (StaticCondition::IsMonarch { .. } | StaticCondition::SourceIsEquipped) => {
-            match polarity {
-                GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
-                    condition: Box::new(condition),
-                }),
-                GatePolarity::Unless => None,
-            }
-        }
+        // CR 725.1 + CR 301.5a + CR 719.3b: read live by the static-condition authority.
+        condition @ (StaticCondition::IsMonarch { .. }
+        | StaticCondition::SourceIsEquipped
+        | StaticCondition::SourceIsSolved) => match polarity {
+            GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
+                condition: Box::new(condition),
+            }),
+            GatePolarity::Unless => None,
+        },
         StaticCondition::ClassLevelGE { level } => match polarity {
             GatePolarity::OnlyIf => Some(ReplacementCondition::ClassLevelGE { level }),
             GatePolarity::Unless => None,
@@ -8270,6 +8270,27 @@ fn replacement_condition_from_static(
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => None,
     }
+}
+
+/// CR 604.2 + CR 614.1: gate the replacement effect of a static ability on a
+/// state its label states (CR 702.169b: a Case's "Solved — "). The gate goes
+/// through `replacement_condition_from_static`, the single bridge, and is
+/// conjoined with any condition the replacement already carries, as
+/// `oracle_class::wrap_replacement_with_class_level` does for a Class level.
+/// `None` when the replacement surface cannot carry `gate`; the caller fails
+/// closed.
+pub(crate) fn gate_replacement_on_static_condition(
+    mut ir: ReplacementIr,
+    gate: StaticCondition,
+) -> Option<ReplacementIr> {
+    let gate = replacement_condition_from_static(gate, GatePolarity::OnlyIf)?;
+    ir.definition.condition = Some(match ir.definition.condition.take() {
+        Some(existing) => ReplacementCondition::And {
+            conditions: vec![gate, existing],
+        },
+        None => gate,
+    });
+    Some(ir)
 }
 
 fn parse_replacement_ability_word_condition(text: &str) -> Option<ReplacementCondition> {
@@ -14624,16 +14645,18 @@ fn parse_active_additional_token_replacement(
     Some(def)
 }
 
-/// CR 614.1a + CR 111.1: Parse subtype-gated replacements that preserve the
-/// original token batch and append an equal-sized batch of another subtype:
+/// CR 614.1a + CR 614.6 + CR 111.10: Parse full-replacement multi-token
+/// creation worded as repeating the matched subtype plus another predefined
+/// token (e.g., Bilbo, Fellow Conspirator):
 ///
 /// ```text
 /// If you would create a <S> token, instead create a <S> token and a <T> token.
 /// ```
 ///
-/// The repeated primary subtype must match the antecedent. Keeping that check
-/// here prevents a substitution such as Food -> Clue plus Treasure from being
-/// misrepresented as an additional-token effect.
+/// Per CR 614.6 the original token creation never happens, so this lowers to
+/// `ensure_token_specs` (`[S, T]`) — matching Academy Manufactor's full
+/// substitution semantics rather than `additional_token_spec` ("those tokens
+/// plus ..."). The repeated primary subtype must match the antecedent.
 fn parse_same_subtype_plus_additional_token_replacement(
     lower: &str,
     original_text: &str,
@@ -14661,9 +14684,13 @@ fn parse_same_subtype_plus_additional_token_replacement(
         return None;
     }
 
-    let descriptor = format!("a {additional} token");
-    let token = super::oracle_effect::parse_token_description(&descriptor)?;
-    let spec = token_description_to_spec(&token)?;
+    let primary_descriptor = format!("a {repeated} token");
+    let primary_token = super::oracle_effect::parse_token_description(&primary_descriptor)?;
+    let primary_spec = token_description_to_spec(&primary_token)?;
+
+    let additional_descriptor = format!("a {additional} token");
+    let additional_token = super::oracle_effect::parse_token_description(&additional_descriptor)?;
+    let additional_spec = token_description_to_spec(&additional_token)?;
 
     Some(
         ReplacementDefinition::new(ReplacementEvent::CreateToken)
@@ -14673,10 +14700,7 @@ fn parse_same_subtype_plus_additional_token_replacement(
             // CR 109.5 + CR 111.2: "you" is the source controller, and only
             // token batches that player creates are affected.
             .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(
-                spec,
-                crate::types::ability::AdditionalTokenSpec::proportional_count(),
-            )
+            .ensure_token_specs(vec![primary_spec, additional_spec])
             .description(original_text.to_string()),
     )
 }
@@ -33513,9 +33537,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         let single = QuantityExpr::Fixed { value: 1 };
         let proportional = AdditionalTokenSpec::proportional_count();
         // CR 614.5 + CR 616.1f: an article adds one token per event;
-        // "that many" reads the admitted count, as does Bilbo's singular antecedent.
+        // "that many" reads the admitted count.
         let rows = [
-            ("Bilbo, Fellow Conspirator", "If you would create a Food token, instead create a Food token and a Treasure token.", &proportional),
             ("Case of the Pilfered Proof", "Solved — If one or more tokens would be created under your control, those tokens plus a Clue token are created instead. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")", &single),
             ("Chatterfang, Squirrel General", "If one or more tokens would be created under your control, those tokens plus that many 1/1 green Squirrel creature tokens are created instead.", &proportional),
             ("Donatello, the Brains", "If one or more tokens would be created under your control, those tokens plus a Mutagen token are created instead.", &single),
@@ -33704,8 +33727,10 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         );
     }
 
-    /// CR 614.1a + CR 111.10a-b: Bilbo preserves each Food token in the
-    /// proposed batch and appends one Treasure token for each of them.
+    /// CR 614.1a + CR 614.6 + CR 111.10a + CR 111.10b: Bilbo fully replaces
+    /// each Food token in the proposed batch with a predefined Food token and a
+    /// predefined Treasure token (`ensure_token_specs`, not
+    /// `additional_token_spec`).
     #[test]
     fn parses_same_subtype_plus_additional_token_replacement() {
         let text =
@@ -33720,14 +33745,25 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             Some(ReplacementCondition::TokenSubtypeMatches { ref subtypes })
                 if subtypes == &["Food".to_string()]
         ));
-        let additional = def
-            .additional_token_spec
-            .expect("Bilbo must append a token spec")
-            .spec;
+        assert!(
+            def.additional_token_spec.is_none(),
+            "Bilbo uses full-replacement ensure_token_specs, not additional_token_spec"
+        );
+        let specs = def
+            .ensure_token_specs
+            .as_deref()
+            .expect("Bilbo must populate ensure_token_specs");
+        assert_eq!(specs.len(), 2, "Bilbo must emit [Food, Treasure]");
+        assert_eq!(specs[0].characteristics.subtypes, vec!["Food".to_string()]);
         assert_eq!(
-            additional.characteristics.subtypes,
+            specs[1].characteristics.subtypes,
             vec!["Treasure".to_string()]
         );
+        for spec in specs {
+            assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
+            assert_eq!(spec.characteristics.power, None);
+            assert_eq!(spec.characteristics.toughness, None);
+        }
     }
 
     #[test]
@@ -37559,7 +37595,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             matches!(
                 &*definition.effect,
                 Effect::Regenerate {
-                    target: TargetFilter::SelfRef
+                    target: TargetFilter::SelfRef,
+                    scope: crate::types::ability::EffectScope::Single,
                 }
             ),
             "got {:?}",
@@ -37682,7 +37719,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                         matches!(
                             &*definition.effect,
                             Effect::Regenerate {
-                                target: TargetFilter::SelfRef
+                                target: TargetFilter::SelfRef,
+                                scope: crate::types::ability::EffectScope::Single,
                             }
                         ),
                         "{card}: got {:?}",
@@ -37753,7 +37791,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         assert!(matches!(
             &*definition.effect,
             Effect::Regenerate {
-                target: TargetFilter::SelfRef
+                target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             }
         ));
     }

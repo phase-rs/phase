@@ -46,6 +46,7 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::event_kinds::PlayerActionKind;
 use crate::types::game_state_kinds::DayNight;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
@@ -747,8 +748,8 @@ fn parse_remaining_state_presence_conditions_tail(
         // Must precede `parse_card_exiled_with_source_condition` — both share
         // the "... exiled with [source]" tail, but this arm's leading "cards
         // with N or more different <quality>" noun phrase is the longer,
-        // more specific match.
-        parse_cards_distinct_quality_exiled_with_source_condition,
+        // more specific match. The arm also reads "... are revealed this way".
+        parse_cards_distinct_quality_in_pool_condition,
         // CR 400.1 + CR 401.1 + CR 402.1 + CR 404.1: existential absence over the
         // controller's hand, library, or graveyard. The bounded "cards in your"
         // grammar distinguishes it from the following linked-exile arm.
@@ -11840,33 +11841,49 @@ fn parse_all_cards_exiled_with_source_share_quality(
 }
 
 /// CR 202.3 + CR 607.2a: Parse
-/// "cards with N or more different <quality> are exiled with [source]" →
-/// `QuantityComparison { ObjectCountDistinct[quality](ExiledBySource) >= N }`.
+/// "cards with N or more different <quality> are exiled with [source]" and
+/// "cards with at least N different <quality> are revealed this way" →
+/// `QuantityComparison { ObjectCountDistinct[quality](pool) >= N }`
+/// (CR 202.3 + CR 607.2a + CR 608.2c). The pool is `ExiledBySource` for the
+/// first and the preceding instruction's tracked set for the second.
 ///
 /// Azor's Gateway: "If cards with five or more different mana values are
 /// exiled with Azor's Gateway, ...". Structural mirror of
 /// `parse_control_count_ge_distinct_quality` (Field of the Dead / Coven's
 /// "you control N or more [type] with different [quality]"): both read a GE
 /// threshold plus a "different <quality>" suffix into the same
-/// `ObjectCountDistinct` quantity, but here the population is the source's
-/// exile-linked pool (`ExiledBySource`) rather than a `you control` filter,
+/// `ObjectCountDistinct` quantity, but here the population is a linked or
+/// tracked pool rather than a `you control` filter,
 /// and the threshold sits inside the leading "cards with N or more different
 /// quality" noun phrase instead of after "you control".
-fn parse_cards_distinct_quality_exiled_with_source_condition(
+fn parse_cards_distinct_quality_in_pool_condition(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("cards with ").parse(input)?;
     let (rest, n) = parse_ge_threshold(rest)?;
     let (rest, _) = tag("different ").parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
-    let (rest, _) = tag(" are exiled with ").parse(rest)?;
-    let (rest, _) = parse_exiled_with_source_self_ref(rest)?;
+    let (rest, filter) = alt((
+        // CR 607.2a: the pool linked to this object.
+        value(
+            TargetFilter::ExiledBySource,
+            preceded(tag(" are exiled with "), parse_exiled_with_source_self_ref),
+        ),
+        // CR 608.2c + CR 701.20a: the cards the preceding instruction revealed.
+        value(
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            tag(" are revealed this way"),
+        ),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::ObjectCountDistinct {
-                    filter: TargetFilter::ExiledBySource,
+                    filter,
                     qualities: vec![quality],
                 },
             },
@@ -13830,6 +13847,46 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::PreviousEffectAmount {
                     channel: crate::types::ability::DamageChannel::Total,
+                    aggregate: AggregateFunction::Sum,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(threshold).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
+/// CR 608.2c + CR 122.5: Parse "<threshold | no> [<kind>] counter[s] are/were
+/// moved/removed this way" (Black Panther, Wakandan King; Bounty of the Luxa).
+/// Reads the total the preceding counter move or removal published. The kind
+/// word names what that instruction handled, so it is not filtered again.
+pub fn parse_counters_moved_or_removed_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    fn counter_noun(input: &str) -> OracleResult<'_, &str> {
+        alt((tag("counters "), tag("counter "))).parse(input)
+    }
+    let (rest, (threshold, comparator)) = alt((
+        parse_count_threshold,
+        value((0, Comparator::EQ), tag("no ")),
+    ))
+    .parse(input)?;
+    let (rest, _) = alt((
+        preceded(terminated(parse_counter_type_typed, tag(" ")), counter_noun),
+        counter_noun,
+    ))
+    .parse(rest)?;
+    let (rest, _) = alt((tag("are "), tag("is "), tag("were "), tag("was "))).parse(rest)?;
+    let (rest, _) = alt((tag("moved "), tag("removed "))).parse(rest)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: DamageChannel::Total,
                     aggregate: AggregateFunction::Sum,
                 },
             },
@@ -17459,6 +17516,53 @@ mod tests {
                 rhs: QuantityExpr::Fixed { value: 5 },
             }
         );
+    }
+
+    /// CR 202.3 + CR 608.2c + CR 701.20a: "cards with N different <quality>
+    /// are revealed this way" counts over the preceding reveal's tracked set.
+    /// "this way" is required.
+    #[test]
+    fn test_cards_with_different_quality_revealed_this_way() {
+        for (text, quality, n) in [
+            (
+                "cards with at least six different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with six or more different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with three or more different names are revealed this way",
+                SharedQuality::Name,
+                3,
+            ),
+        ] {
+            let (rest, c) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                c,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountDistinct {
+                            filter: TargetFilter::TrackedSet {
+                                id: TrackedSetId(0),
+                            },
+                            qualities: vec![quality],
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                },
+                "{text}"
+            );
+        }
+        assert!(parse_inner_condition(
+            "cards with at least six different mana values are revealed"
+        )
+        .is_err());
     }
 
     /// The plain existence check ("a card is exiled with ~") must still route
