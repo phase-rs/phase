@@ -1502,7 +1502,7 @@ fn adventure_spell_hit() -> GameRunner {
     runner
 }
 
-/// CR 722.3c: a prepared permanent's prepare spell is a copy in exile. Stingerquill Voxmancer
+/// CR 723.3c: a prepared permanent's prepare spell is a copy in exile. Stingerquill Voxmancer
 /// becomes prepared at its controller's upkeep; its spell is Vicious Verse.
 fn prepared_spell_copy_hit() -> GameRunner {
     let mut scenario = duel();
@@ -1932,7 +1932,7 @@ fn a_creature_that_died_face_down_with_a_given_name_is_left_out() {
     assert!(only_result(&runner).top_cards.is_empty());
 }
 
-/// CR 730.2a + CR 730.2e: a pile shows its top card, and nothing tells which card lies under it.
+/// CR 731.2a + CR 731.2e: a pile shows its top card, and nothing tells which card lies under it.
 #[test]
 fn a_pile_over_a_face_down_card_is_shown_as_its_top_card() {
     let sent = [("Willbender", "1"), ("Dragon's Eye Savants", "2")].map(|(hidden, number)| {
@@ -1961,7 +1961,7 @@ fn a_pile_over_a_face_down_card_is_shown_as_its_top_card() {
     assert_eq!(sent[0], sent[1]);
 }
 
-/// CR 730.3: once a pile has come apart, the engine can't say for certain which card dealt the
+/// CR 731.3: once a pile has come apart, the engine can't say for certain which card dealt the
 /// damage, also when its cards have moved on.
 #[test]
 fn a_pile_that_left_is_left_out() {

@@ -115,7 +115,7 @@ fn real_mana_activation_records_exact_produced_and_spent_units() {
 
 /// P1 retention policy: the journal is bounded to one turn. A turn transition
 /// cannot begin with a payment in flight, so truncating at the boundary is
-/// safe until the CR 733 settlement consumer defines the real window.
+/// safe until the CR 734 settlement consumer defines the real window.
 #[test]
 fn provenance_journal_is_truncated_at_the_turn_boundary() {
     let mut scenario = GameScenario::new_n_player(2, 7);

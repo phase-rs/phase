@@ -4,7 +4,7 @@
 //! it face up."
 //!
 //! CR 400.7e + CR 608.2h + CR 708.9: the gate reads the card the face-down creature became in the
-//! graveyard, never the nameless face-down 2/2 that left the battlefield. CR 730.3c: a merged
+//! graveyard, never the nameless face-down 2/2 that left the battlefield. CR 731.3c: a merged
 //! face-down creature finds every card it became, and the gate is applied to each of them.
 
 use engine::ai_support::legal_actions;

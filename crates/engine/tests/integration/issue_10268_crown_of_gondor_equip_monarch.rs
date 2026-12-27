@@ -5,7 +5,7 @@
 //!   When a legendary creature you control enters, if there is no monarch, you become the monarch.
 //!   Equip {4}. This ability costs {3} less to activate if you're the monarch.
 //!
-//! CR 725.1: the monarch is a player designation. CR 601.2f + CR 602.2b: a
+//! CR 726.1: the monarch is a player designation. CR 601.2f + CR 602.2b: a
 //! self cost reduction is folded into an activated ability's total cost at
 //! cost-determination time, so the equip must cost {1} while its ACTIVATOR is
 //! the monarch and {4} otherwise.
@@ -107,7 +107,7 @@ fn activate_and_resolve_equip(runner: &mut GameRunner, crown: ObjectId, host: Ob
     ));
 }
 
-/// CR 725.1 + CR 601.2f + CR 602.2b: {4} minus {3} is {1}, so exactly one mana
+/// CR 726.1 + CR 601.2f + CR 602.2b: {4} minus {3} is {1}, so exactly one mana
 /// must afford the equip while its activator is the monarch — and that one mana
 /// is what the activation actually pays.
 #[test]
@@ -150,7 +150,7 @@ fn crown_of_gondor_equip_costs_full_price_without_the_designation() {
     assert_eq!(mana_left(&runner), 0, "the full {{4}} equip cost was paid");
 }
 
-/// CR 109.5 + CR 725.1: the leaf reads the ACTIVATING player's designation, so
+/// CR 109.5 + CR 726.1: the leaf reads the ACTIVATING player's designation, so
 /// P0 still pays the printed {4} when P1 holds the monarch designation.
 #[test]
 fn crown_of_gondor_discount_requires_the_activating_player_to_be_the_monarch() {

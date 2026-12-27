@@ -1134,7 +1134,7 @@ fn an_old_level_or_solve_ability_does_nothing_to_the_returned_card() {
     }
 }
 
-/// CR 708.9 + CR 730.2f: a face-down component keeps its own face when its permanent is turned
+/// CR 708.9 + CR 731.2f: a face-down component keeps its own face when its permanent is turned
 /// over, and is that card again in its owner's hand. In a recording from before that rule it is
 /// left with the blank face of the merged permanent, as it was played.
 #[test]

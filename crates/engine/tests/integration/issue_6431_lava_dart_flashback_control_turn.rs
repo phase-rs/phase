@@ -1,11 +1,11 @@
 //! Building-block coverage for issue #6431: under Emrakul-style turn control
-//! (CR 723), a flashback cost that sacrifices a permanent must be paid from
+//! (CR 724), a flashback cost that sacrifices a permanent must be paid from
 //! the semantic caster's own permanents — the controlled player's, not the
 //! controller's.
 //!
 //! Lava Dart: "Flashback—Sacrifice a Mountain." (CR 702.34a additional cost,
 //! CR 601.2h). While P0 controls P1's turn via an Emrakul-style effect (CR
-//! 723.5), P1's own Lava Dart sits in P1's graveyard and P1 controls a
+//! 724.5), P1's own Lava Dart sits in P1's graveyard and P1 controls a
 //! Mountain. P0, authorized to make P1's choices, must be able to pay the
 //! flashback cost by sacrificing P1's Mountain.
 //!
@@ -42,7 +42,7 @@ fn lava_dart_flashback_sacrifice_payable_under_turn_control() {
 
     {
         let state = runner.state_mut();
-        // CR 723: P0 controls P1's turn.
+        // CR 724: P0 controls P1's turn.
         state.active_player = P1;
         state.turn_decision_controller = Some(P0);
         // P1 holds priority; sync re-derives the authorized submitter (P0).

@@ -2399,7 +2399,7 @@ fn cancelled_casts(
         .collect()
 }
 
-/// CR 707.13 + CR 400.11 + CR 733.1: Garth One-Eye ("Create a copy of the card
+/// CR 707.13 + CR 400.11 + CR 734.1: Garth One-Eye ("Create a copy of the card
 /// with the chosen name. You may cast the copy.") stages its Disenchant copy in
 /// exile, but outside the game is not a zone, so cancelling that cast mid-way
 /// reports no zone to return to — never Exile. A real Disenchant cast

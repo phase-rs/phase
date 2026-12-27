@@ -105,7 +105,7 @@ fn transform_journals_an_exact_resolved_transform() {
     );
     assert_eq!(
         transform.resulting_transformation_count, object.transformation_count,
-        "CR 701.27f: the journaled transformation count matches the installed count"
+        "CR 701.27g: the journaled transformation count matches the installed count"
     );
 
     // Replay-exactness: applying the recorded command to the pre-cast state

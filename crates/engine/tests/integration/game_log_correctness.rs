@@ -586,7 +586,7 @@ fn adventure_face() -> BackFaceData {
     }
 }
 
-/// CR 400.7 + CR 715.4: lines about the Adventure spell name the face it had on the stack, not
+/// CR 400.7 + CR 716.4: lines about the Adventure spell name the face it had on the stack, not
 /// the creature it becomes in exile.
 #[test]
 fn adventure_resolution_names_the_adventure_face() {
@@ -930,7 +930,7 @@ fn saga_search_exile_look_is_not_gained_by_taking_the_saga() {
     assert_eq!(view_name(state, P0, found), "Probe Found");
 }
 
-/// CR 714.3c + CR 714.2b: the Saga's chapter II, reached through turn flow, turns the card
+/// CR 715.3c + CR 715.2b: the Saga's chapter II, reached through turn flow, turns the card
 /// face up and logs it publicly.
 #[test]
 fn saga_search_exile_face_down_stays_hidden_until_chapter_two() {
@@ -1883,7 +1883,7 @@ fn copying_opponents_face_down_spell_exposes_no_original_identity() {
     }
 }
 
-/// CR 406.3a + CR 702.168b + CR 733.1: a card exiled face down by Gonti, Lord of Luxury may be
+/// CR 406.3a + CR 702.168b + CR 734.1: a card exiled face down by Gonti, Lord of Luxury may be
 /// cast face down via `GameAction::PlayFaceDown` by the authorized player, rejects unauthorized
 /// probes identically to a nonexistent object, preserves face-down exile status on failed payment,
 /// and resolves onto the battlefield face down under the caster's control without leaking its
@@ -2343,7 +2343,7 @@ fn strip_json_field(value: &mut Value, field: &str) -> usize {
     }
 }
 
-/// CR 406.3a + CR 702.168b + CR 733.1: Casting a Gonti face-down exiled card with Disguise via
+/// CR 406.3a + CR 702.168b + CR 734.1: Casting a Gonti face-down exiled card with Disguise via
 /// `CastSpell { payment_mode: CastPaymentMode::Manual }` enters `WaitingFor::ManaPayment` with
 /// `restore_face_down_in_origin_zone == Some(true)`. Round-tripping that paused state through
 /// `PersistedGameState` and cancelling preserves face-down exile without leaking identity, legacy
@@ -3700,7 +3700,7 @@ fn failure_rows(result: &ActionResult) -> Vec<Vec<LogSegment>> {
         .collect()
 }
 
-/// CR 608.2b + CR 715.3b: Stomp is the spell that doesn't resolve, even if the card has become
+/// CR 608.2b + CR 716.3b: Stomp is the spell that doesn't resolve, even if the card has become
 /// Bonecrusher Giant in the graveyard and Planar Void exiles it within the same action.
 #[test]
 fn a_failed_adventure_keeps_its_name_when_the_card_moves_on_in_the_same_action() {

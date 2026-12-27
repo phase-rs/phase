@@ -334,7 +334,7 @@ fn casting_a_non_saga_enchantment_draws_without_damage() {
 }
 
 /// CR 603.1 + CR 121.1 + the Saga rider: casting a Saga draws the card AND
-/// has Dathon deal 2 damage to each opponent (P1: 20 -> 18). CR 714.3a: the Saga
+/// has Dathon deal 2 damage to each opponent (P1: 20 -> 18). CR 715.3a: the Saga
 /// enters with a lore counter and Chapter I resolves (a 2/2 white Vigilance
 /// Knight token), driven to rest without any prompt.
 #[test]

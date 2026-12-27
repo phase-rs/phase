@@ -133,9 +133,9 @@ fn non_saga_copy_adds_no_lore() {
     );
 }
 
-/// Blocker-1 regression guard (CR 714.3a): a token copy of a Saga enters with
+/// Blocker-1 regression guard (CR 715.3a): a token copy of a Saga enters with
 /// EXACTLY ONE lore counter. Element 2 of the `token_copy.rs:447-454` etb chain
-/// (`self_etb_counter_replacements`) already carries the CR 714.3a lore counter
+/// (`self_etb_counter_replacements`) already carries the CR 715.3a lore counter
 /// that `oracle_saga.rs:200-211` emits; a future swap of `:448` to
 /// `intrinsic_entry_counters_for_face` would double-seed to 2.
 /// Revert-to-red = that swap → entry lore == 2.
@@ -173,7 +173,7 @@ fn saga_token_enters_with_exactly_one_lore() {
     assert_eq!(
         lore(&runner, token),
         1,
-        "CR 714.3a: token copy of a Saga enters with EXACTLY one lore counter"
+        "CR 715.3a: token copy of a Saga enters with EXACTLY one lore counter"
     );
 }
 
@@ -193,14 +193,14 @@ fn settle_triggers(runner: &mut GameRunner, events: &[GameEvent]) {
     }
 }
 
-/// PIN chapter-IV observable (CR 714.2b): once its lore counters land on the
+/// PIN chapter-IV observable (CR 715.2b): once its lore counters land on the
 /// token (the §B2 recipient — proven separately by
 /// `saga_copy_puts_three_lore_on_token_not_esper`), a token copy of a 4-chapter
 /// Saga advances ITS OWN chapters — the ETB seed fires chapter I, then each of the
 /// three chapter counters (1→2→3→4) fires chapters II/III/IV ON THE TOKEN. The
 /// binary-weighted life gains (1/2/4/8) sum to 15 iff all four resolved.
 ///
-/// Counters are driven per CR 714.2b crossing order, one at a time, mirroring a
+/// Counters are driven per CR 715.2b crossing order, one at a time, mirroring a
 /// Saga's per-turn advancement (each +1 crosses exactly one chapter threshold).
 /// Revert-to-red: if any chapter fails to resolve on the token, the life delta is
 /// not 15. This is the "no shipping over a broken runtime" guard for the token's

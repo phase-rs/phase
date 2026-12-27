@@ -184,7 +184,7 @@ fn gaeas_liege_attack_switches_immediately_and_restores() {
     }
 }
 
-// CR 724.2d + CR 611.3a: forced combat exit must refresh live statics through
+// CR 725.2d + CR 611.3a: forced combat exit must refresh live statics through
 // the same removal authority as normal combat, without an expiring effect.
 #[test]
 fn gaeas_liege_mandate_restores_after_forced_combat_exit() {
@@ -227,7 +227,7 @@ fn gaeas_liege_mandate_restores_after_forced_combat_exit() {
     pt(&r, id, 4);
 }
 
-// CR 724.1d + CR 611.3a + CR 514.1: observe restoration at the mandatory
+// CR 725.1d + CR 611.3a + CR 514.1: observe restoration at the mandatory
 // cleanup discard, before a new turn could incidentally refresh the layers.
 #[test]
 fn gaeas_liege_time_stop_restores_before_cleanup_discard() {

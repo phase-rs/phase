@@ -6,8 +6,8 @@
 //! predefined result face. None enters two arbitrary creature cards as one
 //! creature with summed power and toughness. CR 100.7 says casual-play cards
 //! "may have features and text that aren't covered by these rules", and the
-//! keyword that causes a CR 730 merge is mutate (CR 730.1), so the qualifier
-//! must NOT be read as CR 730.
+//! keyword that causes a CR 731 merge is mutate (CR 731.1), so the qualifier
+//! must NOT be read as CR 731.
 //! CR 608.2c requires reading the whole text, so silently lowering a plain
 //! `ChangeZone` (two separate creatures) would execute a different instruction
 //! than the card prints.

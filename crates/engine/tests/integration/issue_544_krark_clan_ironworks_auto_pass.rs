@@ -91,7 +91,7 @@ fn add_artifact_creature(
 }
 
 // CR 605.3a + CR 603.6 (narrowed): Sacrificing a permanent for mana stays a
-// meaningful priority decision for the CR 732.5 loop firewall (the classifier
+// meaningful priority decision for the CR 733.5 loop firewall (the classifier
 // `has_meaningful_priority_action` still returns true). But on a BARE board —
 // vanilla artifact fodder with no death-trigger payoff, nothing castable, no
 // mana-costed activated ability — the sacrifice enables no concrete follow-up,

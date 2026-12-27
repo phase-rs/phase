@@ -1,4 +1,4 @@
-//! CR 733.1: the cast-undo record serializes only the members that can differ.
+//! CR 734.1: the cast-undo record serializes only the members that can differ.
 //!
 //! Every admitted action of a cast that has already changed a cost (CR 601.2h)
 //! records the inverse that canceling the cast replays. The record compares the
@@ -11,7 +11,7 @@
 //! every recorded step and panics unless both store the identical
 //! `SpellCastReversal`. The casts cover a discard cost, a life cost, a library
 //! reveal during mana payment, an alternative cost (CR 118.9) and convoke
-//! (CR 702.51a) on a real four-player board, and each test asserts the CR 733.1
+//! (CR 702.51a) on a real four-player board, and each test asserts the CR 734.1
 //! cancel outcome too. The counter test pins how much the record serializes.
 //!
 //! An action that reverses a mana ability before any cost payment records
@@ -73,7 +73,7 @@ const CONVOKERS: [(ObjectId, ManaColor); 3] = [
     (ObjectId(417), ManaColor::Green),
 ];
 
-/// CR 733.1: a recorded step serializes its changed-member value once per side
+/// CR 734.1: a recorded step serializes its changed-member value once per side
 /// (before and after the action) in each of two forms: the exact restoration
 /// form that cancellation replays, and the rules-projection form that loop
 /// detection compares (CR 104.4b).
@@ -412,7 +412,7 @@ fn chord_announced() -> GameRunner {
     runner
 }
 
-/// CR 733.1 + CR 601.2h: a discard cost, then mana taps, pins and an untap.
+/// CR 734.1 + CR 601.2h: a discard cost, then mana taps, pins and an untap.
 /// Every recorded step matches the complete record, including the steps where
 /// the discarded card and the spell are shared yet named by the folded
 /// inverse. Canceling returns the card and the spell to hand.
@@ -482,7 +482,7 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// CR 733.1 + CR 601.2h: paying 3 life writes no object, so its record
+/// CR 734.1 + CR 601.2h: paying 3 life writes no object, so its record
 /// serializes none; canceling after a mana tap restores the life.
 #[test]
 fn life_cost_records_match_the_complete_record_and_cancel_restores_life() {
@@ -519,7 +519,7 @@ fn life_cost_records_match_the_complete_record_and_cancel_restores_life() {
     ));
 }
 
-/// CR 733.1: once a mana ability reveals a library card, the cast can no
+/// CR 734.1: once a mana ability reveals a library card, the cast can no
 /// longer be reversed. The steps before match the complete record, the
 /// barrier step builds no value, and the cancel is refused.
 #[test]
@@ -567,7 +567,7 @@ fn a_library_reveal_bars_undo_after_matching_records() {
     );
 }
 
-/// CR 733.1 + CR 118.9: electing Force of Will's alternative cost pays its
+/// CR 734.1 + CR 118.9: electing Force of Will's alternative cost pays its
 /// life at once. That step records like the complete record, and canceling
 /// refunds the life.
 #[test]
@@ -652,7 +652,7 @@ fn an_alternative_cost_election_records_like_the_complete_record_and_cancel_refu
     ));
 }
 
-/// CR 733.1 + CR 702.51a: convoking Chord's three green pips with three green
+/// CR 734.1 + CR 702.51a: convoking Chord's three green pips with three green
 /// creatures on a real four-player board records like the complete record at
 /// every tap, with the shared deck pools left out, and canceling untaps them.
 #[test]
@@ -805,7 +805,7 @@ fn cast_manually(runner: &mut GameRunner, spell: ObjectId) -> CastUndoRecordCoun
     )
 }
 
-/// CR 601.2g + CR 733.1: with no cost paid, untapping a land reverses its mana
+/// CR 601.2g + CR 734.1: with no cost paid, untapping a land reverses its mana
 /// ability and records nothing. Pinning and unpinning pool mana record nothing
 /// either. Canceling is accepted, keeps the untap, and keeps the other land's
 /// legal mana activation.
@@ -855,7 +855,7 @@ fn untapping_a_land_before_any_cost_payment_records_nothing_and_cancel_keeps_it_
     assert!(reversal(runner.state()).is_some(), "the cast is still open");
     let untap_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 733.1 + CR 733.2: the cancel is accepted and the spell returns to
+    // CR 734.1 + CR 734.2: the cancel is accepted and the spell returns to
     // hand. b stays untapped with its mana gone; a's activation is kept.
     runner
         .act(GameAction::CancelCast)
@@ -869,13 +869,13 @@ fn untapping_a_land_before_any_cost_payment_records_nothing_and_cancel_keeps_it_
     assert!(!state.objects[&c].tapped);
     assert_eq!(pool(state), vec![(a, ManaType::Red)]);
 
-    // CR 601.2g + CR 733.1: the untap reversed b's mana ability and paid no
+    // CR 601.2g + CR 734.1: the untap reversed b's mana ability and paid no
     // cost, so it recorded nothing.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
 }
 
-/// CR 733.1: after a painland's mana ability, untapping a basic land and
+/// CR 734.1: after a painland's mana ability, untapping a basic land and
 /// canceling keeps the land untapped with its mana gone, while the painland's
 /// own activation, and its damage, are kept.
 #[test]
@@ -914,7 +914,7 @@ fn untapping_after_a_painland_activation_keeps_the_painland_and_its_damage() {
     assert!(!runner.state().objects[&m].tapped, "the untap ran");
     let untap_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 733.1 + CR 733.2: the Mountain stays untapped and its mana stays out
+    // CR 734.1 + CR 734.2: the Mountain stays untapped and its mana stays out
     // of the pool; the Forge's activation and its damage stay.
     runner
         .act(GameAction::CancelCast)
@@ -928,12 +928,12 @@ fn untapping_after_a_painland_activation_keeps_the_painland_and_its_damage() {
     assert_eq!(runner.life(P0), 19);
     assert_eq!(pool(runner.state()), vec![(forge, ManaType::Red)]);
 
-    // CR 601.2g + CR 733.1: the untap paid no cost, so it recorded nothing.
+    // CR 601.2g + CR 734.1: the untap paid no cost, so it recorded nothing.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
 }
 
-/// CR 733.1 + CR 702.51a: a land untapped before the first payment is not in
+/// CR 734.1 + CR 702.51a: a land untapped before the first payment is not in
 /// the inverse that payment begins. Canceling refunds the convoke tap and
 /// leaves the land untapped with its mana gone.
 #[test]
@@ -996,7 +996,7 @@ fn untapping_before_a_convoke_payment_leaves_the_land_out_of_the_inverse() {
     assert!(runner.state().objects[&elves[0]].tapped);
     let convoke_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 702.51a + CR 733.1: the convoke payment is refunded; the Forest,
+    // CR 702.51a + CR 734.1: the convoke payment is refunded; the Forest,
     // reversed before any payment, stays untapped with no mana back.
     runner
         .act(GameAction::CancelCast)
@@ -1009,7 +1009,7 @@ fn untapping_before_a_convoke_payment_leaves_the_land_out_of_the_inverse() {
     assert!(!state.objects[&forest].tapped);
     assert!(pool(state).is_empty());
 
-    // CR 601.2g + CR 733.1: the untap paid no cost, so it recorded nothing;
+    // CR 601.2g + CR 734.1: the untap paid no cost, so it recorded nothing;
     // the convoke tap is the first payment and starts the inverse.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
@@ -1193,7 +1193,7 @@ fn store_a_counter_event(
     (view.stored, state.waiting_for.clone())
 }
 
-/// CR 733.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism activations
+/// CR 734.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism activations
 /// then remove counters inside its mana payment. Taking the life first is this engine's order, which
 /// the test relies on; CR 601.2g has mana abilities activated before costs are paid. While the cast
 /// is open the live state holds those removals beside the descriptor. The descriptor is gone at the
@@ -1309,7 +1309,7 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     );
 }
 
-/// CR 602.2b + CR 733.1: Kopala makes Triskelion's cost depend on its target, so the activation is
+/// CR 602.2b + CR 734.1: Kopala makes Triskelion's cost depend on its target, so the activation is
 /// open at the target choice, over a state that stores an older `CounterAdded`. Choosing Serra
 /// Angel locks the cost and removes the counter, and the descriptor is gone when that action
 /// returns.

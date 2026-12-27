@@ -580,7 +580,7 @@ fn scheming_symmetry_opposition_agent_exiles_every_opponents_find() {
             [(P1, p1_pick), (P2, other_pick)]
         } {
             assert_search(&runner, seat);
-            // CR 723.5: the Agent's controller submits each opponent's find.
+            // CR 724.5: the Agent's controller submits each opponent's find.
             assert_eq!(
                 engine::game::turn_control::authorized_submitter_for_player(runner.state(), seat),
                 P0

@@ -241,7 +241,7 @@ fn viewer_envelopes_disclose_suggestions_only_to_the_prompt_submitter() {
         .is_empty());
     let legacy: DerivedViews = serde_json::from_str("{}").unwrap();
     assert!(legacy.named_choice_suggestions.is_empty());
-    // CR 723.4: under turn control the controller submits for P0, but the
+    // CR 724.4: under turn control the controller submits for P0, but the
     // registered pool is information about cards outside the game, so
     // neither seat receives pool-derived suggestions.
     runner.state_mut().turn_decision_controller = Some(P1);

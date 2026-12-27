@@ -176,7 +176,7 @@ fn marvin_redonated_hankyu_damage_pays_from_hankyu() {
 /// activation resolves. Zero damage is then not dealt at all, so life is
 /// unchanged. Every assertion below is resolution evidence an
 /// abandon-after-tap defect cannot satisfy: the activation must reach target
-/// selection (CR 601.2c — a reversed payment per CR 602.2b + CR 733.1 never
+/// selection (CR 601.2c — a reversed payment per CR 602.2b + CR 734.1 never
 /// gets there), sit on the stack as Marvin's ability (CR 602.2a), and record
 /// its turn tally before the stack drains.
 #[test]
@@ -195,7 +195,7 @@ fn marvin_redonated_hankyu_damage_resolves_with_zero_counters() {
 
     // Announcement + payment complete: the composite cost ({T} plus remove
     // zero) pays, so the engine asks for the damage target. A payment failure
-    // would reverse the whole action (CR 602.2b + CR 733.1) and return to
+    // would reverse the whole action (CR 602.2b + CR 734.1) and return to
     // Priority with no target prompt.
     let marvin = b.marvin;
     b.runner

@@ -792,7 +792,7 @@ number of times this creature has mutated.";
         let outcome = runner.cast(spell).accept_optional().resolve();
         assert_eq!(object_zone(&runner, gift), Zone::Hand);
         if token_topmost {
-            // CR 730.3e + CR 108.2b: Leyline redirects only the absorbed card.
+            // CR 731.3e + CR 108.2b: Leyline redirects only the absorbed card.
             // Neither that exiled card nor the token that reached the graveyard is eligible.
             assert!(outcome.events().iter().any(|event| matches!(event,
                 GameEvent::ZoneChanged { object_id, to: Zone::Graveyard, .. } if *object_id == host
@@ -800,7 +800,7 @@ number of times this creature has mutated.";
             assert_eq!(object_zone(&runner, absorbed), Zone::Exile);
             assert!(!runner.state().objects.contains_key(&host));
         } else {
-            // CR 730.3c: both component cards are findable. Choose the absorbed card.
+            // CR 731.3c: both component cards are findable. Choose the absorbed card.
             assert_starfall_choice(runner.state(), spell, &[host, absorbed]);
             select_return(&mut runner, absorbed);
             assert_eq!(object_zone(&runner, host), Zone::Graveyard);

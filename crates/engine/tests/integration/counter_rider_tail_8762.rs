@@ -17,7 +17,7 @@
 //!    `cast_from_zone::graveyard_exile_rider_applies_to` once, when it chooses
 //!    the destination, and records the answer in `exile_rider_countered_ids`;
 //!    the provenance stamp reads that record (an Adventure spell changes face
-//!    between the two, CR 715.4). Thranduil's Decree ("If a PERMANENT spell is
+//!    between the two, CR 716.4). Thranduil's Decree ("If a PERMANENT spell is
 //!    countered this way") exiled a countered instant on `main`; it now goes
 //!    to its owner's graveyard (CR 701.6a), unstamped and without the
 //!    permission.
@@ -68,7 +68,7 @@ const DEVIOUS_COVER_UP: &str = "Counter target spell. If that spell is countered
 /// cast as `variant`. For `CastingVariant::Adventure` the object is
 /// the Adventure half (type `core`) with the creature face stored as its back
 /// face — the shape `counter::resolve` restores when the spell leaves the
-/// stack (CR 715.4).
+/// stack (CR 716.4).
 fn put_spell_on_stack_as(
     runner: &mut GameRunner,
     controller: PlayerId,
@@ -303,7 +303,7 @@ fn thranduils_decree_sends_a_countered_instant_to_the_graveyard_without_provenan
 /// The rider is applied to the spell AS CAST, and the answer is carried to the
 /// stamp rather than re-derived: an Adventure spell (Stomp, an instant) has its
 /// creature face (Bonecrusher Giant) restored by `counter::resolve` right after
-/// the destination is chosen (CR 715.4), so a stamp that re-asked "is it a
+/// the destination is chosen (CR 716.4), so a stamp that re-asked "is it a
 /// permanent spell?" afterwards would say yes about a card in the graveyard —
 /// publishing it as "exiled this way" and handing the free cast to a graveyard
 /// card. Review-round finding on this PR; the ledger

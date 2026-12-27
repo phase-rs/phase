@@ -1,7 +1,7 @@
 //! Regression for GitHub issue #3290 — Terra should revert to its front face
 //! after leaving the battlefield and blinking back.
 //!
-//! CR 712.14: A transforming double-faced card can only be transformed on the
+//! CR 712.11: A transforming double-faced card can only be transformed on the
 //! battlefield. When it leaves the battlefield, it reverts to its front face.
 
 use engine::game::scenario::{GameScenario, P0, P1};
@@ -68,7 +68,7 @@ fn terra_transformed_blink_returns_front_face() {
         let obj = runner.state().objects.get(&terra).expect("Terra in exile");
         assert!(
             !obj.transformed,
-            "Terra must revert to front face in exile (CR 712.14)"
+            "Terra must revert to front face in exile (CR 712.11)"
         );
         assert_eq!(obj.name, "Terra, Magical Adept");
     }

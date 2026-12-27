@@ -220,7 +220,7 @@ fn cryptex_collect_evidence_prompt_publishes_and_accepts_withdrawal() {
 
 /// CR 605.3a permits the inner mana-ability activation during the enclosing
 /// payment. Phase lets the player withdraw at the evidence prompt and reuses the
-/// CR 733.1 reversal path for that inner activation only, resuming the
+/// CR 734.1 reversal path for that inner activation only, resuming the
 /// enclosing mana-ability payment window; the enclosing activation then
 /// completes normally.
 #[test]

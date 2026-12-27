@@ -445,7 +445,7 @@ fn interactive_payment_keeps_the_announcement_its_targeting_event_recorded() {
     );
 }
 
-/// CR 733.1: a cast backed out at payment is undone — its announcement is
+/// CR 734.1: a cast backed out at payment is undone — its announcement is
 /// cleared, and a later cast gets a fresh one.
 ///
 /// Scope: the absent Wastes trigger is NOT an independent rollback witness.

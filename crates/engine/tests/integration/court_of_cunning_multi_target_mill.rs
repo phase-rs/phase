@@ -10,7 +10,7 @@
 //! of target players as the ability goes on the stack.
 //! CR 101.4 + CR 608.2c: the effect resolves once per chosen player.
 //! CR 614.1 + CR 608.2c: the "mills ten instead" rider replaces the mill
-//! during resolution. CR 725: monarch designation gates that rider.
+//! during resolution. CR 726: monarch designation gates that rider.
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -115,7 +115,7 @@ fn court_of_cunning_non_monarch_mills_two_for_each_targeted_player() {
     );
 }
 
-/// CR 614.1 + CR 725: When the controller is the monarch, every targeted player
+/// CR 614.1 + CR 726: When the controller is the monarch, every targeted player
 /// mills ten cards instead — and the "instead" replacement applies to each
 /// fanned-out player, not only the first.
 #[test]

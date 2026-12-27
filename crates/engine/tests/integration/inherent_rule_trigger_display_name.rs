@@ -1,7 +1,7 @@
 //! CR 113.7 defines an ability's source; these inherent triggered abilities have
 //! no source object by their own rules.
 //!
-//! CR 725.2 (monarch), CR 726.2 (initiative), CR 728.1 (rad counters) and
+//! CR 726.2 (monarch), CR 727.2 (initiative), CR 729.1 (rad counters) and
 //! CR 702.179d (speed) each say so in the same words — "these triggered
 //! abilities have no source". CR 113.8 instead defines an ability's controller;
 //! CR 901.8 separately gives Planechase's planeswalking ability no source. The
@@ -52,7 +52,7 @@ fn only_trigger_source_name(runner: &engine::game::scenario::GameRunner) -> Stri
     names.into_iter().next().expect("length was asserted")
 }
 
-/// CR 725.2: "At the beginning of the monarch's end step, that player draws a
+/// CR 726.2: "At the beginning of the monarch's end step, that player draws a
 /// card." No source.
 #[test]
 fn the_monarch_draw_trigger_names_its_own_source() {
@@ -68,7 +68,7 @@ fn the_monarch_draw_trigger_names_its_own_source() {
     assert_eq!(
         only_trigger_source_name(&runner),
         "The Monarch",
-        "CR 725.2's ability has no source object, so it names itself — otherwise \
+        "CR 726.2's ability has no source object, so it names itself — otherwise \
          the client has to invent a name"
     );
 }

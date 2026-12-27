@@ -184,7 +184,7 @@ fn and_joined_instruction_after_suffix_delayed_instruction_stays_sibling() {
     );
 }
 
-/// CR 508.1m + CR 511.2 + CR 712.14a: the Galleon attacks, stays on the
+/// CR 508.1m + CR 511.2 + CR 712.11a: the Galleon attacks, stays on the
 /// battlefield through combat, is exiled at end of combat, and returns with its
 /// back face up — a new, untapped object that isn't attacking.
 #[test]
@@ -236,7 +236,7 @@ fn conquerors_galleon_returns_transformed_after_end_of_combat_exile() {
     );
     assert!(
         foothold.transformed,
-        "CR 712.14a: it returns with its back face up"
+        "CR 712.11a: it returns with its back face up"
     );
     assert_eq!(foothold.name, "Conqueror's Foothold");
     assert!(

@@ -9,7 +9,7 @@
 //!
 //! No row covers the stack or the command zone. A card that is a land and another
 //! type can't be cast (CR 305.9), and an Adventure land card has only its
-//! Adventure's characteristics on the stack (CR 715.3b).
+//! Adventure's characteristics on the stack (CR 716.3b).
 //! `same_is_true_type_statics.rs` covers those zones of the shared list.
 
 use engine::ai_support::legal_actions_full;

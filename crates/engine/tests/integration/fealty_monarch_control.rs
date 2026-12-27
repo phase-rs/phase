@@ -9,10 +9,10 @@
 //! controller tracks the monarch with no other game action — via the effect
 //! path (a "you become the monarch" spell cast through the pipeline, which
 //! covers Fealty's own ETB and every monarch-maker) and via the combat path
-//! (CR 725.2: a creature dealing combat damage to the monarch steals the
-//! crown through the synthetic trigger). Row 4 (CR 725.5): vacant designation
+//! (CR 726.2: a creature dealing combat damage to the monarch steals the
+//! crown through the synthetic trigger). Row 4 (CR 726.5): vacant designation
 //! leaves control at base, and a later crowning applies with no reinstall
-//! (liveness, not latch). Elimination (CR 725.4): succession to the active
+//! (liveness, not latch). Elimination (CR 726.4): succession to the active
 //! player (sole survivor in 2P; active-over-turn-order in 3P) — control
 //! follows. The no-players-left vacancy sub-branch is unreachable in a live
 //! game (it ends the game) and is covered at unit level instead.
@@ -160,7 +160,7 @@ fn fealty_vacant_then_crowned_by_effect() {
     assert_eq!(
         controller_of(&runner, host),
         P0,
-        "CR 725.5: vacant designation leaves control at base"
+        "CR 726.5: vacant designation leaves control at base"
     );
 
     cast_coronation(&mut runner, coronation);
@@ -180,7 +180,7 @@ fn fealty_vacant_then_crowned_by_effect() {
     );
 }
 
-/// Row 2 (combat path, CR 725.2): P1 monarch holds the host; P0's brute hits
+/// Row 2 (combat path, CR 726.2): P1 monarch holds the host; P0's brute hits
 /// P1 unblocked, the crown steals to P0, and control follows with no other
 /// game action. The enchanted host cannot attack P1 itself ("can't attack
 /// you") and has no other legal attack, so declaring only the brute is legal.
@@ -247,7 +247,7 @@ fn fealty_control_follows_combat_steal() {
 
     // Anti-vacuity: the staged attack was consumed by a declaration (not
     // skipped) and P1's life dropped below starting — the brute attacked and
-    // dealt combat damage, which is what steals the crown (CR 725.2), rather
+    // dealt combat damage, which is what steals the crown (CR 726.2), rather
     // than the crown moving some other way.
     assert!(
         attack.is_none(),
@@ -267,7 +267,7 @@ fn fealty_control_follows_combat_steal() {
     assert_eq!(
         runner.state().monarch,
         Some(P0),
-        "CR 725.2: combat damage to the monarch steals the crown"
+        "CR 726.2: combat damage to the monarch steals the crown"
     );
     flush_layers(runner.state_mut());
     assert_eq!(
@@ -277,7 +277,7 @@ fn fealty_control_follows_combat_steal() {
     );
 }
 
-/// CR 725.4 succession with a sole survivor (2P): the P1 monarch is
+/// CR 726.4 succession with a sole survivor (2P): the P1 monarch is
 /// eliminated — the active player P0 (the only player left) succeeds and
 /// control follows without replaying the Aura.
 #[test]
@@ -297,7 +297,7 @@ fn fealty_sole_survivor_succeeds() {
     assert_eq!(
         runner.state().monarch,
         Some(P0),
-        "CR 725.4: the active player succeeds, even as sole survivor"
+        "CR 726.4: the active player succeeds, even as sole survivor"
     );
     flush_layers(runner.state_mut());
     assert_eq!(
@@ -307,7 +307,7 @@ fn fealty_sole_survivor_succeeds() {
     );
 }
 
-/// CR 725.4 succession branch (3P): the P1 monarch is eliminated — the active
+/// CR 726.4 succession branch (3P): the P1 monarch is eliminated — the active
 /// player P0 succeeds and control follows without replaying the Aura.
 /// Fealty's controller P2 is never the monarch: the designation source is
 /// independent of the Aura's source.
@@ -355,7 +355,7 @@ fn fealty_monarch_eliminated_successor_takes_control() {
     assert_eq!(
         runner.state().monarch,
         Some(P0),
-        "CR 725.4: active player succeeds the eliminated monarch"
+        "CR 726.4: active player succeeds the eliminated monarch"
     );
     flush_layers(runner.state_mut());
     assert_eq!(
@@ -365,7 +365,7 @@ fn fealty_monarch_eliminated_successor_takes_control() {
     );
 }
 
-/// CR 800.4a + CR 611.2a + CR 725.5 (Matt R7-F3): a designation-anchored
+/// CR 800.4a + CR 611.2a + CR 726.5 (Matt R7-F3): a designation-anchored
 /// control transient gives control to the LIVE holder, not the installer, so
 /// the installer's departure must not end it while the holder survives.
 /// P0 installs the transient on P2's host; monarch P1 holds it. P0 leaves:
@@ -403,7 +403,7 @@ fn designation_control_survives_installer_departure_when_holder_survives() {
     );
 }
 
-/// CR 800.4a + CR 725.4/725.5 (Matt R7-F3, symmetric case): when the HOLDER
+/// CR 800.4a + CR 726.4/726.5 (Matt R7-F3, symmetric case): when the HOLDER
 /// leaves, the transient ends even though the installer survives — at
 /// departure it was giving the leaver control. P2 installs the transient on
 /// its own host; monarch P0 holds it. P0 leaves: succession crowns P1, but
@@ -430,7 +430,7 @@ fn designation_control_ends_when_holder_leaves_despite_surviving_installer() {
     assert_eq!(
         runner.state().monarch,
         Some(P1),
-        "reach guard: CR 725.4 succession must have crowned P1, proving the \
+        "reach guard: CR 726.4 succession must have crowned P1, proving the \
          test crossed the succession path the prune must see past"
     );
     flush_layers(runner.state_mut());
@@ -472,7 +472,7 @@ fn designation_control_ends_when_installer_and_holder_leave_together() {
     assert_eq!(controller_of(&runner, host), P2);
 }
 
-/// CR 800.4a + CR 611.2a + CR 725.5 (Matt R7-F3, vacant case): with no
+/// CR 800.4a + CR 611.2a + CR 726.5 (Matt R7-F3, vacant case): with no
 /// monarch the transient gives NOBODY control, so no departure ends it — it
 /// persists for its stated duration and a later crowning applies with no
 /// reinstall. P0 installs on P2's host with the throne vacant, then leaves:
@@ -491,7 +491,7 @@ fn designation_control_vacancy_survives_installer_departure() {
     assert_eq!(
         controller_of(&runner, host),
         P2,
-        "reach guard: CR 725.5 vacant designation leaves control at base"
+        "reach guard: CR 726.5 vacant designation leaves control at base"
     );
 
     eliminate_via_sba(&mut runner, P0);

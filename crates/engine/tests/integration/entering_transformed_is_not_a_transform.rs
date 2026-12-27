@@ -1,4 +1,4 @@
-//! CR 712.14a + CR 701.27a: a permanent that enters the battlefield transformed
+//! CR 712.11a + CR 701.27a: a permanent that enters the battlefield transformed
 //! enters with its back face up; it does not transform. "Whenever a permanent you
 //! control transforms" abilities see a real transform but not such an entry
 //! (Brutal Cathar ruling: "It won't enter with its daybound face up and then
@@ -233,7 +233,7 @@ fn disturb_resolving_back_face_up_is_not_a_transform() {
     );
 }
 
-/// CR 712.14a: Startled Awake put onto the battlefield transformed enters back face
+/// CR 712.11a: Startled Awake put onto the battlefield transformed enters back face
 /// up, and that entry is not a transform.
 #[test]
 fn put_onto_the_battlefield_transformed_is_not_a_transform() {

@@ -466,7 +466,7 @@ fn manual_abort() {
     activate(&mut r, lands[1]);
     assert!(r.state().objects[&lands[1]].tapped);
     r.act(GameAction::CancelCast).unwrap();
-    // CR 733.1: legal mana activations may stand. Cancellation removes the
+    // CR 734.1: legal mana activations may stand. Cancellation removes the
     // declaration and leaves both Mountains' unspent mana available.
     assert!(lands.iter().all(|land| r.state().objects[land].tapped));
     assert_eq!(r.state().players[0].mana_pool.total(), 5);

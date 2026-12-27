@@ -732,7 +732,7 @@ fn ending_one_licids_effect_leaves_the_other_licid_untouched() {
     );
 }
 
-/// CR 733 replay must advance every identity allocator represented by a
+/// CR 734 replay must advance every identity allocator represented by a
 /// continuous-effect install. Otherwise replaying a Licid activation would
 /// restore the effect with group N while leaving N available for the next live
 /// activation, making one later payment end two unrelated effects.
@@ -1390,7 +1390,7 @@ fn a_non_attach_intervening_clause_still_reaches_back_to_the_animation() {
 //     STANDING one — it is legal for as long as the effect lives, so letting it
 //     fall through would permanently disable own-upkeep/draw auto-pass.
 //   * `flat_actions_have_meaningful_priority` deliberately keeps `_ => true`,
-//     because CR 732.4 + CR 104.4b make an optional action a legitimate
+//     because CR 733.4 + CR 104.4b make an optional action a legitimate
 //     loop-breaker and the loop-detection firewall reads that primitive. The
 //     price is that the permission HOLDS priority at other windows — which is
 //     exactly the shipped treatment of `TurnFaceUp` (CR 116.2b), the other
@@ -1523,7 +1523,7 @@ fn a_standing_pay_to_end_permission_holds_priority_at_the_opponents_end_step() {
     );
     assert!(
         !engine::ai_support::auto_pass_recommended(runner.state(), &actions),
-        "CR 732.4 + CR 104.4b: `flat_actions_have_meaningful_priority` keeps \
+        "CR 733.4 + CR 104.4b: `flat_actions_have_meaningful_priority` keeps \
          `_ => true` because the loop-detection firewall needs an optional \
          loop-breaker to count. The consequence — a live permission holds \
          priority outside own upkeep/draw — is deliberate and matches the \

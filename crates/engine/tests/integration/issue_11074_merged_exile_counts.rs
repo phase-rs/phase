@@ -1,6 +1,6 @@
 //! Issue #11074 — a merged permanent exiled by an effect counts once, not once
 //! per component, for permanent/creature-noun "for each ... exiled this way"
-//! counts (CR 730.3: one permanent leaves the battlefield, its components are
+//! counts (CR 731.3: one permanent leaves the battlefield, its components are
 //! put into the appropriate zone). Witnesses: Declaration in Stone
 //! ("investigates for each nontoken creature exiled this way") and Abdel
 //! Adrian ("a Soldier token for each permanent exiled this way"), both with
@@ -9,7 +9,7 @@
 //! guard in `filtered_tracked_set_size`; Abdel's ordinary interactive exile
 //! publishes the single selected id, so that board is preservation coverage.
 //!
-//! The token-order boards pin CR 730.2d: a merged permanent containing a
+//! The token-order boards pin CR 731.2d: a merged permanent containing a
 //! token is a token only if the topmost component is a token — Gemrazer over
 //! a Squirrel token is nontoken (one Clue), the Squirrel over Gemrazer is a
 //! token (zero Clues).
@@ -191,7 +191,7 @@ fn declaration_in_stone_exiling_a_two_card_merged_permanent_investigates_once() 
         outcome.final_waiting_for()
     );
 
-    // CR 730.3: both physical cards reach exile…
+    // CR 731.3: both physical cards reach exile…
     for component in [grizzly, gemrazer] {
         assert_eq!(
             runner.state().objects[&component].zone,
@@ -272,7 +272,7 @@ fn squirrel_token_pile(side: MergeSide) -> (GameRunner, ObjectId, ObjectId, Obje
 
 #[test]
 fn declaration_in_stone_gemrazer_over_squirrel_token_is_nontoken_and_investigates_once() {
-    // CR 730.2d: the topmost component (Gemrazer, a card) is not a token, so
+    // CR 731.2d: the topmost component (Gemrazer, a card) is not a token, so
     // the merged permanent is nontoken — Declaration investigates for it.
     let (mut runner, gemrazer, token, declaration) = squirrel_token_pile(MergeSide::Top);
 
@@ -301,7 +301,7 @@ fn declaration_in_stone_gemrazer_over_squirrel_token_is_nontoken_and_investigate
 
 #[test]
 fn declaration_in_stone_squirrel_token_over_gemrazer_is_a_token_and_never_investigates() {
-    // CR 730.2d: the topmost component (the Squirrel token) is a token, so
+    // CR 731.2d: the topmost component (the Squirrel token) is a token, so
     // the merged permanent is a token — "nontoken creature" never counts it.
     let (mut runner, gemrazer, token, declaration) = squirrel_token_pile(MergeSide::Bottom);
 
@@ -361,13 +361,13 @@ fn abdel_adrian_exiling_a_merged_permanent_creates_one_soldier() {
             panic!("Abdel Adrian's enters trigger must park on its exile choice, got {other:?}")
         }
     };
-    // CR 730.2b: The merged pile is one permanent. Select its survivor.
+    // CR 731.2b: The merged pile is one permanent. Select its survivor.
     assert!(
         offered.contains(&grizzly),
         "the choice offers the merged permanent's survivor: {offered:?}"
     );
 
-    // Exiling the survivor exiles the whole merged permanent (CR 730.3).
+    // Exiling the survivor exiles the whole merged permanent (CR 731.3).
     runner
         .act(GameAction::SelectCards {
             cards: vec![grizzly],
@@ -385,7 +385,7 @@ fn abdel_adrian_exiling_a_merged_permanent_creates_one_soldier() {
     assert_eq!(
         soldiers_controlled(runner.state(), P0),
         1,
-        "one permanent exiled this way makes one Soldier (CR 730.3)"
+        "one permanent exiled this way makes one Soldier (CR 731.3)"
     );
     assert_eq!(
         runner.state().objects[&abdel].zone,
@@ -543,7 +543,7 @@ fn gruff_triplets_original_trigger_rechecks_its_own_incarnation_not_the_later_pi
     );
 
     // Dirge Bat for mutate onto the returned Triplets, copied by Double
-    // Major. The copy merges on top (token-topped pile, CR 730.2d), the
+    // Major. The copy merges on top (token-topped pile, CR 731.2d), the
     // original underneath.
     runner
         .cast(dirge_bat)

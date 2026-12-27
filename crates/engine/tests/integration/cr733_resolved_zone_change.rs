@@ -238,7 +238,7 @@ fn production_change_zone_pipeline_records_the_transition_command() {
 const TREASURE_CRUISE_ORACLE: &str =
     "Delve (Each card you exile from your graveyard while casting this spell pays for {1}.)\nDraw three cards.";
 
-/// CR 733.1 + CR 601.2h: a cancelled delve cast journals no zone change for the
+/// CR 734.1 + CR 601.2h: a cancelled delve cast journals no zone change for the
 /// selected cards, so replaying every journaled command from the pre-cast state
 /// reproduces the live turn ledger and zones, including a later real move.
 #[test]

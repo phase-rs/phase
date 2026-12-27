@@ -771,7 +771,7 @@ const MACH_1: &str = "Flying\nWhen MACH-1 enters and whenever you gain life, sur
 const THRABEN_GARGOYLE: &str = "Defender\n{6}: Transform this creature.";
 
 /// The activation paragraph of Jill, Shiva's Dominant: a production return of a
-/// double-faced card to the battlefield transformed (CR 712.14a — event "a permanent
+/// double-faced card to the battlefield transformed (CR 712.11a — event "a permanent
 /// you control enters transformed"). Her ETB paragraph is not under test.
 const JILL_RETURN_TRANSFORMED: &str = "{3}{U}{U}, {T}: Exile Jill, then return it to the battlefield transformed under its owner's control. Activate only as a sorcery.";
 
@@ -1225,7 +1225,7 @@ fn mach_1_entering_spends_its_life_gain_half() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 603.2h + CR 601.2i + CR 733.1: a "you may cast …" indicated action is taken
+// CR 603.2h + CR 601.2i + CR 734.1: a "you may cast …" indicated action is taken
 // when the spell becomes cast. Offering the cast is not casting: a declined offer,
 // a rejected election or a cancelled cast is reversed and spends nothing.
 // ---------------------------------------------------------------------------
@@ -1351,7 +1351,7 @@ fn emet_selch_declined_cast_offer_does_not_spend_the_limit() {
     assert_settled_priority(&runner, "after declining the cast offer");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: an offered cast that is not cast takes no indicated action"
+        "CR 734.1: an offered cast that is not cast takes no indicated action"
     );
     assert_eq!(runner.state().objects[&test_draw].zone, Zone::Graveyard);
 
@@ -1405,7 +1405,7 @@ fn emet_selch_cancelled_cast_spends_nothing_and_a_completed_cast_spends_the_limi
     assert_settled_priority(&runner, "after cancelling the cast");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: a cancelled cast is reversed and takes no indicated action"
+        "CR 734.1: a cancelled cast is reversed and takes no indicated action"
     );
     assert_eq!(runner.state().objects[&test_draw].zone, Zone::Graveyard);
 
@@ -1938,7 +1938,7 @@ fn planetarium_free_cast_spends_the_limit_when_the_spell_becomes_cast() {
     assert_settled_priority(&runner, "no further Planetarium prompt this turn");
 }
 
-/// P2: a free cast cancelled at its target choice is reversed (CR 733.1): the
+/// P2: a free cast cancelled at its target choice is reversed (CR 734.1): the
 /// looked-at card returns to the library, no action is taken, and the next scry
 /// triggers Planetarium again.
 #[test]
@@ -1972,7 +1972,7 @@ fn planetarium_cancelled_free_cast_does_not_spend_the_limit() {
     assert_settled_priority(&runner, "after cancelling the free cast");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: a cancelled cast is reversed and takes no indicated action"
+        "CR 734.1: a cancelled cast is reversed and takes no indicated action"
     );
     assert_eq!(
         runner.state().objects[&looked].zone,

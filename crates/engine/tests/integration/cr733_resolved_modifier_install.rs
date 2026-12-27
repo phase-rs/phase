@@ -1190,7 +1190,7 @@ fn a_concession_journals_the_end_of_the_leavers_control_effect() {
     );
 }
 
-/// CR 733.1 + CR 104.3a + CR 800.4a: P2 concedes while P0's Bitter Triumph waits for mana, and P0
+/// CR 734.1 + CR 104.3a + CR 800.4a: P2 concedes while P0's Bitter Triumph waits for mana, and P0
 /// then cancels it. The cancel reverses the cast and its 3-life payment, but not the concession,
 /// so the `Retire` the concession journaled survives it.
 #[test]

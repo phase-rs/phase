@@ -1218,7 +1218,7 @@ fn a_delayed_exclusion_expires_when_its_referent_blinks() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 104.4b + CR 732.2a: the pin under loop comparison.
+// CR 104.4b + CR 733.2a: the pin under loop comparison.
 //
 // The resolver distinguishes a delayed trigger whose pin still names the live
 // recipient from one whose recipient left and returned (CR 603.7c: "it's a new
@@ -1367,7 +1367,7 @@ fn assert_different_loop_positions(stale: &GameState, live: &GameState, what: &s
     }
 }
 
-/// CR 603.7c + CR 104.4b + CR 732.2a: Ohran Viper ("Whenever this creature deals
+/// CR 603.7c + CR 104.4b + CR 733.2a: Ohran Viper ("Whenever this creature deals
 /// combat damage to a creature, destroy that creature at end of combat. Whenever
 /// this creature deals combat damage to a player, you may draw a card.") is
 /// blocked by Wall of Stone ("Defender") and damages it; Ephemerate ("Exile
@@ -1549,7 +1549,7 @@ fn with_live_source(stale: &GameState, source: ObjectId) -> GameState {
     live
 }
 
-/// CR 400.7 + CR 104.4b + CR 732.2a: Ball Lightning ("At the beginning of the end
+/// CR 400.7 + CR 104.4b + CR 733.2a: Ball Lightning ("At the beginning of the end
 /// step, sacrifice this creature.") has its end-step trigger on the stack when
 /// Ephemerate ("Exile target creature you control, then return it to the
 /// battlefield under its owner's control." plus Rebound) blinks it. The returned

@@ -415,7 +415,7 @@ fn reach_narfi_chapter_one() -> (GameRunner, [ObjectId; 2], ObjectId) {
     let p1_creature = scenario.add_creature_to_graveyard(P1, "P1 Bear", 2, 2).id();
     let mut runner = scenario.build();
     // The Saga entered on an earlier turn with no lore counter yet; the next
-    // precombat main adds the first (CR 714.3c).
+    // precombat main adds the first (CR 715.3c).
     park_for_next_p0_precombat_main(&mut runner);
     runner.advance_to_phase(Phase::PreCombatMain);
     runner.pass_both_players();
@@ -569,7 +569,7 @@ fn king_narfis_betrayal_can_exile_nothing() {
 }
 
 /// Park the game at the end of P0's turn, so the next two `advance_to_phase`
-/// calls reach P1's, then P0's, precombat main (CR 714.3c).
+/// calls reach P1's, then P0's, precombat main (CR 715.3c).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;

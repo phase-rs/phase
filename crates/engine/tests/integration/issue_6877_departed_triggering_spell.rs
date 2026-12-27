@@ -756,7 +756,7 @@ fn older_storm_trigger_copies_its_own_cast_not_a_later_recast() {
     );
 }
 
-/// CR 712.8a: a spell cast as a modal back face, then departed (bounced by an
+/// CR 712.6a: a spell cast as a modal back face, then departed (bounced by an
 /// earlier trigger) — the copy must be of the back face, not the front.
 #[test]
 fn copy_of_bounced_modal_back_face_spell_is_the_back_face() {

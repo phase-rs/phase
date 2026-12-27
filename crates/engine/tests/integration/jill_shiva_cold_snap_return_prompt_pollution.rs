@@ -15,7 +15,7 @@
 //! preceding clause moved (CR 608.2c English anaphora + CR 400.7j public-zone
 //! findability) as `TargetFilter::SelfRef`, which rides the existing CR 400.7j
 //! relatch machinery: the recall auto-resolves the just-exiled Saga with no
-//! prompt, and the Saga re-enters front face up (CR 712.8a).
+//! prompt, and the Saga re-enters front face up (CR 712.6a).
 //!
 //! Why the chain set is polluted (and why the return leg must not read it):
 //!
@@ -57,7 +57,7 @@ I, II — Mesmerize — Target creature can't be blocked this turn.\n\
 III — Cold Snap — Tap all lands your opponents control. Exile Shiva, then return it to the battlefield (front face up).";
 
 /// The printed back face: `Shiva, Warden of Ice` 4/5, Enchantment Creature —
-/// Saga Elemental, {U}{R} identity. The chapter triggers and the CR 714.3a
+/// Saga Elemental, {U}{R} identity. The chapter triggers and the CR 715.3a
 /// ETB lore-counter replacement come from parsing the verbatim back-face
 /// Oracle text with the production parser.
 fn shiva_back_face() -> BackFaceData {
@@ -95,7 +95,7 @@ fn mana(kind: ManaType, n: usize) -> Vec<ManaUnit> {
 }
 
 /// Park the game at the end of P0's turn so the next `advance_to_phase` walks
-/// through P1's turn and back into a fresh P0 precombat main — the CR 714.3c
+/// through P1's turn and back into a fresh P0 precombat main — the CR 715.3c
 /// turn-based action that adds the Saga's next lore counter.
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
@@ -209,7 +209,7 @@ fn jill_shiva_cold_snap_returns_front_face_up_without_prompt() {
     // silently; the reach-guards below prove the transform completed.
     runner
         .activate(jill_id, activated_index)
-        // Declared intent for the CR 714.3a ETB lore counter's chapter I slot.
+        // Declared intent for the CR 715.3a ETB lore counter's chapter I slot.
         .target_object(blocker)
         .resolve();
 
@@ -225,7 +225,7 @@ fn jill_shiva_cold_snap_returns_front_face_up_without_prompt() {
         assert_eq!(shiva.name, "Shiva, Warden of Ice");
     }
 
-    // CR 714.3a + CR 714.3c: Shiva enters with a lore counter (chapter I
+    // CR 715.3a + CR 715.3c: Shiva enters with a lore counter (chapter I
     // fired during the activation) and each subsequent precombat main adds
     // the next one. Two additional ticks are needed; four iterations are
     // allowed for robustness.
@@ -281,7 +281,7 @@ fn jill_shiva_cold_snap_returns_front_face_up_without_prompt() {
         returned,
         "chapter III must complete: the Saga must be back front face up"
     );
-    // The resolution window is P0's precombat main (CR 714.3c cadence),
+    // The resolution window is P0's precombat main (CR 715.3c cadence),
     // settled at priority with an empty stack.
     assert_eq!(runner.state().active_player, P0, "the walk must end at P0");
     assert_eq!(
@@ -316,7 +316,7 @@ fn jill_shiva_cold_snap_returns_front_face_up_without_prompt() {
     );
     assert!(
         !jill.transformed,
-        "the Saga returns front face up (CR 712.8a)"
+        "the Saga returns front face up (CR 712.6a)"
     );
     assert_eq!(jill.name, "Jill, Shiva's Dominant");
     assert_eq!(jill.controller, P0, "controlled by P0");

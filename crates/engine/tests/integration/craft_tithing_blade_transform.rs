@@ -6,7 +6,7 @@
 //!   1. enriches `Keyword::Craft` to carry the materials class + count,
 //!   2. synthesizes a sorcery-speed activated ability whose cost is
 //!      `Composite[Mana, Exile{SelfRef}, ExileMaterials]` and whose effect
-//!      returns the card from exile transformed (CR 712.14a), and
+//!      returns the card from exile transformed (CR 712.11a), and
 //!   3. wires an interactive `WaitingFor::PayCost { kind: ExileMaterials }`
 //!      detour so the player chooses which materials to exile across the
 //!      battlefield/graveyard union (CR 702.167b).
@@ -20,7 +20,7 @@
 //!
 //! CR 702.167a/b: Craft is a sorcery-speed activated ability that exiles the
 //! source plus materials and returns the card transformed.
-//! CR 712.14 / 712.14a: a DFC put onto the battlefield transformed enters back
+//! CR 712.11 / 712.11a: a DFC put onto the battlefield transformed enters back
 //! face up.
 
 use engine::game::game_object::BackFaceData;
@@ -275,7 +275,7 @@ fn craft_rejected_with_zero_eligible_materials() {
     );
 }
 
-/// CR 702.167a/b + CR 712.14a: The real Tithing Blade crafts into Consuming
+/// CR 702.167a/b + CR 712.11a: The real Tithing Blade crafts into Consuming
 /// Sepulcher (transformed). Skipped when the card DB is unavailable.
 #[test]
 fn tithing_blade_crafts_into_transformed_sepulcher() {
@@ -359,7 +359,7 @@ fn tithing_blade_crafts_into_transformed_sepulcher() {
     );
     assert!(
         blade_obj.transformed,
-        "the blade must return transformed into Consuming Sepulcher (CR 712.14a)"
+        "the blade must return transformed into Consuming Sepulcher (CR 712.11a)"
     );
 }
 
@@ -377,7 +377,7 @@ fn consuming_sepulcher_back_face() -> BackFaceData {
         loyalty: None,
         printed_loyalty: None,
         defense: None,
-        // CR 712.14a: the back face is the permanent that exists after return.
+        // CR 712.11a: the back face is the permanent that exists after return.
         // Consuming Sepulcher is an Enchantment — distinct core type from the
         // front-face Artifact so the test can assert identity flipped.
         card_types: CardType {
@@ -403,7 +403,7 @@ fn consuming_sepulcher_back_face() -> BackFaceData {
     }
 }
 
-/// CR 702.167a + CR 712.14a: The discriminating end-to-end regression for
+/// CR 702.167a + CR 712.11a: The discriminating end-to-end regression for
 /// #1516 — entirely offline. Crafting the blade exiles it plus the chosen
 /// material, then returns the blade to the battlefield **transformed** into its
 /// back face (Consuming Sepulcher); the material stays in exile.
@@ -528,7 +528,7 @@ fn craft_returns_blade_transformed_and_front_etb_does_not_refire() {
         "the chosen creature material must remain exiled (CR 702.167a)"
     );
 
-    // CR 712.14a: the blade returns to the battlefield transformed, now the
+    // CR 712.11a: the blade returns to the battlefield transformed, now the
     // back face (Consuming Sepulcher).
     let blade_obj = &runner.state().objects[&blade_id];
     assert_eq!(
@@ -538,18 +538,18 @@ fn craft_returns_blade_transformed_and_front_etb_does_not_refire() {
     );
     assert!(
         blade_obj.transformed,
-        "the blade must return transformed into Consuming Sepulcher (CR 712.14a)"
+        "the blade must return transformed into Consuming Sepulcher (CR 712.11a)"
     );
     assert_eq!(
         blade_obj.name, "Consuming Sepulcher",
-        "the returned permanent's identity is the back face (CR 712.14a)"
+        "the returned permanent's identity is the back face (CR 712.11a)"
     );
     assert!(
         blade_obj
             .card_types
             .core_types
             .contains(&CoreType::Enchantment),
-        "the returned permanent carries the back face's card types (CR 712.14a)"
+        "the returned permanent carries the back face's card types (CR 712.11a)"
     );
 
     // CR 603.6a: the returnee is the back face, a new object whose abilities are
@@ -559,7 +559,7 @@ fn craft_returns_blade_transformed_and_front_etb_does_not_refire() {
         runner.state().objects[&opp_creature_id].zone,
         Zone::Battlefield,
         "the front-face ETB must not re-fire on the transform-return — the \
-         opponent's creature must survive (CR 603.6a / CR 712.14a)"
+         opponent's creature must survive (CR 603.6a / CR 712.11a)"
     );
 
     // No front-face-ETB sacrifice ability should be sitting on the stack either.

@@ -1,8 +1,8 @@
-//! CR 701.27f + CR 707.10: a COPY of an activated ability captures its source's
+//! CR 701.27g + CR 707.10: a COPY of an activated ability captures its source's
 //! transformation generation at **copy-creation** time, not at the time the
 //! original ability was put onto the stack.
 //!
-//! CR 701.27f: "If an activated or triggered ability of a permanent ... tries to
+//! CR 701.27g: "If an activated or triggered ability of a permanent ... tries to
 //! transform it, the permanent does so only if it hasn't transformed or
 //! converted since the ability was put onto the stack." Copying such an ability
 //! puts a NEW ability onto the stack (CR 707.10), so the copy's own
@@ -24,7 +24,7 @@
 //!     you control. You may choose new targets for the copy."
 //!
 //! Thraben Gargoyle is printed as an Artifact Creature; this fixture builds it
-//! as a plain creature because the CR 701.27f guard in `transform_effect.rs`
+//! as a plain creature because the CR 701.27g guard in `transform_effect.rs`
 //! keys on `back_face` and `transformation_count`, never on card types.
 //!
 //! Stack ordering is the whole point. Activating in the order A1 → Lithoform
@@ -34,7 +34,7 @@
 //!   2. Lithoform copies A1 — the COPY is stamped at THIS moment.
 //!   3. the COPY resolves — generation 1 -> 2, but only if it was stamped 1.
 //!   4. A1 resolves — it is stamped 0 and the generation is now 2, so
-//!      CR 701.27f correctly ignores it.
+//!      CR 701.27g correctly ignores it.
 //!
 //! Reverting `push_copy_to_stack` to the `is_none()`-guarded stamp leaves the
 //! COPY carrying A1's generation 0 while the live generation is 1, so step 3
@@ -135,7 +135,7 @@ fn setup() -> (GameRunner, ObjectId, ObjectId) {
     (runner, gargoyle, lithoform)
 }
 
-/// CR 701.27f + CR 707.10: the copy of the Gargoyle's transform ability is
+/// CR 701.27g + CR 707.10: the copy of the Gargoyle's transform ability is
 /// created AFTER an intervening transform, so it captures the post-transform
 /// generation and its own transform instruction is NOT ignored.
 #[test]
@@ -264,7 +264,7 @@ fn copied_transform_ability_captures_copy_time_generation() {
         "A2 must have transformed the Gargoyle at least once before the copy was created"
     );
 
-    // THE DISCRIMINATOR (CR 701.27f + CR 707.10). The copy was stamped with the
+    // THE DISCRIMINATOR (CR 701.27g + CR 707.10). The copy was stamped with the
     // generation as of copy-creation time (1), which still matches when it
     // resolves, so it transforms the Gargoyle a second time. Under the
     // `is_none()`-guarded stamp the copy inherits A1's generation 0, no longer

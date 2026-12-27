@@ -504,7 +504,7 @@ fn dina_bonus_stays_on_a_dynamic_base_power_setter() {
     assert_eq!(power_toughness(&runner, mob), (Some(3), Some(3)));
 }
 
-/// CR 718.3b + CR 613.4c: a prototyped spell and its permanent are 3/2, and the
+/// CR 719.3b + CR 613.4c: a prototyped spell and its permanent are 3/2, and the
 /// bonus applies to both.
 #[test]
 fn dina_bonus_stays_on_a_prototyped_creature() {
@@ -953,7 +953,7 @@ fn baird_counts_the_bonus_on_an_ordinary_creature() {
     );
 }
 
-/// CR 715.3b + CR 715.4 + CR 208.4b: the Adventure half does not take the bonus out of
+/// CR 716.3b + CR 716.4 + CR 208.4b: the Adventure half does not take the bonus out of
 /// the Giant, and does not turn it into base power.
 #[test]
 fn dina_bonus_stays_out_of_the_base_after_an_adventure() {
@@ -1041,7 +1041,7 @@ fn mutate(runner: &mut GameRunner, spell: ObjectId, host: ObjectId, side: MergeS
     assert_settled(runner);
 }
 
-/// CR 730.2a + CR 208.4b: the merged permanent has the power and toughness of its
+/// CR 731.2a + CR 208.4b: the merged permanent has the power and toughness of its
 /// topmost card, whose bonus is not base power.
 #[test]
 fn dina_bonus_stays_out_of_the_base_of_a_mutated_permanent() {
@@ -1088,7 +1088,7 @@ fn dina_bonus_stays_out_of_the_base_of_a_mutated_permanent() {
     );
 }
 
-/// CR 730.2a + CR 708.2 + CR 708.9: a boosted card buried face down in a pile adds
+/// CR 731.2a + CR 708.2 + CR 708.9: a boosted card buried face down in a pile adds
 /// nothing to it when Diminish makes the pile 1/1. The card has its bonus again once
 /// the pile dies.
 #[test]
@@ -1207,7 +1207,7 @@ fn dina_bonus_stays_out_of_the_base_of_a_copy() {
     assert_eq!(base_and_live(&runner, token), [2, 2, 3, 3], "token copy");
 }
 
-/// CR 733.1 + CR 708.4 + CR 208.4b: Three Tree Battalion's 1/1 duplicate of Willbender
+/// CR 734.1 + CR 708.4 + CR 208.4b: Three Tree Battalion's 1/1 duplicate of Willbender
 /// goes back to hand and gets the bonus there. A cancelled face-down cast gives the card
 /// back with its 1/1 base and the bonus.
 #[test]
@@ -1417,7 +1417,7 @@ fn a_token_copy_of_a_boosted_werewolf_keeps_both_bases() {
     assert_eq!(values(&runner), [[1, 1, 2, 2]; 3], "original, tokens");
 }
 
-/// CR 712.8e + CR 613.4b: Village Messenger's bonus is not in Moonrise Intruder's power
+/// CR 712.6d + CR 613.4b: Village Messenger's bonus is not in Moonrise Intruder's power
 /// and toughness, so a setter does not bring it back there.
 #[test]
 fn a_setter_on_the_other_face_does_not_bring_the_bonus_back() {
@@ -1507,7 +1507,7 @@ fn a_v0_150_0_save_restores_the_base_of_boosted_bears() {
     }
 }
 
-/// CR 712.8d + CR 208.4b: saved as Moonrise Intruder, the boosted creature is Village
+/// CR 712.6c + CR 208.4b: saved as Moonrise Intruder, the boosted creature is Village
 /// Messenger with its printed base again once it turns back, from an old and a new save.
 #[test]
 fn a_saved_boosted_werewolf_keeps_the_base_of_its_other_face() {

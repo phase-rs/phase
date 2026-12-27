@@ -1335,7 +1335,7 @@ fn cast_history(r: &GameRunner) -> (u32, usize, u32) {
 const STORM_ENTITY: &str =
     "Haste\nThis creature enters with a +1/+1 counter on it for each other spell cast this turn.";
 
-/// Probe board (CR 601.2e + CR 601.2i + CR 707.12 + CR 733.1, three players):
+/// Probe board (CR 601.2e + CR 601.2i + CR 707.12 + CR 734.1, three players):
 /// P0 controls Young Pyromancer. Mizzix's Mastery is cast (its Pyromancer
 /// trigger resolves: one Elemental), then the Volcanic Offering copy is cast;
 /// P2 owns the only nonbasic land A, which P0 announces first, and P2 concedes

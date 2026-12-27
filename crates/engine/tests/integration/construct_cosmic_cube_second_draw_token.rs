@@ -10,7 +10,7 @@
 //! counter on Construct.
 //!
 //! The "you control target opponent during their next turn" rider on the
-//! seventh-plan-counter trigger now lowers to `Effect::ControlNextTurn` (CR 723)
+//! seventh-plan-counter trigger now lowers to `Effect::ControlNextTurn` (CR 724)
 //! via the shared turn-control subsystem and is driven end to end by
 //! `construct_seventh_counter_rider_controls_opponents_next_turn` below.
 //!
@@ -180,7 +180,7 @@ fn find_control_next_turn(def: &AbilityDefinition) -> Option<&Effect> {
         .or_else(|| def.mode_abilities.iter().find_map(find_control_next_turn))
 }
 
-/// CR 723.1: Construct a Cosmic Cube's seventh-plan-counter reflexive rider
+/// CR 724.1: Construct a Cosmic Cube's seventh-plan-counter reflexive rider
 /// ("you control target opponent during their next turn") drives the real
 /// turn-control subsystem end to end.
 ///
@@ -193,7 +193,7 @@ fn find_control_next_turn(def: &AbilityDefinition) -> Option<&Effect> {
 /// Beyond parsing, this resolves the parsed effect through the production
 /// `control_next_turn::resolve` and then advances turns through the real
 /// `start_next_turn`, asserting that on the targeted opponent's next turn
-/// `turn_decision_controller` is the Cube's controller (CR 723.1). Reverting any
+/// `turn_decision_controller` is the Cube's controller (CR 724.1). Reverting any
 /// of: the parse, the schedule push, or the turn-start activation breaks an
 /// assertion here.
 #[test]
@@ -249,7 +249,7 @@ fn construct_seventh_counter_rider_controls_opponents_next_turn() {
     resolve_control_next_turn(runner.state_mut(), &ability, &mut events)
         .expect("ControlNextTurn resolves");
 
-    // CR 723.1: a turn-control over P1 is scheduled for P1's next turn.
+    // CR 724.1: a turn-control over P1 is scheduled for P1's next turn.
     assert_eq!(runner.state().scheduled_turn_controls.len(), 1);
     let scheduled = runner.state().scheduled_turn_controls[0];
     assert_eq!(scheduled.target_player, P1);
@@ -259,7 +259,7 @@ fn construct_seventh_counter_rider_controls_opponents_next_turn() {
         "Construct's rider does not grant an extra turn"
     );
 
-    // CR 723.1: the control does NOT apply to the current (P0's) turn — it waits
+    // CR 724.1: the control does NOT apply to the current (P0's) turn — it waits
     // for the affected player's next turn.
     assert_eq!(
         runner.state().turn_decision_controller,
@@ -271,21 +271,21 @@ fn construct_seventh_counter_rider_controls_opponents_next_turn() {
     let mut events = Vec::new();
     start_next_turn(runner.state_mut(), &mut events);
 
-    // CR 723.1 / CR 723.5: P1 is the active player but P0 makes P1's decisions.
+    // CR 724.1 / CR 724.5: P1 is the active player but P0 makes P1's decisions.
     assert_eq!(runner.state().active_player, P1, "it is now P1's turn");
     assert_eq!(
         runner.state().turn_decision_controller,
         Some(P0),
-        "CR 723.1: P0 controls P1 during P1's next turn"
+        "CR 724.1: P0 controls P1 during P1's next turn"
     );
-    // CR 723: the authorized submitter for P1's seat is the controller P0.
+    // CR 724: the authorized submitter for P1's seat is the controller P0.
     assert_eq!(
         engine::game::turn_control::turn_decision_maker(runner.state()),
         P0,
-        "CR 723.5: P0 is the decision-maker during the controlled turn"
+        "CR 724.5: P0 is the decision-maker during the controlled turn"
     );
 
-    // CR 723.1: the effect "doesn't end until the beginning of the next turn",
+    // CR 724.1: the effect "doesn't end until the beginning of the next turn",
     // so the schedule is consumed only when the controlled turn COMPLETES.
     // Advance once more: control reverts and the schedule is cleared.
     let mut events = Vec::new();
@@ -298,7 +298,7 @@ fn construct_seventh_counter_rider_controls_opponents_next_turn() {
     assert_eq!(
         runner.state().turn_decision_controller,
         None,
-        "CR 723.1: control ends at the beginning of the turn after the controlled turn"
+        "CR 724.1: control ends at the beginning of the turn after the controlled turn"
     );
     assert!(
         runner.state().scheduled_turn_controls.is_empty(),

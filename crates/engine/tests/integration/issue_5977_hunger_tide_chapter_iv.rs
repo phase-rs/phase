@@ -77,7 +77,7 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
 }
 
 /// Park the game so the next precombat main phase belongs to P0 again and CR
-/// 714.3c can add the Saga's fourth lore counter (mirrors `three_blind_mice`).
+/// 715.3c can add the Saga's fourth lore counter (mirrors `three_blind_mice`).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -96,7 +96,7 @@ fn trigger_chapter_iv_via_saga_lore_counter(runner: &mut GameRunner, saga_id: Ob
     assert_eq!(
         lore_count(runner, saga_id),
         4,
-        "CR 714.3c must add the Saga's fourth lore counter before chapter IV fires"
+        "CR 715.3c must add the Saga's fourth lore counter before chapter IV fires"
     );
     assert!(
         !runner.state().stack.is_empty(),

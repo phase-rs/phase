@@ -107,7 +107,7 @@ fn self_damage_source_is_each_creature_lifelink() {
     assert_eq!(runner.life(P0), p0_before, "no lifelink, no life gained");
 }
 
-/// CR 714.3c + CR 714.2b: the third lore counter fires The Akroan War's
+/// CR 715.3c + CR 715.2b: the third lore counter fires The Akroan War's
 /// chapter III. CR 120.1 + CR 120.3 + CR 208.1: each tapped creature, under
 /// either player's control, is dealt damage equal to its own power by itself;
 /// an untapped creature is not a source and is dealt nothing.
@@ -151,7 +151,7 @@ fn the_akroan_war_chapter_three_damages_each_tapped_creature_by_its_own_power() 
             .get(&CounterType::Lore)
             .copied(),
         Some(3),
-        "reach: CR 714.3c adds the third lore counter, firing chapter III"
+        "reach: CR 715.3c adds the third lore counter, firing chapter III"
     );
     for _ in 0..64 {
         match runner.state().waiting_for.clone() {

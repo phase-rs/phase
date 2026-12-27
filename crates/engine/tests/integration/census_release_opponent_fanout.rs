@@ -348,7 +348,7 @@ fn origin_of_black_widow_makes_each_opponent_sacrifice_their_own() {
 }
 
 /// Pass through the other seats' turns until P0's next precombat main phase,
-/// resolving whatever triggers there (CR 714.3c: the Saga's next lore counter).
+/// resolving whatever triggers there (CR 715.3c: the Saga's next lore counter).
 fn to_my_next_main(r: &mut GameRunner) {
     let start = r.state().turn_number;
     for _ in 0..200 {
@@ -1031,7 +1031,7 @@ fn eradicator_valkyrie_boasts_only_once_each_turn() {
     assert_eq!(zone(&r, left[0]), Zone::Battlefield);
 }
 
-/// CR 714.4: the Saga is sacrificed once chapter III has left the stack.
+/// CR 715.4: the Saga is sacrificed once chapter III has left the stack.
 #[test]
 fn origin_of_black_widow_is_sacrificed_after_chapter_three() {
     let mut s = table();

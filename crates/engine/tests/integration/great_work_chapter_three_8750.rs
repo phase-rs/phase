@@ -9,14 +9,14 @@
 //! Before this fix the first sentence lowered to a `CastFromZone` that names no
 //! card, so it granted nothing: no graveyard card was castable afterwards. And
 //! the rider branch that consumed it dropped the two-link "Exile this Saga, then
-//! return it" tail, so CR 714.4 sacrificed the Saga and Urabrask went to the
+//! return it" tail, so CR 715.4 sacrificed the Saga and Urabrask went to the
 //! graveyard. The first two sentences now lower to one graveyard cast
 //! permission over every player's graveyard (CR 404.1 + CR 611.2c), and the
 //! self-flicker runs as an ordinary chain behind it.
 //!
 //! CR 400.7j: "If an effect causes an object to move to a public zone, other
 //! parts of that effect can find that object." — that is what lets "return it"
-//! find the card "Exile this Saga" just moved. CR 712.14: a double-faced card
+//! find the card "Exile this Saga" just moved. CR 712.11: a double-faced card
 //! put onto the battlefield from a zone other than the stack enters front face
 //! up by default.
 //!
@@ -25,7 +25,7 @@
 //! back face is The Great Work's verbatim Oracle text
 //! (`client/public/card-data.json`), and the permanent is turned back face up
 //! through the production `transform_permanent`. The lore counter that fires
-//! chapter III comes from the CR 714.3c turn-based action, not from the test.
+//! chapter III comes from the CR 715.3c turn-based action, not from the test.
 
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::object_reads::Reader;
@@ -56,7 +56,7 @@ spell cast this way would be put into a graveyard, exile it instead. Exile this 
 return it to the battlefield (front face up).";
 
 /// Park the game at the end of P0's turn, so the next two `advance_to_phase`
-/// calls reach P1's, then P0's, precombat main (CR 714.3c).
+/// calls reach P1's, then P0's, precombat main (CR 715.3c).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -146,8 +146,8 @@ fn resolve_chapter_three() -> ChapterThree {
         );
     }
 
-    // CR 714.3c: the next precombat main adds the third lore counter, which
-    // triggers chapter III (CR 714.2b).
+    // CR 715.3c: the next precombat main adds the third lore counter, which
+    // triggers chapter III (CR 715.2b).
     park_for_next_p0_precombat_main(&mut runner);
     runner.advance_to_phase(Phase::PreCombatMain);
     runner.pass_both_players();
@@ -155,7 +155,7 @@ fn resolve_chapter_three() -> ChapterThree {
     drain_stack(&mut runner);
 
     // Reach guard: the Saga left the battlefield this turn. Either chapter
-    // III's tail exiled it, or — tail dropped — CR 714.4 sacrificed it once
+    // III's tail exiled it, or — tail dropped — CR 715.4 sacrificed it once
     // chapter III had left the stack. Both need the third lore counter.
     assert!(
         runner.state().zone_changes_this_turn.iter().any(|record| {
@@ -184,11 +184,11 @@ fn great_work_chapter_three_8750() {
         returned.zone,
         Zone::Battlefield,
         "\"then return it to the battlefield\" must bring the card back (CR 400.7j), not \
-         leave it in exile or let CR 714.4 sacrifice the Saga into the graveyard"
+         leave it in exile or let CR 715.4 sacrifice the Saga into the graveyard"
     );
     assert!(
         !returned.transformed && returned.name == "Urabrask",
-        "the card returns front face up (CR 712.14), got {} (transformed = {})",
+        "the card returns front face up (CR 712.11), got {} (transformed = {})",
         returned.name,
         returned.transformed
     );

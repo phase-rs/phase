@@ -1,4 +1,4 @@
-//! Issue #9760: CR 733.1 — cancelling a cast reverses the whole action and
+//! Issue #9760: CR 734.1 — cancelling a cast reverses the whole action and
 //! cancels any payments already made. Toxic Deluge's X life paid as an
 //! additional cost must be refunded when the cast is cancelled at mana payment.
 //! No abilities trigger from the undone action, and any announcement triggers
@@ -59,7 +59,7 @@ fn cancel_at_mana_payment_refunds_x_life_paid_as_additional_cost() {
     r.act(GameAction::CancelCast)
         .expect("cancel at ManaPayment");
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
-    // CR 733.1: "any payments already made are canceled".
+    // CR 734.1: "any payments already made are canceled".
     assert_eq!(r.life(P0), 10, "life refunded back to 10");
     assert!(r.state().stack.is_empty(), "no trigger survives the cancel");
     assert!(r.state().pending_trigger.is_none());
@@ -70,7 +70,7 @@ fn cancel_at_mana_payment_refunds_x_life_paid_as_additional_cost() {
     );
 }
 
-/// CR 733.1: "No abilities trigger and no effects apply as a result of an undone action."
+/// CR 734.1: "No abilities trigger and no effects apply as a result of an undone action."
 /// Uses printed card witness Vilis, Broker of Blood ("Whenever you lose life, draw that many cards").
 /// The test verifies trigger reach during payment in the announcement carrier, then proves
 /// cancellation cleans up the payment, drops the carrier triggers, draws zero cards, and returns to priority.
@@ -154,7 +154,7 @@ fn cancel_at_mana_payment_drops_life_loss_triggers_from_undone_payment() {
     r.act(GameAction::CancelCast)
         .expect("cancel at ManaPayment");
 
-    // CR 733.1: Action is reversed, payments are refunded, no abilities trigger.
+    // CR 734.1: Action is reversed, payments are refunded, no abilities trigger.
     assert_eq!(r.state().objects[&deluge].zone, Zone::Hand);
     assert_eq!(r.life(P0), 10, "paid life restored after cancel");
     assert!(r.state().stack.is_empty(), "no trigger survives on stack");

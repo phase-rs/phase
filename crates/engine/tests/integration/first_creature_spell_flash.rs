@@ -1144,7 +1144,7 @@ fn assert_priority(runner: &GameRunner) {
     );
 }
 
-/// CR 718.3b: the prototyped spell has only its alternative characteristics, and Primal
+/// CR 719.3b: the prototyped spell has only its alternative characteristics, and Primal
 /// Prayers' {E} paid for it.
 fn assert_prototyped_through_prayers(runner: &GameRunner, fleshgorger: ObjectId) {
     assert!(on_stack(runner, fleshgorger));
@@ -1179,7 +1179,7 @@ fn assert_upkeep_prototype_cast_through_prayers(payment_mode: CastPaymentMode) {
     assert_prototyped_through_prayers(&runner, fleshgorger);
 }
 
-// CR 718.3a + CR 118.9a + CR 601.3c: the prototyped Phyrexian Fleshgorger is a creature spell
+// CR 719.3a + CR 118.9a + CR 601.3c: the prototyped Phyrexian Fleshgorger is a creature spell
 // with mana value 3, so Primal Prayers' {E} casts it in the upkeep.
 #[test]
 fn primal_prayers_casts_a_prototyped_spell_in_the_upkeep() {
@@ -1261,7 +1261,7 @@ fn finish_paying(runner: &mut GameRunner) {
     assert_priority(runner);
 }
 
-// CR 715.3a + CR 118.9a: Stomp is cast with its own characteristics, and Fist of Suns'
+// CR 716.3a + CR 118.9a: Stomp is cast with its own characteristics, and Fist of Suns'
 // alternative cost may pay for it.
 #[test]
 fn fist_of_suns_is_offered_for_an_adventure() {
@@ -1335,7 +1335,7 @@ fn primal_prayers_does_not_let_a_face_down_spell_be_cast_in_the_upkeep() {
     assert_eq!(pool(&runner, P0), 4);
 }
 
-// CR 715.3a: Stomp is an instant, outside Primal Prayers' creature spells.
+// CR 716.3a: Stomp is an instant, outside Primal Prayers' creature spells.
 #[test]
 fn primal_prayers_is_not_offered_for_an_instant_adventure() {
     let (mut runner, giant) =

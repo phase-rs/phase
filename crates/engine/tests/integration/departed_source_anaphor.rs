@@ -615,7 +615,7 @@ fn jecht_exiles_and_returns_transformed() {
     assert_eq!(offered, 1, "the optional exile is offered");
     assert_ne!(incarnation(&runner, jecht), before, "Jecht was exiled");
     // CR 400.7j: "return it" finds the card the exile moved, and it enters
-    // transformed; as a Saga it enters with a lore counter (CR 714.3a).
+    // transformed; as a Saga it enters with a lore counter (CR 715.3a).
     let aeon = &runner.state().objects[&jecht];
     assert_eq!(aeon.zone, Zone::Battlefield);
     assert!(aeon.transformed, "it returns with its back face up");

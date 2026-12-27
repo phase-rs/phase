@@ -1,4 +1,4 @@
-//! CR 732.2a: Displacer Kitten + Blazing Firesinger is offered as an unbounded red-mana loop.
+//! CR 733.2a: Displacer Kitten + Blazing Firesinger is offered as an unbounded red-mana loop.
 //!
 //! Verbatim Oracle text, as the fixture stores it:
 //!   Displacer Kitten: "Avoidance — Whenever you cast a noncreature spell, exile up to one target
@@ -7,7 +7,7 @@
 //!   Blazing Firesinger // Seething Song (prepare): "This creature enters prepared." /
 //!     Seething Song {2}{R}, Instant: "Add {R}{R}{R}{R}{R}."
 //!
-//! Each cycle, P0 casts the prepared Seething Song copy from exile (CR 722.3c: Firesinger stops
+//! Each cycle, P0 casts the prepared Seething Song copy from exile (CR 723.3c: Firesinger stops
 //! being prepared as it is cast, CR 601.2i). Kitten triggers on the noncreature cast (CR 603.2)
 //! and resolves first: Firesinger is exiled and returns as a new object (CR 400.7), enters
 //! prepared, and a new copy is created in exile. Seething Song then adds {R}{R}{R}{R}{R}, a net
@@ -54,7 +54,7 @@ fn board(mode: LoopDetectionMode) -> (GameRunner, ObjectId) {
     pass_until_stack_empty(&mut runner, Some(firesinger));
     assert!(
         runner.state().objects[&firesinger].prepared.is_some(),
-        "CR 722.3a: Firesinger enters prepared"
+        "CR 723.3a: Firesinger enters prepared"
     );
     (runner, firesinger)
 }
@@ -101,7 +101,7 @@ fn one_cycle_reprepares_firesinger_and_nets_two_red() {
         .expect("the prepared Seething Song copy is castable");
     assert!(
         runner.state().objects[&firesinger].prepared.is_none(),
-        "CR 722.3c + CR 601.2i: Firesinger stops being prepared as the copy becomes cast"
+        "CR 723.3c + CR 601.2i: Firesinger stops being prepared as the copy becomes cast"
     );
     pass_until_stack_empty(&mut runner, Some(firesinger));
     let object = &runner.state().objects[&firesinger];
@@ -112,7 +112,7 @@ fn one_cycle_reprepares_firesinger_and_nets_two_red() {
     );
     assert!(
         object.prepared.is_some(),
-        "CR 722.3a: the returned Firesinger enters prepared"
+        "CR 723.3a: the returned Firesinger enters prepared"
     );
     // The first copy is paid by three Mountains, so the whole {R}x5 floats.
     assert_eq!(red(&runner), before + 5, "Seething Song adds {{R}}x5");
@@ -148,7 +148,7 @@ fn interactive_mode_offers_the_red_mana_loop() {
         cycle(&mut runner, firesinger);
     }
     panic!(
-        "CR 732.2a: the loop was never offered; waiting on {:?}",
+        "CR 733.2a: the loop was never offered; waiting on {:?}",
         runner.state().waiting_for
     );
 }
@@ -171,7 +171,7 @@ fn declining_kittens_target_offers_no_loop() {
     assert_eq!(red(&runner), 5, "Seething Song resolved once");
     assert!(
         runner.state().objects[&firesinger].prepared.is_none(),
-        "CR 722.3c: Firesinger is unprepared once its copy is cast"
+        "CR 723.3c: Firesinger is unprepared once its copy is cast"
     );
     assert!(
         !matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),

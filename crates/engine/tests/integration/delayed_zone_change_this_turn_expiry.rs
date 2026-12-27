@@ -591,7 +591,7 @@ fn assert_stays_dead(runner: &GameRunner, guardian: ObjectId) {
     assert_eq!(dead.name, "Golden Guardian");
 }
 
-/// R-GG1 — ruling 3 + CR 701.14a + CR 603.7e + CR 712.14a: Golden Guardian
+/// R-GG1 — ruling 3 + CR 701.14a + CR 603.7e + CR 712.11a: Golden Guardian
 /// dies in its own fight and returns transformed under its controller.
 #[test]
 fn golden_guardian_dying_in_its_fight_returns_it_transformed() {

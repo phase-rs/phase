@@ -167,7 +167,7 @@ fn cause_after_face_down_cast(keyword: engine::types::keywords::Keyword) -> Opti
     object.face_down_cause
 }
 
-/// CR 733.1: a cancelled face-down cast puts the card back in hand as it was. A
+/// CR 734.1: a cancelled face-down cast puts the card back in hand as it was. A
 /// record left on it would tell the opponent which hidden card was announced.
 #[test]
 fn a_cancelled_face_down_cast_leaves_no_record_on_the_hand_card() {

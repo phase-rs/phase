@@ -922,7 +922,7 @@ fn two_choosers_break_a_tie_by_the_earlier_wubrg_color_list() {
 
 /// `deck`'s Commander request with `card` in the maybeboard, the request's sideboard slot,
 /// from which the deck builder offers companions before one is registered. A Commander game
-/// uses no sideboard (CR 903.5e), so the maybeboard never joins the starting deck.
+/// uses no sideboard (CR 903.5f), so the maybeboard never joins the starting deck.
 fn maybeboard_request(deck: &Deck, card: &str) -> DeckCompatibilityRequest {
     DeckCompatibilityRequest {
         sideboard: vec![card.to_string()],

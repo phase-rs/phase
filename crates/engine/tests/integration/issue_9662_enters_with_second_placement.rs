@@ -607,7 +607,7 @@ fn class_face(level_one: &str, level_two: &str, level_three: &str) -> CardFace {
 }
 
 /// SHAPE: the Class fallback records exactly one replacement-structure gap.
-/// CR 716 + CR 614.1c + CR 122.6: the Class preprocessor reports a Clause
+/// CR 717 + CR 614.1c + CR 122.6: the Class preprocessor reports a Clause
 /// decline with the standard `replacement_structure` unsupported IR category;
 /// it does not reach the general route's `enters_with_clause` gap constructor.
 /// A plain decline let the Class effect fallback publish the quoted rider as
@@ -684,7 +684,7 @@ fn unread_placement_in_a_class_section_is_one_gap() {
     assert_eq!(gated.replacements[0].event, ReplacementEvent::AddCounter);
     assert!(
         gated.replacements[0].condition.is_some(),
-        "level-gated (CR 716.2a)"
+        "level-gated (CR 717.2a)"
     );
     assert!(card_face_gaps(&gated).is_empty());
 }

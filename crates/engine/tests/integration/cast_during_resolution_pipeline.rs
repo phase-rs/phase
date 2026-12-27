@@ -1837,7 +1837,7 @@ fn ripple_cast_with_target_pause_keeps_bottom_pile_revealed() {
     }
 }
 
-/// CR 401.5 + CR 733.1: cancelling an offered cast releases the library look
+/// CR 401.5 + CR 734.1: cancelling an offered cast releases the library look
 /// boundary even while its parent Ripple trigger still waits for an answer.
 #[test]
 fn cancelled_ripple_cast_retires_foreign_library_look_before_bottom_order() {

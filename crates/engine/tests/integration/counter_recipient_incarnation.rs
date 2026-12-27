@@ -368,7 +368,7 @@ fn a_moved_counter_names_each_end() {
     assert!(removed(&events, destination).is_empty());
 }
 
-/// CR 708.5 + CR 723.4: every seat, a player controlling the manifesting player's turn, and a
+/// CR 708.5 + CR 724.4: every seat, a player controlling the manifesting player's turn, and a
 /// viewer without a seat get the same numbers, and only those who may look get the card's name.
 #[test]
 fn every_viewer_gets_the_same_numbers_and_no_hidden_name() {

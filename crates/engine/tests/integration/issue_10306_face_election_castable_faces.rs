@@ -8,7 +8,7 @@
 //! after targets, Killer because its mana value is over X. Three seams:
 //!
 //! - the face election opens only when some face is castable now, in every
-//!   zone (CR 709.3a / CR 712.11c);
+//!   zone (CR 709.3a / CR 712.8c);
 //! - an alternative cost the cast will still be offered is a pre-target
 //!   obligation axis (CR 118.9 + CR 601.2b), and never one the cast already
 //!   elected (CR 118.9a);
@@ -62,8 +62,8 @@
 //!
 //! CR 709.3 + CR 709.3a: a split card's player chooses the half to cast, and
 //! only that half is evaluated to see whether it can be cast.
-//! CR 712.11b + CR 712.11c: the same for a modal double-faced card's face.
-//! CR 715.3 + CR 715.3a: an adventurer card is cast normally or as an
+//! CR 712.8b + CR 712.8c: the same for a modal double-faced card's face.
+//! CR 716.3 + CR 716.3a: an adventurer card is cast normally or as an
 //! Adventure, and only the chosen characteristics are evaluated.
 //! CR 118.9 + CR 118.9a: an alternative cost is paid rather than the mana
 //! cost; only one alternative cost can be applied.
@@ -310,7 +310,7 @@ fn assert_forged_cast_refused(runner: &mut GameRunner, object_id: ObjectId, name
     let forged = cast_action(runner, object_id);
     assert!(
         runner.act(forged).is_err(),
-        "CR 709.3a / CR 712.11c: with no castable face the election must not open"
+        "CR 709.3a / CR 712.8c: with no castable face the election must not open"
     );
     let state = runner.state();
     assert!(
