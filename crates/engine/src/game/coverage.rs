@@ -3425,7 +3425,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3495,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }

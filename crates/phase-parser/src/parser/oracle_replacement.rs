@@ -37595,7 +37595,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             matches!(
                 &*definition.effect,
                 Effect::Regenerate {
-                    target: TargetFilter::SelfRef
+                    target: TargetFilter::SelfRef,
+                    scope: crate::types::ability::EffectScope::Single,
                 }
             ),
             "got {:?}",
@@ -37718,7 +37719,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                         matches!(
                             &*definition.effect,
                             Effect::Regenerate {
-                                target: TargetFilter::SelfRef
+                                target: TargetFilter::SelfRef,
+                                scope: crate::types::ability::EffectScope::Single,
                             }
                         ),
                         "{card}: got {:?}",
@@ -37789,7 +37791,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         assert!(matches!(
             &*definition.effect,
             Effect::Regenerate {
-                target: TargetFilter::SelfRef
+                target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             }
         ));
     }
