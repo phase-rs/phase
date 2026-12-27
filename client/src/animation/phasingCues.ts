@@ -79,7 +79,8 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
 }
 
 function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
-  const durationMs = PHASING_SWEEP_MS * usePreferencesStore.getState().animationSpeedMultiplier;
+  const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+  const durationMs = PHASING_SWEEP_MS * animationSpeedMultiplier * pacingMultipliers.effects;
   const now = performance.now();
   const banner = turnBannerPaint.getState();
   const cues = new Map<ObjectId, PhasingCue>();

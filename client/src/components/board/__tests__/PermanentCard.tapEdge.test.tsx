@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
-import { turnBannerPaint } from "../../../animation/phasingCues.ts";
+import { preparePhasingCues, turnBannerPaint } from "../../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -98,6 +98,17 @@ function publish(objects: GameObject[], events: GameEvent[]) {
   useGameStore.getState().commitEngineSnapshot({
     state: gameState, legalResult: { actions: [], autoPassRecommended: false }, seq: nextSnapshotSeq(),
   }, { events });
+}
+
+function phaseOutIsland() {
+  const island = useGameStore.getState().gameState!.objects[7];
+  const state = gameStateFactory.withObjects({
+    ...island, phase_status: { status: "PhasedOut", cause: "Directly" },
+  }).build();
+  const snapshot = { state, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() };
+  const start = preparePhasingCues(snapshot, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
+  useGameStore.getState().commitEngineSnapshot(snapshot);
+  start?.();
 }
 
 function GroupedLands() {
@@ -258,6 +269,27 @@ describe("PermanentCard tap edges", () => {
     expect(banner).toBeInTheDocument();
     expect(container.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
     expect(drawn.card.animate?.opacity).toBe(0.7);
+  });
+
+  it("sweeps the individual drawer card but not its folded row stand-in", () => {
+    phaseOutIsland();
+    const { container, rerender } = render(<PermanentCard objectId={7} countBadge={{ kind: "row-total", value: 5 }} />);
+    expect(container.querySelector("[data-phasing-sweep]")).toBeNull();
+    rerender(<PermanentCard objectId={7} />);
+    expect(container.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
+  });
+
+  it.each([[0.5, 275], [2, 1100]])("paces the sweep and its CSS clock at %sx Effects", (effects, duration) => {
+    usePreferencesStore.getState().setPacingMultiplier("effects", effects);
+    phaseOutIsland();
+    vi.advanceTimersByTime(100);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const sweep = container.querySelector("[data-phasing-sweep='out']");
+    expect(sweep).toHaveStyle({ animationDuration: `${duration}ms`, animationDelay: "-100ms" });
+    act(() => vi.advanceTimersByTime(duration - 101));
+    expect(sweep).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(1));
+    expect(container.querySelector("[data-phasing-sweep]")).toBeNull();
   });
 
   it("keeps a merged Island pile at rest while its representative phases in", async () => {
