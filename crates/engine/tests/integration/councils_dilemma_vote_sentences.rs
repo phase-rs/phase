@@ -8,7 +8,7 @@ use engine::game::casting::can_cast_object_now;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -83,6 +83,86 @@ fn vote(runner: &mut GameRunner, labels: [&str; 2], ballots: [&str; 3]) -> Vec<G
         1
     );
     events
+}
+
+#[test]
+fn capital_punishment_waits_for_all_sacrifices_before_discarding() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = table();
+    let spell = scenario.add_real_card(P0, "Capital Punishment", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 6],
+    );
+    let opponents = [P1, P2].map(|player| {
+        let creatures = [BEARS, COURSER]
+            .map(|name| scenario.add_real_card(player, name, Zone::Battlefield, db));
+        let hand = ["Forest", BEARS, COURSER]
+            .map(|name| scenario.add_real_card(player, name, Zone::Hand, db));
+        (player, creatures, hand)
+    });
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    vote(&mut runner, ["death", "taxes"], ["taxes", "death", "taxes"]);
+
+    // CR 101.4 + CR 608.2c: both opponents choose before either sacrifices.
+    // The taxes instruction must wait even while the last choice is open.
+    for (chooser, creatures, _) in opponents {
+        let state = runner.state();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::EffectZoneChoice {
+                    player, effect_kind: EffectKind::Sacrifice, count: 1, cards, ..
+                } if *player == chooser && cards.len() == 2 && creatures.iter().all(|id| cards.contains(id))
+            ),
+            "expected {chooser:?}'s sacrifice, got {:?}",
+            state.waiting_for
+        );
+        for (opponent, _, hand) in opponents {
+            let seat = &state.players[usize::from(opponent.0)];
+            assert_eq!(seat.hand.len(), 3);
+            assert!(hand.iter().all(|id| seat.hand.contains(id)));
+            assert!(seat.graveyard.is_empty());
+        }
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![creatures[1]],
+            })
+            .unwrap();
+    }
+
+    for (_, [survivor, sacrificed], _) in opponents {
+        assert_eq!(runner.state().objects[&survivor].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&sacrificed].zone, Zone::Graveyard);
+    }
+    for (chooser, _, hand) in opponents {
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::DiscardChoice { player, count: 2, cards, .. }
+                    if *player == chooser && cards.len() == 3 && hand.iter().all(|id| cards.contains(id))
+            ),
+            "expected {chooser:?}'s discard, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![hand[2], hand[1]],
+            })
+            .unwrap();
+    }
+    finished(&runner);
+    for (opponent, [survivor, sacrificed], [kept, first, second]) in opponents {
+        let seat = &runner.state().players[usize::from(opponent.0)];
+        assert_eq!(runner.state().objects[&survivor].zone, Zone::Battlefield);
+        assert_eq!(seat.hand.len(), 1);
+        assert!(seat.hand.contains(&kept));
+        assert_eq!(seat.graveyard.len(), 3);
+        for id in [sacrificed, first, second] {
+            assert!(seat.graveyard.contains(&id));
+        }
+    }
 }
 
 fn cast_tempest(
