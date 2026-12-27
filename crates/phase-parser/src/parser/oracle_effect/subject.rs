@@ -17039,6 +17039,9 @@ mod tests {
     /// a back-reference, a shared subject, or a clause the earlier splits already own keep one
     /// reading each. The positive control is
     /// `compound_predicate_with_a_second_subject_splits_on_printed_cards`.
+    ///
+    /// These rows pin the final reading, not one guard: the "except" cards continue with
+    /// "has", which the tail-verb check declines on its own.
     #[test]
     fn compound_predicate_without_a_new_plain_subject_is_not_resplit() {
         let copy_modifications = |name: &str, def: &AbilityDefinition| {
@@ -17278,13 +17281,18 @@ mod tests {
         );
     }
 
-    /// The reader's decision alone, on predicate fragments. Each declined fragment differs from
-    /// an accepted one in the respect its label names. Apart from Zealous Persecution's predicate,
-    /// the fragments are not printed text. The two tests above read printed cards.
+    /// The reader's decision alone, on predicate fragments: no accepted shape is lowered here.
+    /// Each declined fragment's label names the respect it tests; some are declined by more than
+    /// one guard, so a row pins the outcome and not necessarily that guard. Apart from Zealous
+    /// Persecution's predicate, the fragments are not printed text. The two tests above read
+    /// printed cards.
     /// Nearest printed cards: Moku, Meandering Drummer (untargeted second subject), Optimus Prime,
     /// Inspiring Leader ("becomes" head), Drana, Kalastria Bloodchief (`~` tail, head duration),
     /// Captain Rex Nebula (pronoun), Leonin Vanguard (player subject), Rookie Mistake (targeted
-    /// tail), Absorbing Man ("except" body), Monoist Circuit-Feeder (shared "where X").
+    /// tail), Absorbing Man ("except" body), Monoist Circuit-Feeder (shared "where X"),
+    /// Thunderfoot Baloth ("have" tail, printed only as a static ability, so a one-shot "have"
+    /// tail keeps its single-subject reading). No printed card was found for the damage-head or
+    /// quoted-ability fragments.
     #[test]
     fn split_new_subject_conjunct_decisions() {
         let ctx = ParseContext::default();
