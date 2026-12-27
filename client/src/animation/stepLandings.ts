@@ -100,6 +100,16 @@ export class StepLandings {
     return Math.max(...hits.map(({ event }) => event.type === "DamageDealt" ? event.data.amount : 0));
   }
 
+  /** Whether this half hurts while its lead was prevented in full: it brings the exchange's burst, at the shared landing. */
+  bringsBurst(effect: StepEffect, lead: StepEffect | undefined): boolean {
+    return lead !== undefined && !this.followsShake(lead) && effect.event.type === "DamageDealt" && effect.event.data.amount > 0;
+  }
+
+  /** Whether this half shows only its number: the exchange shakes once, with its lead, unless that was prevented in full. */
+  followsShake(lead: StepEffect | undefined): boolean {
+    return lead?.event.type === "DamageDealt" && lead.event.data.amount > 0;
+  }
+
   isPending(effect: StepEffect): boolean {
     return !this.closed && this.hits.get(effect)?.landed === false;
   }

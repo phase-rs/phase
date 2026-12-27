@@ -4,13 +4,16 @@
 
 use engine::analysis::corpus;
 use engine::analysis::decision_template::{IterationCount, ShortcutDecisionSchema};
-use engine::analysis::loop_check::{offered_fixed_count, LoopCertificate, ShortcutResponse};
+use engine::analysis::loop_check::{
+    offered_fixed_count, CountedTake, LoopCertificate, ShortcutResponse, UnperformableCause,
+};
 use engine::analysis::resource::{PeriodSignature, ResourceAxis};
 use engine::database::card_db::CardDatabase;
+use engine::game::engine::EngineError;
 use engine::game::period_confirm::{ConfirmedPeriod, PeriodPerformance};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
@@ -434,6 +437,66 @@ fn an_ai_draw_loop_that_cannot_keep_its_next_draw_declines() {
         &GameAction::DeclineShortcut,
         "Archaeomancer at one card",
     );
+}
+
+/// CR 732.2a: a shortcut is a sequence of choices that may be legally taken, so when the engine
+/// refuses the proposer's issued count, every difficulty and the parallel worker decline.
+/// Restored offer: Worldgorger Dragon + Animate Dead + Banisher Priest + Altar of the Brood, the
+/// printed board tried for a fixed count over an unperformable take, never reaches the offer.
+#[test]
+fn an_ai_offer_whose_counted_take_refuses_its_count_declines() {
+    let db = db();
+    let mut carried = archaeomancer_offer(&db);
+    let WaitingFor::LoopShortcut { counted_take, .. } = &mut carried.waiting_for else {
+        panic!("expected a loop offer, got {:?}", carried.waiting_for);
+    };
+    *counted_take = CountedTake::Unperformable(UnperformableCause::UncontainedChoice);
+    let restored = serde_json::from_value::<PersistedGameState>(
+        serde_json::to_value(&carried).expect("the offer encodes"),
+    )
+    .expect("the offer decodes")
+    .into_game_state()
+    .expect("the offer restores");
+
+    assert_eq!(
+        offer(&restored).schema.iteration_count,
+        IterationCount::Fixed(24)
+    );
+    let WaitingFor::LoopShortcut { counted_take, .. } = &restored.waiting_for else {
+        panic!("expected a loop offer, got {:?}", restored.waiting_for);
+    };
+    assert_eq!(
+        *counted_take,
+        CountedTake::Unperformable(UnperformableCause::UncontainedChoice)
+    );
+    assert_eq!(
+        issued(&restored),
+        vec![declare(&restored, 23), GameAction::DeclineShortcut]
+    );
+    let mut refused = restored.clone();
+    let refusal = engine::game::engine::apply(&mut refused, P0, declare(&restored, 23));
+    assert!(
+        matches!(refusal, Err(EngineError::InvalidAction(_))),
+        "REACH-GUARD: the engine refuses the issued count, got {refusal:?}"
+    );
+    let mut declined = restored.clone();
+    engine::game::engine::apply(&mut declined, P0, GameAction::DeclineShortcut)
+        .expect("the decline is accepted");
+    assert_eq!(declined.waiting_for, WaitingFor::Priority { player: P0 });
+
+    assert_every_answer(
+        &restored,
+        &GameAction::DeclineShortcut,
+        "Archaeomancer restored over an unperformable take",
+    );
+    for difficulty in EVERY_DIFFICULTY {
+        let config = create_config(difficulty, Platform::Native);
+        assert_eq!(
+            phase_ai::score_candidates_for_parallel_worker(&restored, P0, &config, None),
+            vec![(GameAction::DeclineShortcut, 1.0)],
+            "{difficulty:?} worker"
+        );
+    }
 }
 
 /// CR 503.1 + CR 504.1: Chulane, Teller of Tales, Selvala, Heart of the Wilds and Village
