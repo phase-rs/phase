@@ -134,41 +134,103 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("200px");
   });
 
-  it("keeps the support gutter when giving support one line changes the row's box", () => {
+  it("leaves a wrapped support row untouched until a rail part changes", () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
-    const { ref, row, rowBox, cardBox } = board();
+    const { ref, row, rowBox, cardBox, rail } = board();
     row.removeAttribute("data-debug-label");
-    const column = row.appendChild(document.createElement("div"));
-    column.dataset.flexZone = "support-col";
-    const port = column.appendChild(document.createElement("div"));
-    port.append(row.firstElementChild!);
-    rowBox.mockImplementation(() => {
-      if (row.style.paddingRight || row.dataset.railPadded) return new DOMRect(0, 390, 1000, 60);
-      // A wider, bare lane unwraps the cards and clamps both scrollports.
-      column.scrollLeft = port.scrollTop = 0;
-      return new DOMRect(0, 330, 1000, 120);
-    });
-    cardBox.mockImplementation(() => new DOMRect(row.dataset.railPadded ? 740 : 865, 390, 80, 60));
+    const middle = row.appendChild(document.createElement("div"));
+    middle.dataset.debugLabel = "Middle Row";
+    Object.defineProperty(middle, "scrollWidth", { value: 400 });
+    rowBox.mockImplementation(() => row.dataset.railCrowded !== undefined
+      ? new DOMRect(0, 390, 1000, 60) : new DOMRect(0, 330, 1000, 120));
+    cardBox.mockImplementation(() => new DOMRect(row.style.paddingRight ? 740 : 865, 390, 80, 60));
 
     renderHook(() => useRailFootprintReserve(ref, true, 0, true));
     expect(row.style.paddingRight).toBe("158px");
-    row.dataset.railCrowded = "";
-    column.scrollLeft = 12;
-    port.scrollTop = 48;
-    const plate = ref.current.appendChild(document.createElement("div"));
-    plate.dataset.playerHudAnchor = "";
-    const chip = plate.appendChild(document.createElement("div"));
-    const layout = () => [row.style.paddingRight, row.dataset.railCrowded, column.scrollLeft, port.scrollTop];
-    const before = layout();
-    rowBox.mockClear();
-    const measured = vi.spyOn(chip, "getBoundingClientRect").mockImplementation(() => {
+    expect(row.dataset.railCrowded).toBe("");
+    const changes = new MutationObserver(() => {});
+    changes.observe(row, { attributes: true });
+    for (let i = 0; i < 3; i++) {
+      rowBox.mockClear();
+      window.dispatchEvent(new Event("resize"));
+      act(() => { vi.advanceTimersToNextFrame(); });
       expect(rowBox).toHaveBeenCalled();
-      expect(layout()).toEqual(before);
-      return new DOMRect(400, 390, 80, 60);
-    });
+      expect(changes.takeRecords()).toEqual([]);
+      expect(row.style.paddingRight).toBe("158px");
+    }
+    changes.disconnect();
+    vi.mocked(rail.firstElementChild!.getBoundingClientRect).mockReturnValue(new DOMRect(810, 350, 190, 100));
+    window.dispatchEvent(new Event("resize"));
     act(() => { vi.advanceTimersToNextFrame(); });
-    expect(measured).toHaveBeenCalled();
-    expect(layout()).toEqual(before);
+    expect(row.style.paddingRight).toBe("198px");
+  });
+
+  it("decides once from bare cards on arrival, tap, untap and resize back, just like a fresh mount", async () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { ref, row, face, rowBox, cardBox, rail } = board();
+    const lower = rail.appendChild(document.createElement("button"));
+    vi.spyOn(lower, "getBoundingClientRect").mockReturnValue(new DOMRect(800, 455, 200, 30));
+    const width = window.innerWidth;
+    rowBox.mockImplementation(() => new DOMRect(0, 325, window.innerWidth === width ? 1000 : 980,
+      row.style.paddingRight ? 100 : 125));
+    cardBox.mockImplementation(() => {
+      expect(row.style.paddingRight).toBe("");
+      expect(row.style.paddingLeft).toBe("");
+      expect(row.dataset.railPadded).toBeUndefined();
+      expect(row.dataset.railCrowded).toBeUndefined();
+      return new DOMRect(865, 365, 80, face.dataset.tapAngle ? 100 : 60);
+    });
+    const { unmount } = renderHook(() => useRailFootprintReserve(ref, true, 0, false));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    const change = async (update: () => void, expected: string) => {
+      cardBox.mockClear();
+      await act(async () => { update(); });
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(row.style.paddingRight).toBe(expected);
+      expect(cardBox).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event("resize"));
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(cardBox).toHaveBeenCalledTimes(1);
+      expect(row.style.paddingRight).toBe(expected);
+    };
+    await change(() => {
+      const arrival = row.appendChild(document.createElement("div"));
+      arrival.dataset.permanentCard = "2";
+    }, "158px");
+    await change(() => { face.dataset.tapAngle = "90"; }, "208px");
+    await change(() => { delete face.dataset.tapAngle; }, "158px");
+    for (const size of [width - 20, width]) {
+      await change(() => {
+        vi.stubGlobal("innerWidth", size);
+        window.dispatchEvent(new Event("resize"));
+      }, size === width ? "158px" : "138px");
+    }
+    cardBox.mockClear();
+    const picture = face.appendChild(document.createElement("img"));
+    vi.spyOn(picture, "getBoundingClientRect").mockReturnValue(new DOMRect(865, 365, 80, 60));
+    picture.dispatchEvent(new Event("load"));
+    window.dispatchEvent(new Event("resize"));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(cardBox).not.toHaveBeenCalled();
+    const settled = [row.style.paddingRight, row.dataset.railPadded];
+    unmount();
+    renderHook(() => useRailFootprintReserve(ref, true, 0, false));
+    expect([row.style.paddingRight, row.dataset.railPadded]).toEqual(settled);
+  });
+
+  it("reconsiders an earlier row moved clear by a later gutter before caching", () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { ref, row, rowBox, cardBox } = board();
+    row.insertAdjacentHTML("afterend", "<div data-rail-yield><div data-board-surface></div></div>");
+    const later = row.nextElementSibling as HTMLElement;
+    vi.spyOn(later, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 390, 1000, 60));
+    vi.spyOn(later.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(865, 390, 80, 60));
+    rowBox.mockImplementation(() => new DOMRect(0, later.style.paddingRight ? 280 : 330, 1000, 60));
+    cardBox.mockImplementation(() => new DOMRect(865, later.style.paddingRight ? 280 : 330, 80, 60));
+    renderHook(() => useRailFootprintReserve(ref, true, 0, false));
+    expect(later.style.paddingRight).toBe("158px");
+    expect(row.style.paddingRight).toBe("");
+    expect(row.dataset.railPadded).toBeUndefined();
   });
 
   it("hands the creature gutter back to measured overlap and reclaims it without stale padding", () => {

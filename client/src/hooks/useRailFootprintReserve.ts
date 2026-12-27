@@ -214,67 +214,77 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // A part can change width inside a column that keeps its own (the status line's words).
       for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
-      const measuredRows = rows(creaturesOnly);
-      for (const row of measuredRows) {
-        resized.observe(row);
-        const cards = row.querySelectorAll(CARD_SURFACES);
-        for (const card of cards) resized.observe(card);
-        if (counted(row)) continue; // Still observed for the plate shift below.
-        // The gutter and its support-column rule can both change wrapping.
-        const { paddingLeft, paddingRight } = row.style;
-        const { railPadded, railCrowded } = row.dataset;
-        // Unwrapping can clamp a scrollport even when we put the gutter straight back.
-        const scrolled: [Element, number, number][] = [];
-        if (railPadded !== undefined) for (const part of row.querySelectorAll("*")) {
-          const { scrollLeft, scrollTop } = part;
-          if (scrollLeft || scrollTop) scrolled.push([part, scrollLeft, scrollTop]);
-        }
+      const question = (row: HTMLElement, cards: NodeListOf<Element>, box: DOMRect) => {
+        return [
+          ...[box.width, box.height, box.top, box.left, window.innerWidth, window.innerHeight,
+            ...footprints.flatMap(Object.values)].map(Math.round),
+          ...Array.from(cards, (card) => `${card.getAttribute("data-permanent-card") ?? ""}:${card.getAttribute("data-tap-angle") ?? ""}`),
+          ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
+            (column) => `${column.className} ${column.style.flexGrow}`),
+          row.querySelectorAll("[data-exile-ghost]").length,
+        ].join();
+      };
+      const decide = (row: HTMLElement, cards: NodeListOf<Element>) => {
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
         delete row.dataset.railCrowded;
         const box = row.getBoundingClientRect();
-        // Bare lane, contents, column settings and rail footprints only; restore a hit before paint.
-        const question = [
-          ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
-          ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
-            (column) => `${column.className} ${column.style.flexGrow}`),
-          row.querySelectorAll("[data-exile-ghost]").length,
-        ].join();
-        if (railPadded === question) {
-          row.style.paddingLeft = paddingLeft;
-          row.style.paddingRight = paddingRight;
-          row.dataset.railPadded = railPadded;
-          if (railCrowded !== undefined) row.dataset.railCrowded = railCrowded;
-          for (const [part, left, top] of scrolled) {
-            if (part.scrollLeft !== left) part.scrollLeft = left;
-            if (part.scrollTop !== top) part.scrollTop = top;
-          }
-          continue;
-        }
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
-        const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
+        const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
         const boxes = Array.from(cards, painted);
         const under = footprints.some((part) => boxes.some((card) =>
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
         // Then make room for every part level with the row, wherever its cards move to: on whichever
         // side of the row that takes less of it (the right, unless the player dragged the rail left).
-        const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
+        const bottom = Math.max(box.bottom, ...boxes.map((card) => card.bottom));
         const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
         const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
         const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
         const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
         const reach = Math.min(fromLeft, fromRight);
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
+        if (!padding) return;
         row.style[side] = padding;
-        if (padding) row.dataset.railPadded = question;
-      }
-      // Where the support cards' own width would push the row's end back under the rail, let them wrap.
-      for (const row of measuredRows) {
+        row.dataset.railPadded = "";
+        // Where the support cards' own width would push the row's end back under the rail, let them wrap.
         const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
-        if (middle && row.dataset.railPadded !== undefined && middle.scrollWidth > middle.clientWidth + 1) {
-          row.dataset.railCrowded = "";
+        if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
+      };
+      const lanes = [];
+      let changedLayout = false;
+      for (const row of rows(creaturesOnly)) {
+        resized.observe(row);
+        const cards = row.querySelectorAll(CARD_SURFACES);
+        for (const card of cards) resized.observe(card);
+        if (counted(row)) continue; // Still observed for the plate shift below.
+        const padded = row.dataset.railPadded;
+        const box = padded === undefined ? null : row.getBoundingClientRect();
+        const hit = box !== null && padded === question(row, cards, box);
+        if (!hit) {
+          decide(row, cards);
+          changedLayout ||= padded !== undefined || row.dataset.railPadded !== undefined;
         }
+        lanes.push({ row, cards, box: hit && box ? box : row.getBoundingClientRect(), decided: !hit });
+      }
+      // A later gutter can move an earlier lane across a control. Follow such changes for at
+      // most one trip through the lanes, so mutually dependent wraps cannot chase each other.
+      for (let pass = 1; changedLayout && pass < lanes.length; pass++) {
+        let moved = false;
+        for (const lane of lanes) {
+          const { row, cards, box } = lane;
+          const now = row.getBoundingClientRect();
+          if (now.top === box.top && now.left === box.left && now.height === box.height && now.width === box.width) continue;
+          decide(row, cards);
+          lane.box = row.getBoundingClientRect();
+          lane.decided = true;
+          moved = true;
+        }
+        if (!moved) break;
+      }
+      // Cache the layout the next observer will see, including wrapping caused by our own gutter.
+      for (const { row, cards, decided } of lanes) {
+        if (decided && row.dataset.railPadded !== undefined) row.dataset.railPadded = question(row, cards, row.getBoundingClientRect());
       }
       shiftPlate();
     };
@@ -333,7 +343,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
-        ? (record.target as Element).matches("[data-flex-zone]")
+        ? record.attributeName === "data-tap-angle" || (record.target as Element).matches("[data-flex-zone]")
         // The columns themselves changing places moves cards without adding or removing one.
         : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
@@ -341,7 +351,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-tap-angle"] });
+    window.addEventListener("resize", schedule);
 
     resized.observe(area);
     remeasureCreatures.current = () => reserve(true);
@@ -350,6 +361,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     schedule();
     return () => {
       remeasureCreatures.current = null;
+      window.removeEventListener("resize", schedule);
       resized.disconnect();
       changed.disconnect();
       arrived.disconnect();
