@@ -1200,16 +1200,14 @@ impl PriorityCastProbe {
     }
 }
 
-pub(crate) fn combined_spell_ability_def(
-    obj: &crate::game::game_object::GameObject,
-) -> Option<AbilityDefinition> {
-    let mut spell_abilities = obj
-        .abilities
-        .iter()
-        .filter(|a| a.kind == AbilityKind::Spell);
+fn spell_ability_def_from(
+    abilities: &[crate::types::ability::AbilityDefinition],
+    has_modal: bool,
+) -> Option<crate::types::ability::AbilityDefinition> {
+    let mut spell_abilities = abilities.iter().filter(|a| a.kind == AbilityKind::Spell);
     let mut combined = spell_abilities.next()?.clone();
 
-    if obj.modal.is_some() {
+    if has_modal {
         return Some(combined);
     }
 
@@ -1218,6 +1216,28 @@ pub(crate) fn combined_spell_ability_def(
     }
 
     Some(combined)
+}
+
+pub(crate) fn combined_spell_ability_def(
+    obj: &crate::game::game_object::GameObject,
+) -> Option<crate::types::ability::AbilityDefinition> {
+    spell_ability_def_from(&obj.abilities, obj.modal.is_some())
+}
+
+/// CR 400.7 + CR 613.1f: A spell moved from a tracked zone to the stack is a
+/// new object whose on-stack ability characteristics come from its printed
+/// baseline, not from a Layer-6 remote effect that applied in its old zone
+/// (for example Yixlid Jailer's graveyard removal while Kess grants the cast).
+/// Use that same baseline while preparing the cast.
+fn cast_spell_ability_def(
+    state: &GameState,
+    obj: &crate::game::game_object::GameObject,
+) -> Option<crate::types::ability::AbilityDefinition> {
+    if obj.zone != Zone::Stack && state.remote_ability_layer_recipients.contains(&obj.id) {
+        spell_ability_def_from(&obj.base_abilities, obj.modal.is_some())
+    } else {
+        combined_spell_ability_def(obj)
+    }
 }
 
 fn append_to_ability_def_sub_chain(ability: &mut AbilityDefinition, next: AbilityDefinition) {
@@ -12137,7 +12157,7 @@ fn prepare_spell_cast_announced_inner(
 
     // Only Spell-kind abilities define the spell's on-cast effect and targets.
     // Activated abilities are irrelevant when casting the permanent spell.
-    let ability_def = combined_spell_ability_def(obj);
+    let ability_def = cast_spell_ability_def(state, obj);
 
     let flash_cost = restrictions::flash_timing_cost(state, player, obj);
     // ExileWithAltCost / ExileWithAltAbilityCost: override mana cost when
@@ -26690,7 +26710,7 @@ fn spell_has_legal_targets_in_flushed_state_for(
         return projected_castable_spell_modes(state, obj.id, player).is_some();
     }
 
-    if !is_aura && !obj.abilities.iter().any(|a| a.kind == AbilityKind::Spell) {
+    if !is_aura && cast_spell_ability_def(state, obj).is_none() {
         return true;
     }
 
@@ -26699,7 +26719,7 @@ fn spell_has_legal_targets_in_flushed_state_for(
     // after announcement, so still project those spells.
     if !is_aura
         && spell_target_projection_needed(obj.zone)
-        && combined_spell_ability_def(obj).is_some_and(|ability_def| {
+        && cast_spell_ability_def(state, obj).is_some_and(|ability_def| {
             let resolved = build_resolved_from_def(&ability_def, obj.id, player);
             !super::ability_utils::chain_has_multi_target_node(&resolved)
                 && build_target_slots(state, &resolved).is_ok_and(|slots| slots.is_empty())
@@ -26716,7 +26736,7 @@ fn spell_has_legal_targets_in_flushed_state_for(
                 targeting::target_filter_reads_cast_transition(filter, obj.zone)
             })
         } else {
-            combined_spell_ability_def(obj).is_some_and(|ability| {
+            cast_spell_ability_def(state, obj).is_some_and(|ability| {
                 spell_ability_targets_read_transition(state, obj, player, &ability)
             })
         }
@@ -26741,7 +26761,7 @@ fn spell_has_legal_targets_in_flushed_state_for(
 
     // Only Spell-kind abilities contribute targets when casting.
     // Activated/Database abilities are irrelevant to spell castability.
-    let ability_def = match combined_spell_ability_def(obj) {
+    let ability_def = match cast_spell_ability_def(state, obj) {
         Some(a) => a,
         None => return true, // Permanent with no spell abilities needs no targets
     };

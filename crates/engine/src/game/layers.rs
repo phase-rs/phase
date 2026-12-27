@@ -4077,6 +4077,38 @@ fn reset_remote_layer_recipients(
     apply_prototype_characteristics(state, reset_ids);
 }
 
+/// CR 400.7 + CR 123.5 + CR 613.1f: An object in a tracked zone whose live
+/// Layer-6 ability characteristics were installed by a remote continuous effect
+/// becomes a new object when it changes zones. Restore its printed ability
+/// baseline before the destination's own state is applied, re-apply retained
+/// ability stickers when the destination keeps them, and drop the spent cache
+/// entry so the next pass does not reset the new incarnation again.
+pub(crate) fn restore_remote_ability_recipient_on_zone_exit(
+    state: &mut GameState,
+    object_id: ObjectId,
+    to: Zone,
+) {
+    if state
+        .remote_ability_layer_recipients
+        .remove(&object_id)
+        .is_none()
+    {
+        return;
+    }
+    let Some(object) = state.objects.get_mut(&object_id) else {
+        return;
+    };
+    if !remote_ability_layer_tracks_zone(object.zone) {
+        return;
+    }
+    reset_ability_characteristics_to_base(object);
+    if crate::game::stickers::zone_retains_stickers(to) {
+        // CR 123.5 + CR 123.7: retained stickers continue to apply to the new
+        // object in a public destination; name stickers were not reset here.
+        crate::game::stickers::apply_ability_stickers(object);
+    }
+}
+
 /// CR 613.1 + CR 613.1f + CR 611.3b: Restore an object's live Layer-6 ability
 /// characteristics to its printed-card baseline. `seed_live_characteristics_from_base`
 /// uses this for battlefield objects at the top of every pass; the remote

@@ -64,6 +64,7 @@ const MIND_SCULPT: &str = "Target opponent mills seven cards.";
 const PAINTER_ORACLE: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
 const ARCANE_PROXY: &str = "Prototype {1}{U}{U} — 2/1 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nWhen this creature enters, if you cast it, exile target instant or sorcery card with mana value less than or equal to this creature's power from your graveyard. Copy that card. You may cast the copy without paying its mana cost.";
 const TESTCARD_ORACLE: &str = "As long as Testcard is in your graveyard and you control a Forest, it's a 1/1 Insect creature in addition to its other types.";
+const MISCALCULATION_ORACLE: &str = "Counter target spell unless its controller pays {2}.\nCycling {2} ({2}, Discard this card: Draw a card.)";
 
 fn grist_cost() -> ManaCost {
     ManaCost::Cost {
@@ -1116,6 +1117,102 @@ fn battlefield_levitation_attribution_does_not_reset_dead_stickered_creature() {
         assert!(restored.state().objects[&prowler].has_keyword(&Keyword::Flying));
         assert!(!restored.state().attribution.contains_key(&prowler));
     }
+}
+
+/// CR 400.7 + CR 613.1f + CR 702.29a: a graveyard card stripped by Yixlid
+/// Jailer regains its printed hand ability when Regrowth returns it to hand,
+/// and its cycling ability can be activated from hand.
+#[test]
+fn yixlid_stripped_graveyard_card_regains_hand_cycling_after_regrowth() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let miscalculation = scenario
+        .add_spell_to_graveyard(P0, "Miscalculation", true)
+        .from_oracle_text_with_keywords(&["Cycling"], MISCALCULATION_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        })
+        .id();
+    let regrowth = scenario.add_real_card(P0, "Regrowth", Zone::Hand, db);
+    let drawn = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&miscalculation].abilities.is_empty(),
+        "reach guard: Yixlid Jailer stripped the graveyard card"
+    );
+
+    let outcome = runner
+        .cast(regrowth)
+        .target_object(miscalculation)
+        .resolve();
+    assert_eq!(outcome.zone_of(miscalculation), Zone::Hand);
+    {
+        let card = &runner.state().objects[&miscalculation];
+        assert!(card
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Cycling(_))));
+        assert_eq!(card.abilities, card.base_abilities);
+    }
+    let cycling = runner.state().objects[&miscalculation]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.ability_tag == Some(engine::types::ability::AbilityTag::Cycling)
+        })
+        .expect("printed cycling ability is offered from hand");
+    runner.activate(miscalculation, cycling).resolve();
+    assert_eq!(
+        runner.state().objects[&miscalculation].zone,
+        Zone::Graveyard
+    );
+    assert!(
+        runner.state().players[0].hand.contains(&drawn),
+        "cycling from hand discarded Miscalculation and drew the library card"
+    );
+}
+
+/// CR 400.7 + CR 613.1f: a graveyard spell stripped by Yixlid Jailer regains
+/// its printed spell ability on the stack, so Kess's graveyard-cast permission
+/// yields a Lightning Bolt that deals its 3 damage.
+#[test]
+fn yixlid_stripped_graveyard_spell_regains_printed_abilities_on_stack() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Kess, Dissident Mage", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&bolt].abilities.is_empty(),
+        "reach guard: Yixlid Jailer stripped Lightning Bolt in the graveyard"
+    );
+
+    runner
+        .cast(bolt)
+        .target_player(P1)
+        .try_resolve()
+        .expect("Kess casts Lightning Bolt from the graveyard");
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Exile,
+        "Kess exiles a spell cast from the graveyard after it resolves"
+    );
+    assert_eq!(runner.life(P1), 17);
 }
 
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the

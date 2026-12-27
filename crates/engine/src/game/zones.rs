@@ -572,6 +572,9 @@ pub(crate) fn finish_object_departure(
         }
         state.layers_dirty.mark_full();
     }
+    if from != to {
+        crate::game::layers::restore_remote_ability_recipient_on_zone_exit(state, object_id, to);
+    }
     // CR 400.7 + CR 707.2: a spell that became a copy (Kallist Rhoka) and leaves the
     // stack without resolving onto the battlefield is its printed card again. CR
     // 400.7a keeps the copy only for the permanent a permanent spell becomes.
