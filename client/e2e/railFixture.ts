@@ -24,11 +24,13 @@ const commander = gameObjectFactory.commander().creature(2, 2).named("Isamaru, H
   .params({ card_types: { subtypes: ["Dog"] } }).withId(1090).build();
 const aura = gameObjectFactory.enchantment().named("Holy Strength").withCost(["White"]).colored("White")
   .params({ card_types: { subtypes: ["Aura"] } });
+const equipment = gameObjectFactory.artifact().named("Bonesplitter").withCost([], 1)
+  .params({ card_types: { subtypes: ["Equipment"] } });
 // Keep the original cold-load board shape; assertions only look at the creature band.
 const artifacts = ["Sol Ring", "Arcane Signet", "Mind Stone", "Fellwar Stone", "Thought Vessel", "Prismatic Lens", "Commander's Sphere"]
   .map((name, i) => gameObjectFactory.artifact().withId(1080 + i).named(name)
     .withCost([], i === 0 ? 1 : i === 6 ? 3 : 2).withCounters({ charge: i + 1 }).build());
-const database = Object.fromEntries([bear.build(), island.build(), commander, aura.build(), ...artifacts].map((card) => [
+const database = Object.fromEntries([bear.build(), island.build(), commander, aura.build(), equipment.build(), ...artifacts].map((card) => [
   card.name.toLowerCase(), {
     name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
     power: card.power == null ? null : { type: "Fixed", value: card.power },
@@ -79,9 +81,17 @@ export function staggeredBoard(copies: number, groups = 4): GameState {
   return railBoardFactory(staggeredCreatures(copies, groups)).build();
 }
 
-export function smallRailBoard(host: number, count: number): GameState {
+export function equippedRailBoard(host: number, count = 1, tapped = false): GameState {
+  const own = staggeredCreatures(1, 6);
+  if (tapped) own.find((card) => card.id === host)!.tapped = true;
+  const cards = Array.from({ length: count }, (_, i) => equipment.withId(firstExtraId + i).build());
+  const state = railBoardFactory(own, cards).withAttachments(host, ...cards.map((card) => card.id)).build();
+  return { ...state, command_zone: [] };
+}
+
+export function smallRailBoard(host: number, count: number, creatures = 6): GameState {
   const exiled = Array.from({ length: count }, (_, i) => bear.withId(firstExtraId + i).ownedBy(1).inExile().build());
-  const board = railBoardFactory(staggeredCreatures(1, 6), exiled);
+  const board = railBoardFactory(staggeredCreatures(1, creatures), exiled);
   const state = count ? board.withTrackedExiles(host, ...exiled.map((card) => card.id)).build() : board.build();
   return { ...state, command_zone: [] };
 }
@@ -101,6 +111,29 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
   });
   await waitForRailBoard(page, preferences.logPanelLastChoice !== "closed");
   return fixture;
+}
+
+export const smallViewport = { width: 1100, height: 720 };
+export const quietRail = {
+  dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+  tapRotation: "mtga",
+};
+
+export async function prepareSmallLane(page: Page, gap: number, tapRotation = "mtga") {
+  const { deliver } = await openRailBoard(page, { ...staggeredBoard(1, 1), command_zone: [] }, { ...quietRail, tapRotation });
+  const row = page.locator(creatureRow);
+  const rail = page.locator(railSelector);
+  const panel = rail.locator("[data-action-button-panel]");
+  await expect(panel).toBeVisible();
+  await page.addStyleTag({ content: `${creatureRow} { flex: 0 0 100px; }` });
+  const laneBottom = await row.evaluate((element) => element.getBoundingClientRect().bottom);
+  const nearestControl = () => rail.locator("[data-corner-controls] :is([data-testid='turn-status-line'], button, .corner-action-panel, .corner-action-offers)")
+    .evaluateAll((parts) => Math.min(...parts.map((part) => part.getBoundingClientRect())
+      .filter((rect) => rect.width && rect.height).map((rect) => rect.top)));
+  const bottom = await rail.evaluate((element) => parseFloat(getComputedStyle(element).bottom));
+  const dockBottom = bottom + await nearestControl() - laneBottom - gap;
+  await page.addStyleTag({ content: `${railSelector} { bottom: ${dockBottom}px !important; }` });
+  return { deliver, row, panel, nearestControl };
 }
 
 export async function openRailAttachmentBoard(page: Page, host: number, count: number) {

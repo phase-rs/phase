@@ -1,6 +1,10 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from "@playwright/test";
-import { creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, smallRailBoard, staggeredBoard, withManyLinkedExiles } from "./railFixture";
+import type { GameState } from "../src/adapter/types.ts";
+import {
+  creatureRow, crowdedBoard, desktop, equippedRailBoard, loadRailBoard, openRailAttachmentBoard,
+  openRailBoard, prepareSmallLane, quietRail, railSelector, smallRailBoard, smallViewport, staggeredBoard, withManyLinkedExiles,
+} from "./railFixture";
 
 const docked = `${creatureRow}[data-rail-padded="dock"]`;
 const budget = `${creatureRow} [data-rail-line-width]`;
@@ -288,29 +292,13 @@ test("a custom action rail does not use the counted creature reserve", async ({ 
   await expect(page.locator(docked)).toHaveCount(0);
 });
 
-async function openSmallLane(page: Page, count: number, host = 1070, gap = 4) {
-  await page.setViewportSize({ width: 1100, height: 720 });
+async function openSmallLane(page: Page, state: GameState, gap = 64, tapRotation = "mtga") {
+  await page.setViewportSize(smallViewport);
   await recordCreatureLayout(page);
-  const { deliver } = await openRailBoard(page, { ...staggeredBoard(1, 1), command_zone: [] }, {
-    dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
-    tapRotation: "mtga",
-  });
-  const row = page.locator(creatureRow);
-  const rail = page.locator(railSelector);
-  const panel = rail.locator("[data-action-button-panel]");
-  await expect(panel).toBeVisible();
-  // Fix the witness's lane height and put the real controls just below it, still inside the seat.
-  await page.addStyleTag({ content: `${creatureRow} { flex: 0 0 100px; }` });
-  const laneBottom = await row.evaluate((element) => element.getBoundingClientRect().bottom);
-  const nearestControl = () => rail.locator("[data-corner-controls] :is([data-testid='turn-status-line'], button, .corner-action-panel, .corner-action-offers)")
-    .evaluateAll((parts) => Math.min(...parts.map((part) => part.getBoundingClientRect())
-      .filter((rect) => rect.width && rect.height).map((rect) => rect.top)));
-  const bottom = await rail.evaluate((element) => parseFloat(getComputedStyle(element).bottom));
-  const dockBottom = bottom + await nearestControl() - laneBottom - gap;
-  await page.addStyleTag({ content: `${railSelector} { bottom: ${dockBottom}px !important; }` });
+  const { deliver, row, panel, nearestControl } = await prepareSmallLane(page, gap, tapRotation);
   const lastFace = page.locator(card(1070));
-  await arm(page, count && host === 1070 ? `${card(host)} [data-exile-ghost]` : card(1070));
-  deliver({ ...smallRailBoard(host, count) }, []);
+  await arm(page, card(1070));
+  deliver({ ...state }, []);
   await expect(lastFace).toBeVisible();
   const bounds = await row.evaluate((element) => {
     const lane = element.getBoundingClientRect();
@@ -325,15 +313,15 @@ async function openSmallLane(page: Page, count: number, host = 1070, gap = 4) {
   return row;
 }
 
-test("a linked exile clears the rail control just below the creature lane", async ({ page }) => {
-  await openSmallLane(page, 1);
+test("one linked exile keeps the gutter with controls far below the lane", async ({ page }) => {
+  await openSmallLane(page, smallRailBoard(1070, 1));
   await expect(page.locator(`${card(1070)} [data-exile-ghost]`)).toBeVisible();
   await expect(page.locator(docked)).toBeVisible();
   await expectSteady(page, { signal: true });
 });
 
 test("opening two interior exiles keeps the unlinked end creature clear of the rail", async ({ page }) => {
-  await openSmallLane(page, 2, 1058, 26);
+  await openSmallLane(page, smallRailBoard(1058, 2));
   const host = page.locator(card(1058));
   const ghosts = host.locator(":scope > [data-exile-ghost]");
   const neighbour = page.locator(card(1070));
@@ -354,8 +342,37 @@ test("opening two interior exiles keeps the unlinked end creature clear of the r
   }
 });
 
-test("six creatures keep their full lane when the action controls are below it", async ({ page }) => {
-  const row = await openSmallLane(page, 0);
+test("a tapped interior host keeps its attachment control and unlinked end neighbour clear of the rail", async ({ page }) => {
+  await openSmallLane(page, equippedRailBoard(1054, 3, true), 4, "classic");
+  const host = page.locator(card(1054));
+  const neighbour = page.locator(card(1070));
+  await expect(host).toHaveAttribute("data-tap-angle", "90");
+  await expect(host.locator(":scope > [data-attachment-control]")).toBeInViewport();
+  await expect(neighbour.locator("[data-attach-peek], [data-exile-ghost]")).toHaveCount(0);
+  await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page, { signal: true });
+  expect((await neighbour.boundingBox())!.x).toBeGreaterThan((await host.boundingBox())!.x);
+});
+
+test("opening twelve linked exiles on a short line stays clear of the dock", async ({ page }) => {
+  await recordCreatureLayout(page);
+  await openRailBoard(page, smallRailBoard(1058, 12, 3), quietRail);
+  const host = page.locator(card(1058));
+  const ghosts = host.locator(":scope > [data-exile-ghost]");
+  await expect(ghosts).toHaveCount(1);
+  await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page);
+  await arm(page, card(1058));
+  await host.click();
+  await page.mouse.move(1, 1);
+  await expect(ghosts).toHaveCount(12);
+  await expect(ghosts.last()).toBeInViewport();
+  await expectSteady(page, { signal: true, keepGutter: true });
+  await expect(ghosts).toHaveCount(12);
+});
+
+test("six ordinary creatures keep their full lane with controls far below it", async ({ page }) => {
+  const row = await openSmallLane(page, smallRailBoard(1070, 0));
   await expectSteady(page, { signal: true, keepGutter: true });
   await expect(page.locator(docked)).toHaveCount(0);
   const heights = await row.locator("[data-permanent-card]").evaluateAll((faces) =>

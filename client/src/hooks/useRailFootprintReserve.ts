@@ -1,6 +1,4 @@
 import { createContext, type RefObject, useLayoutEffect, useRef } from "react";
-import type { DerivedViews } from "../adapter/types.ts";
-import type { GroupedPermanent } from "../viewmodel/battlefieldProps.ts";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
 import { screenScale } from "../utils/screenScale.ts";
@@ -35,20 +33,8 @@ const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
 export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
 
-/** End-aligned neighbours share the deepest margin any one host can open. */
-export function maxCreatureGhosts(groups: Pick<GroupedPermanent, "ids">[], links: DerivedViews["linked_exile_ids"]): number {
-  if (!links) return 0;
-  let count = 0;
-  for (const { ids } of groups) {
-    for (const id of ids) count = Math.max(count, links[id]?.length ?? 0);
-  }
-  return count;
-}
-
-/** Reach into the default desktop pane at the creature lane, including controls lifted by a hint. */
-function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>, marginBelow: number): number {
-  const laneTop = Math.round(lane.top);
-  const laneBottom = Math.round(lane.bottom + marginBelow);
+/** Decorated rows keep the gutter even when the dock is below the lane. */
+function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect | null, parts: NodeListOf<Element>): number {
   const column = rail.querySelector("[data-corner-controls]");
   let reach = 0;
   for (const part of parts) {
@@ -57,8 +43,8 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: Nod
     // The hint is the first child of the bottom-anchored column. It can lift the siblings above
     // that column, but not the controls inside it. Always count those siblings' horizontal reach.
     const canLift = column !== null && !column.contains(part);
-    const level = Math.min(Math.round(bottom), laneBottom) > Math.max(Math.round(top), laneTop);
-    if (width && height && (canLift || level) &&
+    if (width && height && (!lane || canLift ||
+        Math.min(Math.round(bottom), Math.round(lane.bottom)) > Math.max(Math.round(top), Math.round(lane.top))) &&
         (left + right) / 2 > pane.left + pane.width / 2) {
       reach = Math.max(reach, pane.right - left + RAIL_GAP_PX);
     }
@@ -66,7 +52,7 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: Nod
   return reach;
 }
 
-export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, ghostCount = 0): void {
+export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number): void {
   useLayoutEffect(() => {
     const area = areaRef.current;
     const pane = area?.parentElement;
@@ -103,9 +89,10 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         const box = pane.getBoundingClientRect();
         const css = getComputedStyle(area);
         const scale = screenScale();
-        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts, ghostCount * EXILE_GHOST_OFFSET_PX * scale);
+        const decorated = budget === "decorated";
+        const reach = dockedReach(rail, box, decorated ? null : row.getBoundingClientRect(), parts);
         const inset = parseFloat(css.paddingRight) || 0;
-        if (reach > inset && (budget === "always" || Number(budget) / 2 + reach >= box.width / 2)) {
+        if (reach > inset && (decorated || budget === "pile" || Number(budget) / 2 + reach >= box.width / 2)) {
           padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * scale)}px`;
         }
       }
@@ -130,7 +117,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       row.style.paddingRight = "";
       delete row.dataset.railPadded;
     };
-  }, [areaRef, enabled, seat, ghostCount]);
+  }, [areaRef, enabled, seat]);
 }
 
 /**

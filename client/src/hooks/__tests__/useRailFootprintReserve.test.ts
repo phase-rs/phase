@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { maxCreatureGhosts, useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
+import { useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 function board() {
   const root = document.createElement("div");
@@ -77,36 +77,28 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("200px");
   });
 
-  it("extends the lane by the largest single creature's ghost count at screen scale", () => {
-    vi.stubGlobal("innerWidth", 2880);
-    vi.stubGlobal("innerHeight", 1620);
-    const { ref, row, rowBox } = board();
-    const groups = [{ ids: [1] }, { ids: [2, 3] }];
-    const initialProps: Record<string, number[]> = { 1: [], 4: [10, 11, 12] };
-    // At 1.5x one ghost reaches 30px and two reach 60px. The control starts 59px below.
-    rowBox.mockReturnValue(new DOMRect(0, 191, 1000, 100));
-    const { rerender } = renderHook((links: Record<string, number[]>) =>
-      useDockedRailReserve(ref, true, 0, maxCreatureGhosts(groups, links)), { initialProps });
+  it("only decorated rows yield to a distant control on the dock side", async () => {
+    const { ref, row, rowBox, face, rail } = board();
+    rowBox.mockReturnValue(new DOMRect(0, 0, 1000, 100));
+    renderHook(() => useDockedRailReserve(ref, true, 0));
     expect(row.style.paddingRight).toBe("");
-    rerender({ 1: [10], 3: [11] });
+    await act(async () => { face.dataset.railLineWidth = "pile"; });
     expect(row.style.paddingRight).toBe("");
-    rerender({ 1: [10], 3: [11, 12] });
-    expect(row.style.paddingRight).toBe("221px");
-    rerender({ 3: [] });
+    await act(async () => { face.dataset.railLineWidth = "decorated"; });
+    expect(row.style.paddingRight).toBe("200px");
+    await act(async () => { face.dataset.railLineWidth = "150"; });
     expect(row.style.paddingRight).toBe("");
-    rerender({ 1: [10, 11], 3: [12] });
-    expect(row.style.paddingRight).toBe("221px");
-    rowBox.mockReturnValue(new DOMRect(0, 190, 1000, 100));
-    act(() => { vi.advanceTimersToNextFrame(); });
+    vi.mocked(rail.firstElementChild!.getBoundingClientRect).mockReturnValue(new DOMRect(0, 350, 150, 100));
+    await act(async () => { face.dataset.railLineWidth = "decorated"; });
     expect(row.style.paddingRight).toBe("");
   });
 
-  it("only yields on a narrow budget if it opens a pile or can fan out", async () => {
+  it("yields on a narrow budget if it opens a pile level with the dock", async () => {
     const { ref, row, face } = board();
     face.dataset.railLineWidth = "150";
     renderHook(() => useDockedRailReserve(ref, true, 0));
     expect(row.style.paddingRight).toBe("");
-    await act(async () => { face.dataset.railLineWidth = "always"; });
+    await act(async () => { face.dataset.railLineWidth = "pile"; });
     expect(row.style.paddingRight).toBe("200px");
     await act(async () => { face.remove(); });
     expect(row.style.paddingRight).toBe("");

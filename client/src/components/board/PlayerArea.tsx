@@ -34,7 +34,7 @@ import { groupCardScale } from "./groupRenderMode.ts";
 import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
-import { DockedRailReserveContext, maxCreatureGhosts, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
+import { DockedRailReserveContext, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -486,9 +486,7 @@ export function PlayerArea({
   const usesDockedRailReserve = reservesRail && commandInRail && !fitSeat && !splitOverview && !flexEditMode &&
     defaultFlexLayout && landSupportRatio === DEFAULT_LAND_SUPPORT_RATIO && order.length === DEFAULT_MIDDLE_ROW_ORDER.length &&
     DEFAULT_MIDDLE_ROW_ORDER.every((cell, i) => order[i] === cell && (cellAlign?.[cell] ?? DEFAULT_CELL_ALIGN[cell]) === DEFAULT_CELL_ALIGN[cell]);
-  const creatures = creatureOverride ?? battlefieldView?.creatures ?? [];
-  useDockedRailReserve(seatContentRef, usesDockedRailReserve, playerId,
-    usesDockedRailReserve ? maxCreatureGhosts(creatures, gameState?.derived?.linked_exile_ids) : 0);
+  useDockedRailReserve(seatContentRef, usesDockedRailReserve, playerId);
   useRailFootprintReserve(seatContentRef, reservesRail, playerId, usesDockedRailReserve);
 
   if (!gameState) return null;
@@ -568,6 +566,7 @@ export function PlayerArea({
   const isOwnArea = mode === "full";
   const partitioned = battlefieldView;
 
+  const creatures = creatureOverride ?? partitioned?.creatures ?? [];
   // User-chosen per-cell content alignment (left/center/right), defaulting to the
   // prior hardcoded lands-left / support-right. The justify class is the only
   // part that varies; the wrap/cross-axis classes are fixed. (`cellAlign` is read

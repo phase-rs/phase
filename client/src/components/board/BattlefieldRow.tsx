@@ -153,6 +153,7 @@ export function BattlefieldRow({
       Number(b.ids.some(id => combatParticipants.has(id))) - Number(a.ids.some(id => combatParticipants.has(id))));
   }, [groups, rowType, fixedSize, combatParticipants]);
   const gameObjects = useGameStore((s) => s.gameState?.objects);
+  const linkedExiles = useGameStore((s) => usesDockedRailReserve ? s.gameState?.derived?.linked_exile_ids : undefined);
   // CR 506.4c: committed targets come from the engine's live map; an attacker
   // whose planeswalker or battle left combat has no entry and must not fall
   // back to its stale declaration target.
@@ -426,13 +427,13 @@ export function BattlefieldRow({
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
   // Never feed the fitted row's height or painted bounds back into its width.
-  // Open piles always yield; any attachment can fan out, so yield before it opens.
-  let railLineWidth: number | "always" | undefined;
+  // A fan can move the whole line, including unlinked neighbours. Count even hidden group members.
+  let railLineWidth: number | "pile" | "decorated" | undefined;
   if (usesDockedRailReserve) {
-    const canFan = groups.some((group) => group.ids.some((id) => gameObjects?.[id]?.attachments.length));
+    const decorated = groups.some(({ ids }) => ids.some((id) => gameObjects?.[id]?.attachments.length || linkedExiles?.[id]?.length));
     const slotWidth = MAX_CARD_H * (fitted && largeCards ? 1.25 : 1)
       * ((isArtCrop ? ART_CROP_AR : FULL_CARD_AR) + 2 * overhang.inline);
-    railLineWidth = openPileGaps > 0 || canFan ? "always" : Math.ceil(
+    railLineWidth = decorated ? "decorated" : openPileGaps > 0 ? "pile" : Math.ceil(
       // Give every slot tap room, including the full sweep for classic, before any card taps.
       slotWidth * totalVisibleSlotWidth + 2 * overhangFixedPx * totalVisibleCardSlots
       + (totalVisibleCardSlots - 1) * ROW_GAP_PX + totalVisibleStagger + dividerPx
@@ -853,7 +854,7 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
 }
 
 function FittedCreatures({ entries, frontEntry, splitOverview, opponent, className, overflow, regroup, onExpand, heldTapIds, combatParticipants, solvePlain, scrollFallback, lineSpillPerHeight, tallestCardScale, railLineWidth }: {
-  railLineWidth?: number | "always";
+  railLineWidth?: number | "pile" | "decorated";
   entries: RowEntry[];
   frontEntry: RowEntry;
   splitOverview: boolean;
