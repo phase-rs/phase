@@ -874,10 +874,7 @@ pub fn resolve_unattach_all(
                 continue;
             }
             if let Some(old_target) = unattach(state, attachment_id) {
-                events.push(GameEvent::Unattached {
-                    attachment_id,
-                    old_target,
-                });
+                events.push(GameEvent::unattached(state, attachment_id, old_target));
             }
         }
     }
@@ -2503,10 +2500,7 @@ pub(crate) fn attach_to_with_authority_and_events(
     }
     let old_target = attach_to_with_authority(state, attachment_id, target_id, authority);
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, attachment_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id,
@@ -2539,10 +2533,7 @@ pub(crate) fn attach_to_player_with_authority_and_events(
     let old_target =
         attach_to_player_with_authority(state, attachment_id, target_player, authority);
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, attachment_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id,
@@ -2614,10 +2605,7 @@ pub(crate) fn attach_entering_aura_judged_on(
         }
     };
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id: aura_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, aura_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id: aura_id,

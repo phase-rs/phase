@@ -547,6 +547,8 @@ fn hand_restatement_keeps_the_singular_legacy_contract() {
             reveal: true,
             destination: Zone::Hand,
             source_pool: Default::default(),
+            selection_constraint: Default::default(),
+            opponent_choice: None,
         },
     ];
     for effect in prior {
@@ -2462,6 +2464,91 @@ fn hordewing_skaab_discard_that_many_uses_previous_effect_amount() {
             ..
         }
     ));
+}
+
+/// SHAPE. CR 608.2c: "that many" reads the trigger event when the discard opens
+/// its ability, and the earlier instruction's result when a draw precedes it.
+/// "For each card drawn this way" keeps its own reading.
+#[test]
+fn discard_that_many_binds_by_its_place_in_the_chain() {
+    fn first_discard(def: &AbilityDefinition) -> Option<(usize, &QuantityExpr)> {
+        std::iter::successors(Some(def), |def| def.sub_ability.as_deref())
+            .enumerate()
+            .find_map(|(depth, def)| match &*def.effect {
+                Effect::Discard { count, .. } => Some((depth, count)),
+                _ => None,
+            })
+    }
+
+    let event = QuantityRef::EventContextAmount;
+    let earlier = QuantityRef::PreviousEffectAmount {
+        channel: crate::types::ability::DamageChannel::Total,
+        aggregate: AggregateFunction::Sum,
+    };
+    let last_stand = normalize_card_name_refs(
+        "Target opponent loses 2 life for each Swamp you control. Last Stand deals damage to target creature equal to the number of Mountains you control. Create a 1/1 green Saproling creature token for each Forest you control. You gain 2 life for each Plains you control. Draw a card for each Island you control, then discard that many cards.",
+        "Last Stand",
+    );
+    // (card, effect text, whether the discard opens the chain, count)
+    let rows = [
+        (
+            "Dreamstealer / Needle Specter",
+            "that player discards that many cards",
+            true,
+            &event,
+        ),
+        ("Jagged Poppet", "discard that many cards", true, &event),
+        (
+            "Marina Vendrell's Grimoire",
+            "discard that many cards. Then if you have no cards in hand, you lose the game",
+            true,
+            &event,
+        ),
+        (
+            "Ancient Excavation",
+            "Draw cards equal to the number of cards in your hand, then discard a card for each card drawn this way.",
+            false,
+            &event,
+        ),
+        (
+            "Hordewing Skaab",
+            "you may draw cards equal to the number of opponents dealt damage this way. If you do, discard that many cards.",
+            false,
+            &earlier,
+        ),
+        (
+            "Horrid Shadowspinner",
+            "you may draw cards equal to its power. If you do, discard that many cards.",
+            false,
+            &earlier,
+        ),
+        (
+            "Varina, Lich Queen",
+            "draw that many cards, then discard that many cards. You gain that much life.",
+            false,
+            &earlier,
+        ),
+        (
+            "Laquatus's Creativity",
+            "Target player draws cards equal to the number of cards in their hand, then discards that many cards.",
+            false,
+            &earlier,
+        ),
+        ("Last Stand", last_stand.as_str(), false, &earlier),
+    ];
+    // Every row is checked before failing, so one run names all wrong rows.
+    let wrong: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(card, text, opens, qty)| {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let (depth, count) =
+                first_discard(&def).unwrap_or_else(|| panic!("{card}: no discard in {def:?}"));
+            let expected = QuantityExpr::Ref { qty: qty.clone() };
+            ((depth == 0) != opens || *count != expected)
+                .then(|| format!("{card}: depth {depth}, {count:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "wrong bindings: {wrong:#?}");
 }
 
 #[test]
@@ -5362,6 +5449,35 @@ fn plural_reveal_requires_agreement_and_complete_description() {
             "{to}"
         );
     }
+}
+
+// CR 202.3: only the batch forms that admit a mana-value suffix carry the limit.
+// Perception Bobblehead prints the "them" clause and Talent of the Telepath "the
+// revealed cards". The others are synthetic: no printed card pairs them with
+// "mana value 3 or less", and the nearest is Sunbird's Invocation.
+#[test]
+fn cast_batch_suffix_keeps_the_pronoun_distinction() {
+    for noun in [
+        "them",
+        "cards revealed this way",
+        "the cards revealed this way",
+    ] {
+        let text = format!("a spell with mana value 3 or less from among {noun}");
+        assert!(matches!(
+            parse_dig_peek_suffix_mv_constraint(&text),
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            })
+        ));
+    }
+    let those = "a spell with mana value 3 or less from among those cards";
+    assert_eq!(
+        cast_batch_anaphor(those),
+        Some(CastBatchAnaphor::ThoseCards)
+    );
+    assert!(parse_dig_peek_suffix_mv_constraint(those).is_none());
+    assert!(cast_batch_anaphor("from among the revealed cards").is_none());
 }
 
 fn name_gate() -> AbilityCondition {

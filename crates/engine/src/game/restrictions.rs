@@ -2757,23 +2757,21 @@ fn target_filter_accepts_player(filter: &crate::types::ability::TargetFilter) ->
     }
 }
 
-fn target_ref_matches_spell_targets_filter(
+/// CR 109.2 + CR 110.1: whether one of a spell's targets fits an "if it targets
+/// [filter]" description. "A permanent" or "a creature" is one on the
+/// battlefield, not a card in a graveyard or a spell.
+pub(crate) fn target_ref_matches_spell_targets_filter(
     state: &crate::types::game_state::GameState,
     target: &crate::types::ability::TargetRef,
     filter: &crate::types::ability::TargetFilter,
     context: &super::filter::FilterContext,
 ) -> bool {
-    use crate::types::ability::{TargetFilter, TargetRef};
+    use crate::types::ability::TargetRef;
     match target {
         TargetRef::Player(_) => target_filter_accepts_player(filter),
-        TargetRef::Object(object_id) => match filter {
-            TargetFilter::Player => false,
-            TargetFilter::Or { filters } => filters.iter().any(|branch| match branch {
-                TargetFilter::Player => false,
-                branch => super::filter::matches_target_filter(state, *object_id, branch, context),
-            }),
-            _ => super::filter::matches_target_filter(state, *object_id, filter, context),
-        },
+        TargetRef::Object(object_id) => {
+            super::filter::matches_stack_entry_object_target(state, *object_id, filter, context)
+        }
     }
 }
 
