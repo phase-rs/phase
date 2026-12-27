@@ -15201,8 +15201,8 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
     );
 }
 
-/// Only "your library" and "a graveyard" are printed on cast triggers. The
-/// opponent's graveyard and the refused phrases are synthetic.
+/// Of these phrases, only "your library" and "a graveyard" are printed on cast
+/// triggers. The opponent's graveyard and the refused phrases are synthetic.
 #[test]
 fn cast_trigger_origin_preserves_the_zone_owner() {
     for (phrase, zone, owner) in [
@@ -15247,7 +15247,7 @@ fn cast_trigger_origin_preserves_the_zone_owner() {
     }
 }
 
-/// Synthetic lines: no printed card says "whenever you play a card from your
+/// Synthetic lines: no printed trigger says "whenever you play a card from your
 /// graveyard", or joins playing a land to casting from your graveyard.
 #[test]
 fn play_card_trigger_refuses_an_owned_origin_before_land_dispatch() {

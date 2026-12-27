@@ -48814,8 +48814,8 @@ fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
     );
 }
 
-/// The refused lines are synthetic: no printed card changes the cost of spells
-/// cast from an opponent's graveyard.
+/// The refused lines are synthetic: no printed cost line says "from an opponent's
+/// graveyard" or "from their graveyard".
 #[test]
 fn spell_cost_origin_requires_a_readable_owner() {
     for line in [
@@ -49385,7 +49385,7 @@ fn akroma_vision_trigger_lowers_to_one_definition_per_keyword() {
 
 /// phase-rs/phase#6910: one spell subject yields the discount and the
 /// prohibition, the latter bound to the caster (CR 707.10: copies aren't cast).
-/// The graveyard line is synthetic: no printed card joins those two predicates.
+/// The graveyard line is synthetic: no printed card adds a cast origin to such a line.
 #[test]
 fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
     for (line, property) in [
