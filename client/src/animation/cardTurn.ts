@@ -118,12 +118,17 @@ export function tilePictureRequest(object: GameObject, display: BattlefieldCardD
 
 export type TilePictureRequest = ReturnType<typeof tilePictureRequest>;
 
-/** How long one turn's halves last, or null when nothing may turn now. */
-export function turnTiming(): { closeMs: number; openMs: number } | null {
+/** What a tile effect's times are multiplied by, or null when nothing may play now. */
+export function tileEffectPace(): number | null {
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
   const pace = animationSpeedMultiplier * pacingMultipliers.effects;
-  if (!(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden") return null;
-  return { closeMs: TURN_CLOSE_MS * pace, openMs: TURN_OPEN_MS * pace };
+  return !(pace > 0) || skipsDrawMotion() || document.visibilityState === "hidden" ? null : pace;
+}
+
+/** How long one turn's halves last, or null when nothing may turn now. */
+export function turnTiming(): { closeMs: number; openMs: number } | null {
+  const pace = tileEffectPace();
+  return pace === null ? null : { closeMs: TURN_CLOSE_MS * pace, openMs: TURN_OPEN_MS * pace };
 }
 
 /** The object's own tile, or the pile card standing in for it. */
