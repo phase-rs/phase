@@ -19110,14 +19110,10 @@ fn mixed_anaphor_for_each_drawn_this_way_rider_is_not_folded_onto_a_prevention()
     );
 }
 
-/// #8777 (VM-5) — HOSTILE / scalar sibling: Reverse Damage's rider stays
-/// `SequentialSibling` (charter constraint: this fix must not change its
-/// behaviour). Reverse Damage is measured BROKEN independent of this change
-/// — see `printed_damage_prevention_survives_turn.rs`'s assertion "the
-/// shield must prevent the chosen source's damage in its own turn" — so this
-/// row is not "protecting a working card".
+/// CR 615.5 + CR 615.8: "The next time ..." makes a shield that one damage event
+/// spends, so Reverse Damage's bare "prevented this way" rider folds into it.
 #[test]
-fn scalar_prevented_this_way_rider_is_not_folded() {
+fn scalar_prevented_this_way_rider_folds_into_a_next_time_shield() {
     // Verbatim, matching printed_damage_prevention_survives_turn.rs's REVERSE_DAMAGE_TEXT.
     let oracle = "The next time a source of your choice would deal damage to you this \
                    turn, prevent that damage. You gain life equal to the damage \
@@ -19147,9 +19143,9 @@ fn scalar_prevented_this_way_rider_is_not_folded() {
     );
     assert_eq!(
         sub.sub_link,
-        SubAbilityLink::SequentialSibling,
-        "Reverse Damage: bare scalar rider over a ChosenDamageSource root must stay \
-         SequentialSibling (this fix must not change Reverse Damage's behaviour), got {:?}",
+        SubAbilityLink::ContinuationStep,
+        "Reverse Damage: the bare rider belongs to the shield, which is spent by one \
+         damage event, got {:?}",
         sub.sub_link
     );
 }
