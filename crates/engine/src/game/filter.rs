@@ -5311,8 +5311,9 @@ pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
 /// replacements), `trigger_matchers::counter_event_subject_matches` (counter
-/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
-/// Wail's "Whenever a creature becomes the target...").
+/// triggers), `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...") and
+/// `trigger_matchers::damage_done_once_source_matches` ("Pirates you control").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }

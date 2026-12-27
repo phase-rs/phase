@@ -7,8 +7,7 @@ use crate::game::game_object::LinkedAbilitySource;
 use crate::types::ability::{
     rewrite_filter_props, AbilityTag, BlockerCountThreshold, ControllerRef, DamageKindFilter,
     DestinationConstraint, EffectKind, EventOccurrence, FilterProp, ManaAbilityProducedFilter,
-    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypeFilter,
-    TypedFilter,
+    OriginConstraint, PlayOriginQualifier, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
 };
 use crate::types::events::{
     flip_result, BoundActivationCost, ExertOrigin, GameEvent, LifeChangePosition, PlayerActionKind,
@@ -2551,27 +2550,11 @@ fn damage_done_once_source_matches(
     source_context: &TriggerSourceContext,
 ) -> bool {
     if let Some(filter) = &trigger.valid_source {
-        (!describes_permanents(filter) || damage_source_was_on_battlefield(state, damage))
+        (!super::filter::filter_denotes_battlefield_permanent(filter)
+            || damage_source_was_on_battlefield(state, damage))
             && damage_event_source_matches(state, filter, damage, source_context)
     } else {
         damage.source_id == source_event_subject_id(source_context)
-    }
-}
-
-/// CR 109.2: a description with a card type or subtype and no zone, "card",
-/// "spell" or "source" ("Pirates you control") means permanents.
-fn describes_permanents(filter: &TargetFilter) -> bool {
-    match filter {
-        TargetFilter::Typed(typed) => {
-            filter.extract_in_zone().is_none()
-                && !typed.type_filters.is_empty()
-                && !typed
-                    .type_filters
-                    .iter()
-                    .any(|t| matches!(t, TypeFilter::Instant | TypeFilter::Sorcery))
-        }
-        TargetFilter::Or { filters } => filters.iter().all(describes_permanents),
-        _ => false,
     }
 }
 
@@ -2579,20 +2562,15 @@ fn describes_permanents(filter: &TargetFilter) -> bool {
 /// the damage. A card whose ability deals damage from another zone ("When you
 /// cycle this card") was not; a permanent sacrificed to pay for it was.
 fn damage_source_was_on_battlefield(state: &GameState, damage: DamageEventSource<'_>) -> bool {
-    match super::filter::damage_record_for_event(
+    super::filter::damage_record_for_event(
         state,
         damage.source_id,
         damage.source_incarnation,
         damage.target,
         damage.amount,
         damage.is_combat,
-    ) {
-        Some(record) => record.source_zone == Zone::Battlefield,
-        None => state
-            .objects
-            .get(&damage.source_id)
-            .is_none_or(|object| object.zone == Zone::Battlefield),
-    }
+    )
+    .is_none_or(|record| record.source_zone == Zone::Battlefield)
 }
 
 /// CR 120.1 + CR 603.2c: filters the aggregate combat event to the sources

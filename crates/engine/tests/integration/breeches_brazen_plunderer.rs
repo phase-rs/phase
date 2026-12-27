@@ -958,7 +958,8 @@ fn an_exiled_spell_still_costs_its_additional_cost() {
 /// Ruling: "You may also pay alternative costs if any are available."
 #[test]
 fn an_exiled_spell_can_be_cast_for_its_alternative_cost() {
-    for (count, castable) in [(1, false), (2, true)] {
+    // Six Mountains can pay either cost: declining the alternative is a choice too.
+    for (count, castable, alternative) in [(1, false, false), (2, true, true), (6, true, false)] {
         let mut table = Table::new(3);
         let fireblast = printed(
             table
@@ -976,19 +977,27 @@ fn an_exiled_spell_can_be_cast_for_its_alternative_cost() {
         assert!(exiled_with_grant(&runner, fireblast));
         assert_eq!(untapped(&runner, &mountains), count);
         assert_eq!(can_cast_object_now(runner.state(), P0, fireblast), castable);
-        if castable {
-            runner
-                .cast(fireblast)
-                .target_player(P2)
-                .accept_optional()
-                .sacrifice_with(&mountains)
-                .resolve();
-            assert_eq!(zone(&runner, fireblast), Zone::Graveyard);
-            assert_eq!(runner.life(P2), 16);
-            for &mountain in &mountains {
-                assert_eq!(zone(&runner, mountain), Zone::Graveyard);
-            }
+        if !castable {
+            continue;
         }
+        let cast = runner.cast(fireblast).target_player(P2);
+        if alternative {
+            cast.accept_optional().sacrifice_with(&mountains).resolve();
+        } else {
+            cast.decline_optional().resolve();
+        }
+        assert_eq!(zone(&runner, fireblast), Zone::Graveyard);
+        assert_eq!(runner.life(P2), 16);
+        // The alternative sacrifices the Mountains; the mana cost taps all six.
+        let spent_to = if alternative {
+            Zone::Graveyard
+        } else {
+            Zone::Battlefield
+        };
+        for &mountain in &mountains {
+            assert_eq!(zone(&runner, mountain), spent_to);
+        }
+        assert_eq!(untapped(&runner, &mountains), 0);
     }
 }
 
