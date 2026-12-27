@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PlayerRef, WaitingFor } from "../../adapter/types.ts";
+import type { AutoMayChoice, ChoiceOutcomeLabel, ChoicePresentation, GameAction, GameState, PaymentConsequence, PlayerRef, WaitingFor } from "../../adapter/types.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../constants/ui.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
@@ -73,8 +73,45 @@ function text(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-function validId(value: unknown) {
+function validId(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// PlayerId is a u8 on the wire. Object IDs have a separate range.
+function validPlayerId(value: unknown) {
+  return validId(value) && value <= 255;
+}
+
+function validPlayer(player: PlayerRef) {
+  return player?.type === "You" ? fields(player, "type")
+    : player?.type === "Player" && fields(player, "type", "id") && validPlayerId(player.id);
+}
+
+function validConsequence(value: PaymentConsequence | null, payer: PlayerRef, source: ChoicePresentation["source"]) {
+  if (value === null) return true;
+  if (!fields(value, "answer", "instruction") || !fields(value.answer, "type")) return false;
+  const { answer, instruction } = value;
+  const positive = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647;
+  if (instruction?.type === "CreateToken") {
+    return answer.type === "Decline" && fields(instruction, "type", "player", "count", "kind")
+      && instruction.kind === "Treasure" && validPlayer(instruction.player) && positive(instruction.count);
+  }
+  if (answer.type !== "Accept") return false;
+  switch (instruction?.type) {
+    case "Draw":
+    case "GainLife": {
+      const { player } = instruction;
+      return validPlayer(player) && player.type === payer.type
+        && (player.type === "You" || (payer.type === "Player" && player.id === payer.id))
+        && (instruction.type === "Draw"
+          ? fields(instruction, "type", "player", "count") && positive(instruction.count)
+          : fields(instruction, "type", "player", "amount") && positive(instruction.amount));
+    }
+    case "UntapSource":
+    case "TransformSource":
+      return fields(instruction, "type") && source?.object_id != null;
+    default: return false;
+  }
 }
 
 // Treat the entire payment projection as one unit, including its preview and
@@ -97,16 +134,17 @@ function validateOptionalPrompt(props: OptionalEffectModalProps): OptionalEffect
     && fields(view, "question", "source", "trigger_events", "done_steps", "later_steps", "outcomes", "default_answer",
       ...(id === undefined ? [] : ["interaction_id"]))
     && (id === undefined || occurrence !== undefined) && source === authorized
-    && fields(question, "type", "payer", "cost", "description")
+    && fields(question, "type", "payer", "cost", "description", "consequence")
     && text(question.description) && question.description === wait.data.description
-    && (question.payer?.type === "You" ? fields(question.payer, "type")
-      : question.payer?.type === "Player" && fields(question.payer, "type", "id")
-        && validId(question.payer.id) && question.payer.id === wait.data.player)
+    && validPlayerId(wait.data.player)
+    && (!keyed || validPlayerId(wait.data.may_trigger_key?.player))
+    && validPlayer(question.payer) && (question.payer.type === "You" || question.payer.id === wait.data.player)
+    && validConsequence(question.consequence, question.payer, authorized)
     && fields(question.cost, "type", "generic", "shards") && isDisplayableManaCost(question.cost)
     && !question.cost.shards.includes("X")
     && Array.isArray(view.trigger_events) && view.trigger_events.every(event =>
       text(event?.label) && fields(event, "label", ...(validId(event.object_id) ? ["object_id"] : []),
-        ...(validId(event.player) ? ["player"] : [])))
+        ...(validPlayerId(event.player) ? ["player"] : [])))
     && Array.isArray(view.done_steps) && !view.done_steps.length
     && Array.isArray(view.later_steps) && !view.later_steps.length && view.default_answer === null
     && Array.isArray(outcomes) && outcomes.length === 2
@@ -188,12 +226,25 @@ function OptionalEffectPrompt({
   const seat = (id: number) => getPlayerDisplayName(id, undefined, "seat");
   const cost = question?.type === "PayResolutionMana"
     ? manaCostToShards(question.cost).map(shard => `{${shard}}`).join("") || "{0}" : "";
+  const paymentText = (form: "question" | "answer", size: "md" | "sm" | "xs") => {
+    if (question?.type !== "PayResolutionMana") return "";
+    const { consequence, payer } = question;
+    const instruction = consequence?.answer.type === "Accept" ? consequence.instruction : null;
+    const suffix = `${payer.type === "You" ? "" : "Player"}${form === "question" ? "Question" : ""}` as const;
+    const sentence = (() => {
+      switch (instruction?.type) {
+        case "Draw": return t(`choicePrompt.payDraw${suffix}`, { ...slots, count: instruction.count });
+        case "GainLife": return t(`choicePrompt.payGain${suffix}`, { ...slots, count: instruction.amount });
+        case "UntapSource": return t(`choicePrompt.payUntap${suffix}`, { ...slots, source: sourceName });
+        case "TransformSource": return t(`choicePrompt.payTransform${suffix}`, { ...slots, source: sourceName });
+        default: return t(`choicePrompt.pay${suffix}`, slots);
+      }
+    })();
+    return fill(sentence, payer.type === "Player" ? seat(payer.id) : "", <RichLabel text={cost} size={size} />);
+  };
   const questionText = (size: "md" | "xs") => {
     switch (question?.type) {
-      case "PayResolutionMana":
-        return question.payer.type === "You"
-          ? fill(t("choicePrompt.payQuestion", slots), "", <RichLabel text={cost} size={size} />)
-          : fill(t("choicePrompt.payPlayerQuestion", slots), seat(question.payer.id), <RichLabel text={cost} size={size} />);
+      case "PayResolutionMana": return paymentText("question", size);
       case "ShuffleLibrary":
         return question.library.type === "You"
           ? t("choicePrompt.shuffleQuestion")
@@ -218,14 +269,15 @@ function OptionalEffectPrompt({
   const labelText = (label: ChoiceOutcomeLabel, answer: AutoMayChoice) => {
     switch (label.type) {
       case "ResolutionPayment": {
-        const accept = label.answer.type === "Accept";
-        if (question?.type === "PayResolutionMana" && question.payer.type === "Player") {
-          const player = seat(question.payer.id);
-          return accept
-            ? fill(t("choicePrompt.payPlayer", slots), player, <RichLabel text={cost} />)
-            : fill(t("choicePrompt.declinePlayer", slots), player);
+        if (label.answer.type === "Accept") return paymentText("answer", "sm");
+        if (question?.type !== "PayResolutionMana") return t("optionalEffect.no");
+        const { consequence, payer } = question;
+        if (consequence?.answer.type === "Decline" && consequence.instruction.type === "CreateToken") {
+          const { player, count } = consequence.instruction;
+          return player.type === "You" ? t("choicePrompt.createTreasure", { count })
+            : fill(t("choicePrompt.letCreateTreasure", { ...slots, count }), seat(player.id));
         }
-        return accept ? fill(t("choicePrompt.pay", slots), "", <RichLabel text={cost} />) : t("choicePrompt.dontPay");
+        return payer.type === "Player" ? fill(t("choicePrompt.declinePlayer", slots), seat(payer.id)) : t("choicePrompt.dontPay");
       }
       case "KeepLibraryOrder": return t("choicePrompt.keepOrder");
       case "ShuffleLibrary":
