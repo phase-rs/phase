@@ -7,9 +7,12 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+const HEAD_OF_SECURITY: &str = "Weapons Hot — Attacking nontoken creatures you control get +1/+0.
+Confine to Quarters — {2}: Remove all attacking creatures from combat. Activate only once.";
 
 fn setup() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -200,6 +203,39 @@ fn save_point_needs_no_creatures() {
     finish_two_combats(&mut runner);
 }
 
+// The engine has no Rank card type, so the printed abilities are put on an
+// enchantment.
+#[test]
+fn head_of_security_removes_attackers_and_leaves_the_blocker_blocking() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = setup();
+    let source = scenario
+        .add_enchantment_from_oracle(P0, "Head of Security (Rank)", HEAD_OF_SECURITY)
+        .id();
+    let [blocked, unblocked] =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    let blocker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_basic_land(P0, ManaColor::White);
+    scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    attack(&mut runner, &[blocked, unblocked]);
+    advance(&mut runner, Phase::DeclareBlockers);
+    runner.declare_blockers(&[(blocker, blocked)]).unwrap();
+    let combat = runner.state().combat.as_ref().unwrap();
+    assert_eq!(combat.attackers.len(), 2);
+    assert_eq!(combat.blocker_to_attacker[&blocker], vec![blocked]);
+
+    activate(&mut runner, source);
+    resolve_activation(&mut runner);
+    let combat = runner.state().combat.as_ref().unwrap();
+    assert!(combat.attackers.is_empty());
+    // CR 509.1g: the blocker stays a blocking creature, now blocking nothing.
+    assert!(combat.blocker_to_attacker[&blocker].is_empty());
+    // CR 506.4: leaving combat doesn't untap a creature.
+    assert!(runner.state().objects[&blocked].tapped);
+    assert!(runner.state().objects[&unblocked].tapped);
+}
+
 #[test]
 fn reconnaissance_selects_only_one_attacker() {
     let db = shared_card_db().expect("integration fixture");
@@ -213,6 +249,7 @@ fn reconnaissance_selects_only_one_attacker() {
     activate(&mut runner, source);
     // CR 602.2b + CR 601.2c: announce exactly one attacking creature.
     let WaitingFor::TargetSelection {
+        player,
         target_slots,
         selection,
         ..
@@ -220,6 +257,7 @@ fn reconnaissance_selects_only_one_attacker() {
     else {
         panic!("expected an attacker choice");
     };
+    assert_eq!(*player, P0);
     assert_eq!(target_slots.len(), 1);
     let legal = &selection.current_legal_targets;
     assert_eq!(legal.len(), 2);

@@ -1129,9 +1129,8 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
         || (reads.journal_cast && writes.journal_cast)
         || (reads.stack_shape && writes.stack_shape)
         || (reads.tap_state && writes.tap_state)
-        // CR 500 / CR 506.4c / CR 614.10: sequencing writes only conflict with a
-        // sequencing READ. No profiled read produces `turn_structure` today, so
-        // this row is dormant — but a future sequencing read fails closed here.
+        // CR 500 / CR 506.4 / CR 614.10: sequencing writes only conflict with a
+        // sequencing READ (`TargetFilter::AttackedPlayerOrPlaneswalker`).
         || (reads.turn_structure && writes.turn_structure)
     {
         return true;
@@ -7096,10 +7095,10 @@ fn rw_effect(
             (p, None)
         }
         // §L13 (CR 506.4): removing a creature from combat is idempotent (a
-        // no-op on an already-removed creature) and observed by no profiled read —
-        // a turn/combat-structure write, NOT the maximal-conservative fallback
-        // that falsely conflicted (Gustcloak Savior / Lost in the Woods / Time
-        // Bends to My Will).
+        // no-op on an already-removed creature) and observed by no profiled read
+        // but `AttackedPlayerOrPlaneswalker` — a turn/combat-structure write, NOT
+        // the maximal-conservative fallback that falsely conflicted (Gustcloak
+        // Savior / Lost in the Woods / Time Bends to My Will).
         Effect::RemoveFromCombat { target, scope } => {
             let mut p = ext_write(StateKind::TurnStructure);
             // CR 608.2h: a mass removal tests the live population at resolution.
