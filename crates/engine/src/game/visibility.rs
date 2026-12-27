@@ -22461,6 +22461,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let events = [GameEvent::LifeChanged {
             player_id: PlayerId(0),
+            position: Default::default(),
             amount: -1,
             new_total: Default::default(),
             damage_source: Default::default(),
