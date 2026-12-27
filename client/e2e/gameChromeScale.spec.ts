@@ -5233,10 +5233,11 @@ test.describe("narrow upright phone", () => {
   });
 });
 
-// The three hints together on a crowded board: at 1366x768 the first one shows; at 1366x1024 the shorter third one
+// The three hints together on a crowded board: at 1366x768 the first one shows; at 1280x1024 the shorter third one
 // has a better spot, so it takes over, and at 1920x1080 it keeps its place over a card.
-// The same board without the viewer's Pacifism. An enchanted creature keeps its row beside the rail, which leaves
-// Flow nothing to cover; the sequence below needs it covering.
+// The board has no Pacifism on the viewer's creature: an enchanted creature keeps its row beside the rail, which
+// leaves Flow nothing to cover. Without it the row still stops short of Flow at 1366x1024, so that size is its own
+// check below and the hand-over happens at 1280x1024.
 function withoutViewerAura({ state, creatureIds }: ReturnType<typeof splitFloorBoard>) {
   const [bears] = creatureIds[0];
   const aura = creatureIds[0].at(-1)!;
@@ -5259,7 +5260,7 @@ test("all three first-run hints: one takes another's place, never two, and a tap
   await loadBoard(page, { restoredState, allHints: true });
   const hint = page.locator("[data-rail-nudge]");
   await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
-  await page.setViewportSize({ width: 1366, height: 1024 });
+  await page.setViewportSize({ width: 1280, height: 1024 });
   await expect(hint).toHaveAttribute("data-rail-nudge", "report");
   await page.setViewportSize({ width: 1920, height: 1080 });
   await expect(hint).toHaveAttribute("data-rail-covering", "");
@@ -5279,29 +5280,40 @@ test("all three first-run hints: one takes another's place, never two, and a tap
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.dismissedReportCardNudge)).toBe(true);
 });
 
-test("an enchanted creature keeps its row beside the rail, so the Flow hint covers nothing and stays", async ({ page }) => {
-  await page.setViewportSize({ width: 1366, height: 768 });
-  await loadBoard(page, { restoredState: splitFloorBoard().state, allHints: true });
-  const hint = page.locator("[data-rail-nudge]");
-  await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
-  await page.setViewportSize({ width: 1366, height: 1024 });
-  await expect(hint).not.toHaveAttribute("data-rail-covering", "");
-  // Long enough for a hint that is going to yield to have done so.
-  await page.waitForTimeout(1_500);
-  await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
-  const found = await page.evaluate(() => {
-    const boxes = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
-      .filter((node) => !node.closest(".corner-action-offers, .corner-action-fading"))
-      .map((node) => node.getBoundingClientRect()).filter((box) => box.width && box.height);
-    const over = (first: DOMRect[], second: DOMRect[]) => first.filter((a) => second.some((b) =>
-      a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1)).length;
-    const hints = boxes("[data-rail-nudge]");
-    const cards = boxes("[data-testid='player-area-0'] [data-permanent-card]");
-    const buttons = boxes("[data-flex-zone='actionRail'] button:not([data-rail-nudge] button)");
-    return {
-      drawn: [hints.length, cards.length > 0, buttons.length > 0],
-      hintOverCards: over(hints, cards), hintOverButtons: over(hints, buttons), cardsOverButtons: over(cards, buttons),
-    };
+for (const { name, board } of [
+  {
+    name: "an enchanted creature keeps its row beside the rail, so the Flow hint covers nothing and stays",
+    board: () => splitFloorBoard().state,
+  },
+  {
+    name: "without the aura the Flow hint covers nothing at 1366x1024 either, and stays",
+    board: () => withoutViewerAura(splitFloorBoard()),
+  },
+]) {
+  test(name, async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await loadBoard(page, { restoredState: board(), allHints: true });
+    const hint = page.locator("[data-rail-nudge]");
+    await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
+    await page.setViewportSize({ width: 1366, height: 1024 });
+    await expect(hint).not.toHaveAttribute("data-rail-covering", "");
+    // Long enough for a hint that is going to yield to have done so.
+    await page.waitForTimeout(1_500);
+    await expect(hint).toHaveAttribute("data-rail-nudge", "flow");
+    const found = await page.evaluate(() => {
+      const boxes = (selector: string) => Array.from(document.querySelectorAll<HTMLElement>(selector))
+        .filter((node) => !node.closest(".corner-action-offers, .corner-action-fading"))
+        .map((node) => node.getBoundingClientRect()).filter((box) => box.width && box.height);
+      const over = (first: DOMRect[], second: DOMRect[]) => first.filter((a) => second.some((b) =>
+        a.right > b.left + 1 && a.left < b.right - 1 && a.bottom > b.top + 1 && a.top < b.bottom - 1)).length;
+      const hints = boxes("[data-rail-nudge]");
+      const cards = boxes("[data-testid='player-area-0'] [data-permanent-card]");
+      const buttons = boxes("[data-flex-zone='actionRail'] button:not([data-rail-nudge] button)");
+      return {
+        drawn: [hints.length, cards.length > 0, buttons.length > 0],
+        hintOverCards: over(hints, cards), hintOverButtons: over(hints, buttons), cardsOverButtons: over(cards, buttons),
+      };
+    });
+    expect(found).toEqual({ drawn: [1, true, true], hintOverCards: 0, hintOverButtons: 0, cardsOverButtons: 0 });
   });
-  expect(found).toEqual({ drawn: [1, true, true], hintOverCards: 0, hintOverButtons: 0, cardsOverButtons: 0 });
-});
+}
