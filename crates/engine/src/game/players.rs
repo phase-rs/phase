@@ -1162,6 +1162,11 @@ pub fn poison_loss_measure(state: &GameState, player: &Player) -> Option<PoisonL
     }
 }
 
+/// Whether this seat has a life total that can be checked for a loss.
+pub(crate) fn has_life_loss_total(state: &GameState, player: PlayerId) -> bool {
+    is_alive(state, player) && !super::horde::player_has_no_life_total(state, player)
+}
+
 /// CR 704.5a + CR 704.5c + CR 704.6a + CR 704.6b: the seats whose life or poison one state-based
 /// loss is checked against together, and how far that total still is from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1177,7 +1182,7 @@ impl LossPool {
     /// CR 704.5a / CR 704.6a: 0 or less life loses. `None` for a seat out of the game or with no
     /// life total.
     pub(crate) fn life(state: &GameState, player: PlayerId) -> Option<LossPool> {
-        if !is_alive(state, player) || super::horde::player_has_no_life_total(state, player) {
+        if !has_life_loss_total(state, player) {
             return None;
         }
         Some(LossPool {

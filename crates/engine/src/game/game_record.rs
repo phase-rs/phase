@@ -96,7 +96,7 @@ fn final_blow(
         }
         for reason in reasons {
             let total = match reason {
-                LossReason::LifeTotal => life_pool_reading(state, loser)?.0,
+                LossReason::LifeTotal => life_note_total(state, loser)?,
                 LossReason::CommanderDamage => LossTotal::Commander {
                     player: loser,
                     commander: only_commander_at_limit(state, loser)?,
@@ -161,8 +161,10 @@ fn final_blow(
     })
 }
 
-fn life_pool_reading(state: &GameState, player: PlayerId) -> Option<(LossTotal, TotalBefore)> {
-    let pool = players::LossPool::life(state, player)?;
+fn life_note_total(state: &GameState, player: PlayerId) -> Option<LossTotal> {
+    if !players::has_life_loss_total(state, player) {
+        return None;
+    }
     let seat = match topology::shared_life_dedup_key(state, player) {
         topology::SharedLifeKey::IndividualSeat(seat) => seat,
         // Keep the saved PlayerId key stable even if its representative has left.
@@ -170,13 +172,15 @@ fn life_pool_reading(state: &GameState, player: PlayerId) -> Option<(LossTotal, 
             first_seat(&topology::winning_side(state, player))?
         }
     };
-    let total = LossTotal::Life(seat);
-    let before = if pool.reached() {
+    Some(LossTotal::Life(seat))
+}
+
+fn life_total_before(state: &GameState, player: PlayerId) -> TotalBefore {
+    if players::team_life_total(state, player) <= 0 {
         TotalBefore::AtLimit
     } else {
         TotalBefore::Safe
-    };
-    Some((total, before))
+    }
 }
 
 /// The seat that stands for everyone who shares a total.
@@ -266,10 +270,15 @@ pub(super) fn note_life_loss(
     player: PlayerId,
     dealer: Option<DamageDealer<'_>>,
 ) {
-    let Some((total, before)) = life_pool_reading(state, player) else {
+    if state.loss_notes.get().is_none() {
+        return;
+    }
+    let Some(total) = life_note_total(state, player) else {
         return;
     };
-    note_loss(state, total, before, player, dealer);
+    note_loss(state, total, player, dealer, |state| {
+        life_total_before(state, player)
+    });
 }
 
 /// CR 704.3 + CR 704.4: a gain inside a resolution can hide a life total that
@@ -278,16 +287,18 @@ pub(super) fn note_life_before_gain(state: &mut GameState, player: PlayerId) {
     let Some(kept) = state.loss_notes.get() else {
         return;
     };
-    let Some((total, before @ TotalBefore::AtLimit)) = life_pool_reading(state, player) else {
+    let Some(total) = life_note_total(state, player) else {
         return;
     };
-    if kept.notes.iter().any(|note| note.total == total) {
+    if kept.notes.iter().any(|note| note.total == total)
+        || life_total_before(state, player) != TotalBefore::AtLimit
+    {
         return;
     }
     let kept = state.loss_notes.get_mut().as_mut().expect("notes exist");
     Arc::make_mut(kept).notes.push(LossNote {
         total,
-        before,
+        before: TotalBefore::AtLimit,
         by: NotedSource::SeveralOrUnknown,
     });
 }
@@ -300,22 +311,23 @@ pub(super) fn note_commander_damage(
     dealer: Option<DamageDealer<'_>>,
 ) {
     let total = LossTotal::Commander { player, commander };
-    let at_limit = sba::commander_damage_at_limit(state)
-        .any(|entry| entry.player == player && entry.commander == commander);
-    let before = if at_limit {
-        TotalBefore::AtLimit
-    } else {
-        TotalBefore::Safe
-    };
-    note_loss(state, total, before, player, dealer);
+    note_loss(state, total, player, dealer, |state| {
+        let at_limit = sba::commander_damage_at_limit(state)
+            .any(|entry| entry.player == player && entry.commander == commander);
+        if at_limit {
+            TotalBefore::AtLimit
+        } else {
+            TotalBefore::Safe
+        }
+    });
 }
 
 fn note_loss(
     state: &mut GameState,
     total: LossTotal,
-    before: TotalBefore,
     player: PlayerId,
     dealer: Option<DamageDealer<'_>>,
+    read_before: impl FnOnce(&GameState) -> TotalBefore,
 ) {
     // A game saved without the notes may have lost some: they start at the next check.
     let Some(kept) = state.loss_notes.get() else {
@@ -326,6 +338,7 @@ fn note_loss(
     if kept.notes.iter().any(is_several) {
         return;
     }
+    let before = read_before(state);
     let cause = match total {
         LossTotal::Commander { .. } => BlowCause::CommanderDamage,
         LossTotal::Life(_) | LossTotal::Poison(_) => BlowCause::Damage,

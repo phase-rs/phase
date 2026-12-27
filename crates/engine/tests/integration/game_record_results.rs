@@ -7311,6 +7311,22 @@ fn shared_life_gain_loss_window() {
     open_embersmith_offer(&mut runner, P1, artifact, embersmith);
     gain_at_embersmith_offer(&mut runner, P1, embersmith, talisman);
     assert_eq!(players::team_life_total(runner.state(), P0), 1);
+    let notes = &runner
+        .state()
+        .loss_notes
+        .get()
+        .as_ref()
+        .expect("loss notes at the offer")
+        .notes;
+    assert!(
+        matches!(
+            notes.as_slice(),
+            [note] if note.total == LossTotal::Life(P0)
+                && note.before == TotalBefore::AtLimit
+                && note.by == NotedSource::SeveralOrUnknown
+        ),
+        "P1's gain must veto attribution for the shared total only, got {notes:?}"
+    );
     runner
         .act(GameAction::ActivateAbility {
             source_id: ironworks,
