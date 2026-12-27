@@ -25,18 +25,28 @@ function candidateOracleId(obj: GameObject | undefined): string | undefined {
   return oracleId && !usePreferencesStore.getState().artOverrides[oracleId] ? oracleId : undefined;
 }
 
+function warmArrivalPrinting(oracleId: string, obj: GameObject | undefined, allowed: () => boolean) {
+  const { showOwnerPrintings, language } = usePreferencesStore.getState();
+  const printing = showOwnerPrintings && obj?.printed_ref ? obj.printing : null;
+  return printing
+    ? warmCardPrintingMetadata(oracleId, allowed, { printing, language })
+    : warmCardPrintingMetadata(oracleId, allowed);
+}
+
 /** Speculative text only, and only for faces already exposed by the adapter. */
 export function startArrivalArtWarmup(): () => void {
   let active = true;
   const allowed = () => active && canCropArrival();
-  const pending = new Set<string>();
+  const asked = new Set<string>();
   const warmCard = (obj: GameObject | undefined) => {
     const oracleId = candidateOracleId(obj);
-    if (!oracleId || pending.has(oracleId)) return;
-    const read = warmCardPrintingMetadata(oracleId, allowed);
+    if (!oracleId || asked.has(oracleId)) return;
+    const read = warmArrivalPrinting(oracleId, obj, allowed);
     if (!read) return;
-    pending.add(oracleId);
-    void read.finally(() => pending.delete(oracleId));
+    asked.add(oracleId);
+    void read.then((outcome) => {
+      if (outcome === "skipped") asked.delete(oracleId);
+    });
   };
   const warm = (game: GameState | null) => {
     if (!game || !allowed()) return;
@@ -63,7 +73,7 @@ export function arrivalArtAim(surface: HTMLElement, obj: GameObject | undefined,
   const oracleId = candidateOracleId(obj);
   if (!oracleId) return;
   if (warmUnlessAborted !== false) {
-    void warmCardPrintingMetadata(oracleId, () => !warmUnlessAborted?.aborted && surface.isConnected && canCropArrival());
+    void warmArrivalPrinting(oracleId, obj, () => !warmUnlessAborted?.aborted && surface.isConnected && canCropArrival());
   }
   let matched: { normal: string; art: string; image: HTMLImageElement } | null | undefined;
   return (front) => {

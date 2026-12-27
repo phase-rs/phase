@@ -245,6 +245,8 @@ it("WebGL closes after the turn by the first 30 Hz press frame, samples its art,
   expect(uFrontCenter.value.toArray()).toEqual([0.5, 0.5]);
   flight.frame(4 * tick);
   expect(flight.flight.currentState().flip).toBe(0);
+  expect(uFrontCrop.value.x).toBeLessThan(1);
+  expect(uFrontCrop.value.x).toBeGreaterThan(0.8402);
   expect(uSize.value.x).toBeGreaterThan(art.w);
   expect(flight.frame(5 * tick)).toBe(true); // First press paint, at peak pressure.
   // The 90° tile rotates the squash axes; the art centre moves with the press.

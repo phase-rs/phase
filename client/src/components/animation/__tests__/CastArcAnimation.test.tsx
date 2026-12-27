@@ -196,7 +196,9 @@ it("Classic closes on the front by the first 30 Hz press frame, samples its art,
   advance(3 * tick);
   expect(shell.style.clipPath).toBe("");
   advance(4 * tick);
-  expect(shell.style.clipPath).not.toBe("inset(22px 10px 12px 10px)");
+  const travelInset = parseFloat(shell.style.clipPath.slice("inset(".length));
+  expect(travelInset).toBeGreaterThan(0);
+  expect(travelInset / parseFloat(shell.style.height)).toBeLessThan(22 / to.h);
   advance(5 * tick); // First press paint, at peak pressure.
   const clip = /^inset\((.*)\)$/.exec(shell.style.clipPath)![1].split(" ").map(parseFloat);
   const scale = /scale\(([^,]+), ([^)]+)\)/.exec(shell.style.transform)!;
