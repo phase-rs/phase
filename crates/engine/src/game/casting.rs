@@ -42666,6 +42666,14 @@ fn activate_with_cost_carrier_inner(
         );
     }
 
+    // CR 606.3: every loyalty activation is recorded, on this route too. It is
+    // reached by a permanent with no loyalty value yet (Robaran Mercenaries).
+    let loyalty_player = ability_def
+        .cost
+        .as_ref()
+        .is_some_and(crate::types::ability::is_loyalty_ability_cost)
+        .then_some(player);
+
     if let Some(ref cost) = ability_def.cost {
         require_locked_activation_cost(carrier.as_deref(), ActivationCostGuardSite::DirectPay)?;
         if variable_speed_payment_range(cost, effective_speed(state, player)).is_some() {
@@ -42725,6 +42733,8 @@ fn activate_with_cost_carrier_inner(
             // not the unpaid suffix that remains after the pause.
             pending.activation_cost_paused_on_draw =
                 crate::game::engine::cost_includes_draw_instruction(cost);
+            // The resumed payment places the ability and records it there.
+            pending.pending_loyalty_activation_player = loyalty_player;
             if let Some(pending) =
                 casting_costs::attach_pending_cast_to_cost_move(state, Box::new(pending))
             {
@@ -42790,6 +42800,9 @@ fn activate_with_cost_carrier_inner(
         events,
     );
     commit_crime_after_stack_placement(state, crime_candidate, player, events);
+    if let Some(activation_player) = loyalty_player {
+        super::planeswalker::record_loyalty_activation(state, source_id, activation_player);
+    }
 
     record_activated_ability_placed(
         state,
@@ -44145,10 +44158,15 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
         | QuantityRef::PlayerActionsThisTurn { player, .. } => {
             player_scope_reads_chosen_target(player, read)
+        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
+            player_scope_reads_chosen_target(player, read)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_chosen_target(filter, read))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::BattlefieldEntriesThisTurn { player, filter }

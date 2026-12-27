@@ -4431,7 +4431,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::DescendedThisTurn => Axes::history_of(HistoryMember::PlayerDescendedThisTurn),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
@@ -4441,6 +4441,13 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 that_player: false,
             };
             acc = acc.or(scan_player_scope(player));
+            if let Some(x) = source {
+                acc = acc.or(scan_target_filter(
+                    x,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
             acc
         }
         QuantityRef::CardsCycled { scope, window, .. } => {

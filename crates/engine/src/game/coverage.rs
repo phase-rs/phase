@@ -2390,9 +2390,13 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::AttackedThisTurn { .. } => "attacked this turn".into(),
         QuantityRef::DescendedThisTurn => "descended this turn".into(),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
-            format!("loyalty abilities activated this turn ({player:?})")
-        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => match source {
+            None => format!("loyalty abilities activated this turn ({player:?})"),
+            Some(filter) => format!(
+                "loyalty abilities of {} activated this turn ({player:?})",
+                fmt_target(filter)
+            ),
+        },
         QuantityRef::CardsCycled {
             scope,
             window,

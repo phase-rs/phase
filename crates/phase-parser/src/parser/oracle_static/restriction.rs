@@ -591,9 +591,9 @@ pub(crate) fn parse_filter_scoped_cant_be_activated(
 /// possessive type phrase ("planeswalkers'") is parsed generically via the shared
 /// `nom_target::parse_type_phrase`, so `source_filter = Typed(Planeswalker)` for
 /// this card and the same combinator would emit any other possessive type. That
-/// permanent axis is belt-and-suspenders: paired with `kind = Some(Loyalty)` it
-/// also declines to block a theoretical non-planeswalker granted a loyalty
-/// ability. `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
+/// permanent axis is required: paired with `kind = Some(Loyalty)` it leaves
+/// alone a loyalty ability of a permanent that isn't a planeswalker (CR 606.3;
+/// Grand Master of Flowers at seven loyalty). `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
 /// an activated ability with a loyalty symbol in its cost); runtime
 /// classification routes through the single-authority `is_loyalty_ability_cost`
 /// in `casting.rs::is_blocked_by_cant_be_activated`.
