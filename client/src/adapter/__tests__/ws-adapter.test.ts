@@ -8962,6 +8962,40 @@ describe("WebSocketAdapter — acquired socket ownership", () => {
       },
     );
 
+    it("rejects an initial spectate and closes its socket once at the deadline without a receipt or reply", async () => {
+      MockWebSocket.last = null;
+      const codec = scriptedCodec();
+      const adapter = new WebSocketAdapter(
+        "wss://localhost:9374/ws", "spectate", { main_deck: [], sideboard: [] }, "GAME01",
+        undefined, undefined, undefined,
+        { stateCodecSessionProvider: () => Promise.resolve(codec.session) },
+      );
+      const init = observe(adapter.initialize());
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const candidate = latestSocket();
+      let writeStartedAt = 0;
+      candidate.sendReceipt = vi.fn(() => {
+        writeStartedAt = Date.now();
+        return new Promise<void>(() => undefined);
+      });
+      try {
+        candidate.dispatchSynthetic("message", CODEC_SESSION_HELLO);
+        await vi.waitFor(() => expect(candidate.sendReceipt).toHaveBeenCalledOnce());
+        await vi.advanceTimersByTimeAsync(writeStartedAt + SETUP_CONFIRMATION_TIMEOUT_MS - Date.now() - 1);
+        expect(init.settled).not.toHaveBeenCalled();
+        expect(candidate.close).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(init.settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          code: "WS_ERROR",
+          message: "Timed out waiting for the watched game",
+        }));
+        expect(candidate.close).toHaveBeenCalledOnce();
+      } finally {
+        adapter.dispose();
+      }
+    });
+
     it.each(["raw", "codec"] as const)(
       "completes an initial spectate on a large %s bootstrap while its setup receipt is still held",
       async (wire) => {

@@ -357,19 +357,12 @@ export function LobbyView({
         ok: true,
         origin:
           lastWatchOrigin
-          ?? findLobbyGameByCode(code)?.source
-          // Resubscribing clears the store cache before it replaces visible rows.
-          ?? sources.find(({ url }) => previousCodes.current.get(url)?.has(code))
+          ?? findLobbyGameByCode(code, undefined, listings)?.source
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
     },
-    [sources],
+    [listings],
   );
-
-  const findVisibleGame = useCallback((code: string, url: string) =>
-    sources.some((source) => source.url === url)
-      ? listings.get(url)?.games.find((game) => game.game_code.toUpperCase() === code)
-      : undefined, [listings, sources]);
 
   const handleJoinByCode = useCallback(() => {
     const raw = joinCode.trim();
@@ -385,16 +378,9 @@ export function LobbyView({
       showToast(t("lobbyView.invalidJoinServer"));
       return;
     }
-    const origin = resolved.origin;
-    if (origin && !findLobbyGameByCode(code, origin.url)) {
-      const visible = findVisibleGame(code, origin.url);
-      if (visible?.draft_metadata) {
-        onJoinGame(code, origin, undefined, visible.format, visible);
-        return;
-      }
-    }
+    // A retained row pins the authority, but only a fresh row may bypass lookup.
     onJoinGame(code, resolved.origin);
-  }, [findVisibleGame, joinCode, onJoinGame, resolveTypedOrigin, showToast, t]);
+  }, [joinCode, onJoinGame, resolveTypedOrigin, showToast, t]);
 
   const handleSpectateByCode = useCallback(() => {
     const raw = joinCode.trim();
@@ -417,9 +403,9 @@ export function LobbyView({
     // is refused by `onSpectate` before the context is ever read.
     const origin = resolved.origin;
     onSpectate(code, origin, origin
-      ? findLobbyGameByCode(code, origin.url)?.game ?? findVisibleGame(code, origin.url)
+      ? findLobbyGameByCode(code, origin.url, listings)?.game
       : undefined);
-  }, [findVisibleGame, joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
+  }, [joinCode, listings, onSpectate, resolveTypedOrigin, showToast, sources, t]);
 
   const handlePasswordSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();

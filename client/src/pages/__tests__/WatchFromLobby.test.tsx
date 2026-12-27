@@ -728,6 +728,49 @@ describe("Watching a game from the lobby", () => {
     expect(screen.queryByRole("heading", { name: "Choose a deck." })).not.toBeInTheDocument();
   });
 
+  it("keeps typed Join and Watch on the first source when a colliding source refreshes first", async () => {
+    const user = userEvent.setup();
+    renderLobby();
+    await publishWaitingRoom();
+    await addDirectoryServer();
+    const later = await socketWhere((socket) => socket.url === DIRECTORY_URL && socket.sentTypes().includes("SubscribeLobby"));
+    await reply(later, { type: "LobbyUpdate", data: { games: [{ ...waitingGame(), room_name: "Other table" }] } });
+    expect(findLobbyGameByCode(CODE, LISTING_URL)).toBeUndefined();
+    expect(await screen.findByText("Other table")).toBeInTheDocument();
+
+    await watchByCode(user, CODE);
+    const watchLookup = await lookupSocket(LISTING_URL);
+    await user.click(screen.getByRole("button", { name: "Join" }));
+    await lookupSocket(LISTING_URL, CODE, watchLookup);
+    expect(watchLookup.close).toHaveBeenCalledOnce();
+  });
+
+  it("looks up a typed protected draft on its retained source before retrying with a password", async () => {
+    const user = userEvent.setup();
+    const prompt = vi.fn(() => "secret");
+    vi.stubGlobal("prompt", prompt);
+    renderLobby();
+    const lobby = await publishWaitingRoom(true);
+    await reply(lobby, {
+      type: "LobbyUpdate",
+      data: { games: [{ ...waitingGame(true), draft_metadata: { setCode: "MKM", draftKind: "Premier" } }] },
+    });
+    await addDirectoryServer();
+    expect(findLobbyGameByCode(CODE, LISTING_URL)).toBeUndefined();
+    expect(screen.getByText(CODE)).toBeInTheDocument();
+
+    await user.type(screen.getByRole("textbox"), CODE);
+    await user.click(screen.getByRole("button", { name: "Join" }));
+    const lookup = await lookupSocket(LISTING_URL);
+    await reply(lookup, { type: "PasswordRequired", data: { game_code: CODE } });
+
+    const retry = await lookupSocket(LISTING_URL, CODE, lookup);
+    expect(prompt).toHaveBeenCalledOnce();
+    expect(retry.sentFrames().find((frame) => frame.type === "LookupJoinTarget")).toMatchObject({
+      data: { game_code: CODE, password: "secret", reserve: false },
+    });
+  });
+
   it("opens the watched game after an unrelated server joins the directory during lookup", async () => {
     const user = userEvent.setup();
     renderLobby();
