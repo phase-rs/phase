@@ -1,4 +1,4 @@
-//! CR 732.1b: a steady take folds the repetitions between its first and last applied one, on
+//! CR 733.1b: a steady take folds the repetitions between its first and last applied one, on
 //! Spike Feeder ("Remove a +1/+1 counter from this creature: You gain 2 life."), Archangel of
 //! Thune ("Whenever you gain life, put a +1/+1 counter on each creature you control.") and N
 //! Grizzly Bears.
@@ -140,7 +140,7 @@ fn take(offer: &GameState, count: u32) -> Taken {
     }
 }
 
-/// CR 732.1b: slice application does the same work, and the counter ledger holds the same
+/// CR 733.1b: slice application does the same work, and the counter ledger holds the same
 /// entries, at a take of 1000 as at a take of 20.
 #[test]
 fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
@@ -160,7 +160,7 @@ fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
     );
 }
 
-/// CR 732.1b: a folded repetition re-appends as many kept records with 100 bears as with 50.
+/// CR 733.1b: a folded repetition re-appends as many kept records with 100 bears as with 50.
 #[test]
 fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
     let [fifty, hundred] = [50, 100].map(|bears| {
@@ -172,7 +172,7 @@ fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
     assert_eq!(fifty, hundred);
 }
 
-/// CR 732.1b + CR 732.2a: a folded take reaches the state, the events and the deliveries of
+/// CR 733.1b + CR 733.2a: a folded take reaches the state, the events and the deliveries of
 /// performing every repetition; one too short to fold neither folds nor runs the fold check.
 #[test]
 fn a_take_reaches_what_performing_every_repetition_reaches_folded_or_not() {
@@ -209,7 +209,7 @@ fn metered_offer(bears: u32, beside: &[&str]) -> (GameState, PeriodBatchCounters
     (offered, batch)
 }
 
-/// CR 732.2a: with 100 Bears each watch's crossing is tested over its two distinct offset pairs,
+/// CR 733.2a: with 100 Bears each watch's crossing is tested over its two distinct offset pairs,
 /// at the offer and at a take of 20.
 #[test]
 fn a_breakpoint_read_tests_each_distinct_offset_pair_once() {
@@ -225,7 +225,7 @@ fn a_breakpoint_read_tests_each_distinct_offset_pair_once() {
     }
 }
 
-/// CR 732.2a: certifying the period reads at most twice the margins with 100 Bears as with 50, at
+/// CR 733.2a: certifying the period reads at most twice the margins with 100 Bears as with 50, at
 /// the offer and at a take of 20.
 #[test]
 fn a_certification_reads_margins_linearly_in_the_creature_count() {
@@ -273,7 +273,7 @@ fn a_power_basis_board_reads_every_survival_at_every_boundary() {
     assert!(hundred > 2 * fifty, "{fifty} vs {hundred}");
 }
 
-/// CR 732.2a: certifying the period finds each counter balance's growth in work linear in the
+/// CR 733.2a: certifying the period finds each counter balance's growth in work linear in the
 /// creature count, at the offer and at a take of 20.
 #[test]
 fn a_certification_finds_balance_growth_in_work_linear_in_the_creature_count() {

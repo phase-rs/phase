@@ -2062,7 +2062,7 @@ fn xanathar_casts_tibalt_from_the_opponents_library() {
         matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == valki)
     }));
 
-    // CR 712.11b: The public cast pipeline must prompt for Tibalt's face.
+    // CR 712.8b: The public cast pipeline must prompt for Tibalt's face.
     let cast = runner.cast(valki).modal_back_face(true).commit();
     let spell = cast.state().stack.back().expect("Tibalt on the stack");
     assert_eq!(
@@ -2089,7 +2089,7 @@ fn xanathar_casts_the_adventure_from_the_opponents_library_during_upkeep() {
         matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == giant)
     }));
 
-    // CR 715.3a: The instant is castable here even though its normal face isn't.
+    // CR 716.3a: The instant is castable here even though its normal face isn't.
     let cast = runner
         .cast(giant)
         .adventure_face(false)

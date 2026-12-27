@@ -41,7 +41,7 @@
 //!   - CR 603.2 / CR 603.2c: the trigger fires once per matching attacker.
 //!   - CR 603.4: the intervening-if is checked at fire time AND again as the
 //!     ability resolves (Test 3).
-//!   - CR 725.1: the monarch is a single-player designation.
+//!   - CR 726.1: the monarch is a single-player designation.
 //!   - CR 702.19a: trample.
 
 use engine::game::layers::evaluate_layers;
@@ -163,7 +163,7 @@ fn crown_via_end_step(runner: &mut GameRunner, choice: PlayerId) -> Vec<TargetRe
     legal
 }
 
-/// **The row that proves the fix.** CR 115.1 + CR 725.1: "target opponent
+/// **The row that proves the fix.** CR 115.1 + CR 726.1: "target opponent
 /// becomes the monarch" crowns the DECLARED TARGET.
 ///
 /// Revert-failing: restore `Effect::BecomeMonarch` as a unit variant whose
@@ -310,7 +310,7 @@ fn mbaku_buffs_only_the_creature_attacking_the_monarch() {
     );
 }
 
-/// CR 725.1: attacking a non-monarch opponent grants nothing.
+/// CR 726.1: attacking a non-monarch opponent grants nothing.
 ///
 /// Reach-guarded: the same declaration against the monarch DOES buff, so a
 /// parse failure cannot make this negative pass vacuously.

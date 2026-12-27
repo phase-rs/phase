@@ -1,4 +1,4 @@
-//! CR 712.14a + CR 110.2a: Optimus returns back face up under its owner's control.
+//! CR 712.11a + CR 110.2a: Optimus returns back face up under its owner's control.
 
 use crate::support::shared_card_db;
 use engine::database::CardDatabase;

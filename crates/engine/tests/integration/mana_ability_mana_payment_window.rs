@@ -1104,7 +1104,7 @@ fn set_tapped(runner: &mut GameRunner, id: ObjectId) {
 
 /// Celestial Prism: "{2}, {T}: Add one mana of any color." One mana is all the board can make, so
 /// the Prism's activation, submitted directly, cannot be completed and is reversed (CR 602.2);
-/// Phyrexian Altar's resolved ability stands (CR 733.1).
+/// Phyrexian Altar's resolved ability stands (CR 734.1).
 #[test]
 fn a_window_left_short_of_its_cost_reverses_the_suspended_activation() {
     let Some((mut runner, ids)) = traced(&["Phyrexian Altar", "Grizzly Bears", "Celestial Prism"])
@@ -1428,7 +1428,7 @@ fn filter_land_hybrid_payment_uses_the_active_spend_concession() {
     );
 }
 
-/// CR 733.1: no effect applies as a result of an undone action. Paying the suspended filter
+/// CR 734.1: no effect applies as a result of an undone action. Paying the suspended filter
 /// ability, submitted directly, activates the Signet before the Ruins turns out to be tapped; the
 /// action's events are those of the Ruins' tap alone.
 #[test]
@@ -1473,7 +1473,7 @@ fn a_reversed_activation_emits_no_events() {
     assert_eq!(events.len(), tap_events.len());
 }
 
-/// CR 733.2: after the reversal the player goes on with what the activation was paying for, here
+/// CR 734.2: after the reversal the player goes on with what the activation was paying for, here
 /// the spell's mana payment. The Lens's "{1}, {T}" is submitted directly.
 #[test]
 fn a_reversal_inside_a_spells_payment_returns_to_that_payment() {
@@ -2004,7 +2004,7 @@ fn a_selection_spent_inside_the_window_reverses_the_activation() {
     assert_eq!(trace(state), [altar, pick, color(ManaType::Black)]);
 }
 
-/// Cancelling the Prism nested in the Pools' window reverses the Prism alone (CR 733.1); the
+/// Cancelling the Prism nested in the Pools' window reverses the Prism alone (CR 734.1); the
 /// Pools' activation, submitted directly, decides its payment again, and the Altar's {R} pays its
 /// {1}.
 #[test]
@@ -2092,7 +2092,7 @@ fn an_inner_cancel_continues_the_outer_activation() {
 
 /// The Lens's own tap funds one mana of the Prism nested in the window of the Lens's "{1}, {T}",
 /// submitted directly. Cancelling the Prism leaves the Lens's suspended ability unpayable
-/// (CR 118.3), so it is reversed with it; the Lens's completed tap stands (CR 733.1).
+/// (CR 118.3), so it is reversed with it; the Lens's completed tap stands (CR 734.1).
 #[test]
 fn an_inner_cancel_reverses_an_outer_activation_it_leaves_unpayable() {
     let Some((mut runner, ids)) = traced(&[
@@ -2237,7 +2237,7 @@ fn a_suspended_mana_ability_cannot_be_activated_again_where_it_has_moved() {
 }
 
 /// Bog Initiate's ability, now where the suspended one was activated, is another ability
-/// (CR 605.3c); cancelling afterwards withdraws the suspended "{2}" alone (CR 733.1).
+/// (CR 605.3c); cancelling afterwards withdraws the suspended "{2}" alone (CR 734.1).
 #[test]
 fn another_ability_where_the_suspended_one_was_is_activated_and_survives_its_cancel() {
     let Some(mut board) = mimic_board_after_rishkar_leaves() else {

@@ -280,7 +280,7 @@ fn mutate_greathorn_onto(
         })
         .unwrap();
     let pile = &runner.state().objects[&host];
-    // CR 730.2e: the top is face up but the component under it is not.
+    // CR 731.2e: the top is face up but the component under it is not.
     assert_eq!(pile.merged_components.as_slice(), &[greathorn, host]);
     assert_eq!(
         (pile.face_down, pile.component_face_down),
@@ -332,7 +332,7 @@ fn public_class_level_survives_turning_face_down() {
     outcome.assert_zone(&[class], Zone::Battlefield);
     assert_settled(outcome.state(), P0);
     assert_rows(outcome.state(), class, &[ClassLevel { level: 1 }]);
-    // CR 716.2a: pay the next level's activation cost, in order.
+    // CR 717.2a: pay the next level's activation cost, in order.
     for (level, mana) in [
         (2, &[Red, Colorless][..]),
         (3, &[Red, Colorless, Colorless][..]),
@@ -407,7 +407,7 @@ fn solved_case_stays_solved_when_turned_face_down() {
     }
     assert_eq!(runner.state().phase, Phase::End);
     assert_eq!(runner.state().active_player, P0);
-    // CR 719.3a: the Case does not become solved until its end-step trigger resolves.
+    // CR 720.3a: the Case does not become solved until its end-step trigger resolves.
     assert_trigger(runner.state(), case, |effect| {
         matches!(effect, Effect::SolveCase)
     });
@@ -419,7 +419,7 @@ fn solved_case_stays_solved_when_turned_face_down() {
     // Bug: permanentStatusKeys gates Solved on !face_down; being solved survives.
     assert_rows(runner.state(), case, &[Solved]);
 
-    // CR 719.3b: and it stays public under a face-up pile, on P0's next main phase.
+    // CR 720.3b: and it stays public under a face-up pile, on P0's next main phase.
     for player in [P1, P0] {
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
@@ -490,7 +490,7 @@ fn hidden_class_and_case_stay_unmarked_through_mutate_and_turn_down() {
         assert_eq!(runner.state().objects[&coat].attached_to, Some(host.into()));
         assert_rows(runner.state(), host, &[CantBeBlocked { source_name: None }]);
 
-        // Exercise the current pile turn-up path, not component turning under CR 730.2f.
+        // Exercise the current pile turn-up path, not component turning under CR 731.2f.
         // The pile may also have been turned down before an older save.
         let older = GameRunner::from_state(older_save(runner.state(), host));
         for mut game in [runner, older] {
@@ -633,7 +633,7 @@ fn marks_gained_by_a_public_copy_outlast_its_visible_face() {
         assert!(!runner.state().objects[&host].face_down);
         assert_rows(runner.state(), host, &rows);
 
-        // CR 716.2b: a new copy token does not acquire the designation.
+        // CR 717.2b: a new copy token does not acquire the designation.
         fund(&mut runner, P0, &[Blue, Blue, Colorless]);
         let copy = runner.cast(counterpart).target_object(host).resolve();
         assert_settled(copy.state(), P0);
@@ -673,7 +673,7 @@ fn to_end_step(runner: &mut GameRunner) {
     );
 }
 
-/// CR 716.2b + CR 719.3b: everyone sees the ability of the face-up permanent on the stack, so
+/// CR 717.2b + CR 720.3b: everyone sees the ability of the face-up permanent on the stack, so
 /// what it does is public, though the permanent is face down when it resolves.
 #[test]
 fn a_mark_gained_after_turning_down_in_response_is_public() {
@@ -793,7 +793,7 @@ fn public_level_one_stays_visible_under_a_mutated_pile() {
     animate(&mut runner, opalescence, class);
     turn_down(&mut runner, first, class);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
-    // CR 716.2b: the level a player saw outlasts the visible Class.
+    // CR 717.2b: the level a player saw outlasts the visible Class.
     mutate_greathorn_onto(&mut runner, greathorn, class, land);
     assert_rows(runner.state(), class, &[ClassLevel { level: 1 }]);
 
@@ -846,7 +846,7 @@ fn others_see(state: &GameState, host: ObjectId) -> [(Option<u8>, Option<bool>);
     })
 }
 
-/// CR 733.1: a game saved while a spell waits for its mana holds the permanent that was
+/// CR 734.1: a game saved while a spell waits for its mana holds the permanent that was
 /// sacrificed for that mana only in the undo list. Cancelling brings it back as the older version
 /// saved it, so what everyone saw is settled there too.
 #[test]
@@ -944,7 +944,7 @@ enum Then {
     LeavesAndReturns,
 }
 
-/// CR 716.2b + CR 719.3b: what everyone saw of a Class or a Case before it was hidden stays
+/// CR 717.2b + CR 720.3b: what everyone saw of a Class or a Case before it was hidden stays
 /// public in a game loaded from an older save, whatever happens to the pile. What nobody saw
 /// stays private through the same steps, and nothing goes with the card once it leaves.
 #[test]

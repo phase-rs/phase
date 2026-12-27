@@ -446,14 +446,14 @@ enum MegatronChoice {
     /// impossible (CR 400.7), so "If you do" must not add mana.
     DestroyedFirst,
     /// A single-faced Megatron (e.g. a nontoken copy such as Spark Double's):
-    /// converting it does nothing (CR 701.28c), so the convert is not offered.
+    /// converting it does nothing (CR 701.28d), so the convert is not offered.
     NotDoubleFaced,
     /// Megatron is blinked while its trigger waits: it is back on the
     /// battlefield, but as a new object (CR 400.7), so the trigger can no
     /// longer convert it and "If you do" must not add mana.
     Blinked,
     /// Another effect converts Megatron while its trigger waits: the trigger
-    /// can no longer convert it (CR 701.28e), so "If you do" adds nothing.
+    /// can no longer convert it (CR 701.28f), so "If you do" adds nothing.
     ConvertedFirst,
 }
 
@@ -597,7 +597,7 @@ fn megatron_adds_nothing_when_it_left_before_the_trigger_resolved() {
     assert_eq!(colorless, 0);
 }
 
-/// CR 608.2d + CR 701.28e: once another effect converted Megatron, the trigger
+/// CR 608.2d + CR 701.28f: once another effect converted Megatron, the trigger
 /// can no longer convert it, so the "you may" is not offered and "If you do"
 /// adds nothing.
 #[test]
@@ -616,7 +616,7 @@ fn megatron_adds_nothing_when_it_was_blinked_before_the_trigger_resolved() {
     assert_eq!(megatron_case(MegatronChoice::Blinked), (0, false, false));
 }
 
-/// CR 608.2d + CR 701.28c: a single-faced Megatron cannot convert, so the
+/// CR 608.2d + CR 701.28d: a single-faced Megatron cannot convert, so the
 /// "you may" is not offered and "If you do" adds nothing.
 #[test]
 fn megatron_adds_nothing_when_it_is_not_double_faced() {

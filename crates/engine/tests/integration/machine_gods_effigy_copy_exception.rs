@@ -325,7 +325,7 @@ fn assert_p0_resolution_finished(runner: &GameRunner) {
 }
 
 fn animate_drowned_jungle(runner: &mut GameRunner, land: ObjectId, nissa: ObjectId) {
-    // CR 305.1 + CR 712.12: Drowned Jungle is the sole land face.
+    // CR 305.1 + CR 712.9: Drowned Jungle is the sole land face.
     assert_eq!(runner.state().objects[&land].name, "Drowner of Truth");
     assert_eq!(runner.state().objects[&land].zone, Zone::Hand);
     let card_id = runner.state().objects[&land].card_id;

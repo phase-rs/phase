@@ -205,7 +205,7 @@ fn stale_stamped_ability_does_not_ride_live_relatch() {
 }
 
 // T-merge-split (§4.2): when a merged permanent leaves the battlefield, each
-// absorbed component becomes a CR 730.3 / CR 400.7 NEW object in its owner's zone
+// absorbed component becomes a CR 731.3 / CR 400.7 NEW object in its owner's zone
 // via `put_component_into_zone`, which must bump its incarnation. A delayed trigger
 // that captured the component's pre-split stamp N must then read
 // `source_is_current == false`. This is the ONLY coverage of the merge.rs
@@ -220,7 +220,7 @@ fn merge_leave_split_component_becomes_new_object() {
     let mut runner = scenario.build();
     let mut events = Vec::new();
 
-    // The rider (component B) is absorbed at stamp N. Mutate ENTRY (CR 730.2b/c) is
+    // The rider (component B) is absorbed at stamp N. Mutate ENTRY (CR 731.2b/c) is
     // excluded from the bump, so absorbing does not advance the rider's incarnation.
     let n = runner.state().objects[&rider].incarnation;
     merge_object_onto(runner.state_mut(), rider, host, MergeSide::Top, &mut events);
@@ -248,7 +248,7 @@ fn merge_leave_split_component_becomes_new_object() {
     );
     assert!(
         runner.state().objects[&rider].incarnation > n,
-        "CR 730.3 + CR 400.7: the split-out component is a new object (incarnation bumped)"
+        "CR 731.3 + CR 400.7: the split-out component is a new object (incarnation bumped)"
     );
     assert!(
         !captured.source_is_current(runner.state()),

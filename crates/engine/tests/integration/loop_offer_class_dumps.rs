@@ -1,4 +1,4 @@
-//! CR 732.2a: each resource class with a committed four-player dump is offered to its proposer
+//! CR 733.2a: each resource class with a committed four-player dump is offered to its proposer
 //! when every other seat passes, and a response cast into the period withholds the offer.
 
 use std::path::{Path, PathBuf};

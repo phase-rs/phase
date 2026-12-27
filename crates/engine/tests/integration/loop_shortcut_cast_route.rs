@@ -1,4 +1,4 @@
-//! CR 732.2c: an accepted object-growth take performs its period. Every row runs on the REAL
+//! CR 733.2c: an accepted object-growth take performs its period. Every row runs on the REAL
 //! 4-player `sprout_witherbloom_realistic_lands_4p` dump through the production restore chokepoint
 //! and the public `apply()` boundary.
 
@@ -32,7 +32,7 @@ fn saprolings(state: &GameState) -> usize {
         .count()
 }
 
-/// CR 732.2c: the take performed `n` cycles of one Saproling each.
+/// CR 733.2c: the take performed `n` cycles of one Saproling each.
 fn assert_performed(state: &GameState, offered: usize, n: u32) {
     assert_eq!(
         saprolings(state),
@@ -41,13 +41,13 @@ fn assert_performed(state: &GameState, offered: usize, n: u32) {
     );
 }
 
-/// The realistic board driven to its CR 732.2a offer by one real buyback+convoke recast.
+/// The realistic board driven to its CR 733.2a offer by one real buyback+convoke recast.
 fn offer_state() -> GameState {
     let outcome = drive_sprout_cast(load_realistic_dump());
     let state = outcome.state().clone();
     assert!(
         matches!(state.waiting_for, WaitingFor::LoopShortcut { proposer, .. } if proposer == P0),
-        "reach-guard: the live recast must surface P0's CR 732.2a offer, got {:?}",
+        "reach-guard: the live recast must surface P0's CR 733.2a offer, got {:?}",
         state.waiting_for
     );
     state
@@ -76,7 +76,7 @@ fn declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32) {
     }
 }
 
-/// CR 732.2a + CR 733.1: a confirmed take's drive installs no per-cast reversal, so the cast-undo
+/// CR 733.2a + CR 734.1: a confirmed take's drive installs no per-cast reversal, so the cast-undo
 /// work an accept records is flat in N; a live cast after the take records again.
 #[test]
 fn confirmed_take_cast_undo_work_is_flat_in_n() {

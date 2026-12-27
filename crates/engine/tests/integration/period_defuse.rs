@@ -1,4 +1,4 @@
-//! CR 732.2b: the performability authority, read on frames each row reaches through `apply`
+//! CR 733.2b: the performability authority, read on frames each row reaches through `apply`
 //! after a responder shortens a proposed loop at place 0 and answers it.
 
 use std::path::Path;
@@ -411,7 +411,7 @@ fn by_record(
     panic!("no stop: {:?}", state.waiting_for);
 }
 
-/// CR 732.2a + CR 603.3d: the proposer's recorded answers at the copy loop's prompts. Pestermite's
+/// CR 733.2a + CR 603.3d: the proposer's recorded answers at the copy loop's prompts. Pestermite's
 /// "When this creature enters, you may tap or untap target permanent." is accepted with its untap
 /// branch; Kiki-Jiki's copy targets the nontoken Pestermite, and the new token's trigger targets
 /// Kiki-Jiki, the answer recorded for that trigger rather than the activation's.
@@ -614,7 +614,7 @@ fn u1b_a_recorded_unminted_cost_is_not_forced() {
     assert!(read.iter().all(|v| *v == Cannot), "{read:?}");
 }
 
-/// CR 732.2b + CR 405.5: the Bolt window's zero place, its Bolt answer on Samwise Gamgee, and the
+/// CR 733.2b + CR 405.5: the Bolt window's zero place, its Bolt answer on Samwise Gamgee, and the
 /// frame that answer settles at.
 #[test]
 fn zp1_the_zero_place_holds_the_bolt_answer_and_settles_below_the_food_trigger() {

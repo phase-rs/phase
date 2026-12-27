@@ -2092,7 +2092,7 @@ fn token_birth_for(
 
 /// T1 (U1 discriminator): an unkicked Rite of Replication copying Minion of
 /// the Wastes journals the token's paid latch on its `TokenCreation` birth,
-/// and the CR 733 applier reinstalls it — replayed latch, replayed P/T, and
+/// and the CR 734 applier reinstalls it — replayed latch, replayed P/T, and
 /// the replayed entry record's LKI all read the paid amount.
 #[test]
 fn rite_copying_minion_replays_its_payment_latch() {

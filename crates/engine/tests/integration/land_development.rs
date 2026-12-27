@@ -378,7 +378,7 @@ fn modal_face_first_drop_is_unsupported() {
     assert_eq!(analysis.work.entry_simulations, 1);
     assert_eq!(analysis.work.continuation_submissions, 0);
     play(&mut r, ids[0]);
-    // CR 712.12: the player chooses a land face before it enters.
+    // CR 712.9: the player chooses a land face before it enters.
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::ModalFaceChoice { player: P0, .. }

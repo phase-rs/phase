@@ -231,7 +231,7 @@ fn legal_actions_answers_a_bare_pass_without_cloning_the_state() {
     );
 }
 
-/// T5. Hostile, multi-authority: CR 723.5 turn control, where the seat that
+/// T5. Hostile, multi-authority: CR 724.5 turn control, where the seat that
 /// holds priority (P1) is not the authorized submitter (P0).
 ///
 /// **Fixture pin (ii):** the window is `Phase::Upkeep`, not a main phase, and
@@ -251,7 +251,7 @@ fn legal_actions_answers_a_turn_controlled_pass_without_cloning_the_state() {
     };
     {
         let state = runner.state_mut();
-        // CR 723: P0 controls P1's turn.
+        // CR 724: P0 controls P1's turn.
         state.active_player = P1;
         state.turn_decision_controller = Some(P0);
         state.priority_passes.clear();
@@ -385,7 +385,7 @@ fn pass_priority_hatch_stays_sound_across_the_resolution_seam() {
 
     // Non-vacuity: one fixture the predicate must refuse, where the implication
     // holds vacuously. `must_diverge` is `pub(crate)`, so the refusal is driven
-    // here by a CR 723.5 submitter desync instead; the latch half is pinned by
+    // here by a CR 724.5 submitter desync instead; the latch half is pinned by
     // `pass_priority_hatch_honors_the_divergence_latch_owner` in `filter.rs`.
     {
         let mut state = all_players_passed_window();

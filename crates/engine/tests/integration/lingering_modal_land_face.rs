@@ -4,7 +4,7 @@
 //!
 //! - CR 701.18b: to play a card is to play it as a land or cast it as a spell,
 //!   whichever is appropriate.
-//! - CR 712.12: a player playing a modal double-faced card as a land chooses
+//! - CR 712.9: a player playing a modal double-faced card as a land chooses
 //!   one of its faces that is a land before putting it onto the battlefield.
 //! - CR 116.2a + CR 305.1: a land is played as a special action by the active
 //!   player in a main phase with an empty stack.
@@ -215,7 +215,7 @@ fn assert_reach(b: &Board) {
     );
 }
 
-/// CR 701.18b + CR 712.12: the legal land back face is offered and played from
+/// CR 701.18b + CR 712.9: the legal land back face is offered and played from
 /// the lingering exile permission; it enters tapped, spends the land drop and
 /// leaves exile.
 #[test]
@@ -558,14 +558,14 @@ fn a_cast_only_grant_does_not_admit_the_modal_land_back_face() {
 /// Ark of Hunger's "Mill a card. You may play that card this turn." puts Bala
 /// Ged Recovery into the graveyard with a Play permission, and the rules let a
 /// milled modal card's land face be played from there: CR 701.18b (to play a
-/// card is to play it as a land or cast it as a spell) and CR 712.12 (a player
+/// card is to play it as a land or cast it as a spell) and CR 712.9 (a player
 /// playing a modal double-faced card as a land chooses one of its faces that
 /// is a land, and it enters with that face up). The engine's graveyard land
 /// discovery finds lands by their front face, so the modal land back is not
 /// offered from the graveyard and this positive witness fails at the offer
 /// assertion; the spell front is castable, which the reach guards establish.
 #[test]
-#[ignore = "known limitation (tracked in the PR description): a modal double-faced card's land back face is not offered for play from the graveyard under a Play permission (CR 701.18b + CR 712.12)"]
+#[ignore = "known limitation (tracked in the PR description): a modal double-faced card's land back face is not offered for play from the graveyard under a Play permission (CR 701.18b + CR 712.9)"]
 fn a_milled_modal_card_plays_its_land_back_face_from_the_graveyard() {
     let Some(db) = load_db() else { return };
     let mut s = GameScenario::new();
@@ -654,10 +654,10 @@ fn a_static_exile_permission_plays_the_modal_land_back_face() {
     assert_eq!(lands_played(runner.state(), P0), 1);
 }
 
-// CR 201.4d + CR 712.12 + CR 101.2: Conjurer's Ban ("lands with the chosen name
+// CR 201.4d + CR 712.9 + CR 101.2: Conjurer's Ban ("lands with the chosen name
 // can't be played") over the exiled modal card. The land that would be played is
 // the back face, so a name chosen for the back face stops the play and a name
-// chosen for the front face does not (CR 712.12: the played face is the land
+// chosen for the front face does not (CR 712.9: the played face is the land
 // face; the Bala Ged Recovery ruling: consider only the characteristics of the
 // face you're playing).
 

@@ -3,7 +3,7 @@
 //!
 //! 1. The card is a modal DFC (that also transforms), so the BACK face
 //!    "Amazing Spider-Man" must be castable directly from hand by choosing it at
-//!    cast time (CR 712.3 + CR 712.11b).
+//!    cast time (CR 712.3 + CR 712.8b).
 //! 2. Once Amazing Spider-Man is in play, its static "Each legendary spell you
 //!    cast that's one or more colors has web-slinging {G}{W}{U}" must actually
 //!    OFFER and execute the granted web-slinging cast for a legendary
@@ -23,7 +23,7 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db as load_db;
 use engine::types::game_state::CastPaymentMode;
 
-/// CR 712.11b: casting the modal DFC lets the caster choose the back face, so
+/// CR 712.8b: casting the modal DFC lets the caster choose the back face, so
 /// Amazing Spider-Man (4/4) comes down directly from hand for {1}{G}{W}{U}.
 #[test]
 fn peter_parker_back_face_amazing_spider_man_is_castable_from_hand() {

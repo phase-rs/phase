@@ -211,7 +211,7 @@ fn mold_folk_may_sacrifice_itself_once_it_is_an_artifact() {
 ///
 /// CR 601.2h: with no other permanent to sacrifice and the source excluded from
 /// the only leg it could match, the cost is unpayable — "Unpayable costs can't
-/// be paid" — so the activation cannot be completed, and CR 733.1 reverses the
+/// be paid" — so the activation cannot be completed, and CR 734.1 reverses the
 /// entire action, leaving the board exactly as it was.
 ///
 /// Revert-failing: remove `FilterProp::Another` from the creature leg and the

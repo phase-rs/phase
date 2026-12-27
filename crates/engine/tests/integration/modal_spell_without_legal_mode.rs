@@ -569,7 +569,7 @@ fn repeatable_mode_fills_every_pick() {
 
 #[test]
 fn directly_submitted_cast_with_no_legal_mode_is_refused() {
-    // CR 601.2e + CR 733.1 + CR 700.2a: a cast submitted without the offer —
+    // CR 601.2e + CR 734.1 + CR 700.2a: a cast submitted without the offer —
     // Abrade with no creature and no artifact — has no legal mode selection;
     // it is refused at the mode announcement and the proposal is reversed.
     let Some((mut runner, abrade)) = abrade_scenario(false) else {
@@ -607,7 +607,7 @@ fn directly_submitted_cast_with_no_legal_mode_is_refused() {
 
 #[test]
 fn directly_submitted_cast_with_a_legal_mode_reaches_mode_choice_and_resolves() {
-    // CR 601.2e + CR 733.1 + CR 700.2a: reach guard for the refusal — with a
+    // CR 601.2e + CR 734.1 + CR 700.2a: reach guard for the refusal — with a
     // creature to target, the same direct submission reaches the mode
     // announcement with the damage mode choosable.
     let Some((mut runner, abrade)) = abrade_scenario(true) else {

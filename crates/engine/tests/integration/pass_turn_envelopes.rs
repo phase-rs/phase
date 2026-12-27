@@ -1,4 +1,4 @@
-//! CR 117.3d + CR 723.5: the real viewer-filtered envelope the engine publishes
+//! CR 117.3d + CR 724.5: the real viewer-filtered envelope the engine publishes
 //! for a held reaction-aware "Pass turn" and for a plain end-of-turn request,
 //! written to committed JSON fixtures the client's keyboard, board and automatic
 //! controller tests mount. A test that hand-builds these fields can drift from
@@ -243,7 +243,7 @@ fn window_fragment(runner: &mut GameRunner, viewer: PlayerId, scenario: &str) ->
     value
 }
 
-/// CR 732.2b: P0 returns Worldgorger Dragon with Animate Dead and runs a plain
+/// CR 733.2b: P0 returns Worldgorger Dragon with Animate Dead and runs a plain
 /// Pass turn; P1 ("Fewer stops", nothing to respond with) runs an armed one. The
 /// engine hands P1 the window over P0's recurring trigger and does not recommend
 /// an automatic pass there, this time round the loop or the next.
@@ -491,7 +491,7 @@ fn pass_turn_stop_keeps_only_the_stopping_seats_window_with_three_seats() {
     );
 }
 
-/// CR 732.2c: after a shortened Chain of Smog shortcut P1 must act differently,
+/// CR 733.2c: after a shortened Chain of Smog shortcut P1 must act differently,
 /// so Pass turn is refused to P1 until Lightning Bolt is cast.
 #[test]
 fn envelopes_of_a_shortened_shortcut_before_and_after_divergence() {
@@ -677,7 +677,7 @@ fn pass_turn_an_ai_stack_pass_does_not_switch_off_the_hand_back() {
     );
 }
 
-/// CR 723.5: the controller of the armed seat is the one handed the window. Turn
+/// CR 724.5: the controller of the armed seat is the one handed the window. Turn
 /// control is set directly here: an instant-speed start for this loop does not
 /// exist on a controlled turn.
 #[test]

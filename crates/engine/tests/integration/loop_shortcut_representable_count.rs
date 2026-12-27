@@ -309,7 +309,7 @@ fn shortened_priority_state_skips_cosmetic_publication() {
     );
     let input = serde_json::to_value(&before).unwrap();
     let assert_cycle = |state: &GameState| {
-        // CR 732.2c: one complete cycle ends at the shortening responder's priority.
+        // CR 733.2c: one complete cycle ends at the shortening responder's priority.
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
         assert!(state.stack.is_empty());
         assert_eq!(life(state), life(&before) + 2);
@@ -483,7 +483,7 @@ fn a_loop_a_few_repetitions_from_the_limit_states_those_repetitions() {
     }
 }
 
-/// CR 732.2a + CR 119.3: an offer restored from a save written before the representable bound
+/// CR 733.2a + CR 119.3: an offer restored from a save written before the representable bound
 /// existed decodes the engine budget in place of its capacity. Life stops at `i32::MAX` rather
 /// than refusing the change, so no count is unrepresentable: the restored budget is a count the
 /// take can perform, one repetition past the last that fits lands life on the limit, and the
@@ -564,7 +564,7 @@ fn a_restored_budget_only_offer_saturates_life_past_the_limit() {
     );
 }
 
-/// CR 732.2a: an offer whose repetition statement is too large to publish still publishes its
+/// CR 733.2a: an offer whose repetition statement is too large to publish still publishes its
 /// count window, and a count other than the suggested one is declared through it and taken.
 #[test]
 fn an_offer_whose_statement_is_too_large_keeps_its_count_window() {

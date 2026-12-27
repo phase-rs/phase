@@ -1153,7 +1153,7 @@ fn a_lifetime_already_over_at_grant_time_produces_no_permission() {
     let mut runner = scenario.build();
 
     // Resolve the Saga ONLY. Its chapter ability then sits on the stack
-    // (CR 714.3a + CR 714.2b: the Saga enters with a lore counter, and the
+    // (CR 715.3a + CR 715.2b: the Saga enters with a lore counter, and the
     // chapter ability triggers), which is the window this test is about.
     runner.cast(saga).commit();
     runner.pass_both_players();

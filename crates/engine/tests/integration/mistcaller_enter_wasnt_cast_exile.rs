@@ -1253,7 +1253,7 @@ fn hallowed_moonlight_redirects_a_debug_created_creature_token() {
     );
 }
 
-/// F1 (CR 733 journal + save/reopen). The redirected creation journals its birth in the
+/// F1 (CR 734 journal + save/reopen). The redirected creation journals its birth in the
 /// zone it was created in, replays against the captured predecessor to the same
 /// zone-change record the live creation made, and a saved-and-reopened game continues:
 /// the next token creation works and is observed.

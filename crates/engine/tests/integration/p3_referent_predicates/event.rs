@@ -234,7 +234,7 @@ fn p3s2a_prismari_mv4_cast_is_unblockable_with_no_counter() {
     assert_eq!(plus_counters(r.state(), p), 0, "MV 4 < 5: no counter");
 }
 
-/// CR 715.3b + CR 608.2h: both readers see Fertile Footsteps (MV 3) after
+/// CR 716.3b + CR 608.2h: both readers see Fertile Footsteps (MV 3) after
 /// Reject Imperfection counters it, not the Beanstalk Giant (MV 7) in the graveyard.
 #[test]
 fn countered_adventure_keeps_its_spell_face_for_both_mana_value_gates() {
