@@ -53386,22 +53386,20 @@ turn, and you may spend mana as though it were mana of any color to cast those s
         .as_deref()
         .is_some_and(grants_the_exiled_cards));
 
-    // No printed card has this delayed, two-card form; Breeches, Brazen Plunderer
-    // is the nearest. A delayed head introduces "those opponents" too.
-    let delayed = parse_oracle_text(
-        "Whenever one or more Pirates you control deal damage to your opponents this turn, \
-exile the top two cards of each of those opponents' libraries.",
-        "Delayed",
+    // No printed card has this two-card form; Breeches, Brazen Plunderer is the
+    // nearest. The count comes through the same library-owner row.
+    let two = parse_oracle_text(
+        "Whenever one or more Pirates you control deal damage to your opponents, exile the top \
+two cards of each of those opponents' libraries.",
+        "Plunderer",
         &[],
-        &["Sorcery".into()],
+        &["Creature".into()],
         &[],
     );
-    let [spell] = delayed.abilities.as_slice() else {
-        panic!("expected one spell ability, got {:?}", delayed.abilities);
+    let [trigger] = two.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", two.triggers);
     };
-    let Effect::CreateDelayedTrigger { effect: body, .. } = spell.effect.as_ref() else {
-        panic!("expected a delayed trigger, got {spell:?}");
-    };
+    let body = trigger.execute.as_deref().expect("the trigger body");
     assert!(
         matches!(
             body.effect.as_ref(),

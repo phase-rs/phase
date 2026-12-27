@@ -4128,8 +4128,6 @@ fn lower_whenever_event<'a>(
         crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
     inner_ctx.relative_opponent_scope =
         crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
-    inner_ctx.plural_opponent_antecedent =
-        crate::parser::oracle_trigger::plural_opponent_antecedent_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
