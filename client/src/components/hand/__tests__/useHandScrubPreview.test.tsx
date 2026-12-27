@@ -215,6 +215,19 @@ describe("useHandScrubPreview", () => {
     },
   );
 
+  it("does not pick a leaving card that lies over its neighbour", () => {
+    vi.useFakeTimers();
+    render(<ScrubHarness onOpen={() => {}} />);
+    // At 95px the second card's middle is the nearer one.
+    const release = liftHeldCard(95);
+    expect(useUiStore.getState().inspectedObjectId).toBe(12);
+    release();
+    screen.getByTestId("card-12").setAttribute("inert", "");
+    act(() => vi.advanceTimersByTime(1000));
+    liftHeldCard(95, 9);
+    expect(useUiStore.getState().inspectedObjectId).toBe(11);
+  });
+
   it("leaves a castable zone wing's pointer stream to its own drag gesture", () => {
     vi.useFakeTimers();
     const onOpen = vi.fn();

@@ -64,6 +64,9 @@ fn parked_galactus(p1_life: i32, p2_life: i32, herald: Option<&str>) -> (GameRun
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: valid,
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

@@ -9,6 +9,7 @@ import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { HoverCardPreview } from "../card/HoverCardPreview";
 import { mouseHoverPreview } from "../deck-builder/hoverPreview";
+import { CardSupportBadge } from "./CardSupportBadge";
 import { draftCardHoverInfo, useDraftCardFace } from "./DraftCardFace";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
@@ -112,6 +113,7 @@ function PullCard({ card, index, delay, hover }: {
           className="aspect-[488/680] w-full object-cover"
         />
       )}
+      <CardSupportBadge cardName={card.name} />
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent px-2 pb-1.5 pt-5">
         <div className="flex items-end justify-between gap-1">
           <span className="line-clamp-1 text-[10px] leading-tight text-white/85">{displayName}</span>
