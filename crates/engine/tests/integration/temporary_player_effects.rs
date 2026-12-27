@@ -1,22 +1,32 @@
-//! "Spells you cast this turn cost less" effects (phase-rs/phase#12855, #12863).
+//! "This turn" and "until your next turn" effects made by resolved abilities:
+//! cost reductions and combat taxes (phase-rs/phase#12855, #12863).
 //!
-//! CR 601.2f: the change applies only to the spells the card names.
+//! CR 601.2f: a cost change applies only to the spells the card names.
 //! CR 611.2a + CR 611.2c + CR 113.7a: the effect modifies the rules, not an
 //! object, so the player who controlled the ability keeps it for the turn
-//! whatever happens to its source.
+//! whatever happens to its source. CR 800.4m: an effect lasting until a
+//! departed player's next turn ends when that turn would have begun.
 //!
 //! Prices are read as mana spent from a pool on a copy of the game, so asking
 //! for a price changes nothing in the game under test.
 
+use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::Effect;
+use engine::game::static_abilities::static_kind_in_force;
+use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
+use engine::types::ability::{
+    ContinuousModification, ControllerRef, Effect, StaticCondition, StaticDefinition, TargetFilter,
+    TargetRef, UnlessPayScaling,
+};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::{StaticMode, StaticModeKind};
+use engine::types::triggers::AttackTargetFilter;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -197,7 +207,7 @@ fn in_main_of(runner: &GameRunner, player: PlayerId, phase: Phase) -> bool {
 fn attack_and_finish_combat(runner: &mut GameRunner, attacker: ObjectId) {
     runner.advance_to_combat();
     runner
-        .declare_attackers(&[(attacker, engine::game::combat::AttackTarget::Player(P1))])
+        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
         .unwrap();
     runner.advance_until_stack_empty();
     advance_until(runner, |runner| {
@@ -527,4 +537,544 @@ fn rowan_discount_ends_with_the_turn() {
         in_main_of(runner, P1, Phase::PreCombatMain)
     });
     assert_eq!(price(&runner, P0, own, Some(target)), 3);
+}
+
+// ---------------------------------------------------------------------------
+// Combat taxes made by resolved abilities (#12863)
+// ---------------------------------------------------------------------------
+
+const P3: PlayerId = PlayerId(3);
+
+const FORBIDDING_SPIRIT: &str = "When this creature enters, until your next turn, creatures can't attack you or planeswalkers you control unless their controller pays {2} for each of those creatures.";
+const YOJIMBO: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI \u{2014} Exile target artifact, enchantment, or tapped creature an opponent controls.\nII, III \u{2014} Until your next turn, creatures can't attack you unless their controller pays {2} for each of those creatures.\nIV \u{2014} Create X Treasure tokens, where X is the number of opponents who control a creature with power 4 or greater.\nVigilance";
+const WAR_TAX: &str = "{X}{U}: This turn, creatures can't attack unless their controller pays {X} for each attacking creature they control.";
+const WAR_CADENCE: &str = "{X}{R}: This turn, creatures can't block unless their controller pays {X} for each blocking creature they control.";
+const ARCHANGEL_OF_TITHES: &str = "Flying\nAs long as this creature is untapped, creatures can't attack you or planeswalkers you control unless their controller pays {1} for each of those creatures.\nAs long as this creature is attacking, creatures can't block unless their controller pays {1} for each of those creatures.";
+const GHOSTLY_PRISON: &str = "Creatures can't attack you unless their controller pays {2} for each creature they control that's attacking you.";
+const SILVER_SURFER: &str = "Flying\nWhen Silver Surfer enters, you may search your library for a card named Galactus, Devourer of Worlds, reveal it, put it into your hand, then shuffle.\nWhenever Silver Surfer deals combat damage to a player, until the end of your next turn, target creature attacks that player each combat if able.";
+const GIANT_SPIDER: &str = "Reach (This creature can block creatures with flying.)";
+const RAGING_GOBLIN: &str =
+    "Haste (This creature can attack and {T} as soon as it comes under your control.)";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+const TIME_WARP: &str = "Target player takes an extra turn after this one.";
+
+fn parsed(text: &str, name: &str, types: &[&str]) -> ParsedAbilities {
+    let types: Vec<String> = types.iter().map(ToString::to_string).collect();
+    parse_oracle_text(text, name, &[], &types, &[])
+}
+
+/// The controller of the effect's recipient and the tax it grants.
+fn granted_tax(effect: &Effect) -> (TargetFilter, StaticDefinition) {
+    let Effect::GenericEffect {
+        static_abilities,
+        target: Some(target),
+        ..
+    } = effect
+    else {
+        panic!("expected a generic effect with a recipient, got {effect:?}");
+    };
+    assert_eq!(static_abilities[0].affected, None);
+    let ContinuousModification::GrantStaticAbility { definition } =
+        &static_abilities[0].modifications[0]
+    else {
+        panic!("expected a granted static, got {static_abilities:?}");
+    };
+    (target.clone(), (**definition).clone())
+}
+
+/// The generic mana, scaling and protected player of a tax.
+fn tax_terms(
+    definition: &StaticDefinition,
+) -> (ManaCost, UnlessPayScaling, Option<AttackTargetFilter>) {
+    match &definition.condition {
+        Some(StaticCondition::UnlessPay {
+            cost,
+            scaling,
+            defended,
+        }) => (cost.clone(), scaling.clone(), defended.clone()),
+        other => panic!("expected a tax, got {other:?}"),
+    }
+}
+
+fn affected_controller(definition: &StaticDefinition) -> Option<ControllerRef> {
+    match &definition.affected {
+        Some(TargetFilter::Typed(filter)) => filter.controller.clone(),
+        other => panic!("expected a typed creature filter, got {other:?}"),
+    }
+}
+
+/// CR 611.2c: the tax a resolved ability makes is held by its controller.
+#[test]
+fn resolved_combat_taxes_are_held_by_the_player() {
+    let spirit = parsed(FORBIDDING_SPIRIT, "Forbidding Spirit", &["Creature"]);
+    let yojimbo = parse_oracle_text(
+        YOJIMBO,
+        "Summon: Yojimbo",
+        &[],
+        &["Enchantment".to_string(), "Creature".to_string()],
+        &["Saga".to_string()],
+    );
+    let mut effects = vec![(
+        spirit.triggers[0].execute.as_ref().unwrap().effect.clone(),
+        AttackTargetFilter::PlayerOrPlaneswalker,
+    )];
+    for chapter in [1, 2] {
+        effects.push((
+            yojimbo.triggers[chapter]
+                .execute
+                .as_ref()
+                .unwrap()
+                .effect
+                .clone(),
+            AttackTargetFilter::Player,
+        ));
+    }
+    for (effect, defended) in effects {
+        let (target, tax) = granted_tax(&effect);
+        assert_eq!(target, TargetFilter::Controller);
+        assert_eq!(tax.mode, StaticMode::CantAttack);
+        assert_eq!(
+            tax_terms(&tax),
+            (
+                parse_mtgjson_mana_cost("{2}"),
+                UnlessPayScaling::PerAffectedCreature,
+                Some(defended),
+            )
+        );
+    }
+}
+
+/// CR 109.5: a tax that protects nobody in particular names every creature;
+/// one that protects "you" names only opponents' creatures.
+#[test]
+fn war_tax_and_war_cadence_tax_every_creature_by_x() {
+    for (name, text, mode) in [
+        ("War Tax", WAR_TAX, StaticMode::CantAttack),
+        ("War Cadence", WAR_CADENCE, StaticMode::CantBlock),
+    ] {
+        let card = parsed(text, name, &["Enchantment"]);
+        let (target, tax) = granted_tax(&card.abilities[0].effect);
+        assert_eq!(target, TargetFilter::Controller, "{name}");
+        assert_eq!(tax.mode, mode, "{name}");
+        assert_eq!(
+            tax_terms(&tax),
+            (
+                parse_mtgjson_mana_cost("{X}"),
+                UnlessPayScaling::PerAffectedCreature,
+                None,
+            ),
+            "{name}"
+        );
+        assert_eq!(affected_controller(&tax), None, "{name}");
+    }
+    for name in ["Ghostly Prison", "Propaganda"] {
+        let card = parsed(GHOSTLY_PRISON, name, &["Enchantment"]);
+        assert_eq!(
+            affected_controller(&card.statics[0]),
+            Some(ControllerRef::Opponent),
+            "{name}"
+        );
+    }
+}
+
+/// The total and the taxed creatures, or `None` when nothing is asked.
+type Tax = Option<(u32, Vec<ObjectId>)>;
+
+fn asked_tax(runner: &GameRunner, payer: PlayerId) -> Tax {
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment {
+            player,
+            total_cost,
+            per_creature,
+            ..
+        } => {
+            assert_eq!(*player, payer);
+            Some((
+                total_cost.mana_value(),
+                per_creature.iter().map(|(id, _)| *id).collect(),
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The tax asked of the active player for `attacks`, on a copy of the game.
+fn attack_tax(runner: &GameRunner, attacks: &[(ObjectId, AttackTarget)]) -> Tax {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    let payer = probe.state().active_player;
+    probe.declare_attackers(attacks).unwrap();
+    let tax = asked_tax(&probe, payer);
+    if tax.is_none() {
+        assert_eq!(
+            probe.state().combat.as_ref().map(|c| c.attackers.len()),
+            Some(attacks.len()),
+            "reach guard: the free attack was declared"
+        );
+    }
+    tax
+}
+
+/// The tax asked of `payer` for `blocks`, on a copy of the game.
+fn block_tax(runner: &GameRunner, payer: PlayerId, blocks: &[(ObjectId, ObjectId)]) -> Tax {
+    let mut probe = GameRunner::from_state(runner.state().clone());
+    probe.declare_blockers(blocks).unwrap();
+    asked_tax(&probe, payer)
+}
+
+fn pay_tax(runner: &mut GameRunner, player: PlayerId) {
+    fund(runner, player);
+    let before = runner.state().players[player.0 as usize].mana_pool.total();
+    let owed = asked_tax(runner, player).expect("a tax to pay").0;
+    runner
+        .act(GameAction::PayCombatTax { accept: true })
+        .unwrap();
+    let after = runner.state().players[player.0 as usize].mana_pool.total();
+    assert_eq!(before - after, owed as usize);
+}
+
+fn declaring_attackers(runner: &mut GameRunner, player: PlayerId) {
+    advance_until(runner, |runner| {
+        runner.state().active_player == player
+            && matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            )
+    });
+}
+
+fn at(player: PlayerId) -> AttackTarget {
+    AttackTarget::Player(player)
+}
+
+fn forbidding_spirit(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(P0, "Forbidding Spirit", 3, 3, FORBIDDING_SPIRIT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}{W}"))
+        .id()
+}
+
+fn urza_planeswalker(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_planeswalker_from_oracle(P0, "Urza, Planeswalker", "Urza", 7, URZA)
+        .id()
+}
+
+/// CR 611.2a + CR 508.1h: Forbidding Spirit's tax lasts until its controller's
+/// next turn without the Spirit, and covers creatures that appear later.
+#[test]
+fn forbidding_spirit_tax_outlives_the_spirit() {
+    let mut scenario = three_players();
+    let spirit = forbidding_spirit(&mut scenario);
+    let urza = urza_planeswalker(&mut scenario);
+    let removal = murder(&mut scenario, P0);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let goblin = scenario
+        .add_creature_to_hand(P1, "Raging Goblin", 1, 1)
+        .from_oracle_text_with_keywords(&["haste"], RAGING_GOBLIN)
+        .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+        .id();
+    let mut runner = scenario.build();
+    play(&mut runner, P0, spirit, None);
+    play(&mut runner, P0, removal, Some(spirit));
+    assert_eq!(runner.state().objects[&spirit].zone, Zone::Graveyard);
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    play(&mut runner, P1, goblin, None);
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(
+        attack_tax(&runner, &[(attacker, at(P0)), (goblin, at(P0))]),
+        Some((4, vec![attacker, goblin]))
+    );
+    assert_eq!(
+        attack_tax(&runner, &[(goblin, AttackTarget::Planeswalker(urza))]),
+        Some((2, vec![goblin]))
+    );
+    assert_eq!(attack_tax(&runner, &[(goblin, at(P2))]), None);
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P0, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(
+        attack_tax(&runner, &[(attacker, at(P0)), (goblin, at(P0))]),
+        None
+    );
+}
+
+/// Yojimbo protects its controller, not their planeswalkers.
+#[test]
+fn yojimbo_tax_outlives_the_saga_and_protects_only_the_player() {
+    let mut scenario = three_players();
+    let urza = urza_planeswalker(&mut scenario);
+    let removal = spell(&mut scenario, P0, "Disenchant", true, "{1}{W}", DISENCHANT);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let (mut runner, saga) = resolve_next_chapter(scenario, "Summon: Yojimbo", YOJIMBO, 1);
+    play(&mut runner, P0, removal, Some(saga));
+    assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(
+        attack_tax(&runner, &[(attacker, at(P0))]),
+        Some((2, vec![attacker]))
+    );
+    assert_eq!(
+        attack_tax(&runner, &[(attacker, AttackTarget::Planeswalker(urza))]),
+        None
+    );
+}
+
+/// CR 109.5: "you" stays the player who controlled the ability.
+#[test]
+fn spirit_tax_stays_with_its_controller_when_the_spirit_is_stolen() {
+    let mut scenario = three_players();
+    let spirit = forbidding_spirit(&mut scenario);
+    let control_magic = scenario
+        .add_enchantment_to_hand_from_oracle(P1, "Control Magic", "")
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant"], CONTROL_MAGIC)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{U}{U}"))
+        .id();
+    let thief = scenario.add_vanilla(P1, 2, 2);
+    let bystander = scenario.add_vanilla(P2, 2, 2);
+    let mut runner = scenario.build();
+    play(&mut runner, P0, spirit, None);
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    play(&mut runner, P1, control_magic, Some(spirit));
+    assert_eq!(runner.state().objects[&spirit].controller, P1);
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(
+        attack_tax(&runner, &[(thief, at(P0))]),
+        Some((2, vec![thief]))
+    );
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(
+        attack_tax(&runner, &[(bystander, at(P0))]),
+        Some((2, vec![bystander]))
+    );
+    assert_eq!(attack_tax(&runner, &[(bystander, at(P1))]), None);
+}
+
+/// Activate `source`'s {X} ability with X = 2.
+fn activate_with_x_two(runner: &mut GameRunner, source: ObjectId) {
+    pass_to(runner, P0);
+    fund(runner, P0);
+    let before = runner.state().players[0].mana_pool.total();
+    let spent = runner
+        .activate(source, 0)
+        .x(2)
+        .resolve()
+        .mana_pool_total(P0);
+    assert_eq!(before - spent as usize, 3, "reach guard: X = 2 was paid");
+    assert!(runner.state().stack.is_empty());
+}
+
+fn war_tax(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_enchantment_from_oracle(P0, "War Tax", WAR_TAX)
+        .id()
+}
+
+/// CR 107.3a + CR 611.2d: every attacker pays the announced X, including the
+/// activating player's own, after War Tax is gone; CR 514.2 ends it.
+#[test]
+fn war_tax_charges_x_for_every_attacker_this_turn() {
+    let mut scenario = three_players();
+    let tax = war_tax(&mut scenario);
+    let removal = spell(&mut scenario, P0, "Disenchant", true, "{1}{W}", DISENCHANT);
+    let first = scenario.add_vanilla(P0, 2, 2);
+    let second = scenario.add_vanilla(P0, 2, 2);
+    let next = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    activate_with_x_two(&mut runner, tax);
+    play(&mut runner, P0, removal, Some(tax));
+    assert_eq!(runner.state().objects[&tax].zone, Zone::Graveyard);
+
+    declaring_attackers(&mut runner, P0);
+    let attacks = [(first, at(P1)), (second, at(P2))];
+    assert_eq!(
+        attack_tax(&runner, &attacks),
+        Some((4, vec![first, second]))
+    );
+    runner.declare_attackers(&attacks).unwrap();
+    pay_tax(&mut runner, P0);
+    assert_eq!(runner.state().combat.as_ref().unwrap().attackers.len(), 2);
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(attack_tax(&runner, &[(next, at(P0))]), None);
+}
+
+/// CR 508.1h: a tax made after attackers are declared does not remove them.
+#[test]
+fn war_tax_leaves_earlier_attackers_in_combat() {
+    let mut scenario = three_players();
+    let tax = war_tax(&mut scenario);
+    let first = scenario.add_vanilla(P0, 2, 2);
+    let second = scenario.add_vanilla(P0, 2, 2);
+    let mut runner = scenario.build();
+    declaring_attackers(&mut runner, P0);
+    runner
+        .declare_attackers(&[(first, at(P1)), (second, at(P2))])
+        .unwrap();
+    activate_with_x_two(&mut runner, tax);
+    assert_eq!(runner.state().combat.as_ref().unwrap().attackers.len(), 2);
+}
+
+/// CR 509.1d: each defending player pays X for each creature they block with.
+#[test]
+fn war_cadence_charges_x_for_each_blocker() {
+    let mut scenario = three_players();
+    let cadence = scenario
+        .add_enchantment_from_oracle(P0, "War Cadence", WAR_CADENCE)
+        .id();
+    let first = scenario.add_vanilla(P0, 2, 2);
+    let second = scenario.add_vanilla(P0, 2, 2);
+    let one = scenario.add_vanilla(P1, 2, 2);
+    let two = scenario.add_vanilla(P1, 2, 2);
+    let other = scenario.add_vanilla(P2, 2, 2);
+    let mut runner = scenario.build();
+    activate_with_x_two(&mut runner, cadence);
+    declaring_attackers(&mut runner, P0);
+    runner
+        .declare_attackers(&[(first, at(P1)), (second, at(P2))])
+        .unwrap();
+    advance_until_blocks_of(&mut runner, P1);
+    assert_eq!(
+        block_tax(&runner, P1, &[(one, first), (two, first)]),
+        Some((4, vec![one, two]))
+    );
+    assert_eq!(
+        block_tax(&runner, P1, &[(two, first)]),
+        Some((2, vec![two]))
+    );
+    runner.declare_blockers(&[(two, first)]).unwrap();
+    pay_tax(&mut runner, P1);
+    advance_until_blocks_of(&mut runner, P2);
+    runner.declare_blockers(&[(other, second)]).unwrap();
+    assert_eq!(asked_tax(&runner, P2), Some((2, vec![other])));
+    pay_tax(&mut runner, P2);
+}
+
+fn advance_until_blocks_of(runner: &mut GameRunner, defender: PlayerId) {
+    advance_until(runner, |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == defender
+        )
+    });
+}
+
+/// Archangel of Tithes' printed block tax charges only the blocker.
+#[test]
+fn archangel_of_tithes_taxes_only_the_blocker() {
+    let mut scenario = three_players();
+    let archangel = scenario
+        .add_creature(P0, "Archangel of Tithes", 3, 5)
+        .from_oracle_text_with_keywords(&["flying"], ARCHANGEL_OF_TITHES)
+        .id();
+    let [_, spider] = [(); 2].map(|()| {
+        scenario
+            .add_creature(P1, "Giant Spider", 2, 4)
+            .from_oracle_text_with_keywords(&["reach"], GIANT_SPIDER)
+            .id()
+    });
+    let mut runner = scenario.build();
+    declaring_attackers(&mut runner, P0);
+    runner.declare_attackers(&[(archangel, at(P1))]).unwrap();
+    advance_until_blocks_of(&mut runner, P1);
+    assert_eq!(
+        block_tax(&runner, P1, &[(spider, archangel)]),
+        Some((1, vec![spider]))
+    );
+}
+
+/// CR 800.4m: P0 leaves in P1's turn, holding a Forbidding Spirit tax ("until
+/// your next turn") and a Silver Surfer requirement on P2's Hill Giant ("until
+/// the end of your next turn"). Both last until P0's turn would have begun,
+/// also when P1 first gives P3 an extra turn (CR 500.7).
+fn departed_players_effects_last_until_their_turn(extra_turn: bool) {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2, P3] {
+        scenario.with_library_top(player, &["Island"; 12]);
+    }
+    let spirit = forbidding_spirit(&mut scenario);
+    let surfer = scenario
+        .add_creature(P0, "Silver Surfer, Galactus's Herald", 4, 5)
+        .from_oracle_text_with_keywords(&["flying"], SILVER_SURFER)
+        .id();
+    let warp = spell(
+        &mut scenario,
+        P1,
+        "Time Warp",
+        false,
+        "{3}{U}{U}",
+        TIME_WARP,
+    );
+    let giant = scenario.add_vanilla(P2, 3, 3);
+    let mut runner = scenario.build();
+    play(&mut runner, P0, spirit, None);
+    declaring_attackers(&mut runner, P0);
+    runner.declare_attackers(&[(surfer, at(P1))]).unwrap();
+    advance_until(&mut runner, |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        )
+    });
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(giant)),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    if extra_turn {
+        pass_to(&mut runner, P1);
+        fund(&mut runner, P1);
+        runner.cast(warp).target_player(P3).resolve();
+    }
+    runner.act(GameAction::Concede { player_id: P0 }).unwrap();
+    let still_held = |runner: &GameRunner| {
+        let empty = GameRunner::from_state(runner.state().clone())
+            .declare_attackers(&[])
+            .is_err();
+        let tax = static_kind_in_force(runner.state(), StaticModeKind::CantAttack);
+        (empty, tax)
+    };
+    if extra_turn {
+        advance_until(&mut runner, |runner| {
+            in_main_of(runner, P3, Phase::PreCombatMain)
+        });
+    }
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(still_held(&runner), (true, true));
+    runner.declare_attackers(&[(giant, at(P1))]).unwrap();
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P3, Phase::PreCombatMain)
+    });
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(still_held(&runner), (false, false));
+}
+
+#[test]
+fn departed_players_effects_end_when_their_turn_would_begin() {
+    departed_players_effects_last_until_their_turn(false);
+}
+
+#[test]
+fn departed_players_effects_survive_an_extra_turn() {
+    departed_players_effects_last_until_their_turn(true);
 }

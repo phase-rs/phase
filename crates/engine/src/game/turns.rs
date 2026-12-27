@@ -1955,11 +1955,14 @@ pub(crate) fn select_next_turn_after_completion(
     }
 }
 
-/// CR 800.4i: Expires a departed player's last-turn attack record when the turn
-/// that player would have taken is skipped in seat order.
-fn expire_departed_last_turn_attack_records(
+/// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
+/// turn they would have taken would have begun. Their last-turn attack record
+/// and the effects lasting until that turn expire then. `turn_order_from` is
+/// the seat turn order continues from (CR 500.7: after extra turns, the turn
+/// they were added after), not necessarily the player who took the last turn.
+fn expire_departed_players_turn_durations(
     state: &mut GameState,
-    completed_player: PlayerId,
+    turn_order_from: PlayerId,
     next_active: PlayerId,
     is_extra_turn: bool,
 ) {
@@ -1970,8 +1973,9 @@ fn expire_departed_last_turn_attack_records(
     let seat_order = &state.seat_order;
     let current_idx = seat_order
         .iter()
-        .position(|&player| player == completed_player)
+        .position(|&player| player == turn_order_from)
         .unwrap_or(0);
+    let mut passed_departed = Vec::new();
     for offset in 1..=seat_order.len() {
         let idx = super::players::turn_order_index(
             current_idx,
@@ -1981,11 +1985,15 @@ fn expire_departed_last_turn_attack_records(
         );
         let candidate = seat_order[idx];
         if !super::players::is_alive(state, candidate) {
-            state.attacked_defenders_last_turn.remove(&candidate);
+            passed_departed.push(candidate);
         }
         if candidate == next_active {
             break;
         }
+    }
+    for departed in passed_departed {
+        state.attacked_defenders_last_turn.remove(&departed);
+        super::layers::prune_departed_player_turn_durations(state, departed);
     }
 }
 
@@ -2242,9 +2250,11 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // (not after the last extra-turn taker). `is_extra_turn` flows into the
     // replacement pipeline so condition-gated skip effects (e.g., Stranglehold)
     // can observe it.
+    // Read before the selection below takes the latched extra-turn anchor.
+    let turn_order_from = state.extra_turn_sequence_anchor.unwrap_or(completed_player);
     let (next_active, extra_turn) = select_next_turn_after_completion(state, completed_player);
     let is_extra_turn = extra_turn.is_some();
-    expire_departed_last_turn_attack_records(state, completed_player, next_active, is_extra_turn);
+    expire_departed_players_turn_durations(state, turn_order_from, next_active, is_extra_turn);
     state.active_player = next_active;
 
     // CR 614.10: Simple turn-skip counter (effect-based, e.g., Meditate, Eater of

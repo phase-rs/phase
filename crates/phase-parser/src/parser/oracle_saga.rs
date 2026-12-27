@@ -1144,7 +1144,7 @@ mod tests {
                     target,
                     ..
                 } => {
-                    assert_eq!(target, &Some(TargetFilter::SelfRef));
+                    assert_eq!(target, &Some(TargetFilter::Controller));
                     let ContinuousModification::GrantStaticAbility { definition } =
                         &static_abilities[0].modifications[0]
                     else {

@@ -1084,6 +1084,23 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     }
 }
 
+/// CR 800.4m: a departed player's "until your next turn" effects last until the
+/// turn they would have taken begins, and so does "until the end of your next
+/// turn", which has no turn to run through. Called as turn order passes that
+/// player's seat.
+pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
+            e.duration,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller
+            } | Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller
+            }
+        ) && e.controller == departed
+    });
+}
+
 /// CR 502.3: Prune "until controller's next untap step" transient effects
 /// for permanents controlled by the active player. Called during the untap step
 /// AFTER enforcing the CantUntap restriction (so the permanent skips exactly one untap).

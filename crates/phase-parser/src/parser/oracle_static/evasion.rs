@@ -3236,8 +3236,14 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
                 )),
             ),
         ),
+        // War Tax / War Cadence: "for each attacking/blocking creature they
+        // control" counts the taxed creatures themselves.
         preceded(
-            tag_no_case(" for each attacking creature "),
+            (
+                tag_no_case(" for each "),
+                alt((tag_no_case("attacking"), tag_no_case("blocking"))),
+                tag_no_case(" creature "),
+            ),
             controller_phrase_among_mixed_case(&[ControllerPhrase::THEY_CONTROL]),
         ),
     )))
@@ -3262,9 +3268,20 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     };
     let dynamic_qty = dynamic_qty.or(for_each_qty);
 
+    // CR 509.1c: Block-side taxes never carry a defender scope (the "defender"
+    // for a CantBlock restriction is implicit — it's the static's controller
+    // who is being attacked, but the restriction governs blockers). Drop any
+    // scope that snuck in to keep the AST faithful to the rules.
+    let defended = match mode {
+        StaticMode::CantBlock => None,
+        _ => defended,
+    };
+
     // Subject-driven affected filter:
-    //   - `Creatures` (Ghostly Prison family): opponents' creatures. `ControllerRef::Opponent`
-    //     resolves against the static's controller (the player benefiting from the tax).
+    //   - `Creatures`: a tax that protects "you" (Ghostly Prison family) can only concern
+    //     opponents' creatures; `ControllerRef::Opponent` resolves against the static's
+    //     controller. A tax with no protected player (War Tax, War Cadence) names every
+    //     creature, the controller's own included.
     //   - `EnchantedCreature` (Brainwash): the attached-to creature — property `EnchantedBy`
     //     matches the aura's enchant target at runtime.
     //   - `EachCreatureWithCounters` (Nils): any creature carrying one or more counters of
@@ -3273,11 +3290,11 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     //     choose not to pay..." implying the static targets opponents in practice, but the
     //     rules text is controller-agnostic ("Each creature with one or more counters...").
     let affected = match subject {
-        // CR 105.2: opponents' creatures, optionally narrowed by a
+        // CR 105.2: creatures, optionally narrowed by a
         // color predicate ("Nonblack creatures" → NotColor, etc.).
         CombatTaxSubject::Creatures(color_prop) => TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
-            controller: Some(ControllerRef::Opponent),
+            controller: defended.is_some().then_some(ControllerRef::Opponent),
             properties: color_prop.into_iter().collect(),
         }),
         CombatTaxSubject::EnchantedCreature => TargetFilter::Typed(TypedFilter {
@@ -3321,15 +3338,6 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
         (true, None) => UnlessPayScaling::PerAffectedCreature,
         (false, Some(qty)) => UnlessPayScaling::PerQuantityRef { quantity: qty },
         (false, None) => UnlessPayScaling::Flat,
-    };
-
-    // CR 509.1c: Block-side taxes never carry a defender scope (the "defender"
-    // for a CantBlock restriction is implicit — it's the static's controller
-    // who is being attacked, but the restriction governs blockers). Drop any
-    // scope that snuck in to keep the AST faithful to the rules.
-    let defended = match mode {
-        StaticMode::CantBlock => None,
-        _ => defended,
     };
 
     Ok((

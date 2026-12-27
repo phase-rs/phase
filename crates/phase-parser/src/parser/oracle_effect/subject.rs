@@ -1928,12 +1928,17 @@ fn parse_base_pt_set_trailing_grants(after_pt: &str) -> Vec<AnimationGrant> {
 }
 
 /// CR 508.1d + CR 508.1h: "[creatures] can't attack [you] unless [player] pays
-/// {N} [for each of those creatures]" as a one-shot effect (Summon: Yojimbo
-/// chapters II/III). The static-side `parse_combat_tax_static` authority
-/// already lowers the UnlessPay payload; wrap it in `GrantStaticAbility` on
-/// `SelfRef` so `register_transient_effect` installs the tax on the resolving
-/// source for the effect's duration (mirrors quoted-static grant routing in
-/// `oracle_static/grammar.rs`).
+/// {N} [for each of those creatures]" as a resolving effect (Forbidding Spirit,
+/// Summon: Yojimbo, War Tax). The static-side `parse_combat_tax_static`
+/// authority lowers the UnlessPay payload; the controller of the resolving
+/// ability holds it. The surrounding "until your next turn" / "this turn"
+/// clause supplies the duration.
+///
+/// CR 611.2a: the effect lasts as long as the ability states. CR 611.2c, second
+/// sentence: it modifies the rules of the game, not the characteristics of
+/// objects, so it also applies to creatures that appear later. CR 113.7a: it
+/// exists independently of its source. CR 109.5: "you" stays the ability's
+/// controller.
 fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> {
     let static_def = parse_static_line(text)?;
     if !matches!(
@@ -1942,32 +1947,7 @@ fn try_parse_combat_tax_effect_clause(text: &str) -> Option<ParsedEffectClause> 
     ) {
         return None;
     }
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
-                ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                },
-            ])],
-            duration: None,
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: None,
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(super::player_held_static_grant(static_def, None))
 }
 
 /// CR 509.1b + CR 611.2c: "<source> and up to N other target creature(s) can't
@@ -13386,7 +13366,7 @@ mod tests {
         else {
             panic!("expected GenericEffect combat tax grant");
         };
-        assert_eq!(target, Some(TargetFilter::SelfRef));
+        assert_eq!(target, Some(TargetFilter::Controller));
         assert_eq!(static_abilities.len(), 1);
         let mods = &static_abilities[0].modifications;
         let ContinuousModification::GrantStaticAbility { definition } = &mods[0] else {
