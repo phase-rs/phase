@@ -21915,7 +21915,8 @@ enum GameSubmission {
 /// AI follow-up and terminal commit retain the raw result until publication.
 struct AppliedHumanSubmission {
     revision: u64,
-    unpublished: Option<ActionResult>,
+    /// Keep the game snapshot off the stack while AI or terminal work awaits.
+    unpublished: Option<Box<ActionResult>>,
     /// The takeback approval notice still owed after the unpublished result.
     takeback_after: Option<ServerMessage>,
     publisher: game_executor::StateUpdatePublisher,
@@ -22352,7 +22353,7 @@ async fn handle_full_concession(
             finish_full_ai_continuation(
                 lease,
                 ControlFlow::Continue(cursor),
-                result,
+                Box::new(result),
                 revision,
                 publisher,
                 after_human,
@@ -22769,7 +22770,7 @@ async fn apply_and_publish_full_submission(
                 }
                 (None, None)
             } else {
-                (Some(result), takeback_after)
+                (Some(Box::new(result)), takeback_after)
             };
             Ok::<_, SessionActionError>(Some(AppliedHumanSubmission {
                 revision,
@@ -22892,7 +22893,7 @@ async fn apply_and_publish_full_submission(
 async fn finish_full_ai_continuation(
     session: OwnedMutexGuard<GameSession>,
     ai: ControlFlow<AiRunOutcome, server_core::session::AiRunCursor>,
-    human_result: ActionResult,
+    human_result: Box<ActionResult>,
     revision: u64,
     mut publisher: game_executor::StateUpdatePublisher,
     after_human: Vec<ServerMessage>,
@@ -23061,7 +23062,9 @@ async fn finish_full_ai_continuation(
     // A settled hosted match is published as settled, in place of the
     // completion frames the game produced: one outcome in every frame.
     let (human_result, revision, has_followup, ai_transitions) = match settled {
-        Some((settled_revision, settled)) => (settled, settled_revision, false, Vec::new()),
+        Some((settled_revision, settled)) => {
+            (Box::new(settled), settled_revision, false, Vec::new())
+        }
         None => (human_result, revision, has_followup, ai.transitions),
     };
     let (terminal_key, deliveries) = prepared.unzip();
@@ -46900,6 +46903,27 @@ mod game_submission_tests {
     use tokio_tungstenite::MaybeTlsStream;
     use tokio_tungstenite::WebSocketStream;
 
+    #[test]
+    fn deferred_action_result_fits_in_one_pointer() {
+        const MAX_DEFERRED_RESULT_BYTES: usize = std::mem::size_of::<*const ActionResult>();
+
+        fn field_size<T>(_: fn(&AppliedHumanSubmission) -> &T) -> usize {
+            std::mem::size_of::<T>()
+        }
+
+        let deferred_bytes = field_size(|submission| &submission.unpublished);
+        eprintln!(
+            "Deferred field: {deferred_bytes} bytes, action result: {} bytes, game state: {} bytes",
+            std::mem::size_of::<ActionResult>(),
+            std::mem::size_of::<GameState>(),
+        );
+        assert!(
+            deferred_bytes <= MAX_DEFERRED_RESULT_BYTES,
+            "The deferred action result occupies {deferred_bytes} bytes inline. \
+             Keep the game snapshot behind one pointer ({MAX_DEFERRED_RESULT_BYTES} bytes)."
+        );
+    }
+
     /// The receipt instant must survive the application queue. A handler that
     /// finally runs after earlier publication, broadcast and AI work must not
     /// stamp the observation with its own later clock, or two timely packets
@@ -61002,6 +61026,7 @@ mod auto_pass_refusal_wire_tests {
         use engine::types::interaction::InteractionSubmission;
         use engine::types::player::PlayerId;
         struct Server<'a> {
+            manager: SharedState,
             session: &'a mut GameSession,
             tokens: Vec<String>,
             db: &'a engine::database::card_db::CardDatabase,
@@ -61009,6 +61034,59 @@ mod auto_pass_refusal_wire_tests {
         impl transport::Transport for Server<'_> {
             fn install(&mut self, state: GameState) {
                 self.session.state = state;
+            }
+            fn reconnect(&mut self, seat: PlayerId) {
+                use futures_util::FutureExt;
+
+                let (before, original) = sent_frame(&self.session.state, seat);
+                let now = Instant::now();
+                self.manager.try_lock().unwrap().record_disconnect(
+                    &self.session.game_code,
+                    seat,
+                    now,
+                );
+                self.session.mark_disconnected_at(seat, now);
+                assert!(!self.session.connected[usize::from(seat.0)]);
+                let token = &self.tokens[usize::from(seat.0)];
+                // The test owns the registry, so admission cannot wait on its lock.
+                reconnect_seat_while_session_locked(
+                    &self.manager,
+                    self.session,
+                    token,
+                    Instant::now(),
+                )
+                .now_or_never()
+                .expect("uncontended registry")
+                .unwrap();
+                assert!(self.session.connected[usize::from(seat.0)]);
+                let player = self.session.player_for_token(token).unwrap();
+                let outcome = self.session.run_ai();
+                let decision = game_started_decision(self.session, &outcome);
+                let message =
+                    build_game_started_message(self.session, &decision, player, None, Vec::new());
+                let wire = serde_json::to_value(message).unwrap();
+                assert_eq!(wire["type"], "GameStarted");
+                let data = &wire["data"];
+                assert_eq!(data["your_player"], serde_json::json!(seat));
+                let derived: DerivedViews =
+                    serde_json::from_value(data["derived"].clone()).unwrap();
+                let prompt = derived
+                    .choice_presentation
+                    .expect("reconnected actor's offer");
+                let expected = original.choice_presentation.unwrap();
+                assert_eq!(prompt.interaction_id, expected.interaction_id);
+                assert_eq!(prompt, expected);
+                let interaction: engine::types::interaction::ViewerInteraction =
+                    serde_json::from_value(data["viewer_interaction"].clone()).unwrap();
+                assert!(interaction.can_submit);
+                assert_eq!(
+                    Some(&interaction.opportunities[0].interaction_id),
+                    prompt.interaction_id.as_ref()
+                );
+                assert_eq!(
+                    data["viewer_interaction"],
+                    before["data"]["viewer_interaction"]
+                );
             }
             fn state(&self) -> GameState {
                 self.session.state.clone()
@@ -61080,6 +61158,7 @@ mod auto_pass_refusal_wire_tests {
             );
         }
         let mut host = Server {
+            manager: Arc::new(Mutex::new(manager)),
             session: &mut session,
             tokens,
             db: &db,

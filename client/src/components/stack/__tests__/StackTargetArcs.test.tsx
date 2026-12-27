@@ -263,6 +263,30 @@ describe("StackTargetArcs", () => {
     expect(drawn()).toBeTruthy();
   });
 
+  it("draws no arrow from a copied spell not yet lifted off, then follows its flight", async () => {
+    const entry = anchor("data-stack-entry", "7", 100);
+    anchor("data-object-id", "42", 300);
+    entry.setAttribute("data-copy-peel", "waiting");
+    render(arcs(false));
+    settle();
+    expect(drawn()).toBeUndefined();
+
+    // Change only the peel attribute and geometry, as a Web Animation would.
+    // The arrow stage has gone idle and must wake without a React render.
+    await act(async () => {
+      entry.setAttribute("data-copy-peel", "flying");
+      entry.getBoundingClientRect = () => new DOMRect(150, 100, 10, 10);
+    });
+    act(() => vi.advanceTimersByTime(20));
+    expect(drawn()?.from).toEqual({ x: 155, y: 105 });
+    expectTipOn(300);
+
+    entry.getBoundingClientRect = () => new DOMRect(200, 100, 10, 10);
+    act(() => vi.advanceTimersByTime(20));
+    expect(drawn()?.from).toEqual({ x: 205, y: 105 });
+    expectTipOn(300);
+  });
+
   it("suppresses the arrow while its stack source is veiled and restores it on reveal", () => {
     anchor("data-stack-entry", "7", 500);
     anchor("data-object-id", "42", 100);
