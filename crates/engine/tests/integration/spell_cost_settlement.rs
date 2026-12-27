@@ -286,6 +286,38 @@ fn escape_taps_only_for_confirmed_phyrexian_mana() {
     }
 }
 
+#[test]
+fn escape_taps_for_the_mana_that_life_leaves() {
+    // Dismember is {1}{B/P}{B/P}. One land can't make mana for every symbol,
+    // so it is tapped for the {1} that the life payments leave (CR 107.4f).
+    let mut s = board(&[]);
+    let island = s.add_basic_land(P0, ManaColor::Blue);
+    s.add_creature(P1, "Grizzly Bears", 2, 2);
+    let db = crate::support::shared_card_db().unwrap();
+    s.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let id = s.add_real_card(P0, "Dismember", Zone::Graveyard, db);
+    let cards = (0..3)
+        .map(|_| s.add_land_to_graveyard(P0, "Island").id())
+        .collect();
+    let mut r = s.build();
+    announce(&mut r, id, CastPaymentMode::Auto);
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        r.choose_first_legal_target().unwrap();
+    }
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::PhyrexianPayment { .. }),
+        "{}",
+        r.waiting_for_kind()
+    );
+    r.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayLife; 2],
+    })
+    .unwrap();
+    assert!(r.state().objects[&island].tapped);
+    exile(&mut r, id, cards, 1);
+    assert_eq!(r.life(P0), 16);
+}
+
 fn pyre(s: &mut GameScenario) -> ObjectId {
     s.add_creature(P1, "Grizzly Bears", 2, 2);
     let oracle = "As an additional cost to cast this spell, exile X cards from your graveyard.\nHarvest Pyre deals X damage to target creature.";

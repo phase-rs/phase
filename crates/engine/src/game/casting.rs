@@ -30109,8 +30109,9 @@ pub fn can_pay_cost_after_auto_tap_with_probe(
 ///
 /// It is the last resort: `None` where tapping for the whole cost pays. A caster with a
 /// manual route makes the mana by hand first, as before. It doesn't cover:
-/// - a cast with other costs that wait for the mana: that payment always makes mana for the
-///   whole cost first (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
+/// - a cast with other costs that wait for the mana: that payment makes mana for the
+///   whole cost first, unless the pool already pays what life leaves
+///   (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
 /// - a cast from another zone than the hand, and any cast while a card imposes an additional
 ///   cost that isn't mana (Terror of the Peaks): [`prepared_price_is_payable`] doesn't ask for
 ///   those, because the checks of a required cost count the mana for every symbol.
@@ -31182,7 +31183,7 @@ fn feasibly_payable_without_x(
 /// `reduce_cost_by_pool` is the dry-run twin of the real payment path — it
 /// respects spell restrictions and any-color permissions exactly as the real
 /// pay does.
-fn spell_cost_residual_after_pool(
+pub(super) fn spell_cost_residual_after_pool(
     state: &GameState,
     player: PlayerId,
     source_id: Option<ObjectId>,

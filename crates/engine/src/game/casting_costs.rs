@@ -6412,6 +6412,8 @@ pub(crate) fn finish_pending_cost_or_cast(
     pending: PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // Checked on both routes: a saved cast can resume at a prompt of either.
+    reverse_unpayable_announced_cost(state, player, &pending)?;
     // CR 601.2h: a cost prompt owns its leg. Resume only the unpaid suffix.
     if pending.prepaid_finalization.is_some() {
         return continue_prepaid_spell(state, player, pending, events);
@@ -6425,7 +6427,6 @@ fn finish_cost_declarations(
     mut pending: PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    reverse_unpayable_announced_cost(state, player, &pending)?;
     pending.object_cost_origin = AdditionalCostOrigin::Other;
     if pending.activation_ability_index.is_none()
         && pending.casting_variant == CastingVariant::Normal
@@ -9537,7 +9538,8 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     {
         return Ok(());
     }
-    // CR 601.2b + CR 107.4f: only the shards elected for mana need sources.
+    // CR 601.2b + CR 107.4f: only the shards elected for mana need mana, so
+    // nothing is tapped where the pool already pays them.
     let elected = phyrexian_choices.map(|choices| {
         mana_payment::mana_cost_for_phyrexian_choices(
             &pending.cost,
@@ -9545,12 +9547,24 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
             super::static_abilities::player_life_payment_colors(state, player),
         )
     });
-    let tap_cost = elected.as_ref().unwrap_or(&pending.cost);
+    if elected
+        .as_ref()
+        .is_some_and(|elected| pool_pays_in_mana(state, player, pending.object_id, elected))
+    {
+        return Ok(());
+    }
     let previous_pending = state.pending_cast.clone();
     let mut simulated = state.clone();
     simulated.pending_cast = Some(Box::new(pending.clone()));
-    if !super::casting::can_pay_cost_after_auto_tap(&simulated, player, pending.object_id, tap_cost)
-    {
+    // CR 601.2g: where sources are needed, tap for every symbol, as the preview
+    // before the Phyrexian prompt did. Tapping for the elected shards alone
+    // could sacrifice Lotus Petal unasked or tap Ancient Tomb at low life.
+    if !super::casting::can_pay_cost_after_auto_tap(
+        &simulated,
+        player,
+        pending.object_id,
+        &pending.cost,
+    ) {
         return Ok(());
     }
 
@@ -9564,7 +9578,7 @@ fn auto_activate_spell_mana_abilities_before_deferred_sacrifice(
     auto_tap_mana_sources_with_context_and_resume(
         &mut simulated,
         player,
-        tap_cost,
+        &pending.cost,
         &mut simulated_events,
         Some(pending.object_id),
         spell_ctx.as_ref(),
@@ -26243,6 +26257,37 @@ pub(crate) fn spell_cost_is_payable_from_pool(
                 permissions,
             )
         })
+}
+
+/// CR 601.2g: whether the pool pays every symbol of the spell's `cost` with
+/// mana, so that auto-tap has nothing to activate. Unlike
+/// [`spell_cost_is_payable_from_pool`], no life pays for a Phyrexian symbol
+/// here (CR 107.4f).
+fn pool_pays_in_mana(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    cost: &ManaCost,
+) -> bool {
+    let spell_meta = super::casting::build_spell_meta(state, player, object_id);
+    let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+    let unpaid = super::casting::spell_cost_residual_after_pool(
+        state,
+        player,
+        Some(object_id),
+        cost,
+        spell_ctx.as_ref(),
+    );
+    match unpaid {
+        Some(ManaCost::Cost { shards, generic }) => shards.is_empty() && generic == 0,
+        Some(
+            ManaCost::NoCost
+            | ManaCost::SelfManaCost
+            | ManaCost::SelfManaValue
+            | ManaCost::SelfManaCostReduced { .. },
+        ) => true,
+        None => false,
+    }
 }
 
 pub(super) fn pending_cost_is_payable_from_pool(state: &GameState, player: PlayerId) -> bool {

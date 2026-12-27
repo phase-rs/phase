@@ -173,6 +173,17 @@ impl Board {
         self.answer(GameAction::SubmitPhyrexianChoices {
             choices: choices.to_vec(),
         });
+        // CR 601.2h: a cost that waits for the mana asks for its cards once the mana is made.
+        if let WaitingFor::PayCost {
+            player: P0,
+            choices,
+            count,
+            ..
+        } = &self.runner.state().waiting_for
+        {
+            let cards = choices[choices.len() - count..].to_vec();
+            self.answer(GameAction::SelectCards { cards });
+        }
         let state = self.runner.state();
         assert!(
             matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
