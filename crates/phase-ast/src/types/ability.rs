@@ -23279,7 +23279,8 @@ impl AbilityCost {
             // makes its ability a loyalty ability. That cost pays loyalty, as
             // `[−N]` does, and is paid by removing counters, so it reports both.
             // `is_loyalty_ability_cost` is the single authority for the shape;
-            // every other counter removal only removes counters (CR 122.1).
+            // every other counter removal has no loyalty symbol in its cost
+            // (CR 606.2), so it only removes counters.
             AbilityCost::RemoveCounter { .. } if is_loyalty_ability_cost(self) => {
                 vec![CostCategory::PaysLoyalty, CostCategory::RemovesCounters]
             }
@@ -58667,7 +58668,7 @@ mod tests {
         /// loyalty, as `[−N]` does, and is paid by removing counters. Only the
         /// shape `is_loyalty_ability_cost` recognizes gains `PaysLoyalty`: a
         /// fixed count, a targeted or among-objects removal, and X of another
-        /// counter kind only remove counters (CR 122.1).
+        /// counter kind have no loyalty symbol (CR 606.2) and only remove counters.
         #[test]
         fn minus_x_loyalty_cost_pays_loyalty_and_no_other_counter_removal_does() {
             let loyalty = || CounterMatch::OfType(CounterType::Loyalty);
