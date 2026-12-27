@@ -2249,9 +2249,9 @@ fn classify_hello_gate(
                     client_version: client_version.clone(),
                     build_commit: build_commit.clone(),
                     lobby_protocol_version: *lobby_protocol_version,
-                    wire_format: wire_formats
-                        .contains(&WireFormat::GzipEnvelopeV1)
-                        .then_some(WireFormat::GzipEnvelopeV1),
+                    wire_format: [WireFormat::GzipEnvelopeV1, WireFormat::ChunkedTextV1]
+                        .into_iter()
+                        .find(|format| wire_formats.contains(format)),
                     state_codec: (matches!(acceptance, HelloAcceptance::FullGame(_))
                         && state_codecs.contains(&StateCodec::StateCodecV1))
                     .then_some(StateCodec::StateCodecV1),
@@ -47105,13 +47105,14 @@ mod game_submission_tests {
     pub(super) async fn connect_and_hello(
         url: String,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
-        connect_and_hello_with(url, None).await
+        connect_and_hello_with(url, None, Vec::new()).await
     }
 
-    /// [`connect_and_hello`] with the client socket's own limits.
+    /// [`connect_and_hello`] with the client socket's own limits and wire formats.
     pub(super) async fn connect_and_hello_with(
         url: String,
         config: Option<tokio_tungstenite::tungstenite::protocol::WebSocketConfig>,
+        wire_formats: Vec<WireFormat>,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
         let (mut socket, _) = tokio_tungstenite::connect_async_with_config(url, config, false)
             .await
@@ -47127,7 +47128,7 @@ mod game_submission_tests {
             build_commit: build_commit().to_string(),
             protocol_version: PROTOCOL_VERSION,
             lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-            wire_formats: Vec::new(),
+            wire_formats,
             state_codecs: Vec::new(),
         };
         socket
@@ -55931,28 +55932,46 @@ mod handshake_tests {
 
     #[test]
     fn negotiates_gzip_envelope_from_client_hello_capability() {
-        let outcome = classify_hello_gate(
-            false,
-            &ClientMessage::ClientHello {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                protocol_version: PROTOCOL_VERSION,
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_formats: vec![WireFormat::GzipEnvelopeV1],
-                state_codecs: Vec::new(),
-            },
-            hello_acceptance(ServerMode::Full),
-        );
-        assert_eq!(
-            outcome,
-            HelloGateOutcome::Accept(ClientHelloInfo {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_format: Some(WireFormat::GzipEnvelopeV1),
-                state_codec: None,
-            })
-        );
+        for (wire_formats, selected) in [
+            (vec![], None),
+            (
+                vec![WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1],
+                Some(WireFormat::ChunkedTextV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1, WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (vec![WireFormat::Unknown], None),
+        ] {
+            let outcome = classify_hello_gate(
+                false,
+                &ClientMessage::ClientHello {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_formats: wire_formats.clone(),
+                    state_codecs: Vec::new(),
+                },
+                hello_acceptance(ServerMode::Full),
+            );
+            assert_eq!(
+                outcome,
+                HelloGateOutcome::Accept(ClientHelloInfo {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_format: selected,
+                    state_codec: None,
+                }),
+                "{wire_formats:?}"
+            );
+        }
     }
 
     #[test]

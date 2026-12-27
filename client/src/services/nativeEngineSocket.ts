@@ -12,6 +12,8 @@ type BridgeEvent =
 // Declares that this client reassembles `fragment` events; a shell splits texts only when told.
 type BridgeTextDelivery = "fragments";
 const TEXT_DELIVERY: BridgeTextDelivery = "fragments";
+// Keep this aligned with crates/phase-server/src/wire.rs.
+const CHUNK_CONTINUES = "\u001e";
 
 type CloseListener = (event: CloseEvent) => void;
 type MessageListener = (event: MessageEvent<string>) => void;
@@ -42,8 +44,10 @@ export class NativeEngineSocket {
   private readonly closeListeners = new Map<CloseListener, boolean>();
   private readonly messageListeners = new Map<MessageListener, boolean>();
   private readonly pendingEvents: BridgeEvent[] = [];
-  // The shell splits one received message into fragments, so `pendingText` never exceeds the bridge's `MAX_BRIDGE_MESSAGE_BYTES`.
+  // The shell splits one received frame into fragments, so `pendingText` never exceeds the bridge's `MAX_BRIDGE_MESSAGE_BYTES`.
   private pendingText = "";
+  // Server frames marked `CHUNK_CONTINUES` accumulate here until the unmarked frame that ends the message.
+  private pendingMessage = "";
   private bridgeId: number | null = null;
   private _readyState = NativeEngineSocket.CONNECTING;
 
@@ -174,8 +178,14 @@ export class NativeEngineSocket {
         this.pendingText += event.text;
         break;
       case "message": {
-        const text = this.pendingText + event.text;
+        const frame = this.pendingText + event.text;
         this.pendingText = "";
+        if (frame.startsWith(CHUNK_CONTINUES)) {
+          this.pendingMessage += frame.slice(CHUNK_CONTINUES.length);
+          break;
+        }
+        const text = this.pendingMessage + frame;
+        this.pendingMessage = "";
         if (this.readyState === NativeEngineSocket.OPEN) {
           const message = new MessageEvent<string>("message", { data: text });
           this.onmessage?.(message);

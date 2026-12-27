@@ -164,6 +164,31 @@ describe("NativeEngineSocket", () => {
     }
   });
 
+  it("dispatches one message per server text reassembled from marked chunks", async () => {
+    invokeMock.mockResolvedValue(7);
+    const socket = new NativeEngineSocket();
+    const messages: string[] = [];
+    socket.onmessage = (event) => messages.push(event.data);
+    await vi.waitFor(() => expect(socket.readyState).toBe(NativeEngineSocket.OPEN));
+
+    const chunk = "\u001e";
+    emitChannelEvent({ type: "message", text: `${chunk}{"type":"StateUpdate",` });
+    emitChannelEvent({ type: "message", text: `${chunk}"data":{"state":` });
+    expect(messages).toEqual([]);
+    emitChannelEvent({ type: "message", text: "{}}}" });
+    expect(messages).toEqual(['{"type":"StateUpdate","data":{"state":{}}}']);
+
+    emitChannelEvent({ type: "fragment", text: `${chunk}{"type":` });
+    emitChannelEvent({ type: "message", text: '"Pong",' });
+    emitChannelEvent({ type: "fragment", text: '"data":{"timestamp"' });
+    emitChannelEvent({ type: "message", text: ":7}}" });
+    expect(messages[1]).toBe('{"type":"Pong","data":{"timestamp":7}}');
+
+    emitChannelEvent({ type: "message", text: '{"type":"Pong","data":{"timestamp":8}}' });
+    expect(messages).toHaveLength(3);
+    expect(messages[2]).toBe('{"type":"Pong","data":{"timestamp":8}}');
+  });
+
   it("finishes closing after a connection that was closed while connecting settles", async () => {
     const connection = deferred<number>();
     invokeMock.mockImplementation((command: string) => {

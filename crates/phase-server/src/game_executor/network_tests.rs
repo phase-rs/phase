@@ -192,7 +192,7 @@ impl NativeTable {
     }
 
     async fn connect(&self, player: PlayerId) -> ClientSocket {
-        self.dial(player, None).await
+        self.dial(player, None, Vec::new()).await
     }
 
     /// A seat whose socket takes frames of any size, as the desktop bridge's does.
@@ -200,20 +200,28 @@ impl NativeTable {
         let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
             .max_message_size(None)
             .max_frame_size(None);
-        self.dial(player, Some(config)).await
+        self.dial(player, Some(config), Vec::new()).await
     }
 
     /// A seat whose socket refuses frames over `cap`, as the desktop bridge's does.
     async fn connect_bridged(&self, player: PlayerId, cap: usize) -> ClientSocket {
-        self.dial(player, Some(bridge_config(cap))).await
+        self.dial(player, Some(bridge_config(cap)), Vec::new())
+            .await
+    }
+
+    /// [`Self::connect_bridged`] for a socket that negotiates chunked text frames.
+    async fn connect_bridged_chunked(&self, player: PlayerId, cap: usize) -> ClientSocket {
+        let chunked = vec![server_core::protocol::WireFormat::ChunkedTextV1];
+        self.dial(player, Some(bridge_config(cap)), chunked).await
     }
 
     async fn dial(
         &self,
         player: PlayerId,
         config: Option<tokio_tungstenite::tungstenite::protocol::WebSocketConfig>,
+        wire_formats: Vec<server_core::protocol::WireFormat>,
     ) -> ClientSocket {
-        let mut socket = connect_and_hello_with(self.url.clone(), config).await;
+        let mut socket = connect_and_hello_with(self.url.clone(), config, wire_formats).await;
         reconnect_started_game(
             &mut socket,
             &self.key.game_code,
@@ -6988,6 +6996,104 @@ mod oversized_publication {
         });
     }
 
+    /// The next application message of `kind`, reassembled from chunked text frames, with the
+    /// count and largest size of the frames that carried it.
+    async fn until_chunked(
+        socket: &mut ClientSocket,
+        kind: &str,
+    ) -> Result<(serde_json::Value, usize, usize), tokio_tungstenite::tungstenite::Error> {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+        let (mut joined, mut frames, mut largest) = (String::new(), 0, 0);
+        loop {
+            match socket.next().await.expect("live socket")? {
+                Message::Text(text) => {
+                    frames += 1;
+                    largest = largest.max(text.len());
+                    if let Some(head) = text.strip_prefix(crate::wire::CHUNK_CONTINUES) {
+                        joined.push_str(head);
+                        continue;
+                    }
+                    joined.push_str(&text);
+                    let message: serde_json::Value = serde_json::from_str(&joined).unwrap();
+                    if message["type"] == kind {
+                        return Ok((message, frames, largest));
+                    }
+                    (joined, frames, largest) = (String::new(), 0, 0);
+                }
+                Message::Ping(_) | Message::Pong(_) => {}
+                frame => panic!("expected text frames, got {frame:?}"),
+            }
+        }
+    }
+
+    /// CR 732.2c: takes the Smaug shortcut, then exports the board through 2 MiB readers.
+    async fn take_then_export_through_capped_readers(
+        chunked: bool,
+    ) -> (
+        Result<(serde_json::Value, usize, usize), tokio_tungstenite::tungstenite::Error>,
+        usize,
+    ) {
+        const CAP: usize = 2 * 1024 * 1024;
+        let table = NativeTable::duel().await;
+        install(&table, smaug_offer(), &[]).await;
+        session_read(&table, |session| {
+            session.set_hosting(server_core::session::HostingMode::SingleUser);
+        })
+        .await;
+        let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+            let (mut host, mut accepter) = if chunked {
+                (
+                    table.connect_bridged_chunked(P0, CAP).await,
+                    table.connect_bridged_chunked(P1, CAP).await,
+                )
+            } else {
+                (
+                    table.connect_bridged(P0, CAP).await,
+                    table.connect_bridged(P1, CAP).await,
+                )
+            };
+            declare(&mut host).await;
+            send_command_frame(&mut accepter, &ACCEPT, 7).await;
+            let accepted = completion(&mut accepter, 7).await;
+            assert_eq!(accepted["type"], "StateUpdate", "{accepted}");
+            assert_eq!(
+                accepted["data"]["state_revision"],
+                server_revision(&table).await
+            );
+            send_test_message(&mut host, &ClientMessage::ExportAuthoritativeState, false).await;
+            let answer = until_chunked(&mut host, "AuthoritativeStateExport").await;
+            if answer.is_ok() {
+                ping_pong(&mut host, 11).await;
+            }
+            let objects = session_read(&table, |session| session.state.objects.len()).await;
+            (answer, objects)
+        })
+        .await;
+        table.server.abort();
+        outcome.expect("the export stalled")
+    }
+
+    #[test]
+    fn chunked_text_carries_an_export_over_the_reader_cap_whole() {
+        run_async_test(|| async {
+            let (answer, objects) = take_then_export_through_capped_readers(true).await;
+            let (answer, frames, largest) = answer.expect("chunks fit the reader");
+            assert_eq!(exported_state(&answer).objects.len(), objects);
+            assert!(frames >= 2, "{frames} frames");
+            assert!(largest <= crate::wire::MAX_CHUNKED_TEXT_FRAME_BYTES);
+
+            let (unchunked, _) = take_then_export_through_capped_readers(false).await;
+            assert!(
+                matches!(
+                    unchunked,
+                    Err(tokio_tungstenite::tungstenite::Error::Capacity(_))
+                ),
+                "{unchunked:?}"
+            );
+        });
+    }
+
     /// `socket`'s answer to an authoritative-state export.
     async fn export(socket: &mut ClientSocket) -> serde_json::Value {
         send_test_message(socket, &ClientMessage::ExportAuthoritativeState, false).await;
@@ -7246,9 +7352,12 @@ mod oversized_publication {
                 let mut p0 = table.connect_bridged(P0, SPROUT_CAP).await;
                 let mut p1 = table.connect_bridged(P1, SPROUT_CAP).await;
                 declare_and_accept_withheld(&table, &mut p0, &mut p1, before).await;
-                let mut fresh =
-                    connect_and_hello_with(table.url.clone(), Some(bridge_config(SPROUT_CAP)))
-                        .await;
+                let mut fresh = connect_and_hello_with(
+                    table.url.clone(),
+                    Some(bridge_config(SPROUT_CAP)),
+                    Vec::new(),
+                )
+                .await;
                 send_test_message(
                     &mut fresh,
                     &ClientMessage::Reconnect {
@@ -7392,9 +7501,12 @@ mod oversized_publication {
                 send_command_frame(&mut p0, &GameAction::PassPriority, 8).await;
                 withheld_update(&completion(&mut p0, 8).await);
 
-                let mut returned =
-                    connect_and_hello_with(table.url.clone(), Some(bridge_config(SPROUT_CAP)))
-                        .await;
+                let mut returned = connect_and_hello_with(
+                    table.url.clone(),
+                    Some(bridge_config(SPROUT_CAP)),
+                    Vec::new(),
+                )
+                .await;
                 send_test_message(
                     &mut returned,
                     &ClientMessage::Reconnect {
