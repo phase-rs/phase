@@ -17135,6 +17135,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         },
     };
     stack::push_triggered_to_stack(state, entry, firing, events);
+    state.trigger_placements.place(entry_id);
     // CR 603.2: the ability triggered and reached the stack.
     emit_ability_triggered(
         state,
@@ -17255,6 +17256,7 @@ pub(crate) fn abandon_ceased_pending_trigger(
         // per-entry tables when an entry leaves the stack.
         state.stack_paid_facts.remove(&entry_id);
         state.stack_trigger_event_batches.remove(&entry_id);
+        state.trigger_placements.forget(entry_id);
         // CR 701.20a: the vanished entry can no longer keep a card revealed.
         state.release_stack_bound_reveals(entry_id);
         let pending_firing = state.pending_trigger_firing;
@@ -31859,6 +31861,7 @@ pub mod tests {
             &mut untouched,
             Some(&GameEvent::PermanentTapped {
                 object_id: milled,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }),
@@ -47177,6 +47180,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47185,6 +47189,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47194,6 +47199,7 @@ pub mod tests {
             &state,
             &GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -47226,6 +47232,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: cancelled_tap,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -48120,6 +48127,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let event = GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48158,6 +48166,7 @@ pub mod tests {
         state.object_tap_count_this_turn.insert(key, 1);
         let other_event = GameEvent::PermanentTapped {
             object_id: ObjectId(99),
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48202,6 +48211,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let tap = |incarnation| GameEvent::PermanentTapped {
             object_id: ObjectId(42),
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
         };
@@ -48243,16 +48253,19 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: b,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -48287,11 +48300,13 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -49943,6 +49958,7 @@ pub mod tests {
         move_to_zone(&mut state, subject, Zone::Graveyard, &mut Vec::new());
         let event = GameEvent::PermanentTapped {
             object_id: subject,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -60861,6 +60877,7 @@ pub mod tests {
         let victim = make_creature(&mut state, PlayerId(1), "Tapped victim", 2, 2);
         let events = vec![GameEvent::PermanentTapped {
             object_id: victim,
+            player: None,
             caused_by: Some(tapper),
             incarnation: None,
         }];
@@ -73600,6 +73617,7 @@ mod legacy_object_tap_tally_restore_tests {
             .current_trigger_events
             .push(GameEvent::PermanentTapped {
                 object_id: id,
+                player: None,
                 caused_by: None,
                 incarnation,
             });
