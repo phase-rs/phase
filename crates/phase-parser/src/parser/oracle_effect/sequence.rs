@@ -7033,8 +7033,8 @@ pub(super) fn apply_clause_continuation(
                 },
             ));
         }
-        ContinuationAst::DigFromAmongFilterUnreadable { fragment } => {
-            append_unreadable_dig_filter(defs, kind, fragment);
+        ContinuationAst::SelectionFilterUnreadable { gap, fragment } => {
+            append_unreadable_selection(defs, kind, gap, fragment);
         }
         ContinuationAst::DigFromAmong {
             quantity,
@@ -9042,7 +9042,7 @@ pub(super) fn continuation_absorbs_current(
         // Recognition was gated on the preceding copy effect each one patches.
         ContinuationAst::CopyTokenExceptions { .. } | ContinuationAst::BecomeCopyExchange => true,
         ContinuationAst::DigFromAmong { .. }
-        | ContinuationAst::DigFromAmongFilterUnreadable { .. } => true,
+        | ContinuationAst::SelectionFilterUnreadable { .. } => true,
         ContinuationAst::FaceDownProfileSpec { .. } => true,
         // CR 303.4f: recognition was gated on a preceding battlefield
         // `ChangeZoneAll`; lowering patches it or fails closed.
@@ -9223,6 +9223,7 @@ fn parse_dig_from_among_filter<'a>(
 }
 
 pub(super) const UNREADABLE_DIG_FILTER: &str = "dig_from_among_filter";
+pub(super) const UNREADABLE_REVEAL_CHOICE: &str = "reveal_choice_card_filter";
 
 pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
     Effect::unimplemented(UNREADABLE_DIG_FILTER, fragment)
@@ -9230,14 +9231,15 @@ pub(super) fn unreadable_dig_filter(fragment: String) -> Effect {
 
 // Keep the ability and effect temporaries off the shared continuation frame.
 #[inline(never)]
-fn append_unreadable_dig_filter(
+fn append_unreadable_selection(
     defs: &mut Vec<AbilityDefinition>,
     kind: AbilityKind,
+    gap: &'static str,
     fragment: String,
 ) {
     defs.push(AbilityDefinition::new(
         kind,
-        unreadable_dig_filter(fragment),
+        Effect::unimplemented(gap, fragment),
     ));
 }
 
@@ -9338,25 +9340,20 @@ pub(super) fn parse_dig_from_among(
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
         // (public) so the patch arm promotes the Dig to `reveal: true`.
-        let (after_put, prefix_optional, reveal_verb) = if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("you may put ")),
-            value(true, tag("you may reveal ")),
-            value(false, tag("you may return ")),
+        let (after_put, verb, prefix_optional) = alt((
+            parse_dig_keep_lead,
+            value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_milled)
-        {
-            (rest, true, is_reveal)
-        } else if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("put ")),
-            value(false, tag("puts ")),
-            value(true, tag("reveal ")),
-            value(false, tag("return ")),
-        ))
-        .parse(before_milled)
-        {
-            (rest, false, is_reveal)
+        .map_or((before_milled, None, false), |(rest, (you_may, verb))| {
+            (rest, Some(verb), you_may.is_some())
+        });
+        let reveal_verb = verb == Some(DigKeepVerb::Reveal);
+        // CR 701.13a: "exile <n> ... milled this way" sends the pick to exile.
+        let destination = if verb == Some(DigKeepVerb::Exile) {
+            Some(Zone::Exile)
         } else {
-            (before_milled, false, false)
+            destination
         };
 
         // CR 701.17c: A mass quantifier ("put all/each creature cards milled this
@@ -9423,7 +9420,8 @@ pub(super) fn parse_dig_from_among(
         .is_err()
             || names_total_mana_value_budget(lower)
         {
-            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+            return Some(ContinuationAst::SelectionFilterUnreadable {
+                gap: UNREADABLE_DIG_FILTER,
                 fragment: original.to_owned(),
             });
         }
@@ -9549,7 +9547,8 @@ pub(super) fn parse_dig_from_among(
             || parse_dig_from_among_source(source_tail).is_err()
             || names_total_mana_value_budget(source_tail)
         {
-            return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+            return Some(ContinuationAst::SelectionFilterUnreadable {
+                gap: UNREADABLE_DIG_FILTER,
                 fragment: original.to_owned(),
             });
         }
@@ -9620,7 +9619,8 @@ pub(super) fn parse_dig_from_among(
         let before_of = before_of.trim();
         if let Ok((after_put, (you_may, verb))) = parse_dig_keep_lead(before_of) {
             if names_total_mana_value_budget(lower) {
-                return Some(ContinuationAst::DigFromAmongFilterUnreadable {
+                return Some(ContinuationAst::SelectionFilterUnreadable {
+                    gap: UNREADABLE_DIG_FILTER,
                     fragment: original.to_owned(),
                 });
             }
@@ -9757,6 +9757,20 @@ pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_
     let (input, _) = many_till(anychar, peek(parse_from_among_anaphor)).parse(input)?;
     let (input, _) = parse_from_among_anaphor(input)?;
     let (input, _) = opt(preceded(tag(" "), (parse_rest_anaphor, rest))).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    let (input, _) = eof(input)?;
+    Ok((input, ()))
+}
+
+/// CR 701.13a + CR 701.17c: "[you may] exile <count> <filter> ... milled this
+/// way" as a whole clause. All-consuming, so a tail or a clause that only
+/// mentions the milled cards ("when ... are milled this way, exile ...") is
+/// not read as the mill's own pick.
+fn parse_exile_milled_keep_clause(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) =
+        verify(parse_dig_keep_lead, |(_, verb)| *verb == DigKeepVerb::Exile).parse(input)?;
+    let (input, _) = take_until("milled this way").parse(input)?;
+    let (input, _) = tag("milled this way").parse(input)?;
     let (input, _) = opt(tag(".")).parse(input)?;
     let (input, _) = eof(input)?;
     Ok((input, ()))
@@ -11034,18 +11048,28 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             .is_some()
             {
                 None
-            } else if alt((
-                tag::<_, _, OracleError<'_>>("you may choose "),
-                tag("you choose "),
-                tag("may choose "),
-                tag("choose "),
-            ))
-            .parse(lower)
-            .is_ok()
-            {
-                Some(super::parse_choose_filter(lower, ctx))
             } else {
-                Some(super::parse_choose_filter_from_sentence(lower, ctx))
+                let filter = if alt((
+                    tag::<_, _, OracleError<'_>>("you may choose "),
+                    tag("you choose "),
+                    tag("may choose "),
+                    tag("choose "),
+                ))
+                .parse(lower)
+                .is_ok()
+                {
+                    super::parse_choose_filter(lower, ctx)
+                } else {
+                    super::parse_choose_filter_from_sentence(lower, ctx)
+                };
+                // CR 608.2d: an unread restriction leaves no set of legal choices to offer.
+                if filter.is_none() {
+                    return Some(ContinuationAst::SelectionFilterUnreadable {
+                        gap: UNREADABLE_REVEAL_CHOICE,
+                        fragment: text.to_owned(),
+                    });
+                }
+                filter
             };
             let choice_optional = reveal_choice_is_optional(lower);
             Some(ContinuationAst::RevealHandFilter {
@@ -11382,6 +11406,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         // Dig's keep so the picked card is the only one exiled and the following
         // "the exiled card" anaphor binds to it.
         Effect::Dig { .. } if parse_exile_from_among_keep_clause(lower.trim()).is_ok() => {
+            parse_dig_from_among(&lower, text, ctx)
+        }
+        // CR 701.17c + CR 608.2c: the same pick from the cards a `Mill` milled.
+        Effect::Mill { .. } if parse_exile_milled_keep_clause(lower.trim()).is_ok() => {
             parse_dig_from_among(&lower, text, ctx)
         }
         // "put the rest on the bottom" / "put them back" after Dig — sets
@@ -17648,7 +17676,7 @@ mod tests {
             assert!(
                 matches!(
                     parse_dig_from_among(&fragment, &fragment, &mut ctx),
-                    Some(ContinuationAst::DigFromAmongFilterUnreadable { .. })
+                    Some(ContinuationAst::SelectionFilterUnreadable { .. })
                 ),
                 "{fragment:?} must fail honestly"
             );
@@ -18208,6 +18236,38 @@ mod tests {
                 assert_eq!(**filter, TargetFilter::Any);
             }
             other => panic!("expected TrackedSetFiltered target, got {other:?}"),
+        }
+    }
+
+    /// SHAPE. CR 701.13a + CR 701.17c: "[you may] exile <a card> from among the
+    /// cards milled this way" after a mill is a pick into exile, optional only
+    /// with "you may".
+    #[test]
+    fn exile_from_among_the_milled_cards_after_a_mill() {
+        for (lead, optional) in [("Exile", false), ("You may exile", true)] {
+            let def = parse_effect_chain(
+                &format!(
+                    "Mill three cards. {lead} a creature card from among the cards milled this way."
+                ),
+                AbilityKind::Spell,
+            );
+            assert!(matches!(&*def.effect, Effect::Mill { .. }), "{def:?}");
+            let pick = def.sub_ability.as_deref().expect("a pick follows the mill");
+            let Effect::ChangeZone {
+                destination,
+                up_to,
+                target,
+                ..
+            } = &*pick.effect
+            else {
+                panic!("expected a ChangeZone pick, got {:?}", pick.effect);
+            };
+            assert_eq!(*destination, Zone::Exile, "{lead}");
+            assert_eq!(*up_to, optional, "{lead}");
+            assert!(
+                matches!(target, TargetFilter::TrackedSetFiltered { .. }),
+                "{lead}: {target:?}"
+            );
         }
     }
 

@@ -98,7 +98,10 @@ use nom::Parser;
 use std::collections::{HashMap, HashSet};
 
 use super::oracle_nom::bridge::nom_on_lower;
-use super::oracle_nom::condition::{parse_it_is, parse_reflexive_conditional_connector};
+use super::oracle_nom::condition::{
+    parse_it_is, parse_player_or_planeswalker_controller_referent,
+    parse_reflexive_conditional_connector,
+};
 use super::oracle_nom::enters_under::{parse_control_clause, ControlClausePossessor};
 use super::oracle_nom::error::OracleResult;
 use super::oracle_nom::filter as nom_filter;
@@ -203,8 +206,8 @@ use self::imperative::{
     lower_imperative_family_ast, lower_shuffle_ast, lower_targeted_action_ast,
     lower_zone_counter_ast, parse_imperative_family_ast, parse_shuffle_ast, try_parse_amass,
 };
-use self::search::parse_search_filter;
 use self::search::{classify_search_zone_list, parse_search_library_details, parse_seek_details};
+use self::search::{parse_search_filter, parse_search_filter_in_full};
 use self::sequence::SearchResultReferent;
 use self::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, continuation_absorbs_current,
@@ -6249,6 +6252,7 @@ fn try_parse_conditional_damage_prevention_with_followup(text: &str) -> Option<P
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: Some(Duration::UntilEndOfTurn),
         sub_ability: counter_followup.map(Box::new),
@@ -32020,12 +32024,23 @@ fn has_anaphoric_reference(lower: &str) -> bool {
 /// CR 608.2c: "that player" / "the player" after an earlier explicit player
 /// target binds to that chosen player, not to the triggering-event player and
 /// not to the controller of an object target.
+///
+/// CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker) is one compound
+/// referent, not a bare "that player": for a planeswalker target it names the
+/// planeswalker's controller, a player the chain never announced. Its subject
+/// already reads `ParentTargetController`, which answers for both kinds of
+/// target, so its "that player" is skipped here. Any other "that player" in the
+/// same text still counts (Quenchable Fire: "to that player or planeswalker").
 fn has_player_anaphoric_reference(lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(lower, |input| {
-        alt((
-            tag::<_, _, OracleError<'_>>("that player"),
-            tag("the player"),
-        ))
+        preceded(
+            not(parse_player_or_planeswalker_controller_referent),
+            alt((
+                tag::<_, _, OracleError<'_>>("that player"),
+                tag("the player"),
+            )),
+        )
         .parse(input)
     })
     .is_some()
@@ -33984,7 +33999,10 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         | Effect::Counter { target, .. }
         // CR 701.19a + CR 608.2c: "Regenerate target creature." announces a referent for
         // later text (Gaze of the Gorgon's "it").
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 608.2c regression (review round on PR #8494): `Effect::SetLifeTotal`
         // is also the "a stat becomes equal to/becomes N" setter for a NAMED
         // TARGET object, not only a player's life total (Baffling Defenses:
@@ -36700,6 +36718,14 @@ fn previous_clause_moves_to_battlefield(clauses: &[ClauseIr]) -> bool {
                     }
                 )
         )) && clause.parsed.sub_ability.is_none()
+    })
+}
+
+/// CR 115.10a + CR 608.2d: whether the chain's latest clause chooses its object
+/// while the ability resolves, so it announces no target a later "it" could name.
+fn previous_clause_chooses_on_resolution(clauses: &[ClauseIr]) -> bool {
+    clauses.last().is_some_and(|clause| {
+        lower::target_choice_timing_for_clause(clause) == TargetChoiceTiming::Resolution
     })
 }
 
@@ -41249,7 +41275,10 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // causing "It deals 5 damage to any target" to target itself instead of the opponent.
         Effect::Pump { target, .. }
         | Effect::Destroy { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         | Effect::Counter { target, .. }
         // CR 701.26a/b: only single-target tap/untap carries an `Any` target to
@@ -43852,6 +43881,31 @@ fn try_parse_one_of_batch_cast_preface(lower: &str, ctx: &ParseContext) -> Optio
     try_parse_cast_effect(lower, ctx)
 }
 
+/// CR 608.2c: how a cast names the cards an earlier instruction produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CastBatchAnaphor {
+    Them,
+    ThoseCards,
+    RevealedThisWay,
+}
+
+fn cast_batch_anaphor(text: &str) -> Option<CastBatchAnaphor> {
+    nom_primitives::scan_at_word_boundaries(text, |input| {
+        preceded(
+            tag("from among "),
+            alt((
+                value(CastBatchAnaphor::Them, tag("them")),
+                value(CastBatchAnaphor::ThoseCards, tag("those cards")),
+                value(
+                    CastBatchAnaphor::RevealedThisWay,
+                    preceded(opt(tag("the ")), tag("cards revealed this way")),
+                ),
+            )),
+        )
+        .parse(input)
+    })
+}
+
 fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     type E<'a> = OracleError<'a>;
 
@@ -44374,9 +44428,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // with the revealed player's `ControllerRef` swapped in for `You`.
     // "...exiled cards" phrasings are unambiguous (the antecedent noun is
     // explicitly "exiled") and always keep the `ExiledBySource` binding.
-    if scan_contains_phrase(rest, "from among them")
-        || scan_contains_phrase(rest, "from among those cards")
-    {
+    if cast_batch_anaphor(rest).is_some() {
         if !ctx.chain_prior_publishers.includes_exile() {
             if let Some(controller) = ctx
                 .chain_prior_hand_reveal_target
@@ -44450,11 +44502,8 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
                 ));
             }
         }
-        // CR 608.2g: a self-library peek ("look at the top N of your library,
-        // you may cast one from among them without paying its mana cost") is a
-        // genuine during-resolution cast of ONE, not an exile-and-grant. Route
-        // it to the one-shot DuringResolution driver, whose private-library
-        // selection also owns the "put the rest on the bottom" cleanup.
+        // CR 608.2g: a look or reveal from your library can offer one
+        // free cast during resolution. The library choice owns the rest.
         //
         // CR 608.2g: every OTHER bare "from among them" anaphor is the batch
         // form — an exile/mill/reveal step in this same resolution produced the
@@ -44466,7 +44515,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // cap no driver can carry.
         let driver = if mode == CardPlayMode::Cast
             && without_paying
-            && ctx.chain_prior_self_library_peek
+            && ctx.chain_prior_self_library_cast_batch
             && !ctx.chain_prior_publishers.includes_exile()
         {
             // CR 608.2c: `DuringResolution` casts a SINGLE card, so this arm may
@@ -45070,24 +45119,19 @@ fn cast_target_is_chosen_graveyard_card(rest: &str, target: &TargetFilter) -> bo
 }
 
 fn parse_cast_permission_constraint(lower: &str) -> Option<CastPermissionConstraint> {
-    // Two distinct grammar shapes carry a cast-permission mana-value ceiling:
-    // Beseech's post-value suffix ("...mana value is N or less") and the
-    // "with mana value <comparator> <quantity>" pre-value prefix used by Cosmic
-    // Cube. They cannot share a comparator combinator (suffix vs. prefix), so
-    // dispatch over two sub-combinators.
+    // Beseech uses "is N or less". A "with mana value" limit may put
+    // the comparator before the quantity or after it on a batch cast.
     parse_beseech_mv_constraint(lower)
         .or_else(|| parse_with_mana_value_constraint(lower))
         .or_else(|| parse_dig_peek_suffix_mv_constraint(lower))
 }
 
-/// Dig-peek-family constraint: `... from among them ... with mana value N or less`.
-/// CR 202.3: mana value is the comparison subject. CR 601.2e: the suffix gates
-/// cast legality. The `from among them` guard excludes unrelated mana-value
-/// suffixes, including total-mana-value caps.
+/// CR 202.3 + CR 601.2e: only read the mana-value limit on a batch cast.
 fn parse_dig_peek_suffix_mv_constraint(lower: &str) -> Option<CastPermissionConstraint> {
     type E<'a> = OracleError<'a>;
-    if !nom_primitives::scan_contains(lower, "from among them") {
-        return None;
+    match cast_batch_anaphor(lower)? {
+        CastBatchAnaphor::Them | CastBatchAnaphor::RevealedThisWay => {}
+        CastBatchAnaphor::ThoseCards => return None,
     }
     let (after_anchor, _) = many_till(anychar, tag::<_, _, E>("with mana value "))
         .parse(lower)
@@ -47551,12 +47595,18 @@ fn choose_filter_parts(text: &str) -> (&str, &str) {
     (text.trim(), "")
 }
 
+/// The card description before `"card from it"`, without its leading article.
+/// A descriptor that is only the article ("a card from it") has no body.
 fn parse_choose_filter_leading_body(input: &str) -> &str {
     type E<'a> = OracleError<'a>;
-    preceded(opt(alt((tag::<_, _, E>("a "), tag("an ")))), rest::<_, E>)
-        .parse(input.trim())
-        .map(|(_, body)| body.trim())
-        .unwrap_or(input.trim())
+    let input = input.trim();
+    alt((
+        value("", all_consuming(alt((tag::<_, _, E>("an"), tag("a"))))),
+        preceded(opt(alt((tag("a "), tag("an ")))), rest),
+    ))
+    .parse(input)
+    .map(|(_, body)| body.trim())
+    .unwrap_or(input)
 }
 
 fn trailing_bare_article_only(input: &str) -> bool {
@@ -47579,15 +47629,17 @@ fn trailing_bare_article_only(input: &str) -> bool {
 /// `parse_search_filter`, whose `search_filter_region` self-bounds at the first
 /// `". "`/`"."`, so any trailing sentence (Dread Fugue's "That player discards
 /// that card.") is naturally dropped without bracket-specific extraction.
+///
+/// CR 202.3 + CR 608.2d: with no descriptor before it, the restriction
+/// qualifies the head noun "card" that `choose_filter_parts` consumed ("a card
+/// from it with mana value 4 or greater"), so the noun is restored.
 fn combine_choose_filter_parts(filter_part: &str, suffix_part: &str) -> String {
     let filter_part = parse_choose_filter_leading_body(filter_part);
     let suffix = suffix_part.trim();
-    if suffix.is_empty() {
-        filter_part.to_string()
-    } else if filter_part.is_empty() {
-        suffix.to_string()
-    } else {
-        format!("{filter_part} {suffix}")
+    match (filter_part.is_empty(), suffix.is_empty()) {
+        (_, true) => filter_part.to_string(),
+        (true, false) => format!("card {suffix}"),
+        (false, false) => format!("{filter_part} {suffix}"),
     }
 }
 
@@ -47612,7 +47664,12 @@ pub(super) fn split_reveal_choice_for_each<'a>(
     .unwrap_or((lower, None))
 }
 
-fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
+/// The filter of a "choose … card from it" clause, or `None` when part of its restriction is
+/// unread.
+///
+/// CR 608.2d: a player can't choose an illegal option. Sly Spy's "with the longest name" has no
+/// filter, so offering every card the read part admits would offer illegal ones.
+fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     // Extract type info between "choose" and "card from it"
     // Handle both "choose X" and "you choose X" forms
     let after_choose = alt((
@@ -47629,22 +47686,22 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
         .parse(after_choose)
         .is_ok()
     {
-        return TargetFilter::ParentTarget;
+        return Some(TargetFilter::ParentTarget);
     }
 
     let (filter_part, suffix_part) = choose_filter_parts(after_choose);
     let combined = combine_choose_filter_parts(filter_part, suffix_part);
 
-    // Intentional: bare article "a [card]" or empty string means any card — not a parse failure
-    if combined.is_empty() || combined == "a" {
-        return TargetFilter::Any;
+    // Intentional: a bare "a [card]" has no restriction — any card, not a parse failure
+    if combined.is_empty() {
+        return Some(TargetFilter::Any);
     }
 
     // CR 202.3: Delegate full card restrictions (type + mana value bounds, etc.) to the
     // shared search-filter parser — cleave bracket suffixes after "from it" are merged above.
-    let search_filter = parse_search_filter(&combined, ctx);
+    let search_filter = parse_search_filter_in_full(&combined, ctx)?;
     if !is_unrestricted_card_filter(&search_filter) {
-        return search_filter;
+        return Some(search_filter);
     }
 
     let cleaned = filter_part;
@@ -47672,7 +47729,7 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
             }
         }
         if all_resolved {
-            return TargetFilter::Typed(tf);
+            return Some(TargetFilter::Typed(tf));
         }
     }
 
@@ -47681,7 +47738,7 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
     let (phrase_filter, phrase_rem) =
         parse_type_phrase_folding_with_ctx(cleaned, &mut ctx.clone_player_antecedents());
     if !matches!(phrase_filter, TargetFilter::Any) && phrase_rem.trim().is_empty() {
-        return phrase_filter;
+        return Some(phrase_filter);
     }
 
     let parts: Vec<&str> = cleaned.split(" or ").collect();
@@ -47691,21 +47748,21 @@ fn parse_choose_filter(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
             .filter_map(|p| type_str_to_target_filter(p.trim()))
             .collect();
         if filters.len() > 1 {
-            return TargetFilter::Or { filters };
+            return Some(TargetFilter::Or { filters });
         }
         if let Some(f) = filters.into_iter().next() {
-            return f;
+            return Some(f);
         }
     }
     if let Some(f) = type_str_to_target_filter(cleaned) {
-        return f;
+        return Some(f);
     }
     ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
         context: "unrecognized type string".into(),
         text: cleaned.into(),
         line_index: 0,
     });
-    TargetFilter::Any
+    None
 }
 
 fn type_str_to_target_filter(s: &str) -> Option<TargetFilter> {
@@ -47864,7 +47921,8 @@ fn choose_filter_search_text(phrase: &str) -> String {
 
 /// Extract card type filter from a sub-ability sentence containing "card from it/among".
 /// Handles forms like "exile a nonland card from it", "discard a creature card from it".
-fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> TargetFilter {
+/// `None` when the description is unread (see [`parse_choose_filter`]).
+fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> Option<TargetFilter> {
     let before_card = match take_until::<_, _, OracleError<'_>>("card from")
         .parse(lower)
         .ok()
@@ -47876,38 +47934,38 @@ fn parse_choose_filter_from_sentence(lower: &str, ctx: &mut ParseContext) -> Tar
                 text: lower.trim().into(),
                 line_index: 0,
             });
-            return TargetFilter::Any;
+            return None;
         }
     };
     // Use the full type phrase before "card from" (e.g. "nonland", "creature with mana
     // value 3 or less"), not only the last word.
     let phrase = type_phrase_before_card_from(before_card);
     if phrase.is_empty() || phrase == "a" {
-        return TargetFilter::Any;
+        return Some(TargetFilter::Any);
     }
     let search_text = choose_filter_search_text(phrase);
-    let filter = parse_search_filter(&search_text, ctx);
+    let filter = parse_search_filter_in_full(&search_text, ctx)?;
     if !is_unrestricted_card_filter(&filter) {
-        return filter;
+        return Some(filter);
     }
     // Legacy single-word fallback for short descriptors ("nonland", "creature").
     let word = phrase.rsplit(' ').next().unwrap_or(phrase);
     if let Some(negated) = word.strip_prefix("non") {
         if let Some(TargetFilter::Typed(tf)) = type_str_to_target_filter(negated) {
             if let Some(primary) = tf.get_primary_type().cloned() {
-                return TargetFilter::Typed(
+                return Some(TargetFilter::Typed(
                     TypedFilter::card().with_type(TypeFilter::Non(Box::new(primary))),
-                );
+                ));
             }
         }
     }
-    type_str_to_target_filter(word).unwrap_or_else(|| {
+    type_str_to_target_filter(word).or_else(|| {
         ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
             context: "unrecognized choose-from-sentence type".into(),
             text: phrase.into(),
             line_index: 0,
         });
-        TargetFilter::Any
+        None
     })
 }
 
@@ -48065,10 +48123,14 @@ fn classify_prior_clause(clause: &ClauseIr) -> ChainPriorPublishers {
 /// predicate, and the `DigBarePrivatePeek` antecedent role so the three sites
 /// cannot drift on which `Dig` shape counts as a bare peek.
 pub(super) fn effect_is_bare_private_peek(effect: &Effect) -> bool {
+    matches!(effect, Effect::Dig { reveal: false, .. }) && is_bare_dig(effect)
+}
+
+/// A raw `Dig` that keeps nothing and moves nothing, looked at or revealed.
+fn is_bare_dig(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::Dig {
-            reveal: false,
             keep_count: None | Some(0),
             keep_count_expr: None,
             filter: TargetFilter::Any,
@@ -48092,6 +48154,29 @@ fn clause_ir_is_self_library_peek(clause: &ClauseIr) -> bool {
                 ..
             } if source.is_library()
         )
+}
+
+/// The public form of [`clause_ir_is_self_library_peek`]. CR 701.20b: revealing
+/// leaves the cards in the library.
+fn clause_ir_is_self_library_reveal(clause: &ClauseIr) -> bool {
+    is_bare_dig(&clause.parsed.effect)
+        && matches!(
+            &clause.parsed.effect,
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                source,
+                reveal: true,
+                ..
+            } if source.is_library()
+        )
+}
+
+/// CR 608.2c + CR 608.2g: whether a free cast "from among" a batch reads the
+/// controller's own library: a private look earlier in the chain, or a public
+/// reveal in the instruction right before it.
+fn chain_has_self_library_cast_batch(clauses: &[ClauseIr]) -> bool {
+    clauses.iter().any(clause_ir_is_self_library_peek)
+        || clauses.last().is_some_and(clause_ir_is_self_library_reveal)
 }
 
 /// CR 608.2c: whether the cards found by an earlier same-chain
@@ -59156,9 +59241,17 @@ fn parse_effect_chain_ir_body(
         // if it's a <type>" (either voice), after a battlefield move, gates an entry
         // replacement on the moved permanent, not a later instruction.
         let guard_condition = match guard_condition {
-            Some(cond) if previous_clause_moves_to_battlefield(builder.clauses()) => {
-                Some(conditions::anaphoric_entry_counter_gate(&cond, &text).unwrap_or(cond))
-            }
+            Some(cond) if previous_clause_moves_to_battlefield(builder.clauses()) => Some(
+                conditions::anaphoric_entry_counter_gate(&cond, &text)
+                    .or_else(|| {
+                        // CR 608.2d: the previous instruction announced no object, so
+                        // a kind gate reads what it put onto the battlefield.
+                        previous_clause_chooses_on_resolution(builder.clauses())
+                            .then(|| conditions::referent_gate_as_entry_this_way(&cond))
+                            .flatten()
+                    })
+                    .unwrap_or(cond),
+            ),
             other => other,
         };
         // CR 603.12 + CR 603.4 + CR 608.2a: A `When you do, if <guard>, ...` rider is
@@ -60499,10 +60592,9 @@ fn parse_effect_chain_ir_body(
                     } if clause.parsed.sub_ability.is_none() => Some(ThisWayCause::Milled),
                     _ => None,
                 }),
-            chain_prior_self_library_peek: builder
-                .clauses()
-                .iter()
-                .any(clause_ir_is_self_library_peek),
+            chain_prior_self_library_cast_batch: chain_has_self_library_cast_batch(
+                builder.clauses(),
+            ),
             // CR 603.7a: a delayed trigger's loop (Codie, Vociferous Codex) counts
             // too; the clauses after it are relocated into its payload.
             chain_prior_exile_until_match: builder.clauses().iter().rev().find_map(|clause| {
@@ -63048,7 +63140,7 @@ fn parse_effect_chain_ir_body(
                         match parse_followup_continuation_ast(normalized_text, &deeper, ctx) {
                             Some(
                                 continuation @ (ContinuationAst::DigFromAmong { .. }
-                                | ContinuationAst::DigFromAmongFilterUnreadable {
+                                | ContinuationAst::SelectionFilterUnreadable {
                                     ..
                                 }
                                 | ContinuationAst::PutRest { .. }),
@@ -63399,16 +63491,27 @@ fn parse_effect_chain_ir_body(
             // CR 608.2c: A rejected selection produces no remainder for the
             // next instruction to bind. Keep its gap as a separate clause so
             // "put the rest" cannot skip over it and patch the original look.
-            if let Some(ContinuationAst::DigFromAmongFilterUnreadable { fragment }) =
+            if let Some(ContinuationAst::SelectionFilterUnreadable { gap, fragment }) =
                 &followup_continuation
             {
-                unimplemented_clause(
-                    &mut builder,
-                    sequence::UNREADABLE_DIG_FILTER,
-                    fragment,
-                    chunk.boundary_after,
-                );
+                unimplemented_clause(&mut builder, gap, fragment, chunk.boundary_after);
                 continue 'chunks;
+            }
+            // CR 608.2c: after an unread reveal choice, "that card" names a card no instruction
+            // chose (Sly Spy). Left executable, the discard would fall back to some player's
+            // whole hand and a zone move to the trigger event's object or the source, so the
+            // clause is a gap too. Instructions that don't read the chosen card are unaffected.
+            if matches!(
+                clause.effect.target_filter(),
+                Some(TargetFilter::ParentTarget)
+            ) && builder.clauses().iter().any(|prior| {
+                matches!(
+                    &prior.parsed.effect,
+                    Effect::Unimplemented { name, .. }
+                        if name == sequence::UNREADABLE_REVEAL_CHOICE
+                )
+            }) {
+                clause.effect = Effect::unimplemented("unbound_reveal_choice", normalized_text);
             }
             let absorb_followup = followup_continuation.as_ref().is_some_and(|continuation| {
                 continuation_absorbs_current(continuation, &clause.effect)
@@ -64432,9 +64535,9 @@ fn counts_a_finished_flip_run(clauses: &[ClauseIr]) -> bool {
         .unwrap_or(false)
 }
 
-/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each even/odd
-/// result, <create a token | put N counters on X>" and "for each flip you
-/// win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
+/// CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6 + CR 614.1a: "For each
+/// even/odd/different result, <create a token | put N counters on X>" and "for
+/// each flip you win/lose, <draw a card | ~ deals N damage to you>" are ONE instruction for
 /// (N × matching results), so a replacement that modifies the whole batch
 /// (Vorinclex's halving, Mystic Reflection's "the next time one or more
 /// creatures enter") applies once. Tokens, counters and damage are one event.
@@ -64453,8 +64556,10 @@ fn try_fold_roll_result_repeat_into_count(effect: &mut Effect, qty: &QuantityExp
     if !matches!(
         qty,
         QuantityExpr::Ref {
-            qty: QuantityRef::DieResultCount { filter: _ }
-                | QuantityRef::CoinFlipCount { filter: _ }
+            qty: QuantityRef::DieResultCount {
+                filter: _,
+                tally: _
+            } | QuantityRef::CoinFlipCount { filter: _ }
         }
     ) {
         return false;
@@ -65069,9 +65174,17 @@ fn try_parse_put_zone_change_parts(
             // on it" clause and stamp it onto `enter_with_counters`. This covers
             // The Darkness Crystal's "with two additional +1/+1 counters on it"
             // and the broader class of put-onto-battlefield-with-counters
-            // activated abilities. The combinator scans the post-destination
-            // remainder so the suffix is consumed only when present.
-            let enter_with_counters = parse_with_counters_suffix(after_put_tp.lower);
+            // activated abilities.
+            // CR 109.2a + CR 122.6: only the post-destination tail is scanned. A
+            // "with a <kind> counter on it" phrase BEFORE the destination
+            // describes which card moves ("put a card you own with a silver
+            // counter on it from exile into your hand" — Karn, Scion of Urza;
+            // "put a card you own in exile with a study counter on it into your
+            // hand" — Imbraham, Dean of Theory). `parse_target_with_ctx` above
+            // already read it as `FilterProp::Counters`; reading it here too
+            // would give the moved card a new counter where it arrives. Same
+            // tail-scoping as `sequence::parse_dig_keep_entry_counters`.
+            let enter_with_counters = parse_with_counters_suffix(after.lower);
             // CR 508.4 + CR 614.1: The post-destination tail may carry inline
             // entry-qualifier clauses ("tapped" / "tapped and attacking
             // [<player_phrase>]") that propagate flags onto the produced
@@ -72012,7 +72125,8 @@ mod iteration_destination_rebinding_tests {
     fn die_results(parity: crate::types::ability::Parity) -> QuantityExpr {
         QuantityExpr::Ref {
             qty: QuantityRef::DieResultCount {
-                filter: crate::types::ability::DieResultFilter::Parity(parity),
+                filter: Some(crate::types::ability::DieResultFilter::Parity(parity)),
+                tally: crate::types::ability::DieResultTally::EveryResult,
             },
         }
     }
