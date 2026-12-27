@@ -8998,7 +8998,6 @@ fn hand_back_shortcut(state: &mut GameState, result: &mut ActionResult, proposer
 /// CR 732.2a + CR 117.3d: the proposer held priority when it suggested the shortcut and never
 /// passed, so a take not taken hands priority back to it.
 fn withdraw_take(state: &mut GameState, result: &mut ActionResult, proposer: PlayerId) {
-    // CR 732.2a: the shortcut is declined, so the proposer's plays leave the trace.
     super::play_trace::discard_seat(state, proposer);
     hand_back_shortcut(state, result, proposer);
 }

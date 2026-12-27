@@ -6997,6 +6997,10 @@ mod tests {
             })
             .expect("declared");
         let mut restored = roundtrip(declared.state());
+        assert!(matches!(
+            restored.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ));
         while matches!(
             restored.state().waiting_for,
             WaitingFor::RespondToShortcut { .. }
