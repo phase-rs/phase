@@ -3128,6 +3128,11 @@ fn granted_spell_keywords_for(
 
     // CR 601.2a: single origin-zone chain (see `spell_cast_origin_zone`).
     let origin_zone = spell_cast_origin_zone(state, spell_obj);
+    // CR 601.2a: Secret Arcade makes a card an enchantment, which Mothlight Processionist
+    // gives convoke, only as the proposed spell.
+    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    let state = proposed.as_deref().unwrap_or(state);
+    let spell_obj = &state.objects[&object_id];
 
     let mut keywords = Vec::new();
     // CR 702.26b + CR 604.1: Functioning gate owned by
@@ -3467,9 +3472,64 @@ pub(super) fn granted_spell_alternative_cost_for(
 
 /// CR 118.6a + CR 118.9: whether `obj` is a card with no mana cost cast from a
 /// graveyard. Only an alternative cost casts it, so the spell's own option and every
-/// permanent's grant reach it there as they reach a cast from the hand.
+/// permanent's grant of a cost reach it there. The timing that a grant adds (Primal
+/// Prayers' flash) stays with a cast from the hand.
 pub(super) fn graveyard_cast_lacks_mana_cost(obj: &GameObject, origin: Zone) -> bool {
     origin == Zone::Graveyard && matches!(obj.mana_cost, ManaCost::NoCost)
+}
+
+/// CR 601.2a + CR 613.1: `state` with a card that [`graveyard_cast_lacks_mana_cost`] as the
+/// spell `caster` proposes, for the readers of its characteristics while it still is in the
+/// graveyard. Maskwood Nexus gives another player's card its types only there. `None` for any
+/// other cast, or when no continuous effect can change the spell.
+fn proposed_graveyard_spell_state(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+) -> Option<Box<GameState>> {
+    let object = state.objects.get(&object_id)?;
+    if !graveyard_cast_lacks_mana_cost(object, object.zone)
+        || !super::layers::cast_may_change_layer_characteristics(state, object)
+    {
+        return None;
+    }
+    // CR 112.2: once the spell is announced, its controller is the player who cast it.
+    let caster = state
+        .stack
+        .iter()
+        .find(|entry| entry.id == object_id)
+        .map_or(caster, |entry| entry.controller);
+    project_spell_on_stack(state, caster, object_id, None).map(|(view, _)| view)
+}
+
+/// CR 118.6a + CR 118.9: the alternative costs that a card with no mana cost cast from a
+/// graveyard has through keywords. From the hand each is a casting method of its own; here
+/// the method already is the graveyard permission, so the cost is listed. Web-slinging
+/// (Amazing Spider-Man), freerunning (Ezio Auditore da Firenze) and prowl (Hunting
+/// Velociraptor) are given to "spells you cast"; the other keywords of this kind are given
+/// to cards in the hand, or for a cost equal to the missing mana cost.
+pub(super) fn graveyard_keyword_alternative_costs(
+    state: &GameState,
+    caster: PlayerId,
+    object_id: ObjectId,
+) -> Vec<AbilityCost> {
+    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    let state = proposed.as_deref().unwrap_or(state);
+    effective_spell_keyword_instances(state, caster, object_id)
+        .into_iter()
+        .filter_map(|keyword| match keyword {
+            Keyword::WebSlinging(cost) => Some(casting_costs::web_slinging_ability_cost(cost)),
+            // CR 702.173a: only if an Assassin or commander connected this turn.
+            Keyword::Freerunning(cost) => state
+                .assassin_or_commander_dealt_combat_damage_this_turn
+                .contains(&caster)
+                .then_some(AbilityCost::Mana { cost }),
+            // CR 702.76a: only if a creature with one of the spell's types did.
+            Keyword::Prowl(cost) => prowl_damage_ledger_satisfied(state, caster, object_id)
+                .then_some(AbilityCost::Mana { cost }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every grant that [`granted_spell_alternative_cost_for`] takes the first of.
@@ -4020,7 +4080,13 @@ pub(super) fn build_spell_meta(
     // and its `has_no_abilities` census read the same incarnation (a granted
     // keyword clears "no abilities").
     let keyword_kinds = effective_spell_keyword_kinds(state, caster, object_id);
-    let obj = state.objects.get(&object_id)?;
+    // CR 601.2a: mana for one creature type (Cavern of Souls) pays for the proposed spell.
+    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    let obj = proposed
+        .as_deref()
+        .unwrap_or(state)
+        .objects
+        .get(&object_id)?;
     // CR 611.2f: the grant's "is a [type] in addition to its other types"
     // rider (The Tomb of Aclazotz) applies from the moment the spell is put on
     // the stack, so the spell is paid for as that type (Cavern of Souls).
@@ -17540,9 +17606,18 @@ impl<'a> SpellCostView<'a> {
             && object.stickers.is_empty()
             && object.counters(Reader::Ability).is_empty()
             && matches!(filter, TargetFilter::Typed(typed) if typed.properties.iter().all(fixed_pt_gate))
-            && *self.origin_characteristics_stable.get_or_init(|| {
-                !super::layers::cast_may_change_layer_characteristics(self.state, object)
-            })
+            && self.origin_characteristics_stable()
+    }
+
+    fn origin_characteristics_stable(&self) -> bool {
+        *self.origin_characteristics_stable.get_or_init(|| {
+            self.state
+                .objects
+                .get(&self.spell_id)
+                .is_some_and(|object| {
+                    !super::layers::cast_may_change_layer_characteristics(self.state, object)
+                })
+        })
     }
 
     fn matches_with_projection(
@@ -17564,8 +17639,12 @@ impl<'a> SpellCostView<'a> {
         if !state.objects.contains_key(&source_id) {
             return false;
         }
+        // CR 601.2a: a card with no mana cost in a graveyard is priced as the proposed
+        // spell, whose types can differ (Maskwood Nexus with another player's card).
+        let project_types = graveyard_cast_lacks_mana_cost(object, object.zone)
+            && !self.origin_characteristics_stable();
         // Reject a mismatched spell type or caster scope without cloning state.
-        if let (true, TargetFilter::Typed(typed)) = (project_pt, filter) {
+        if let (true, false, TargetFilter::Typed(typed)) = (project_pt, project_types, filter) {
             let head = TargetFilter::Typed(TypedFilter {
                 type_filters: typed.type_filters.clone(),
                 controller: typed.controller.clone(),
@@ -17584,7 +17663,7 @@ impl<'a> SpellCostView<'a> {
             }
         }
         let read_origin_pt = project_pt && self.can_read_origin_pt(object, filter);
-        let (view, origin) = if project_pt && !read_origin_pt {
+        let (view, origin) = if project_types || (project_pt && !read_origin_pt) {
             let Some((projected, origin)) = self
                 .proposed
                 .get_or_init(|| project_spell_on_stack(state, caster, spell_id, casting_variant))

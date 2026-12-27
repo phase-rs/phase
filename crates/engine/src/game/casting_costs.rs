@@ -2667,7 +2667,7 @@ fn payable_spell_alternative_costs_at_index_with(
 
 /// CR 702.188a: "paying [cost] and returning a tapped creature you control to its owner's
 /// hand".
-fn web_slinging_ability_cost(mana: ManaCost) -> AbilityCost {
+pub(super) fn web_slinging_ability_cost(mana: ManaCost) -> AbilityCost {
     AbilityCost::Composite {
         costs: vec![
             AbilityCost::Mana { cost: mana },
@@ -2855,13 +2855,10 @@ pub(super) fn spell_alternative_costs_matching(
                 once_per_turn_source: granted.once_per_turn_source,
             }),
     );
-    // CR 702.188a: web-slinging is an alternative cost, too. From the hand it is a casting
-    // method of its own (`CastingVariant::WebSlinging`); here the method already is the
-    // graveyard permission, so its cost is listed.
     if no_mana_cost_graveyard_cast {
         offered.extend(
-            super::keywords::effective_web_slinging_cost(state, player, object_id)
-                .map(web_slinging_ability_cost)
+            super::casting::graveyard_keyword_alternative_costs(state, player, object_id)
+                .into_iter()
                 .filter(|cost| include_cost(cost))
                 .map(|cost| PayableSpellAlternativeCost {
                     cost,
@@ -2872,13 +2869,23 @@ pub(super) fn spell_alternative_costs_matching(
     }
     // CR 118.9a: an accepted Choice carries only the cost and the grant slot it
     // spends, so alternatives equal in both are one election (Bringer's own
-    // {W}{U}{B}{R}{G} and Fist of Suns').
+    // {W}{U}{B}{R}{G} and Fist of Suns'). In the one menu of a graveyard card with no
+    // mana cost, equal costs would look the same: the first grant pays, as from the
+    // hand (two As Foretolds), or one that isn't once each turn.
     let mut distinct: Vec<PayableSpellAlternativeCost> = Vec::with_capacity(offered.len());
     for alt in offered {
-        if !distinct.iter().any(|kept| {
-            kept.cost == alt.cost && kept.once_per_turn_source == alt.once_per_turn_source
-        }) {
-            distinct.push(alt);
+        let equal = distinct.iter_mut().find(|kept| {
+            kept.cost == alt.cost
+                && (no_mana_cost_graveyard_cast
+                    || kept.once_per_turn_source == alt.once_per_turn_source)
+        });
+        match equal {
+            Some(kept) => {
+                if kept.once_per_turn_source.is_some() && alt.once_per_turn_source.is_none() {
+                    *kept = alt;
+                }
+            }
+            None => distinct.push(alt),
         }
     }
     distinct

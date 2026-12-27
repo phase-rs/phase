@@ -17,7 +17,7 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{FlashbackCost, Keyword, KeywordKind};
-use engine::types::mana::{ManaCost, ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaRestriction, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -222,6 +222,23 @@ fn cast_morophon(r: &mut GameRunner, morophon: ObjectId, chosen: &str) {
     r.act(GameAction::ChooseOption { choice })
         .expect("the type is chosen");
     settle(r, None);
+}
+
+/// Secret Arcade's half of its Room is cast for its mana cost and resolves.
+fn cast_secret_arcade(r: &mut GameRunner, room: ObjectId) {
+    fund(r, "WCCCC");
+    cast(r, room).expect("Secret Arcade is cast");
+    r.act(GameAction::ChooseModalFace { back_face: false })
+        .expect("Secret Arcade's half is chosen");
+    if matches!(r.state().waiting_for, WaitingFor::OptionalCostChoice { .. }) {
+        choose_cost(r, 2, 1);
+    }
+    // Convoke, unused here, leaves the payment to the player.
+    if matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        r.act(GameAction::PassPriority).expect("the mana is paid");
+    }
+    settle(r, None);
+    assert_eq!(pool(r), 0, "Secret Arcade is cast for mana");
 }
 
 /// Careful Study is cast and `cards` are discarded to it.
@@ -619,6 +636,158 @@ fn amazing_spider_mans_web_slinging_pays_for_the_graveyard_cast() {
     assert_eq!(pool(&r), 0);
 }
 
+/// CR 702.173a + CR 702.76a + CR 118.6a: Ezio gives Assassin spells freerunning {B}{B}, and
+/// Hunting Velociraptor gives Dinosaur spells prowl {2}{R}. With Maskwood Nexus,
+/// Asmoranomardicadaistinaculdacar is both, and a Cleric that two Edgewalkers make cost
+/// {W}{B} less each. Each is payable only after that creature's combat damage.
+#[test]
+fn freerunning_and_prowl_pay_for_the_graveyard_cast() {
+    const EZIO: &str = "Ezio Auditore da Firenze";
+    const RAPTOR: &str = "Hunting Velociraptor";
+    for (source, edgewalkers, short, mana) in [
+        (EZIO, 0, "B", "B"),
+        (EZIO, 2, "", ""),
+        (RAPTOR, 0, "RC", "C"),
+    ] {
+        let mut cards = vec![
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, "Maskwood Nexus", Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
+            (P0, ASMOR, Zone::Graveyard),
+        ];
+        cards.extend(vec![(P0, "Edgewalker", Zone::Battlefield); edgewalkers]);
+        let (mut r, ids) = board(&cards);
+        let asmor = ids[3];
+        fund(&mut r, &format!("{short}{mana}"));
+        assert_refused(&mut r, asmor);
+        r.state_mut().players[0].mana_pool.clear();
+        attack(&mut r, ids[2], asmor);
+        fund(&mut r, short);
+        if edgewalkers == 0 {
+            assert_refused(&mut r, asmor);
+        }
+        fund(&mut r, mana);
+        assert_castable(&mut r, asmor);
+        settle(&mut r, None);
+        assert_eq!(
+            r.state().objects[&asmor].zone,
+            Zone::Battlefield,
+            "{source}"
+        );
+        assert_eq!(pool(&r), 0, "{source}");
+    }
+}
+
+/// CR 601.2a + CR 601.2f: Maskwood Nexus gives P1's card every creature type only as the spell
+/// P0 casts. Morophon with Dragon chosen then makes Fist of Suns' cost {0}, mana for Dragon
+/// spells pays that cost, and Hunting Velociraptor gives the spell prowl.
+#[test]
+fn an_opponents_card_costs_what_its_types_on_the_stack_make_it_cost() {
+    const MOROPHON: &str = "Morophon, the Boundless";
+    const RAPTOR: &str = "Hunting Velociraptor";
+    for (nexus, source, mana, dragon_mana) in [
+        (true, MOROPHON, "", 0),
+        (false, MOROPHON, "", 0),
+        (true, "Ornithopter", "WWWW", 1),
+        (false, "Ornithopter", "WWWW", 1),
+        (true, RAPTOR, "WWW", 0),
+        (false, RAPTOR, "WWW", 0),
+    ] {
+        let raptor = source == RAPTOR;
+        let (mut r, ids) = board(&[
+            (
+                P0,
+                if raptor { RAPTOR } else { "Grizzly Bears" },
+                Zone::Battlefield,
+            ),
+            (P0, "Whispersteel Dagger", Zone::Battlefield),
+            (P0, "Fist of Suns", Zone::Battlefield),
+            (P0, MOROPHON, Zone::Hand),
+            (P0, "Mind Rot", Zone::Hand),
+            (P1, ASMOR, Zone::Hand),
+            (P1, "Forest", Zone::Hand),
+            (
+                P0,
+                if nexus {
+                    "Maskwood Nexus"
+                } else {
+                    "Ornithopter"
+                },
+                Zone::Battlefield,
+            ),
+        ]);
+        let [attacker, dagger, _, morophon, rot, asmor, ..] = ids[..] else {
+            unreachable!()
+        };
+        fund(&mut r, "BCC");
+        cast(&mut r, rot).expect("Mind Rot is cast");
+        settle(&mut r, Some(TargetRef::Player(P1)));
+        if source == MOROPHON {
+            cast_morophon(&mut r, morophon, "Dragon");
+        }
+        fund(&mut r, "CCC");
+        r.activate(dagger, 0).target_object(attacker).resolve();
+        attack(&mut r, attacker, asmor);
+        if let Some(short) = mana.strip_suffix('W') {
+            fund(&mut r, short);
+            assert_refused(&mut r, asmor);
+            fund(&mut r, "W");
+        }
+        for _ in 0..dragon_mana {
+            assert_refused(&mut r, asmor);
+            let only_dragons = vec![ManaRestriction::OnlyForCreatureType("Dragon".into())];
+            let unit = ManaUnit::new(ManaType::Red, ObjectId(0), false, only_dragons);
+            r.state_mut().players[0].mana_pool.add(unit);
+        }
+        if !nexus {
+            assert_refused(&mut r, asmor);
+            continue;
+        }
+        assert_castable(&mut r, asmor);
+        settle(&mut r, None);
+        let object = &r.state().objects[&asmor];
+        assert_eq!((object.zone, object.controller), (Zone::Battlefield, P0));
+        assert_eq!(pool(&r), 0, "{source}");
+    }
+}
+
+/// CR 601.2a + CR 702.51a: Secret Arcade makes Lotus Bloom an enchantment only as a spell.
+/// Mothlight Processionist then gives it convoke, and Grizzly Bears pays Fist of Suns' {G}.
+#[test]
+fn convoke_for_the_type_on_the_stack_pays_for_the_graveyard_cast() {
+    for arcade in [true, false] {
+        let (mut r, ids) = board(&[
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, "Fist of Suns", Zone::Battlefield),
+            (P0, "Mothlight Processionist", Zone::Battlefield),
+            (P0, "Grizzly Bears", Zone::Battlefield),
+            (P0, "Secret Arcade", Zone::Hand),
+            (P0, BLOOM, Zone::Graveyard),
+        ]);
+        let [_, _, _, bears, room, bloom] = ids[..] else {
+            unreachable!()
+        };
+        if arcade {
+            cast_secret_arcade(&mut r, room);
+        }
+        fund(&mut r, "WUBR");
+        if !arcade {
+            assert_refused(&mut r, bloom);
+            continue;
+        }
+        assert_castable(&mut r, bloom);
+        r.act(GameAction::TapForConvoke {
+            object_id: bears,
+            mana_type: ManaType::Green,
+        })
+        .expect("Grizzly Bears pays {G}");
+        r.act(GameAction::PassPriority).expect("the cost is paid");
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&bloom].zone, Zone::Battlefield);
+        assert_eq!(pool(&r), 0);
+    }
+}
+
 /// CR 118.6a: an alternative cost for a cast from the hand, or for another player's cast,
 /// doesn't cast it from the graveyard. P0's cards do cast another Lotus Bloom from the
 /// hand.
@@ -834,13 +1003,7 @@ fn demon_of_fates_design_casts_lotus_bloom_for_no_life() {
             open_the_graveyard(&mut r, ids[0]);
         }
         if arcade {
-            fund(&mut r, "WCCCC");
-            cast(&mut r, ids[2]).expect("Secret Arcade is cast");
-            r.act(GameAction::ChooseModalFace { back_face: false })
-                .expect("Secret Arcade's half is chosen");
-            choose_cost(&mut r, 2, 1);
-            settle(&mut r, None);
-            assert_eq!(pool(&r), 0, "Secret Arcade is cast for mana");
+            cast_secret_arcade(&mut r, ids[2]);
             assert_castable(&mut r, ids[3]);
             settle(&mut r, None);
             assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
@@ -984,29 +1147,45 @@ fn as_foretold_pays_for_a_card_chosen_by_emry() {
     }
 }
 
-/// CR 118.9a: of two As Foretolds, the player chooses which one's use of the turn a graveyard
-/// cast spends. The one with two time counters can also pay for Grizzly Bears.
+/// CR 118.9a: two As Foretolds cost the same {0}, so the older one pays without a choice, as
+/// for a cast from the hand, and the other one still pays for the next cast.
 #[test]
-fn the_player_chooses_which_as_foretold_pays() {
-    for (index, bears) in [(0, false), (1, true)] {
-        let (mut r, ids) = board(&[
-            (P0, LURRUS, Zone::Battlefield),
-            (P0, "As Foretold", Zone::Battlefield),
-            (P0, "As Foretold", Zone::Battlefield),
-            (P0, ASMOR, Zone::Graveyard),
-            (P0, "Grizzly Bears", Zone::Hand),
-        ]);
-        let older = r.state_mut().objects.get_mut(&ids[1]).expect("As Foretold");
-        older
-            .counters_mut(Reader::Outside)
-            .insert(CounterType::Time, 2);
-        assert!(offered(&r, ids[4]));
-        assert_castable(&mut r, ids[3]);
-        choose_cost(&mut r, 2, index);
+fn the_older_of_two_as_foretolds_pays_first() {
+    let (mut r, ids) = board(&[
+        (P0, "Yawgmoth's Will", Zone::Hand),
+        (P0, "As Foretold", Zone::Battlefield),
+        (P0, "As Foretold", Zone::Battlefield),
+        (P0, BLOOM, Zone::Graveyard),
+        (P0, BLOOM, Zone::Graveyard),
+        (P0, BLOOM, Zone::Graveyard),
+    ]);
+    open_the_graveyard(&mut r, ids[0]);
+    for (card, spent) in [(ids[3], [true, false]), (ids[4], [true, true])] {
+        assert_castable(&mut r, card);
         settle(&mut r, None);
-        assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
-        assert_eq!(offered(&r, ids[4]), bears);
+        assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
+        let used = &r.state().alt_cost_grant_permissions_used;
+        assert_eq!([ids[1], ids[2]].map(|source| used.contains(&source)), spent);
     }
+    assert_refused(&mut r, ids[5]);
+}
+
+/// CR 118.9a + CR 202.3a: Kentaro's {X} is {0} too, and it isn't once each turn, so As Foretold
+/// is kept.
+#[test]
+fn an_equal_cost_that_is_not_once_each_turn_pays_first() {
+    let (mut r, ids) = board(&[
+        (P0, LURRUS, Zone::Battlefield),
+        (P0, "Maskwood Nexus", Zone::Battlefield),
+        (P0, "As Foretold", Zone::Battlefield),
+        (P0, KENTARO, Zone::Battlefield),
+        (P0, ASMOR, Zone::Graveyard),
+        (P0, BLOOM, Zone::Hand),
+    ]);
+    assert_castable(&mut r, ids[4]);
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&ids[4]].zone, Zone::Battlefield);
+    assert!(offered(&r, ids[5]), "As Foretold is unused");
 }
 
 /// CR 400.7 + CR 601.2h: As Foretold, a creature through Opalescence, is sacrificed to Maestros

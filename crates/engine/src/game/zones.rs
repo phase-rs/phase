@@ -10004,9 +10004,20 @@ mod tests {
 
     /// CR 400.7: the per-turn exile list and the seven once-each-turn usage sets
     /// drop the departing source's entries on its battlefield exit and keep
-    /// every other source's.
+    /// every other source's. The usage sets drop them on its return, too.
     #[test]
     fn battlefield_departure_ends_the_sources_per_turn_entries() {
+        fn record_every_use(state: &mut GameState, source: ObjectId) {
+            state.graveyard_cast_permissions_used.insert(source);
+            state
+                .graveyard_cast_permissions_used_per_type
+                .extend([(source, CoreType::Creature), (source, CoreType::Land)]);
+            state.hand_cast_free_permissions_used.insert(source);
+            state.alt_cost_grant_permissions_used.insert(source);
+            state.exile_play_permissions_used.insert(source);
+            state.exile_cast_permissions_used.insert(source);
+            state.top_of_library_cast_permissions_used.insert(source);
+        }
         let mut state = setup();
         let [departing, staying] = [CardId(1), CardId(2)].map(|card_id| {
             create_object(
@@ -10021,15 +10032,7 @@ mod tests {
             state
                 .cards_exiled_with_source_this_turn
                 .insert(source, vec![ObjectId(99)]);
-            state.graveyard_cast_permissions_used.insert(source);
-            state
-                .graveyard_cast_permissions_used_per_type
-                .extend([(source, CoreType::Creature), (source, CoreType::Land)]);
-            state.hand_cast_free_permissions_used.insert(source);
-            state.alt_cost_grant_permissions_used.insert(source);
-            state.exile_play_permissions_used.insert(source);
-            state.exile_cast_permissions_used.insert(source);
-            state.top_of_library_cast_permissions_used.insert(source);
+            record_every_use(&mut state, source);
         }
 
         move_to_zone(&mut state, departing, Zone::Graveyard, &mut Vec::new());
@@ -10055,6 +10058,31 @@ mod tests {
         };
         assert_eq!(holds(&state, departing), [false; 9]);
         assert_eq!(holds(&state, staying), [true; 9]);
+
+        // A cast whose cost sacrificed its source records the use after the departure;
+        // the entry ends it, live and replayed.
+        record_every_use(&mut state, departing);
+        let mut replayed = state.clone();
+        let record = crate::types::game_state::ZoneChangeRecord::test_minimal(
+            departing,
+            Some(Zone::Graveyard),
+            Zone::Battlefield,
+        );
+        let command = resolve_and_apply_zone_change(
+            &mut state,
+            departing,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            PlayerId(0),
+            None,
+            record,
+        )
+        .expect("the source returns");
+        apply_resolved_zone_change(&mut replayed, &command).expect("the return replays");
+        for state in [&state, &replayed] {
+            assert_eq!(holds(state, departing), [false; 9]);
+            assert_eq!(holds(state, staying), [true; 9]);
+        }
     }
 
     /// CR 603.10a + CR 607.2a: the departure record keeps the departed
