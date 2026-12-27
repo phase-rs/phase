@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDockedRailReserve } from "../useRailFootprintReserve.ts";
+import { useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 function element(parent: HTMLElement, attributes: Record<string, string> = {}, tag = "div") {
   const node = document.createElement(tag);
@@ -19,13 +19,17 @@ function board() {
   const support = element(area, { "data-rail-yield": "" });
   const rail = element(root, { "data-flex-zone": "actionRail" });
   const button = element(rail, {}, "button");
-  vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(850, 350, 150, 100));
+  const railBox = new DOMRect(850, 350, 150, 100);
+  Object.defineProperty(rail, "offsetWidth", { value: railBox.width });
+  vi.spyOn(rail, "getBoundingClientRect").mockReturnValue(railBox);
+  vi.spyOn(button, "getBoundingClientRect").mockReturnValue(railBox);
   const paneBox = new DOMRect(0, 0, 1000, 500);
   vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(paneBox);
+  vi.spyOn(area, "getBoundingClientRect").mockReturnValue(paneBox);
   const rowBox = vi.spyOn(creatures, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 325, 1000, 125));
   const cardBox = vi.spyOn(creature, "getBoundingClientRect").mockReturnValue(new DOMRect(110, 365, 80, 60));
   const mount = () => renderHook(() => useDockedRailReserve({ current: area }, true, 0));
-  return { creatures, creature, support, rowBox, cardBox, mount };
+  return { area, creatures, creature, support, rowBox, cardBox, mount };
 }
 
 describe("useDockedRailReserve", () => {
@@ -34,6 +38,7 @@ describe("useDockedRailReserve", () => {
   afterEach(() => {
     cleanup();
     document.body.replaceChildren();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -64,5 +69,37 @@ describe("useDockedRailReserve", () => {
     element(support, { "data-rail-card-outset": "12" });
     mount();
     expect(support.style.paddingRight).toBe("170px");
+  });
+
+  it("switches both ways without carrying a previous row's padding or crowded marker", () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { area, creatures, support } = board();
+    vi.spyOn(support, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 350, 1000, 125));
+    const middle = element(support, { "data-debug-label": "Middle Row" });
+    Object.defineProperties(middle, { scrollWidth: { value: 1000 }, clientWidth: { value: 840 } });
+    const covered = element(middle, { "data-permanent-card": "2" });
+    vi.spyOn(covered, "getBoundingClientRect").mockReturnValue(new DOMRect(870, 365, 100, 70));
+
+    const ref = { current: area };
+    const { rerender } = renderHook(({ docked }) => {
+      useRailFootprintReserve(ref, !docked, 0);
+      useDockedRailReserve(ref, docked, 0);
+    }, { initialProps: { docked: true } });
+    expect(creatures.style.paddingRight).toBe("158px");
+    expect(creatures.dataset.railPadded).toBe("dock");
+
+    rerender({ docked: false });
+    expect(creatures.style.paddingRight).toBe("");
+    expect(creatures.dataset.railPadded).toBeUndefined();
+    expect(support.style.paddingRight).toBe("158px");
+    expect(support.dataset.railPadded).toBeDefined();
+    expect(support.dataset.railCrowded).toBe("");
+
+    rerender({ docked: true });
+    expect(creatures.dataset.railPadded).toBe("dock");
+    expect(support.style.paddingLeft).toBe("");
+    expect(support.style.paddingRight).toBe("");
+    expect(support.dataset.railPadded).toBeUndefined();
+    expect(support.dataset.railCrowded).toBeUndefined();
   });
 });

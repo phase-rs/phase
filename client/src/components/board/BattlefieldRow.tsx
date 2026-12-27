@@ -428,8 +428,8 @@ export function BattlefieldRow({
   };
   let tapRoom = (rowType !== "creatures" || fixedSize === true) && lineHasRoom;
 
-  // Budget the unshrunk line and paint that can escape a slot, including
-  // a fully open fan. The solver's measured ink depends on its fitted faces.
+  // Budget the unshrunk line and paint that can escape a slot. The solver's
+  // measured ink depends on its fitted faces.
   let railLineWidth: number | undefined;
   let railCardOutset: number | undefined;
   if (usesDockedRailReserve) {
@@ -450,9 +450,12 @@ export function BattlefieldRow({
       const tilt = path.size ? faceHeight * faceScale * tapRestOverhang(attachmentAspect, angle).inline
         + tapRestOverhangFixedPx(isArtCrop, attachmentAspect, angle) : 0;
       let reach = tilt + Math.max(Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0) * viewportScale;
-      if (attached?.length) {
+      const peek = attached?.[0];
+      if (peek != null) {
+        // The collapsed stack paints one peek; an inline spread owns its
+        // additional width through PermanentCard's fan margin. +N opens a portal.
         path.add(id);
-        attached.forEach((child, i) => { reach = Math.max(reach, attachmentPeekPx(i) * viewportScale + cardOutset(child, faceScale)); });
+        reach = Math.max(reach, attachmentPeekPx(0) * viewportScale + cardOutset(peek, faceScale));
         path.delete(id);
       }
       return reach;

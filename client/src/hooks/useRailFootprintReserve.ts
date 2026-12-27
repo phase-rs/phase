@@ -97,9 +97,10 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
     const budgetAttributes = ["data-rail-line-width", "data-rail-card-outset", "data-rail-occupied"];
     const budgetSelector = budgetAttributes.map((name) => `[${name}]`).join(",");
     const arrived = new MutationObserver((records) => {
+      // The new face can paint this frame, before another animation callback.
       if (records.some((record) => record.type === "attributes" ||
         [...record.addedNodes, ...record.removedNodes].some((node) =>
-          node instanceof Element && (node.matches(budgetSelector) || node.querySelector(budgetSelector))))) schedule();
+          node instanceof Element && (node.matches(budgetSelector) || node.querySelector(budgetSelector))))) reserve();
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: budgetAttributes });
     reserve();

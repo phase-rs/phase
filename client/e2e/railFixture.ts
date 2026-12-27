@@ -19,6 +19,8 @@ const artifacts = ["Sol Ring", "Arcane Signet", "Mind Stone", "Fellwar Stone", "
 const commanderName = "Isamaru, Hound of Konda";
 const casketName = "Glass Casket";
 const casketText = "When this artifact enters, exile target creature an opponent controls with mana value 3 or less until this artifact leaves the battlefield.";
+const auraName = "Steal Artifact";
+const auraText = "Enchant artifact\nYou control enchanted artifact.";
 
 function island(id: number, owner: number, counter = 0) {
   return gameObjectFactory.land().withId(id).ownedBy(owner).named("Island")
@@ -42,15 +44,17 @@ function glassCasket(id: number, counter: number) {
     .params({ counters: { charge: counter } }).build();
 }
 
+const stealArtifact = gameObjectFactory.enchantment().named(auraName).withCost(["Blue", "Blue"], 2)
+  .colored("Blue").params({ card_types: { subtypes: ["Aura"] } });
 const database = Object.fromEntries([
-  ...artifacts.map((name) => artifact(1, name, 0)), glassCasket(1, 0), island(1, 0).build(), bear(1, 0).build(),
+  ...artifacts.map((name) => artifact(1, name, 0)), glassCasket(1, 0), island(1, 0).build(), bear(1, 0).build(), stealArtifact.build(),
   gameObjectFactory.commander().creature().withCost(["White"]).colored("White").named(commanderName)
     .params({ card_types: { subtypes: ["Dog"] } }).build(),
 ].map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: card.power == null ? null : { type: "Fixed", value: card.power },
   toughness: card.toughness == null ? null : { type: "Fixed", value: card.toughness },
-  loyalty: null, defense: null, oracle_text: card.name === casketName ? casketText : null,
+  loyalty: null, defense: null, oracle_text: card.name === casketName ? casketText : card.name === auraName ? auraText : null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
@@ -125,6 +129,29 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
   });
   await waitForRailBoard(page);
   return fixture;
+}
+
+export async function openRailAttachmentBoard(page: Page, hostId: number, count: number) {
+  const state = crowdedBoard(20, 2, 6);
+  const attachments = Array.from({ length: count }, (_, i) => state.next_object_id + i);
+  const cards = attachments.map((id) => stealArtifact.withId(id)
+    .params({ attached_to: { type: "Object", data: hostId } }).build());
+  await openOnlineFixture(page, {
+    ...state, next_object_id: state.next_object_id + count, battlefield: [...state.battlefield, ...attachments],
+    objects: { ...state.objects, [hostId]: { ...state.objects[hostId], attachments },
+      ...Object.fromEntries(cards.map((card) => [card.id, card])) },
+  }, {
+    database, playerCount: state.players.length,
+    preferences: { ...railPreferences, collapseSupport: "off", battlefieldCardDisplay: "full_card" },
+    viewerInteraction: {
+      waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+      authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [],
+      attachmentFans: {}, availability: { type: "inputRequired" },
+      attachmentViews: { [hostId]: { hostId, cards: attachments.map((objectId) => ({ objectId, submission: null })) } },
+    },
+  });
+  await waitForRailBoard(page);
+  return attachments;
 }
 
 async function waitForRailBoard(page: Page) {
