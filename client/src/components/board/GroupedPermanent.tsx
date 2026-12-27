@@ -381,6 +381,7 @@ export const GroupedPermanentDisplay = memo(function GroupedPermanentDisplay({
         >
           <PermanentCard
             objectId={id}
+            staggered
             countBadge={i === 0 ? "fan" : undefined}
             statusMemberIds={i === frontIndex ? group.ids : null}
             keywordMemberIds={group.ids}

@@ -83,7 +83,6 @@ import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
-import { ControlGlowLayer } from "../components/animation/ControlGlowLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
@@ -2785,7 +2784,6 @@ function GamePageContent({
           <TriggerTagLayer />
           {/* Transformed and turned-face-up cards turning over on the board */}
           <CardTurnLayer />
-          <ControlGlowLayer />
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />

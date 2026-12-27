@@ -90,7 +90,7 @@ const NON_VISUAL_EVENTS = new Set([
   // TurnStarted stays a step: its banner is flashed by dispatch, its beat is kept.
   "PhaseChanged",
   "PhaseChangedFor",
-  // ControlGlowLayer plays on the committed tile, not as a queued beat.
+  // PermanentCard paints this on the committed tile, not as a queued beat.
   "ControllerChanged",
 ]);
 

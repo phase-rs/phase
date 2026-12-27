@@ -752,13 +752,19 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
-.permanent-card-face > .control-reported-glow {
+.control-glow {
   position: absolute;
   inset: 0;
+  z-index: 11;
   border-radius: inherit;
   pointer-events: none;
   opacity: 0;
   box-shadow: 0 0 0 2px currentColor, 0 0 14px 5px currentColor;
+  animation: control-glow ease-out;
+}
+@keyframes control-glow {
+  from { opacity: 1; }
+  to { opacity: 0; }
 }
 
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on

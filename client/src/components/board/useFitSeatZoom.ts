@@ -380,7 +380,6 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     const hold = () => {
       const seat = content.parentElement;
       if (cover || !seat) return;
-      for (const glow of content.querySelectorAll(".control-reported-glow")) glow.remove();
       const copy = content.cloneNode(true) as HTMLElement;
       const stillCurrent = seatAuthority(content, seat);
       untrackAuthority = trackPictureAuthority(stillCurrent);

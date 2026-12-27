@@ -34,6 +34,7 @@ import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
+import { useControlGlow } from "../../animation/controlGlow.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -91,6 +92,7 @@ interface PermanentCardProps {
   coveredIds?: number[];
   /** The collapsed pile around this card steps and lunges; the card itself only turns. */
   movesWithPile?: boolean;
+  staggered?: boolean;
   /** A counted pile's outline, for every card in it. Drawn on this card in place of its own, so that it turns with it. */
   pileRingClass?: string;
   /** A face-local count, or the first face under its staggered fan's count. */
@@ -387,6 +389,7 @@ export const PermanentCard = memo(function PermanentCard({
   onPrimaryClickOverride,
   coveredIds,
   movesWithPile = false,
+  staggered = false,
   pileRingClass = "",
   countBadge,
   pileAttack = "advancing",
@@ -402,6 +405,8 @@ export const PermanentCard = memo(function PermanentCard({
   const canActForWaitingState = useCanActForWaitingState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
+  const packed = staggered || (coveredIds?.length ?? 0) > 1 || (countBadge !== "fan" && countBadge?.kind === "row-total");
+  const controlGlow = useControlGlow(packed ? undefined : objectId);
   const sleeve = useObjectBack(objectId);
   const keywordMarkers = useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId));
   // CR 613.2a + CR 707.2: whether a live copy effect supplies this permanent's
@@ -1754,7 +1759,7 @@ export const PermanentCard = memo(function PermanentCard({
           <span aria-hidden>⧉</span>
         </button>
       )}
-
+      {controlGlow && <span aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
     </motion.div>
   );
   if (!countBadge || countBadge === "fan") return face;

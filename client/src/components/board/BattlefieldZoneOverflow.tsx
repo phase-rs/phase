@@ -186,7 +186,6 @@ export function BattlefieldZoneOverflow({
 
   useEffect(() => {
     if (!open) return;
-    panelRef.current?.dispatchEvent(new Event("battlefield-drawer-open", { bubbles: true }));
     panelRef.current?.focus();
   }, [open]);
 

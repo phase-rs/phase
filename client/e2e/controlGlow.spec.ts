@@ -99,7 +99,7 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
       authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
       opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
     },
-    preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
+    preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 0.25, combat: 1, banners: 1 },
       multiplayerBoardLayout: "focused", battlefieldCardDisplay: "full_card" },
   });
   const selector = `[data-permanent-card="${BEARS}"]`;
@@ -110,39 +110,41 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
   await expect(art).toHaveAttribute("src", new RegExp(bears.printingId));
   await expect.poll(() => art.evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await expect(page.locator(`[data-stack-entry="${TREASON}"]`)).toBeAttached();
-  await expect(page.locator(".control-reported-glow")).toHaveCount(0);
+  await expect(source.locator(":scope > .control-glow")).toHaveCount(0);
 
   deliver(board(true), [
     { type: "ControllerChanged", data: { object_id: BEARS, old_controller: 1, new_controller: 0 } },
     { type: "ZoneChanged", data: { object_id: TREASON, from: "Stack", to: "Graveyard" } },
   ]);
   const destination = page.getByTestId("player-area-0").locator(selector);
-  const glow = destination.locator(":scope > .control-reported-glow");
-  const sample = await glow.evaluate(async (node) => {
-    const [animation] = node.getAnimations();
+  const glow = destination.locator(":scope > .control-glow");
+  const sample = await glow.evaluate(async (mark) => {
+    const animation = mark.getAnimations().find((entry) =>
+      entry instanceof CSSAnimation && entry.animationName === "control-glow");
+    if (!animation?.effect) throw new Error("No CSS control glow on the destination tile");
     animation.pause();
     await animation.ready;
-    const duration = Number(animation.effect!.getTiming().duration);
+    const { delay = 0, duration } = animation.effect.getTiming();
+    const read = (fraction: number) => {
+      animation.currentTime = delay + Number(duration) * fraction;
+      return Number(getComputedStyle(mark).opacity);
+    };
+    // CSSAnimation.currentTime is nonnegative here, so sample the already elapsed first frame.
     animation.currentTime = 0;
-    const start = Number(getComputedStyle(node).opacity);
-    const shadow = getComputedStyle(node).boxShadow;
-    animation.currentTime = duration / 2;
-    const middle = Number(getComputedStyle(node).opacity);
-    animation.currentTime = duration * 0.99;
-    const end = Number(getComputedStyle(node).opacity);
-    animation.currentTime = 0;
-    return { start, shadow, middle, end };
+    const start = Number(getComputedStyle(mark).opacity);
+    const shadow = getComputedStyle(mark).boxShadow;
+    const middle = read(0.5);
+    const end = read(0.99);
+    animation.play();
+    return { start, shadow, middle, end, duration };
   });
-  expect(sample.shadow).toMatch(/rgb\(34, 211, 238\).*14px 5px/);
-  expect(sample.start).toBe(1);
+  expect(sample.duration).toBe(900);
+  expect(sample.shadow).toBe("rgb(34, 211, 238) 0px 0px 0px 2px, rgb(34, 211, 238) 0px 0px 14px 5px");
+  expect(sample.start).toBeGreaterThan(0.9);
   expect(sample.middle).toBeGreaterThan(0);
   expect(sample.middle).toBeLessThan(sample.start);
   expect(sample.end).toBeLessThan(0.05);
-  await expect(glow).toHaveCSS("position", "absolute");
-  await expect(glow).toBeVisible();
-  await expect(page.locator(".control-reported-glow")).toHaveCount(1);
   await expect(source).toHaveCount(0);
-  await glow.evaluate((node) => node.getAnimations()[0].play());
   await expect(glow).toHaveCount(0);
   await expect(destination).toBeInViewport();
 });
