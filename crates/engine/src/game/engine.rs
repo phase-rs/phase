@@ -4292,6 +4292,12 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                     super::elimination::DepartureTriggers::ScannedByCaller,
                     &mut result.events,
                 );
+                // CR 702.94a: a player who lost can have left an offer that others wait behind.
+                let next = super::engine_priority::flush_pending_miracle_offer(
+                    state,
+                    state.waiting_for.clone(),
+                );
+                state.set_waiting_for(next);
             }
         }
         // State-based actions can change the offers after the last player left.

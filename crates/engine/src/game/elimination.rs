@@ -2304,8 +2304,11 @@ pub(crate) fn eliminate_players(
                 super::triggers::finish_departed_settlement_seat(state);
             }
             // CR 603.3b + CR 702.94a: the next offer opens once the departure's
-            // abilities are on the stack, as it does after any other action.
-            if abandoned_miracle_offer {
+            // abilities are on the stack, as it does after any other action. A
+            // caller that collects those abilities opens it itself.
+            if abandoned_miracle_offer
+                && departure_triggers == DepartureTriggers::CollectedByDeparture
+            {
                 let next = super::engine_priority::flush_pending_miracle_offer(
                     state,
                     state.waiting_for.clone(),

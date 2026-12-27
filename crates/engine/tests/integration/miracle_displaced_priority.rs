@@ -31,6 +31,9 @@ const VISION_SKEINS: &str = "Each player draws two cards.";
 const THUNDEROUS_WRATH: &str = "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
 const TERMINUS: &str = "Put all creatures on the bottom of their owners' libraries.\nMiracle {W} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
 const TWILIGHT_DROVER: &str = "Whenever a creature token leaves the battlefield, put a +1/+1 counter on this creature.\n{2}{W}, Remove a +1/+1 counter from this creature: Create two 1/1 white Spirit creature tokens with flying.";
+const PLATINUM_ANGEL: &str =
+    "Flying\nYou can't lose the game and your opponents can't win the game.";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 
 fn wrath(scenario: &mut GameScenario) -> ObjectId {
@@ -269,17 +272,19 @@ fn in_two_headed_giant_opponents_see_the_active_teams_priority() {
 
 /// P0 resolves Vision Skeins with two opponents, P1 with a miracle card on top and P2 with `second`.
 fn three_player_offer(second: fn(&mut GameScenario) -> ObjectId) -> (GameRunner, [ObjectId; 2]) {
-    three_player_offer_with(|_| {}, second)
+    two_offers(3, |_| {}, |_| {}, second)
 }
 
-fn three_player_offer_with(
+fn two_offers(
+    seats: u8,
     setup: fn(&mut GameScenario),
+    prepare: fn(&mut GameRunner),
     second: fn(&mut GameScenario) -> ObjectId,
 ) -> (GameRunner, [ObjectId; 2]) {
-    let mut scenario = GameScenario::new_n_player(3, 42);
+    let mut scenario = GameScenario::new_n_player(seats, 42);
     scenario.at_phase(Phase::PreCombatMain);
     setup(&mut scenario);
-    for seat in [P0, P1, P2] {
+    for seat in (0..seats).map(PlayerId) {
         scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
     }
     let cards = [wrath(&mut scenario), second(&mut scenario)];
@@ -287,6 +292,7 @@ fn three_player_offer_with(
         .add_spell_to_hand_from_oracle(P0, "Vision Skeins", true, VISION_SKEINS)
         .id();
     let mut runner = scenario.build();
+    prepare(&mut runner);
     resolve(&mut runner, skeins);
     assert_offered(runner.state(), P1, cards[0]);
     (runner, cards)
@@ -341,35 +347,37 @@ fn an_offered_player_who_concedes_leaves_the_displaced_player_priority() {
     assert_priority(runner.state(), P0);
 }
 
-/// CR 603.3b + CR 603.6c: P1's token leaves with them. Twilight Drover's ability is on the stack
-/// before P2 is asked, so P2's miracle ability goes above it.
-#[test]
-fn what_a_concession_triggers_goes_on_the_stack_before_the_next_offer() {
-    let (mut runner, [_, second]) = three_player_offer_with(
-        |scenario| {
-            scenario.add_creature_from_oracle(P0, "Twilight Drover", 1, 1, TWILIGHT_DROVER);
-            scenario.add_creature(P1, "Spirit", 1, 1);
-        },
-        terminus,
-    );
-    let find = |state: &GameState, name: &str| {
-        *state
-            .battlefield
-            .iter()
-            .find(|id| state.objects[id].name == name)
-            .expect("on the battlefield")
-    };
-    let drover = find(runner.state(), "Twilight Drover");
-    let spirit = find(runner.state(), "Spirit");
+fn drover_and_token(scenario: &mut GameScenario) {
+    scenario.add_creature_from_oracle(P0, "Twilight Drover", 1, 1, TWILIGHT_DROVER);
+    scenario.add_creature(P1, "Spirit", 1, 1);
+}
+
+fn make_token(runner: &mut GameRunner) {
+    let spirit = on_battlefield(runner.state(), "Spirit");
+    let spirit = runner.state_mut().objects.get_mut(&spirit).unwrap();
+    spirit.is_token = true;
+}
+
+fn on_battlefield(state: &GameState, name: &str) -> ObjectId {
+    *state
+        .battlefield
+        .iter()
+        .find(|id| state.objects[id].name == name)
+        .expect("on the battlefield")
+}
+
+/// `leaver` concedes while P1's offer is open, and P1's Spirit token leaves with P1.
+#[track_caller]
+fn assert_the_token_trigger_comes_before_the_next_offer(
+    mut runner: GameRunner,
+    leaver: PlayerId,
+    second: ObjectId,
+) {
+    let drover = on_battlefield(runner.state(), "Twilight Drover");
     runner
-        .state_mut()
-        .objects
-        .get_mut(&spirit)
-        .unwrap()
-        .is_token = true;
-    runner
-        .act(GameAction::Concede { player_id: P1 })
-        .expect("P1 concedes");
+        .act(GameAction::Concede { player_id: leaver })
+        .expect("a concession");
+    assert!(runner.state().eliminated_players.contains(&P1), "reach");
     let sources = |state: &GameState| -> Vec<ObjectId> {
         state.stack.iter().map(|entry| entry.source_id).collect()
     };
@@ -378,6 +386,44 @@ fn what_a_concession_triggers_goes_on_the_stack_before_the_next_offer() {
     cast_as_miracle(&mut runner, second);
     assert_eq!(sources(runner.state()), [drover, second]);
     assert_priority(runner.state(), P0);
+}
+
+/// CR 603.3b + CR 603.6c: P1's token leaves with them. Twilight Drover's ability is on the stack
+/// before P2 is asked, so P2's miracle ability goes above it.
+#[test]
+fn what_a_concession_triggers_goes_on_the_stack_before_the_next_offer() {
+    let (runner, [_, second]) = two_offers(3, drover_and_token, make_token, terminus);
+    assert_the_token_trigger_comes_before_the_next_offer(runner, P1, second);
+}
+
+/// CR 704.5a: the same when P1 loses instead. P3 leaves with the Platinum Angel that P1 controls.
+#[test]
+fn what_a_loss_triggers_goes_on_the_stack_before_the_next_offer() {
+    let (mut runner, [_, second]) = two_offers(
+        4,
+        |scenario| {
+            drover_and_token(scenario);
+            scenario.add_creature_from_oracle(P3, "Platinum Angel", 4, 4, PLATINUM_ANGEL);
+            scenario
+                .add_enchantment_from_oracle(P1, "Control Magic", CONTROL_MAGIC)
+                .with_subtypes(vec!["Aura"]);
+        },
+        |runner| {
+            make_token(runner);
+            let angel = on_battlefield(runner.state(), "Platinum Angel");
+            let control = on_battlefield(runner.state(), "Control Magic");
+            let state = runner.state_mut();
+            state.objects.get_mut(&control).unwrap().attached_to = Some(angel.into());
+            let angel = state.objects.get_mut(&angel).unwrap();
+            angel.attachments.push(control);
+            state.layers_dirty.mark_full();
+        },
+        terminus,
+    );
+    let angel = on_battlefield(runner.state(), "Platinum Angel");
+    assert_eq!(runner.state().objects[&angel].controller, P1, "reach");
+    runner.state_mut().players[1].life = 0;
+    assert_the_token_trigger_comes_before_the_next_offer(runner, P3, second);
 }
 
 /// The host asks the engine which AI seat to drive; the human's view shows their own Priority.

@@ -458,7 +458,7 @@ impl ReplayPlayer {
             let answers_counted_number = answers_a_counted_number(&state, &recorded.action);
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
-            let conceded_miracle_window = conceded_miracle_window(&state, &recorded.action);
+            let miracle_window_before = open_miracle_window(&state);
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -555,9 +555,9 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_spell_cost_recording(spells_before, &state, &applied.events, recorded.seq)?;
-            reject_pre_displaced_priority_concession(
+            reject_pre_displaced_priority_departure(
                 self.log.format_version,
-                conceded_miracle_window,
+                miracle_window_before,
                 &state,
                 recorded.seq,
             )?;
@@ -1788,33 +1788,33 @@ fn displaced_priority_refusal(index: u32) -> ReplayError {
     }
 }
 
-/// The conceding player and the player their open miracle reveal displaced, before the step.
-fn conceded_miracle_window(state: &GameState, action: &GameAction) -> Option<(PlayerId, PlayerId)> {
-    match (&state.waiting_for, action) {
-        (
-            WaitingFor::MiracleReveal {
-                player,
-                displaced_player,
-                ..
-            },
-            GameAction::Concede { player_id },
-        ) if player_id == player => Some((*player, *displaced_player)),
+/// The player with an open miracle reveal, and the player it displaced.
+fn open_miracle_window(state: &GameState) -> Option<(PlayerId, PlayerId)> {
+    match state.waiting_for {
+        WaitingFor::MiracleReveal {
+            player,
+            displaced_player,
+            ..
+        } => Some((player, displaced_player)),
         _ => None,
     }
 }
 
-/// CR 117.5 + CR 702.94a: when a player with an open miracle reveal conceded, formats before
+/// CR 117.5 + CR 702.94a: when a player with an open miracle reveal left the game, formats before
 /// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` gave priority to the next seat, before any
-/// other offer. `state` is the game after the concession.
-fn reject_pre_displaced_priority_concession(
+/// other offer. `window` is from before the step, and `state` is the game after it.
+fn reject_pre_displaced_priority_departure(
     format_version: Option<u32>,
-    conceded: Option<(PlayerId, PlayerId)>,
+    window: Option<(PlayerId, PlayerId)>,
     state: &GameState,
     index: u32,
 ) -> Result<(), ReplayError> {
-    let Some((player, displaced_player)) = conceded else {
+    let Some((player, displaced_player)) = window else {
         return Ok(());
     };
+    if players::is_alive(state, player) {
+        return Ok(());
+    }
     let moved = match state.waiting_for {
         WaitingFor::GameOver { .. } => false,
         WaitingFor::MiracleReveal { .. } => true,

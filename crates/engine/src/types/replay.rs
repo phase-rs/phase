@@ -116,9 +116,9 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// both and finished the cast. It also returns priority, after a miracle reveal is accepted or
 /// refused, to the player the prompt displaced (CR 117.5), and after the miracle cast offer is
 /// refused, to the active player (CR 117.3b); earlier formats gave it to the player who answered.
-/// When the player with an open reveal concedes, the next offer opens or the displaced player gets
+/// When the player with an open reveal leaves the game, the next offer opens or the displaced player gets
 /// priority; earlier formats gave it to the next seat. `ReplayPlayer` rejects such a recording at
-/// a miracle answer of those three kinds, or such a concession, when the two differ, at a step that opens a counter payment, at a step that reverses a cast carrying a
+/// a miracle answer of those three kinds, or such a departure, when the two differ, at a step that opens a counter payment, at a step that reverses a cast carrying a
 /// counter cost, and at a step that casts a card carrying a cost without a payment (CR 601.2h).
 /// The last reads every cost the card has, and those of the statics in play, so it also refuses
 /// some casts that never used that cost and would replay unchanged (see
