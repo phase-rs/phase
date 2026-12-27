@@ -13887,7 +13887,7 @@ fn matches_filter_prop(
         }
         FilterProp::InZone { zone } => obj.zone == *zone,
         // CR 404.2: the graveyard is one ordered pile, stored bottom to top, so
-        // the topmost match is the last one. CR 108.2b: tokens aren't cards, so
+        // the topmost match is the last one. CR 108.2b + CR 707.10: tokens aren't cards, and
         // neither a token nor a copy of a card stands in for one.
         FilterProp::TopmostInGraveyard { among } => {
             state.graveyard_of(obj.owner).iter().rev().find(|id| {
