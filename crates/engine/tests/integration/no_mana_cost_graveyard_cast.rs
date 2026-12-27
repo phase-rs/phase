@@ -986,22 +986,19 @@ fn the_tomb_of_aclazotz_makes_a_kicked_spell_a_vampire_for_morophon() {
 
 /// CR 611.2f + CR 702.76a: Hunting Velociraptor gives Dinosaur spells prowl {2}{R}. Arcane
 /// Adaptation makes the card a Dinosaur, which didn't deal combat damage this turn; Vampire
-/// Nighthawk did, so only the Vampire cast with The Tomb of Aclazotz can pay that cost.
+/// Nighthawk did, so only The Tomb of Aclazotz's permission, not Lurrus's, can pay that cost.
 #[test]
 fn the_tomb_of_aclazotz_makes_the_spell_a_vampire_for_prowl() {
     for tomb in [true, false] {
         let (mut r, ids) = board(&[
-            (
-                P0,
-                if tomb { "The Tomb of Aclazotz" } else { LURRUS },
-                Zone::Battlefield,
-            ),
+            (P0, "The Tomb of Aclazotz", Zone::Battlefield),
             (P0, "Hunting Velociraptor", Zone::Battlefield),
             (P0, "Vampire Nighthawk", Zone::Battlefield),
             (P0, "Arcane Adaptation", Zone::Hand),
             (P0, ASMOR, Zone::Graveyard),
+            (P0, LURRUS, Zone::Battlefield),
         ]);
-        let [source, _, nighthawk, adaptation, asmor] = ids[..] else {
+        let [source, _, nighthawk, adaptation, asmor, _] = ids[..] else {
             unreachable!()
         };
         attack(&mut r, nighthawk, asmor);
@@ -1025,62 +1022,64 @@ fn the_tomb_of_aclazotz_makes_the_spell_a_vampire_for_prowl() {
 }
 
 /// CR 118.6a + CR 601.2f: where two permissions reach the card, the menu shows for each the
-/// cost that is charged: Fist of Suns' {W}{U}{B}{R}{G} also under Emry's permission, and
-/// web-slinging's returned creature beside its mana.
+/// alternative cost that is charged: Fist of Suns' {W}{U}{B}{R}{G} also under Emry's
+/// permission, As Foretold's {0}, and web-slinging's returned creature beside its mana.
 #[test]
 fn the_menu_of_permissions_shows_the_alternative_cost() {
-    for spider in [false, true] {
-        let (source, first, card) = if spider {
-            ("Amazing Spider-Man", "Grizzly Bears", ASMOR)
-        } else {
-            ("Fist of Suns", "Emry, Lurker of the Loch", BLOOM)
-        };
+    const EMRY: &str = "Emry, Lurker of the Loch";
+    const SPIDER: &str = "Amazing Spider-Man";
+    for (source, creature, card, short, last) in [
+        ("Fist of Suns", EMRY, BLOOM, "WUBR", "G"),
+        ("As Foretold", EMRY, BLOOM, "", ""),
+        (SPIDER, "Grizzly Bears", ASMOR, "GW", "U"),
+    ] {
         let (mut r, ids) = board(&[
             (P0, LURRUS, Zone::Battlefield),
             (P0, source, Zone::Battlefield),
-            (P0, first, Zone::Battlefield),
+            (P0, creature, Zone::Battlefield),
             (P0, card, Zone::Graveyard),
             (P0, "Yawgmoth's Will", Zone::Hand),
         ]);
-        let [_, _, first, card, will] = ids[..] else {
+        let [_, _, creature, card, will] = ids[..] else {
             unreachable!()
         };
-        let (short, last) = if spider {
-            attack(&mut r, first, card);
+        if source == SPIDER {
+            attack(&mut r, creature, card);
             open_the_graveyard(&mut r, will);
-            ("GW", "U")
         } else {
-            r.activate(first, 0).target_object(card).resolve();
-            ("WUBR", "G")
-        };
-        fund(&mut r, short);
-        assert_refused(&mut r, card);
-        fund(&mut r, last);
+            r.activate(creature, 0).target_object(card).resolve();
+        }
+        if !last.is_empty() {
+            fund(&mut r, short);
+            assert_refused(&mut r, card);
+            fund(&mut r, last);
+        }
         let mana = pool(&r);
         for index in 0..2 {
             let mut r = GameRunner::from_state(r.state().clone());
-            assert!(offered(&r, card));
+            assert!(offered(&r, card), "{source}");
             cast(&mut r, card).expect("the cast begins");
             let WaitingFor::CastingVariantChoice { options, .. } = &r.state().waiting_for else {
-                panic!("no menu: {:?}", r.state().waiting_for);
+                panic!("{source}: no menu, but {:?}", r.state().waiting_for);
             };
-            assert_eq!(options.len(), 2);
+            assert_eq!(options.len(), 2, "{source}");
             for option in options {
-                assert_eq!(option.mana_cost.mana_value() as usize, mana);
+                assert_ne!(option.mana_cost, ManaCost::NoCost, "{source}");
+                assert_eq!(option.mana_cost.mana_value() as usize, mana, "{source}");
                 let returned = matches!(
                     option.additional_cost,
                     Some(AbilityCost::ReturnToHand { count: 1, .. })
                 );
-                assert_eq!(returned, spider);
+                assert_eq!(returned, source == SPIDER);
             }
             r.act(GameAction::ChooseCastingVariant { index })
                 .expect("the permission is chosen");
-            if spider {
-                pay_with(&mut r, first);
+            if source == SPIDER {
+                pay_with(&mut r, creature);
             }
             settle(&mut r, None);
-            assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
-            assert_eq!(pool(&r), 0);
+            assert_eq!(r.state().objects[&card].zone, Zone::Battlefield, "{source}");
+            assert_eq!(pool(&r), 0, "{source}");
         }
     }
 }

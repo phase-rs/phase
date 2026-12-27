@@ -13086,10 +13086,11 @@ fn prepare_spell_cast_announced_inner(
     // `NoCost` so the mana-payment phase is skipped identically to hand-free paths.
     // CR 118.6a: Emry's permission stores a missing mana cost as `NoCost`, too, but such a
     // cast pays its required alternative.
+    let exile_alt_cost_free = required_alternative.is_none()
+        && alt_cost_from_exile
+            .as_ref()
+            .is_some_and(ManaCost::is_without_paying_mana);
     let alt_cost_from_exile = required_alternative.or(alt_cost_from_exile);
-    let exile_alt_cost_free = alt_cost_from_exile
-        .as_ref()
-        .is_some_and(ManaCost::is_without_paying_mana);
     // CR 702.94a + CR 603.11 + CR 608.2g: the miracle triggered ability GRANTS the
     // cast during its resolution at the cost latched when the offer was enqueued
     // (draw.rs concretized it, e.g. Aminatou's SelfManaCostReduced{4} -> MV-4). The
