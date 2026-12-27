@@ -1018,6 +1018,9 @@ struct PreparedSpellCast {
     /// instance-elected method (`keywords::instance_elected_kind`); `None`
     /// otherwise. Copied onto every pending cast built from this preparation.
     alternative_cost_keyword: Option<Keyword>,
+    /// CR 118.6a: the non-mana part of the alternative cost that `mana_cost` prices for a
+    /// missing mana cost (web-slinging's returned creature), for the menu of casting options.
+    required_alternative_residual: Option<AbilityCost>,
     /// CR 406.3a + CR 702.168b + CR 733.1: Whether a face-down cast originated
     /// from an object that was already face down in its origin zone (e.g.,
     /// face-down exile), so rolling back restores `face_down = true`.
@@ -3470,26 +3473,32 @@ pub(super) fn graveyard_cast_lacks_mana_cost(obj: &GameObject, origin: Zone) -> 
 
 /// CR 601.2a + CR 613.1: `state` with a card that [`graveyard_cast_lacks_mana_cost`] as the
 /// spell `caster` proposes, for the readers of its characteristics while it still is in the
-/// graveyard. Maskwood Nexus gives another player's card its types only there. `None` for any
-/// other cast, or when no continuous effect can change the spell.
+/// graveyard. Maskwood Nexus gives another player's card its types only there, and the
+/// permission's own type rider (The Tomb of Aclazotz) applies there, too (CR 611.2f). `None`
+/// for any other cast, or when nothing can change the spell.
 fn proposed_graveyard_spell_state(
     state: &GameState,
     caster: PlayerId,
     object_id: ObjectId,
 ) -> Option<Box<GameState>> {
     let object = state.objects.get(&object_id)?;
-    if !graveyard_cast_lacks_mana_cost(object, object.zone)
-        || !super::layers::cast_may_change_layer_characteristics(state, object)
-    {
+    if !graveyard_cast_lacks_mana_cost(object, object.zone) {
         return None;
     }
-    // CR 112.2: once the spell is announced, its controller is the player who cast it.
-    let caster = state
-        .stack
-        .iter()
-        .find(|entry| entry.id == object_id)
-        .map_or(caster, |entry| entry.controller);
-    project_spell_on_stack(state, caster, object_id, None).map(|(view, _)| view)
+    let on_stack = super::layers::cast_may_change_layer_characteristics(state, object)
+        .then(|| {
+            // CR 112.2: once the spell is announced, its controller is the player who cast it.
+            let caster = state
+                .stack
+                .iter()
+                .find(|entry| entry.id == object_id)
+                .map_or(caster, |entry| entry.controller);
+            project_spell_on_stack(state, caster, object_id, None).map(|(view, _)| view)
+        })
+        .flatten();
+    graveyard_rider_projected_state(on_stack.as_deref().unwrap_or(state), object_id)
+        .map(Box::new)
+        .or(on_stack)
 }
 
 /// CR 118.6a + CR 118.9: the alternative costs that a card with no mana cost cast from a
@@ -10924,6 +10933,7 @@ fn casting_variant_choice_option(
             )
         })
     });
+    let residual = residual.or_else(|| candidate.prepared.required_alternative_residual.clone());
     Some(CastingVariantChoiceOption {
         variant: candidate.prepared.casting_variant,
         face,
@@ -12993,13 +13003,13 @@ fn prepare_spell_cast_announced_inner(
                     "A card with no mana cost can't be cast by paying its mana cost".to_string(),
                 )
             })?;
-        Some(
-            split_alt_cost_components(&alternative.cost)
-                .0
-                .unwrap_or_else(ManaCost::zero),
-        )
+        Some(split_alt_cost_components(&alternative.cost))
     } else {
         None
+    };
+    let (required_alternative, required_alternative_residual) = match required_alternative {
+        Some((mana, residual)) => (Some(mana.unwrap_or_else(ManaCost::zero)), residual),
+        None => (None, None),
     };
 
     // CR 601.2b + CR 118.9a: CastFromHandFree — static permission grants free
@@ -13074,6 +13084,9 @@ fn prepare_spell_cast_announced_inner(
         };
     // CR 118.9a: ExileWithAltCost { zero } / Discover / Suspend payoff — treat as
     // `NoCost` so the mana-payment phase is skipped identically to hand-free paths.
+    // CR 118.6a: Emry's permission stores a missing mana cost as `NoCost`, too, but such a
+    // cast pays its required alternative.
+    let alt_cost_from_exile = required_alternative.or(alt_cost_from_exile);
     let exile_alt_cost_free = alt_cost_from_exile
         .as_ref()
         .is_some_and(ManaCost::is_without_paying_mana);
@@ -13273,7 +13286,6 @@ fn prepare_spell_cast_announced_inner(
             .or(prowl_cost)
             .or(surge_cost)
             .or(face_down_cost)
-            .or(required_alternative)
             .unwrap_or_else(|| obj.mana_cost.clone())
     };
     // CR 601.3b + CR 702.8a: A spell has effective flash from its own keywords
@@ -13486,6 +13498,7 @@ fn prepare_spell_cast_announced_inner(
         top_of_library_cast_latch: top_of_library_permission_src
             .map(|grant| Box::new(grant.latch())),
         alternative_cost_keyword,
+        required_alternative_residual,
         restore_face_down_in_origin_zone: None,
     })
 }

@@ -11,7 +11,7 @@ use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AdditionalCost, TargetRef};
+use engine::types::ability::{AbilityCost, AdditionalCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -213,8 +213,13 @@ fn choose_cost(r: &mut GameRunner, count: usize, index: usize) {
 
 /// Morophon, the Boundless is cast and enters with `chosen` as its creature type.
 fn cast_morophon(r: &mut GameRunner, morophon: ObjectId, chosen: &str) {
-    fund(r, "CCCCCCC");
-    cast(r, morophon).expect("Morophon is cast");
+    cast_naming(r, morophon, "CCCCCCC", chosen);
+}
+
+/// `card` is cast for `mana` and enters with `chosen` as its creature type.
+fn cast_naming(r: &mut GameRunner, card: ObjectId, mana: &str, chosen: &str) {
+    fund(r, mana);
+    cast(r, card).expect("the card is cast");
     while !matches!(r.state().waiting_for, WaitingFor::NamedChoice { .. }) {
         r.act(GameAction::PassPriority).expect("priority passes");
     }
@@ -976,6 +981,107 @@ fn the_tomb_of_aclazotz_makes_a_kicked_spell_a_vampire_for_morophon() {
             .get(&CounterType::Plus1Plus1);
         assert_eq!(counters, Some(&3), "{chosen}: kicked");
         assert_eq!(pool(&r), 0, "{chosen}");
+    }
+}
+
+/// CR 611.2f + CR 702.76a: Hunting Velociraptor gives Dinosaur spells prowl {2}{R}. Arcane
+/// Adaptation makes the card a Dinosaur, which didn't deal combat damage this turn; Vampire
+/// Nighthawk did, so only the Vampire cast with The Tomb of Aclazotz can pay that cost.
+#[test]
+fn the_tomb_of_aclazotz_makes_the_spell_a_vampire_for_prowl() {
+    for tomb in [true, false] {
+        let (mut r, ids) = board(&[
+            (
+                P0,
+                if tomb { "The Tomb of Aclazotz" } else { LURRUS },
+                Zone::Battlefield,
+            ),
+            (P0, "Hunting Velociraptor", Zone::Battlefield),
+            (P0, "Vampire Nighthawk", Zone::Battlefield),
+            (P0, "Arcane Adaptation", Zone::Hand),
+            (P0, ASMOR, Zone::Graveyard),
+        ]);
+        let [source, _, nighthawk, adaptation, asmor] = ids[..] else {
+            unreachable!()
+        };
+        attack(&mut r, nighthawk, asmor);
+        cast_naming(&mut r, adaptation, "UCC", "Dinosaur");
+        assert_eq!(pool(&r), 0);
+        if tomb {
+            r.activate(source, 1).resolve();
+        }
+        fund(&mut r, "RC");
+        assert_refused(&mut r, asmor);
+        fund(&mut r, "C");
+        if !tomb {
+            assert_refused(&mut r, asmor);
+            continue;
+        }
+        assert_castable(&mut r, asmor);
+        settle(&mut r, None);
+        assert_eq!(r.state().objects[&asmor].zone, Zone::Battlefield);
+        assert_eq!(pool(&r), 0);
+    }
+}
+
+/// CR 118.6a + CR 601.2f: where two permissions reach the card, the menu shows for each the
+/// cost that is charged: Fist of Suns' {W}{U}{B}{R}{G} also under Emry's permission, and
+/// web-slinging's returned creature beside its mana.
+#[test]
+fn the_menu_of_permissions_shows_the_alternative_cost() {
+    for spider in [false, true] {
+        let (source, first, card) = if spider {
+            ("Amazing Spider-Man", "Grizzly Bears", ASMOR)
+        } else {
+            ("Fist of Suns", "Emry, Lurker of the Loch", BLOOM)
+        };
+        let (mut r, ids) = board(&[
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
+            (P0, first, Zone::Battlefield),
+            (P0, card, Zone::Graveyard),
+            (P0, "Yawgmoth's Will", Zone::Hand),
+        ]);
+        let [_, _, first, card, will] = ids[..] else {
+            unreachable!()
+        };
+        let (short, last) = if spider {
+            attack(&mut r, first, card);
+            open_the_graveyard(&mut r, will);
+            ("GW", "U")
+        } else {
+            r.activate(first, 0).target_object(card).resolve();
+            ("WUBR", "G")
+        };
+        fund(&mut r, short);
+        assert_refused(&mut r, card);
+        fund(&mut r, last);
+        let mana = pool(&r);
+        for index in 0..2 {
+            let mut r = GameRunner::from_state(r.state().clone());
+            assert!(offered(&r, card));
+            cast(&mut r, card).expect("the cast begins");
+            let WaitingFor::CastingVariantChoice { options, .. } = &r.state().waiting_for else {
+                panic!("no menu: {:?}", r.state().waiting_for);
+            };
+            assert_eq!(options.len(), 2);
+            for option in options {
+                assert_eq!(option.mana_cost.mana_value() as usize, mana);
+                let returned = matches!(
+                    option.additional_cost,
+                    Some(AbilityCost::ReturnToHand { count: 1, .. })
+                );
+                assert_eq!(returned, spider);
+            }
+            r.act(GameAction::ChooseCastingVariant { index })
+                .expect("the permission is chosen");
+            if spider {
+                pay_with(&mut r, first);
+            }
+            settle(&mut r, None);
+            assert_eq!(r.state().objects[&card].zone, Zone::Battlefield);
+            assert_eq!(pool(&r), 0);
+        }
     }
 }
 
