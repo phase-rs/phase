@@ -22315,13 +22315,11 @@ fn collect_filter_participants(
     state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
-    origin_is_private_zone: bool,
-    private_zone_mass_move: bool,
     participants: &mut Vec<PlayerId>,
 ) {
     match filter {
         TargetFilter::Typed(typed) => {
-            let private_zone = origin_is_private_zone
+            let private_zone = effect_origin_is_private_zone(&ability.effect)
                 || typed.properties.iter().any(|property| {
                     matches!(
                         property,
@@ -22355,7 +22353,7 @@ fn collect_filter_participants(
         | TargetFilter::ParentTargetOwner
         | TargetFilter::DeclaredPlayer { .. }
         | TargetFilter::ScopedPlayer
-            if private_zone_mass_move =>
+            if effect_is_private_zone_mass_move(&ability.effect) =>
         {
             if let Some(player) = change_zone::change_zone_all_player_scope(state, ability, filter)
             {
@@ -22364,25 +22362,11 @@ fn collect_filter_participants(
         }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             for filter in filters {
-                collect_filter_participants(
-                    state,
-                    ability,
-                    filter,
-                    origin_is_private_zone,
-                    private_zone_mass_move,
-                    participants,
-                );
+                collect_filter_participants(state, ability, filter, participants);
             }
         }
         TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
-            collect_filter_participants(
-                state,
-                ability,
-                filter,
-                origin_is_private_zone,
-                private_zone_mass_move,
-                participants,
-            )
+            collect_filter_participants(state, ability, filter, participants)
         }
         _ => {}
     }
@@ -22403,17 +22387,8 @@ pub(crate) fn prospective_subject_participants(
         .iter()
         .filter_map(|id| state.objects.get(id).map(|object| object.owner))
         .collect();
-    let origin_is_private_zone = effect_origin_is_private_zone(&ability.effect);
-    let private_zone_mass_move = effect_is_private_zone_mass_move(&ability.effect);
     if let Some(filter) = prospective_subject_filter(&ability.effect) {
-        collect_filter_participants(
-            state,
-            ability,
-            filter,
-            origin_is_private_zone,
-            private_zone_mass_move,
-            &mut participants,
-        );
+        collect_filter_participants(state, ability, filter, &mut participants);
     }
     participants.sort_unstable_by_key(|player| player.0);
     participants.dedup();
