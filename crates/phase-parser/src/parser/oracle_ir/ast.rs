@@ -580,6 +580,15 @@ pub(crate) enum ContinuationAst {
         count: u32,
         chooser: crate::types::ability::Chooser,
     },
+    /// CR 400.11b + CR 608.2d: "An opponent chooses one/N of them" / "You choose
+    /// one/N of those cards" immediately after `Effect::SearchOutsideGame`.
+    /// Patches `opponent_choice` on the preceding `SearchOutsideGame` so the
+    /// initial pick only reveals the cards outside the game and the named
+    /// chooser selects the subset that enters the game.
+    OutsideGameSubsetChoice {
+        count: u32,
+        chooser: crate::types::ability::Chooser,
+    },
     /// Clauses like "reveal that card" / "put it into your hand" immediately after a
     /// library-to-hand search continuation are already represented by the intrinsic
     /// SearchDestination + reveal flag and should be absorbed.
@@ -1889,6 +1898,8 @@ pub(crate) enum SearchCreationImperativeAst {
         up_to: bool,
         /// CR 400.11 + CR 406.3: Which source pool the outside-game search uses.
         source_pool: OutsideGameSourcePool,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction (e.g., "with different names").
+        selection_constraint: SearchSelectionConstraint,
     },
     Dig {
         count: QuantityExpr,
@@ -1984,7 +1995,9 @@ pub(crate) enum UtilityImperativeAst {
         object_pronoun_ref: Option<TargetFilter>,
     },
     Regenerate {
-        text: String,
+        target: TargetFilter,
+        /// CR 115.10a: `All` for the untargeted "each/all ..." population.
+        scope: EffectScope,
     },
     Copy {
         target: TargetFilter,
@@ -2011,9 +2024,7 @@ pub(crate) enum UtilityImperativeAst {
     /// rather than a parameterization of it because CR 701.27a and CR 710 are
     /// different game actions with different copiable-value semantics
     /// (CR 710.1c holds color and mana cost fixed).
-    FlipPermanent {
-        target: TargetFilter,
-    },
+    FlipPermanent { target: TargetFilter },
     Attach {
         attachment: TargetFilter,
         target: TargetFilter,
@@ -2055,9 +2066,7 @@ pub(crate) enum UtilityImperativeAst {
         target: TargetFilter,
     },
     /// CR 613.4d: Switch power and toughness.
-    SwitchPT {
-        target: TargetFilter,
-    },
+    SwitchPT { target: TargetFilter },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4317,6 +4326,7 @@ mod duration_distribution_tests_7923 {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         }
     }
 
