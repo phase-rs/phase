@@ -554,9 +554,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
       if (next.lastCommittedSeq <= previous.lastCommittedSeq) return;
-      // The pre-shuffle board may be stale; only a newer commit can retire the riffle.
       for (const [seat, riffle] of useLibraryRiffleStore.getState().bySeat) {
-        if (next.lastCommittedSeq <= riffle.snapshotSeq) continue;
         const library = next.gameState?.players[seat]?.library;
         if (!library || library.length < 2 || isLibraryCardRevealedToViewer(next.gameState, library[0], getPlayerId())) {
           finishLibraryRiffle(seat, riffle.id);

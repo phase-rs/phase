@@ -40,7 +40,7 @@ beforeEach(() => {
   motion.reduced = false;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   usePreferencesStore.setState({
-    animationSpeedMultiplier: 1, cardAnimationStyle: "classic",
+    animationSpeedMultiplier: 1, cardAnimationStyle: "classic", vfxQuality: "full",
     pacingMultipliers: { effects: 1, combat: 1, banners: 1 },
   });
 });
@@ -214,6 +214,17 @@ it("cancels a live riffle on tab hide after the step drains and on game reset", 
   expect(useLibraryRiffleStore.getState().bySeat.size).toBe(0);
 });
 
+it.each([
+  { speed: 0.5, effects: 1, length: "600ms" },
+  { speed: 1, effects: 2, length: "1200ms" },
+])("sets riffle length to $length at speed $speed and effects pace $effects", ({ speed, effects, length }) => {
+  usePreferencesStore.setState({
+    animationSpeedMultiplier: speed, pacingMultipliers: { effects, combat: 1, banners: 1 },
+  });
+  start();
+  expect(riffle()?.style.getPropertyValue("--riffle-length")).toBe(length);
+});
+
 it("keeps its launch length across pace changes, overlap and a pile rebuild, and never replays after expiry", () => {
   usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
   const { rerender } = start();
@@ -281,8 +292,9 @@ it("leaves other presentation tails alone when effects pace changes with motion 
   }
 });
 
-it.each(["reduced motion", "zero effects pace", "zero speed"])("does not record a shuffle at %s", (mode) => {
+it.each(["reduced motion", "minimal VFX", "zero effects pace", "zero speed"])("does not record a shuffle at %s", (mode) => {
   motion.reduced = mode === "reduced motion";
+  if (mode === "minimal VFX") usePreferencesStore.setState({ vfxQuality: "minimal" });
   if (mode === "zero effects pace") {
     usePreferencesStore.setState({ pacingMultipliers: { effects: 0, combat: 1, banners: 1 } });
   }
