@@ -423,7 +423,7 @@ Unlabeled handlers interleaved between labeled slots are shown as `—` rows.
 | — | Commander-permission / deck-construction copy-limit sentences (skip); named equip "<Name> — Equip {cost}" | `try_parse_equip()` | `oracle.rs` |
 | `11` | Planeswalker loyalty `+N:` / `−N:` / `0:` / `[+N]:` (runs here despite the label) | `try_parse_loyalty_line()` | `oracle.rs` |
 | — | Granted-quoted statics: `is_granted_static_line()` ("enchanted/equipped/all/… has/gains \"…\"" ), incl. compound can't-win/lose split | `parse_static_line_with_graveyard_keyword_continuation()` | `oracle_static/` |
-| `3b` | "To solve — {condition}" (CR 720.1) | `parse_solve_condition()` → `result.solve_condition` | `oracle_special.rs` |
+| `3b` | "To solve — {condition}" (CR 720.3a) | `parse_solve_condition()` → `result.solve_condition` | `oracle_special.rs` |
 | `3c` | "Channel — {cost}, Discard this card: {effect}" | activated-ability build | `oracle.rs` |
 | `3d` | "Boast — {cost}: {effect}" (implicit attacked-this-turn + once-per-turn restrictions, CR 702.142a) | activated-ability build | `oracle.rs` |
 | `3e` | "Exhaust — {cost}: {effect}" (implicit activate-only-once, CR 702.177a) | activated-ability build | `oracle.rs` |

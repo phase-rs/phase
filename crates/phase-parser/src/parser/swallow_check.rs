@@ -2595,7 +2595,7 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
                 | crate::types::ability::AdditionalCost::Kicker { .. }
                 | crate::types::ability::AdditionalCost::Choice(_))
         )
-        // CR 117.6 + 118.9 + 702.8 + 716.3a: Every variant of
+        // CR 601.2b + 118.9 + 702.8 + 716.3a: Every variant of
         // `SpellCastingOption` is an opt-in player choice — alternative
         // casts, free casts, flash permission, Adventure casts. Their
         // presence in `parsed.casting_options` IS the "you may" capture

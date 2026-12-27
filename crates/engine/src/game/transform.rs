@@ -326,7 +326,7 @@ fn face_swap_subject(
 /// CR 701.27a + CR 707.2 + CR 613.1: turns `obj` to its other face through
 /// `swap_object_faces`, which stores the face turned away as its copiable values
 /// and keeps the stored slot's layout, so the permanent stays a double-faced
-/// permanent on every face (CR 712.13). Orientation: toggles `transformed`;
+/// permanent on every face (CR 712.15). Orientation: toggles `transformed`;
 /// copying reads the orientation through `face_up`.
 ///
 /// Journals the swap with the object's settled timestamp and transformation count.
