@@ -607,18 +607,82 @@ const detours = (page: Page) => page.evaluate(() => {
   }));
 });
 
+/** Observe just this drop, pairing the worker's result with the exact request on that worker. */
+async function watchReorder(page: Page) {
+  const reply = await page.evaluateHandle(() => {
+    const seen: { order: number[]; status: string } = { order: [], status: "not sent" };
+    const send = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = new Proxy(send, {
+      apply(target, worker: Worker, args) {
+        const message: { id: number; type: string; request?: {
+          command?: { kind: string; action?: { type: string; data: { order: number[] } } };
+        } } | null = args[0];
+        const command = message?.request?.command;
+        if (message?.type === "mutateLocal" && command?.kind === "action" && command.action?.type === "ReorderHand") {
+          Worker.prototype.postMessage = send;
+          seen.order = command.action.data.order;
+          seen.status = "pending";
+          const receive = ({ data }: MessageEvent<{
+            id: number; type: string; data?: { kind: string; outcome: { status: string } };
+          }>) => {
+            if (data?.id !== message.id || (data.type !== "result" && data.type !== "error")) return;
+            worker.removeEventListener("message", receive);
+            seen.status = data.data?.kind === "completed" ? data.data.outcome.status : data.type;
+          };
+          worker.addEventListener("message", receive);
+        }
+        return Reflect.apply(target, worker, args);
+      },
+    });
+    return seen;
+  });
+  return async (order: number[]) => {
+    await expect.poll(() => reply.jsonValue(), { timeout: 15_000 }).toEqual({ order, status: "applied" });
+    await reply.dispose();
+  };
+}
+
+/** A stationary pointer alone doesn't mean the springs on the faces have stopped. */
+async function steadyFaces(page: Page, count: number) {
+  return page.evaluate(async (count) => {
+    let last = "";
+    let still = 0;
+    const deadline = performance.now() + 5000;
+    while (performance.now() < deadline) {
+      await new Promise(requestAnimationFrame);
+      const boxes = Array.from(document.querySelectorAll("[data-hand-card] [data-hand-card-face]"), (face) => {
+        const { x, y, width, height } = face.getBoundingClientRect();
+        return { x, y, width, height };
+      });
+      const next = JSON.stringify(boxes);
+      still = boxes.length === count && next === last ? still + 1 : 0;
+      if (still >= 3) return boxes;
+      last = next;
+    }
+    throw new Error("hand faces still moving");
+  }, count);
+}
+
 /** Watch the shared centre offset at its source, while this drag uses the real clock. */
 async function recordCentreShift(page: Page) {
   const watch = await page.evaluateHandle(() => {
     const root = document.documentElement;
-    const read = () => Number.parseFloat(root.style.getPropertyValue("--band-centre-shift")) || 0;
-    const range = { min: read(), max: read() };
-    const observer = new MutationObserver(() => {
-      const shift = read();
-      range.min = Math.min(range.min, shift);
-      range.max = Math.max(range.max, shift);
+    const read = (style: CSSStyleDeclaration) => Number.parseFloat(style.getPropertyValue("--band-centre-shift")) || 0;
+    const range = { min: read(root.style), max: read(root.style) };
+    const previous = document.createElement("div").style;
+    const observer = new MutationObserver((records) => {
+      // One delivery can cover a shift and its reversal.
+      for (const record of records) {
+        previous.cssText = record.oldValue ?? "";
+        const shift = read(previous);
+        range.min = Math.min(range.min, shift);
+        range.max = Math.max(range.max, shift);
+      }
+      const current = read(root.style);
+      range.min = Math.min(range.min, current);
+      range.max = Math.max(range.max, current);
     });
-    observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+    observer.observe(root, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
     return { range, observer };
   });
   return async () => {
@@ -674,12 +738,11 @@ for (const [name, width, height, hasTouch] of [
 
     /** Where every card of the hand rests. */
     async function restingHand(page: Page) {
-      const boxes: { x: number; y: number }[] = [];
-      for (const id of await shownHand(page)) {
-        await restingBox(page, id);
-        boxes.push((await page.locator(`[data-hand-card][data-object-id="${id}"] [data-hand-card-face]`).boundingBox())!);
-      }
-      return boxes;
+      const order = await shownHand(page);
+      for (const id of order) await restingBox(page, id);
+      const boxes = await steadyFaces(page, order.length);
+      expect(await shownHand(page)).toEqual(order);
+      return boxes.map((box, i) => ({ ...box, id: order[i] }));
     }
 
     test("a dropped card goes straight to its new slot, and the others make way without turning round", async ({ page }) => {
@@ -700,8 +763,10 @@ for (const [name, width, height, hasTouch] of [
       }
       await pointer.down(from.x, from.y);
       await pointer.to(to.x + 5, from.y);
-      // Let the hand open its gap, and the pointer come to rest.
-      await page.waitForTimeout(500);
+      const gap = await steadyFaces(page, order.length);
+      // The insertion gap opens between the fourth and last painted faces, not their outer slots.
+      expect(gap[4].x - gap[3].x - gap[3].width).toBeGreaterThan(cardWidth / 4);
+      const applied = await watchReorder(page);
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
       // A real clock moves on within a frame; on a frozen one Motion can leave a card's transform cleared.
       await page.evaluate(() => {
@@ -731,8 +796,13 @@ for (const [name, width, height, hasTouch] of [
       await frames(90);
       await recorder.start();
       await page.clock.resume();
-      await restingHand(page);
+      await applied(expected);
+      const faces = await restingHand(page);
       expect(await shownHand(page)).toEqual(expected);
+      const centres = faces.map(({ x, width }) => x + width / 2);
+      for (let i = 1; i < centres.length; i++) {
+        expect(centres[i], `face ${faces[i].id} right of ${faces[i - 1].id}`).toBeGreaterThan(centres[i - 1]);
+      }
 
       const extra = await detours(page);
       // Sent home to its old slot first, the card walks the length of the hand twice.
@@ -795,13 +865,17 @@ for (const [name, width, height, hasTouch] of [
         const to = await pointOn(page, on);
         await pointer.down(from.x, from.y);
         await pointer.to(to.x + past, from.y);
-        await page.waitForTimeout(500);
+        await steadyFaces(page, count);
         const centreMoved = await recordCentreShift(page);
-        await page.waitForTimeout(50);
+        const applied = await watchReorder(page);
         await pointer.up();
+        await applied(expected);
         await expect.poll(() => shownHand(page)).toEqual(expected);
-        // Longer than the hand takes to find its centre again.
+        await steadyFaces(page, count);
+        // Keep recording through useBandCentring's 600 ms remeasure after the accepted hand settles.
         await page.waitForTimeout(1000);
+        await steadyFaces(page, count);
+        expect(await shownHand(page)).toEqual(expected);
         return centreMoved();
       };
       const [first, second] = order;

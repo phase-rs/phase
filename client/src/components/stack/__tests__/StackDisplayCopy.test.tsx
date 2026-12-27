@@ -835,6 +835,12 @@ describe("a copy replacing its resolving spell", () => {
       expect(Number.parseFloat(panel.style.height), "the arriving copy keeps the top slot reserved").toBe(panelHeight);
       expect(slideWait).toBe(0);
 
+      // A single large advance can run the entire departure before React paints the copy.
+      for (let elapsed = 0; !cardAt(arriving) && elapsed < 2000; elapsed += 16) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+      }
+      expect(cardAt(resolving)).toHaveAttribute("data-stack-departing");
+      expect(cardAt(arriving)).toHaveAttribute("data-copy-peel", "waiting");
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(useGameStore.getState().lastCommittedSeq).toBe(next.seq);
       const outcome = await run!;
@@ -842,6 +848,12 @@ describe("a copy replacing its resolving spell", () => {
         expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith(pass, actor);
         expect(outcome).toMatchObject({ status: "applied" });
       }
+      // Motion's exit and the peel's frame loop run on the real animation clock.
+      vi.useRealTimers();
+      await waitFor(() => {
+        expect(cardAt(resolving)).not.toBeInTheDocument();
+        expect(cardAt(arriving)).not.toHaveAttribute("data-copy-peel", "waiting");
+      });
       expect(cardAt(arriving).style.top).toBe(slotTop);
       expect(Number.parseFloat(panel.style.height)).toBe(panelHeight);
       expect(within(cardAt(arriving)).getByTestId("stack-next-badge")).toBeInTheDocument();

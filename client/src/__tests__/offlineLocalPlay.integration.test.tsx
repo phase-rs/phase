@@ -507,6 +507,8 @@ beforeAll(async () => {
       await import("../pages/DeckBuilderPage");
       await import("../pages/GamePage");
       await import("../components/menu/PreconDeckModal");
+      // Include fire-and-forget imports and their next task before restoring fetch or clearing the ledger.
+      await vi.dynamicImportSettled();
       expect(ledgerSnapshot(), "production offline import warmup must leave the ledger unchanged").toEqual(before);
     } finally {
       useConnectivityStore.setState({ forcedOffline, browserOnline });

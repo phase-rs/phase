@@ -447,7 +447,11 @@ describe("Set draft to real bot match", () => {
       priv.activePodSize = 2;
       priv.guestSessions.set(1, { send: vi.fn(async () => {}), close: vi.fn() });
       const events: string[] = [];
-      host.onEvent((event) => { events.push(event.type); });
+      const ticks: number[] = [];
+      host.onEvent((event) => {
+        events.push(event.type);
+        if (event.type === "timerTick") ticks.push(event.remainingMs);
+      });
       const save = spyOnHost(host, "saveOwnedSnapshot");
       save.mockRejectedValueOnce(new Error("idb busy") as never).mockResolvedValue(undefined as never);
       const hostReads = vi.spyOn(adapter, "allPicksSubmitted");
@@ -467,6 +471,11 @@ describe("Set draft to real bot match", () => {
       expect(await adapter.allPicksSubmitted()).toBe(false);
       expect(hostReads.mock.calls.length - 1).toBe(0);
       expect([...priv.picksThisRound]).toEqual([]);
+      // The expired clock also emitted a tick. Only count a fresh second after the save healed.
+      ticks.length = 0;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ticks).toHaveLength(1);
+      expect(ticks[0]).toBeGreaterThan(0);
       expect(startPickTimer).toHaveBeenCalledTimes(1);
       expect(events).not.toContain("roundComplete");
       await host.dispose();
