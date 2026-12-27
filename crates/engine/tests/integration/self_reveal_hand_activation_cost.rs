@@ -5,7 +5,9 @@ use engine::ai_support::legal_actions;
 use engine::game::casting::can_cast_object_now;
 use engine::game::engine::EngineError;
 use engine::game::game_object::MergeKind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AbilityTag};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
@@ -123,6 +125,54 @@ fn augment_reveals_itself_from_hand_and_combines_with_the_host() {
     assert!(host_obj.merged_components.contains(&monkey));
     assert_eq!(host_obj.merge_kind, Some(MergeKind::Augment));
     assert!(!runner.state().players[0].hand.contains(&monkey));
+}
+
+/// Digital-only Alchemy (no CR entry) + CR 208.4b: Adorable Kitten, boosted by Rothga's
+/// boon, is the host. The combined creature has the bonus, but not as base power and
+/// toughness.
+#[test]
+fn augmenting_a_boosted_host_keeps_the_bonus_out_of_the_base() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [rothga, kitten, monkey] = ["Rothga, Bonded Engulfer", "Adorable Kitten", "Monkey-"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+    let mut mana = vec![ManaType::Green; 7];
+    mana.push(ManaType::White);
+    scenario.with_mana_pool(P0, pool(&mana));
+    let mut runner = scenario.build();
+    let base_and_live = |runner: &GameRunner| {
+        let object = &runner.state().objects[&kitten];
+        [
+            object.effective_base_power(Reader::Outside),
+            object.effective_base_toughness(Reader::Outside),
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside),
+        ]
+        .map(|value| value.expect("a creature has it"))
+    };
+
+    let life = runner.life(P0);
+    for card in [rothga, kitten] {
+        runner.cast(card).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+    }
+    assert!((1..=6).contains(&(runner.life(P0) - life)), "the die roll");
+    assert_eq!(base_and_live(&runner), [1, 1, 2, 2]);
+
+    let augment = runner.state().objects[&monkey]
+        .abilities
+        .iter()
+        .position(|ability| ability.ability_tag == Some(AbilityTag::Augment))
+        .expect("Monkey- has Augment");
+    activate(&mut runner, monkey, augment).expect("augment activates");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&kitten].merge_kind,
+        Some(MergeKind::Augment)
+    );
+    assert_eq!(base_and_live(&runner), [3, 3, 4, 4]);
 }
 
 #[test]

@@ -398,6 +398,7 @@ fn legacy_willie_planeswalker_only_restriction_snapshots_selected_player() {
     process_triggers(
         runner.state_mut(),
         &[engine::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(RESTRICTED),
             amount: 1,
@@ -601,6 +602,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
         process_triggers(
             runner.state_mut(),
             &[engine::types::events::GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(RESTRICTED),
                 amount: 1,
@@ -691,6 +693,7 @@ fn willie_damaged_opponent_announces_the_optional_draw() {
         process_triggers(
             runner.state_mut(),
             &[engine::types::events::GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(RESTRICTED),
                 amount: 1,
