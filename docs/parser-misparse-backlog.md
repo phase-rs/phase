@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4236
-- **Total card appearances across root causes:** 4266 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4225
+- **Total card appearances across root causes:** 4255 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -71,9 +71,9 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 663 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 654 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 545 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
-| 3 | Anaphor bound to wrong referent | 370 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
+| 3 | Anaphor bound to wrong referent | 369 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 353 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
 | 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 307 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 219 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
@@ -85,7 +85,7 @@ per-player target announcement.
 | 12 | Modal 'choose one/N' parsed as independent abilities | 128 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
 | 13 | State/game-state condition → StaticCondition::Unrecognized | 122 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
 | 14 | Granted/quoted ability or continuous modification dropped | 86 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
-| 15 | Multi-target / 'up to N' optionality or count dropped | 73 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
+| 15 | Multi-target / 'up to N' optionality or count dropped | 72 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
 | 16 | Keyword payload / multiplicity / mis-tokenization | 75 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
 | 17 | Copy 'except' / additional-modification clause dropped | 77 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
 | 18 | Subtype / type-change modification malformed or dropped | 71 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
@@ -101,11 +101,11 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2221 of the 4242 card bullets below (≈ 52.4%); the first 10 cover 3163 (≈ 74.6%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2211 of the 4230 card bullets below (≈ 52.3%); the first 10 cover 3152 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (663 cards)
+### 1. Relative-clause / filter restriction on target dropped  (654 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -147,7 +147,6 @@ per-player target announcement.
 - Ashiok's Erasure
 - Ashiok, Nightmare Weaver
 - Assassin's Blade
-- Assembly Hall
 - Assembly-Worker
 - Autumn Willow and Baron Sengir
 - Autumn-Tail, Kitsune Sage
@@ -248,7 +247,6 @@ per-player target announcement.
 - Destined Confrontation
 - Detention Sphere
 - Devoted Sultai
-- Devout Harpist
 - Dewdrop Cure
 - Dimension X Pizzasaur
 - Diplomatic Escort
@@ -393,7 +391,6 @@ per-player target announcement.
 - Incriminate
 - Incubation Triformer
 - Indentured Oaf
-- Infernal Tutor
 - Infinite Authority
 - Inflame
 - Inquisitor's Snare
@@ -446,7 +443,6 @@ per-player target announcement.
 - Krovikan Sorcerer
 - Ladies' Knight
 - Lae'zel, Primal Warrior
-- Lae'zel, Vlaakith's Champion
 - Lara Croft, Tomb Raider
 - Lazav, Wearer of Faces
 - Legion of Clay
@@ -480,7 +476,6 @@ per-player target announcement.
 - Mimeoplasm, Revered One
 - Mindlink Mech
 - Mindreaver
-- Miracle Worker
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
 - Misinformation
@@ -531,7 +526,6 @@ per-player target announcement.
 - Penumbra Umbra
 - Pestilent Cauldron
 - Phyrexian Furnace
-- Piety Charm
 - Plague Nurse
 - Plague Wight
 - Planar Engineering
@@ -576,7 +570,6 @@ per-player target announcement.
 - Restore the Peace
 - Restrain
 - Retaliate
-- Retraced Image
 - Revered Elder
 - Riddle of Lightning
 - Riffsweeper-Riftsweeper
@@ -599,7 +592,6 @@ per-player target announcement.
 - Sacred Guide
 - Sanctum Spirit
 - Sandsower
-- Savaen Elves
 - Scalar Scholar
 - Scarab of the Unseen
 - Scarlet Witch, Chaotic Avenger
@@ -612,7 +604,6 @@ per-player target announcement.
 - Seal of the Guildpact
 - Seasinger
 - Second Guess
-- Seedling Charm
 - Selective Snare
 - Sentinel of Lost Lore
 - Serene Remembrance
@@ -1324,7 +1315,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (370 cards)
+### 3. Anaphor bound to wrong referent  (369 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1625,7 +1616,6 @@ per-player target announcement.
 - Sky Swallower
 - Slab Hammer
 - Slimy Aquarium
-- Snaremaster Sprite
 - So Tiny
 - Soul Scourge
 - Soul Seizer
@@ -3927,7 +3917,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 15. Multi-target / 'up to N' optionality or count dropped  (73 cards)
+### 15. Multi-target / 'up to N' optionality or count dropped  (72 cards)
 
 **Signature.** MultiTargetSpec / 'up to one/two target' optionality dropped to a mandatory single Typed target (or collapsed into DamageAll), losing the multi_target / up_to slot and per-target distinctness.
 
@@ -4007,7 +3997,6 @@ are outside the detector's class.
 - Sorin, Lord of Innistrad
 - Soul Parry
 - Stream of Consciousness
-- Stunning Shot
 - Temporal Firestorm
 - The Fallen
 - The Great Aerie

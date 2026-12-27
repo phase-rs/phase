@@ -599,6 +599,7 @@ mod overflow_submatrix_graveyard_finality;
 mod overload_no_legal_target;
 mod overlord_impending_offer_2859;
 mod oversimplify_per_player_fractal;
+mod own_hand_single_reveal;
 #[cfg(feature = "test-support")]
 mod owned_you_target_authority;
 mod owner_keyed_destination_triggers;
@@ -662,6 +663,7 @@ mod phantom_general_token_anthem;
 mod phase_out_declined_targets;
 mod phased_out_activated_abilities;
 mod phased_out_attachment_predicates;
+mod phased_out_keyword_activations;
 mod phased_out_permanent_gains_no_control;
 mod phyrexian_fleshgorger_ward;
 mod phyrexian_processor_entry_payment;
