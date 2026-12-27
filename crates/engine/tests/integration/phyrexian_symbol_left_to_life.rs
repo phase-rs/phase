@@ -422,7 +422,9 @@ fn an_offered_spell_can_be_completed() {
 #[test]
 fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
     // The rules allow these casts, but the engine doesn't find them. Should they be offered
-    // one day, they must also be completed.
+    // one day, they must also be completed. The two Bears are two targets: a spell with only one
+    // is tried with it before it is offered.
+    let bears = ["Grizzly Bears", "Grizzly Bears"];
     for (zone, spell, permanents, life) in [
         // Each Pristine Talisman gains 1 life only when it is tapped: 1 + 2 - 2 leaves 1.
         (
@@ -444,7 +446,7 @@ fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
             ],
             20,
         ),
-        // A required cost that waits for the mana. Escape: exile three cards.
+        // Casts from the graveyard with another required cost. Escape: exile three cards.
         (
             Zone::Graveyard,
             "Phyrexian Metamorph",
@@ -468,7 +470,7 @@ fn what_the_last_resort_leaves_out_is_never_offered_in_vain() {
             20,
         ),
     ] {
-        let board = board_against(&["Grizzly Bears"], zone, spell, permanents, life);
+        let board = board_against(&bears, zone, spell, permanents, life);
         assert!(
             board.offer().is_none() || board.least_life().is_some(),
             "{spell}: {permanents:?}"

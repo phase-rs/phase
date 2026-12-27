@@ -27841,7 +27841,8 @@ fn prepared_price_is_payable(
             )
         })
         // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
-        // (Terror of the Peaks), can have a required cost that waits for the mana.
+        // (Terror of the Peaks), can have a required cost. The checks of such a cost count
+        // the mana for every symbol, so they would refuse the cast after the offer.
         || (prepared.origin_zone == Zone::Hand
             && !static_kind_present(state, StaticModeKind::ImposeAdditionalCost)
             && tap_cost_with_symbols_left_to_life(
@@ -29630,8 +29631,9 @@ pub fn can_pay_cost_after_auto_tap_with_probe(
 /// manual route makes the mana by hand first, as before. It doesn't cover:
 /// - a cast with other costs that wait for the mana: that payment always makes mana for the
 ///   whole cost first (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
-///   [`prepared_price_is_payable`] therefore asks only for a spell in hand, and only while no
-///   card imposes additional costs that aren't mana (Terror of the Peaks).
+/// - a cast from another zone than the hand, and any cast while a card imposes an additional
+///   cost that isn't mana (Terror of the Peaks): [`prepared_price_is_payable`] doesn't ask for
+///   those, because the checks of a required cost count the mana for every symbol.
 /// - a cost that a minimum (Trinisphere) raises once life pays its symbols.
 /// - a player whose life can pay for ordinary mana as well (K'rrik, Son of Yawgmoth).
 /// - a player who can activate a mana ability that sacrifices something without making mana
