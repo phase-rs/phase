@@ -1,6 +1,7 @@
 import { createContext, type RefObject, useLayoutEffect, useRef } from "react";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
+import { SCROLLPORT } from "../components/board/useTiltClearance.ts";
 import { screenScale } from "../utils/screenScale.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
@@ -28,6 +29,7 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 export const DockedRailReserveContext = createContext(false);
 
 const CREATURE_YIELD = "[data-rail-yield][data-debug-label='Creatures']";
+const measuredAreas = new WeakSet<HTMLElement>();
 const BUDGET_ATTRIBUTE = "data-rail-line-width";
 const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
@@ -114,7 +116,8 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       railChanged.disconnect();
       resized.disconnect();
       cancelAnimationFrame(frame);
-      row.style.paddingRight = "";
+      // Leave the gutter for the measured pass (or its cleanup) until it can save scroll.
+      if (!measuredAreas.has(area) || !area.contains(row) || !row.matches(CREATURE_YIELD)) row.style.paddingRight = "";
       delete row.dataset.railPadded;
     };
   }, [areaRef, enabled, seat]);
@@ -231,6 +234,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         return true;
       };
       const decide = (row: HTMLElement, cards: NodeListOf<Element>) => {
+        // Measuring without the gutter can unwrap a line and clamp a panel's scroll position.
+        const offsets = Array.from(row.querySelectorAll<HTMLElement>(SCROLLPORT),
+          (port) => ({ port, top: port.scrollTop, left: port.scrollLeft }));
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
@@ -250,10 +256,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
         const reach = Math.min(fromLeft, fromRight);
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
-        if (!padding) return;
-        row.style[side] = padding;
-        row.dataset.railPadded = "";
-        wrapSupport(row);
+        if (padding) {
+          row.style[side] = padding;
+          row.dataset.railPadded = "";
+          wrapSupport(row);
+        }
+        for (const { port, top, left } of offsets) {
+          if (port.scrollTop !== top) port.scrollTop = top;
+          if (port.scrollLeft !== left) port.scrollLeft = left;
+        }
       };
       const lanes = [];
       let changedLayout = false;
@@ -360,11 +371,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 
     resized.observe(area);
+    measuredAreas.add(area);
     remeasureCreatures.current = () => reserve(true);
     reserve();
     // The rail mounts after the board on a fresh load.
     schedule();
     return () => {
+      measuredAreas.delete(area);
       remeasureCreatures.current = null;
       resized.disconnect();
       changed.disconnect();
@@ -372,7 +385,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {
-        if (counted(row)) continue;
+        if (row.dataset.railPadded === "dock") continue;
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;

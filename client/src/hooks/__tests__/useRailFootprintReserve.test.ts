@@ -29,6 +29,27 @@ function board() {
   return { ref: { current: area }, row, face, rail, rowBox, cardBox };
 }
 
+function clampingBoard() {
+  vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+  const { ref, row, face, rail, rowBox, cardBox } = board();
+  const port = row.appendChild(document.createElement("div"));
+  port.append(face);
+  let top = 0;
+  const read = vi.fn(() => {
+    if (!row.style.paddingRight) top = 0;
+    return top;
+  });
+  const write = vi.fn((value: number) => { top = row.style.paddingRight ? value : 0; });
+  Object.defineProperty(port, "scrollTop", { get: read, set: write });
+  // Layout clamps scroll even if the hook never reads the offset.
+  rowBox.mockImplementation(() => {
+    if (!row.style.paddingRight) top = 0;
+    return new DOMRect(0, 325, 1000, 125);
+  });
+  cardBox.mockReturnValue(new DOMRect(865, 365, 80, 60));
+  return { ref, row, port, rail, read, write };
+}
+
 function mockResizeObserver() {
   const observed = new Set<Element>();
   let notify = () => {};
@@ -314,6 +335,55 @@ describe("useDockedRailReserve", () => {
     cardBox.mockImplementation(() => new DOMRect(865, later.style.paddingRight ? 280 : 330, 80, 60));
     renderHook(() => useRailFootprintReserve(ref, true, 0, false));
     expect(later.style.paddingRight).toBe("158px");
+    expect(row.style.paddingRight).toBe("");
+    expect(row.dataset.railPadded).toBeUndefined();
+  });
+
+  it("restores the crowded panel after a rail resize and skips it on a cache hit", () => {
+    const { ref, row, port, rail, read, write } = clampingBoard();
+    port.dataset.cardSwingClip = "";
+    const resize = mockResizeObserver();
+    renderHook(() => useRailFootprintReserve(ref, true, 0, false));
+    port.scrollTop = 48;
+    read.mockClear();
+    write.mockClear();
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(read).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+
+    vi.mocked(rail.firstElementChild!.getBoundingClientRect).mockReturnValue(new DOMRect(810, 350, 190, 100));
+    resize(rail.firstElementChild!);
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("198px");
+    expect(port.scrollTop).toBe(48);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a fitted row scrolled through the counted-to-measured handover", () => {
+    const { ref, row, port } = clampingBoard();
+    port.dataset.battlefieldRow = "creatures";
+    port.style.overflowY = "auto";
+    const { rerender } = renderHook(({ docked }) => {
+      useDockedRailReserve(ref, docked, 0);
+      useRailFootprintReserve(ref, true, 0, docked);
+    }, { initialProps: { docked: true } });
+    expect(row.style.paddingRight).toBe("200px");
+    port.scrollTop = 48;
+    rerender({ docked: false });
+    expect(row.style.paddingRight).toBe("158px");
+    expect(port.scrollTop).toBe(48);
+  });
+
+  it.each(["disabled", "no rail", "excluded"])("drops the counted gutter when %s", (reason) => {
+    const { ref, row, rail } = clampingBoard();
+    const { rerender } = renderHook(({ docked }) => {
+      useDockedRailReserve(ref, docked, 0);
+      useRailFootprintReserve(ref, docked || reason !== "disabled", 0, docked);
+    }, { initialProps: { docked: true } });
+    expect(row.style.paddingRight).toBe("200px");
+    if (reason === "no rail") rail.remove();
+    if (reason === "excluded") delete row.dataset.railYield;
+    rerender({ docked: false });
     expect(row.style.paddingRight).toBe("");
     expect(row.dataset.railPadded).toBeUndefined();
   });
