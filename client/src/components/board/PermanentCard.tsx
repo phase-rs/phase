@@ -1360,7 +1360,8 @@ export const PermanentCard = memo(function PermanentCard({
         y: movesWithPile ? 0 : lungeY ?? attackSlide,
         scale: movesWithPile ? 1 : lungeScale ?? 1,
       }}
-      transition={cardTransition}
+      // A turn with no tap event would still sweep the fan sideways after its side room went.
+      transition={fanDown ? { ...cardTransition, rotate: { duration: 0 } } : cardTransition}
       {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
