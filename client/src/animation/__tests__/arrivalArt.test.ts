@@ -114,6 +114,26 @@ it.each([
   expect(arrivalArtAim(surface, card)?.(front)).toBeNull();
 });
 
+it.each([
+  ["instant", gameObjectFactory.instant(), false],
+  ["sorcery", gameObjectFactory.sorcery(), false],
+  ["planeswalker", gameObjectFactory.planeswalker(), false],
+  ["Saga", gameObjectFactory.enchantment().params({ card_types: { subtypes: ["Saga"] } }), false],
+  ["creature", gameObjectFactory.creature(), true],
+  ["land", gameObjectFactory.land(), true],
+] as const)("gates warmup and closing by card type: %s", (name, factory, eligible) => {
+  const card = factory.inHand().named(name).params({
+    display_visible_to_viewer: true, printed_ref: { oracle_id: ORACLE, face_name: name },
+  }).build();
+  useGameStore.setState({ gameState: gameStateFactory.withPlayers({ id: 0, hand: [card.id] }, 1).withObjects(card).build() });
+  startArrivalArtWarmup()();
+  expect(warmCardPrintingMetadata).toHaveBeenCalledTimes(eligible ? 1 : 0);
+  vi.mocked(warmCardPrintingMetadata).mockClear();
+  const target = arrivalArtAim(tile(), card)?.(image(NORMAL));
+  expect(target?.pose.w).toBe(eligible ? 110 : undefined);
+  expect(warmCardPrintingMetadata).toHaveBeenCalledTimes(eligible ? 1 : 0);
+});
+
 it("reads a hidden hand card's printing only once its landing face is public", () => {
   const hidden = plains.inHand().ownedBy(0).params({ display_visible_to_viewer: false }).build();
   useGameStore.setState({ gameState: gameStateFactory.withPlayers({ id: 0, hand: [hidden.id] }, 1).withObjects(hidden).build() });

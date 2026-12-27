@@ -29,14 +29,16 @@ function candidateOracleId(obj: GameObject | undefined): string | undefined {
 export function startArrivalArtWarmup(): () => void {
   let active = true;
   const allowed = () => active && canCropArrival();
-  const pending = new Set<string>();
+  const asked = new Set<string>();
   const warmCard = (obj: GameObject | undefined) => {
     const oracleId = candidateOracleId(obj);
-    if (!oracleId || pending.has(oracleId)) return;
+    if (!oracleId || asked.has(oracleId)) return;
     const read = warmCardPrintingMetadata(oracleId, allowed);
     if (!read) return;
-    pending.add(oracleId);
-    void read.finally(() => pending.delete(oracleId));
+    asked.add(oracleId);
+    void read.then((outcome) => {
+      if (outcome === "skipped") asked.delete(oracleId);
+    });
   };
   const warm = (game: GameState | null) => {
     if (!game || !allowed()) return;

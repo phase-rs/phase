@@ -4164,6 +4164,29 @@ describe("localized card art", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it("skips printing metadata only when resident German art replaces the shown front", async () => {
+    const mod = await loadScryfallModule();
+    const warRoom = { ...placeholderWarRoom().entry, faces: WAR_ROOM_ROWS[0]!.faces };
+    const art = {
+      [WITNESS_ORACLE]: { [WITNESS_EN]: localizedArt(WITNESS_DE) },
+      // A different War Room printing has German art, but the shown one does not.
+      [WAR_ROOM_ORACLE]: { [WAR_ROOM_ROWS[1]!.id]: localizedArt(WAR_ROOM_DE) },
+    };
+    const fetch = vi.fn(async (url: string) => url === __SCRYFALL_DATA_URL__
+      ? jsonResponse({ [WITNESS_ORACLE]: WITNESS_DATA, [WAR_ROOM_ORACLE]: warRoom })
+      : localeArtFixtureResponse(art, url) ?? jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+    await mod.loadScryfallData();
+    await mod.loadLocaleArt("de", WITNESS_ORACLE);
+    await mod.loadLocaleArt("de", WAR_ROOM_ORACLE);
+    fetch.mockClear();
+
+    await mod.warmCardPrintingMetadata(WITNESS_ORACLE, () => true);
+    expect(fetch).not.toHaveBeenCalled();
+    await mod.warmCardPrintingMetadata(WAR_ROOM_ORACLE, () => true);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(mod.printingsShardUrl(printingsShardKey(WAR_ROOM_ORACLE)!));
+  });
+
   it("localizes a printing of the requested oracle from its shard, never a whole map", async () => {
     const mod = await loadScryfallModule();
     const fetchMock = stubLocaleArt(CATHAR_DE);

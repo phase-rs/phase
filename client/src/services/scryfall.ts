@@ -771,18 +771,20 @@ function readShard<S>(
  *   invalid, so a later request asks again, as `loadPrintingsData` does.
  */
 export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
-  return readOraclePrintings(oracleId);
+  return (await readOraclePrintings(oracleId)) ?? [];
 }
 
-async function readOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[]> {
+// Distinguish a skipped read (no request) from a failed request.
+async function readOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[] | undefined> {
   const retained = oraclePrintingsResolved.get(oracleId);
   if (retained) return retained;
   const shardKey = printingsShardKey(oracleId);
-  if (shardKey === null) return [];
+  if (shardKey === null) return;
   const read = await readShard(printingsShardLoads, printingsShardUrl(shardKey),
     (value): value is PrintingsShard => isPrintingsShard(value, shardKey), canStart);
   switch (read.kind) {
     case "skipped":
+      return;
     case "not-served":
     case "failed":
       return [];
@@ -909,18 +911,32 @@ function residentNormalLayout(oracleId: string): boolean | undefined {
   return entry === undefined ? undefined : entry.layout === "normal";
 }
 
-/** Read only printing metadata, with permission and layout checked before every new fetch. */
-export function warmCardPrintingMetadata(oracleId: string, canStart: () => boolean): Promise<void> | undefined {
-  const allowed = () => canStart() && residentNormalLayout(oracleId) !== false;
+type PrintingWarmOutcome = "attempted" | "skipped";
+
+/** Recheck the shown front before each fetch. A failed fetch still counts as an attempt. */
+export function warmCardPrintingMetadata(oracleId: string, canStart: () => boolean): Promise<PrintingWarmOutcome> | undefined {
+  const allowed = () => {
+    if (!canStart() || residentNormalLayout(oracleId) === false) return false;
+    const normal = scryfallDataResolved?.[oracleId]?.faces[0]?.normal;
+    return !normal || localizeImageUrl(normal, canonicalLocaleArt(oracleId)) === normal;
+  };
   if (!allowed()) return;
   const resident = residentOraclePrintings(oracleId);
   if (resident?.length || (resident && singletonPrintingsResolved)) return;
-  return (async () => {
+  return (async (): Promise<PrintingWarmOutcome> => {
     if (!resident) {
       if (printingsDataPromise) await printingsDataPromise;
-      if (allowed() && !residentOraclePrintings(oracleId)) await readOraclePrintings(oracleId, allowed);
+      if (!allowed()) return "skipped";
+      if (!residentOraclePrintings(oracleId)) {
+        const printings = await readOraclePrintings(oracleId, allowed);
+        if (printings === undefined) return "skipped";
+      }
     }
-    if (allowed() && residentOraclePrintings(oracleId)?.length === 0) await loadSingletonPrintings();
+    if (residentOraclePrintings(oracleId)?.length === 0) {
+      if (!allowed()) return "skipped";
+      await loadSingletonPrintings();
+    }
+    return "attempted";
   })();
 }
 
