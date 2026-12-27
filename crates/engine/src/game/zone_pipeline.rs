@@ -12597,7 +12597,15 @@ pub(crate) fn apply_face_down_entry_profile(
     profile: &FaceDownProfile,
 ) {
     if let Some(obj) = state.objects.get_mut(&object_id) {
-        let original = crate::game::printed_cards::snapshot_object_face(obj);
+        let mut original = crate::game::printed_cards::snapshot_object_face(obj);
+        // A perpetual edit made off the battlefield is only in the persistent base.
+        original.power = obj
+            .copiable_base_power(Reader::Bookkeeping)
+            .or(original.power);
+        original.toughness = obj
+            .copiable_base_toughness(Reader::Bookkeeping)
+            .or(original.toughness);
+        obj.set_stored_perpetual_base(obj.shown_perpetual_base());
         crate::game::morph::apply_face_down_creature_characteristics(obj, profile);
         // CR 708.2a: this object is now face down. `apply_face_down_creature_characteristics`
         // already raises the flag, but re-assert it here so the single authority is

@@ -2287,9 +2287,13 @@ pub enum GameEvent {
         /// happened *to*, frozen at the instruction that caused it.
         ///
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
-        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl. For Connive
-        /// the conniver may leave the battlefield — or return as a new incarnation at the
-        /// same `source_id` — before the completion event's triggers are matched.
+        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl, and for a
+        /// `CopySpell` that created a copy of an exiled card (CR 707.12), where it is that copy.
+        /// Also `Some` for a `CastCopyOfCard` whose player had left the game (CR 800.4d), where it
+        /// is a card that v0.149.0 offered them: only `ReplayPlayer` reads it, and no viewer
+        /// receives it. For Connive the conniver may leave the battlefield — or return as a new
+        /// incarnation at the same `source_id` — before the completion event's triggers are
+        /// matched.
         /// `targeting::extract_source_from_event` treats the subject as the event's named
         /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2306,6 +2310,12 @@ pub enum GameEvent {
     Unattached {
         attachment_id: ObjectId,
         old_target: TargetRef,
+        /// CR 400.7: the incarnation of the object `old_target` when the
+        /// attachment came off it, so "that permanent" never names a later
+        /// object at the same id (Captain's Hook). `None` for a player and on
+        /// legacy events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_target_incarnation: Option<u64>,
     },
     /// CR 109.5 + CR 116.2c: the player meant by "you" took the special action
     /// of paying the printed termination cost, ending the effect. CR 116.1: the
@@ -3194,6 +3204,25 @@ impl GameEvent {
                     crate::game::ledger::spell_cast_record_at(state, occurrence, spell.id)
                 })
                 .map_or_else(Vec::new, |record| record.linked_exile.clone()),
+        }
+    }
+
+    /// CR 701.3d + CR 400.7: an `Unattached` event for an attachment that came
+    /// off a host which has not moved, stamped with the host's incarnation now.
+    /// A host that is leaving passes its pre-move incarnation instead.
+    pub(crate) fn unattached(
+        state: &super::game_state::GameState,
+        attachment_id: ObjectId,
+        old_target: TargetRef,
+    ) -> Self {
+        let old_target_incarnation = match &old_target {
+            TargetRef::Object(host) => state.objects.get(host).map(|obj| obj.incarnation),
+            TargetRef::Player(_) => None,
+        };
+        GameEvent::Unattached {
+            attachment_id,
+            old_target,
+            old_target_incarnation,
         }
     }
 

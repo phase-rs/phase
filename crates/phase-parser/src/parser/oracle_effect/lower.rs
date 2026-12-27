@@ -207,6 +207,25 @@ pub(super) fn rewrite_else_parent_target_to_self_ref(def: &mut AbilityDefinition
     }
 }
 
+/// CR 608.2c: an untargeted grant names its object in `affected`, not in the
+/// target slot `Effect::target_filter` reads. True only when every `affected`
+/// is the source, so a group grant keeps the antecedent already carried.
+fn untargeted_grant_names_source(effect: &Effect) -> bool {
+    let Effect::GenericEffect {
+        target: None,
+        static_abilities,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    let mut affected = static_abilities
+        .iter()
+        .filter_map(|s| s.affected.as_ref())
+        .peekable();
+    affected.peek().is_some() && affected.all(|filter| matches!(filter, TargetFilter::SelfRef))
+}
+
 /// CR 608.2c + CR 608.2b: A chained tap/untap anaphor ("untap him"/"untap it")
 /// inherits its referent from the active antecedent. When the source itself
 /// (`SelfRef` — The Incredible Hulk: "put a +1/+1 counter on him ... untap him")
@@ -234,6 +253,10 @@ pub(super) fn rewrite_else_parent_target_to_self_ref(def: &mut AbilityDefinition
 /// empty target list), so the head's subject filter — visible only here — is the
 /// only thing that tells them apart. Scope is restricted to `Single` (the
 /// anaphoric singular) — `All` ("untap all ...") is a population filter.
+///
+/// An untargeted grant to the source ("This creature gains indestructible until
+/// end of turn. Tap it.") also makes it the antecedent; see
+/// [`untargeted_grant_names_source`].
 pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
     fn walk(def: &mut AbilityDefinition, carried_self_ref: bool) {
         // Update the active permanent antecedent for THIS node, then apply it to
@@ -242,6 +265,7 @@ pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
             Some(TargetFilter::SelfRef) => true,
             // A new object antecedent (target creature/permanent/...) takes over.
             Some(filter) if !target_filter_is_player_scoped(filter) => false,
+            None if untargeted_grant_names_source(&def.effect) => true,
             // Player-directed (life/phase/draw) or targetless effects introduce no
             // permanent referent — carry the antecedent through unchanged.
             _ => carried_self_ref,
@@ -779,6 +803,121 @@ mod self_ref_tap_anaphor_tests {
             "Typed-head anaphor must stay ParentTarget (CR 608.2b), got {:?}",
             sub.effect
         );
+    }
+
+    /// An untargeted or targeted grant with one static per `affected` filter.
+    fn grant(affected: &[TargetFilter], target: Option<TargetFilter>) -> Effect {
+        Effect::GenericEffect {
+            static_abilities: affected
+                .iter()
+                .map(|filter| StaticDefinition::continuous().affected(filter.clone()))
+                .collect(),
+            duration: None,
+            target,
+            end_cost: None,
+        }
+    }
+
+    fn tap_it() -> Effect {
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Tap,
+        }
+    }
+
+    /// Patch a chain of instructions and return the last one's tap target.
+    fn patched_tap_target(effects: Vec<Effect>) -> TargetFilter {
+        let mut chain: Option<AbilityDefinition> = None;
+        for effect in effects.into_iter().rev() {
+            let mut def = AbilityDefinition::new(AbilityKind::Activated, effect);
+            def.sub_ability = chain.map(Box::new);
+            chain = Some(def);
+        }
+        let mut def = chain.expect("non-empty chain");
+        patch_self_ref_head_tap_anaphor(&mut def);
+        let mut last = &def;
+        while let Some(sub) = last.sub_ability.as_deref() {
+            last = sub;
+        }
+        let Effect::SetTapState { target, .. } = last.effect.as_ref() else {
+            panic!("chain must end in a tap, got {:?}", last.effect);
+        };
+        target.clone()
+    }
+
+    #[test]
+    fn untargeted_grant_names_source_only_when_every_affected_is_the_source() {
+        let me = TargetFilter::SelfRef;
+        let group = TargetFilter::Typed(TypedFilter::creature());
+        assert!(untargeted_grant_names_source(&grant(
+            std::slice::from_ref(&me),
+            None
+        )));
+        assert!(untargeted_grant_names_source(&grant(
+            &[me.clone(), me.clone()],
+            None
+        )));
+        for effect in [
+            grant(&[], None),
+            grant(&[me.clone(), group.clone()], None),
+            grant(std::slice::from_ref(&group), None),
+            grant(&[TargetFilter::ParentTarget], None),
+            grant(std::slice::from_ref(&me), Some(group.clone())),
+        ] {
+            assert!(!untargeted_grant_names_source(&effect), "{effect:?}");
+        }
+    }
+
+    // CR 608.2c: "This creature gains indestructible ... Tap it." taps the source.
+    #[test]
+    fn self_grant_head_tap_anaphor_rewrites_to_self_ref() {
+        let self_grant = grant(&[TargetFilter::SelfRef], None);
+        assert_eq!(
+            patched_tap_target(vec![self_grant.clone(), tap_it()]),
+            TargetFilter::SelfRef
+        );
+        // A player-only instruction in between introduces no permanent.
+        let gain_life = Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        };
+        assert_eq!(
+            patched_tap_target(vec![self_grant, gain_life, tap_it()]),
+            TargetFilter::SelfRef
+        );
+    }
+
+    #[test]
+    fn targeted_pump_after_self_grant_takes_over_the_tap_anaphor() {
+        let pump = Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target: TargetFilter::Typed(TypedFilter::creature()),
+        };
+        assert_eq!(
+            patched_tap_target(vec![grant(&[TargetFilter::SelfRef], None), pump, tap_it()]),
+            TargetFilter::ParentTarget
+        );
+    }
+
+    // A grant to an inherited reference or to a group keeps the carried source.
+    #[test]
+    fn other_grants_keep_the_carried_source() {
+        let counter = Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        };
+        for affected in [
+            TargetFilter::ParentTarget,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+        ] {
+            assert_eq!(
+                patched_tap_target(vec![counter.clone(), grant(&[affected], None), tap_it()]),
+                TargetFilter::SelfRef
+            );
+        }
     }
 
     // CR 608.2c + CR 122.1: a chained "untap them" after `PutCounterAll` binds
@@ -3221,6 +3360,17 @@ pub(super) fn target_choice_timing_for_parsed(
     // keep their existing slotless reading.
     if let Effect::TurnFaceUp { target } = &parsed.effect {
         if !nom_primitives::scan_contains(&lower, "target ") && !target.is_context_ref() {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
+    // CR 115.10a + CR 608.2d: "put a card from your graveyard on top of your
+    // library" has no target. The card is chosen while the effect is applied, so
+    // one milled earlier in the same resolution can be chosen (Glowspore Shaman).
+    if let Effect::PutAtLibraryPosition { target, .. } = &parsed.effect {
+        if target.extract_in_zone() == Some(Zone::Graveyard)
+            && target.controller_scope() == Some(ControllerRef::You)
+            && !nom_primitives::scan_contains(&lower, "target ")
+        {
             return TargetChoiceTiming::Resolution;
         }
     }
@@ -7318,13 +7468,13 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-pub(super) struct EachPlayerTargetFanoutAdmission {
+pub(super) struct PlayerTargetFanoutAdmission {
     body_offset: usize,
     population: PlayerFilter,
     spec: MultiTargetSpec,
 }
 
-impl EachPlayerTargetFanoutAdmission {
+impl PlayerTargetFanoutAdmission {
     pub(super) fn body<'a>(&self, text: &'a str) -> &'a str {
         &text[self.body_offset..]
     }
@@ -7345,30 +7495,92 @@ impl EachPlayerTargetFanoutAdmission {
     }
 }
 
-/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
-/// player-subject peel. The executable clause is lowered after chunk preparation.
-pub(super) fn probe_each_player_target_fanout(
+/// The printed head naming the players of a per-player target fan-out.
+#[derive(Clone, Copy)]
+enum FanoutHead {
+    /// "For each player, "
+    EachPlayer,
+    /// "For any number of opponents, "
+    AnyNumberOfOpponents,
+}
+
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice, headed by "for
+/// each player" or "for any number of opponents", before the player-subject
+/// peel. The executable clause is lowered after chunk preparation.
+///
+/// `Ok(None)` leaves the text to the readings that follow. No later reading
+/// carries the "any number of opponents" choice, so an unsupported body behind
+/// that head is `Err` with the gap name.
+pub(super) fn probe_player_target_fanout(
     text: &str,
     ctx: &ParseContext,
-) -> Option<EachPlayerTargetFanoutAdmission> {
-    let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
-        value((), tag("for each player, ")).parse(input)
-    })?;
-    // The verb-level strip also accepts counts on untargeted objects.
-    // Require the target article in the original body before peeling it.
-    let (optional_target, target_phrase) =
-        scan_fanout_target_spec(body, is_optional_single_target)?;
-    let (stripped, spec) = strip_any_number_quantifier(body);
-    let spec = spec.unwrap_or(optional_target);
-    if !is_optional_single_target(&spec) {
-        return None;
+) -> Result<Option<PlayerTargetFanoutAdmission>, &'static str> {
+    let Some((head, body)) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        preceded(
+            tag("for "),
+            alt((
+                value(FanoutHead::EachPlayer, tag("each player, ")),
+                value(
+                    FanoutHead::AnyNumberOfOpponents,
+                    tag("any number of opponents, "),
+                ),
+            )),
+        )
+        .parse(input)
+    }) else {
+        return Ok(None);
+    };
+    match (
+        head,
+        admit_player_target_fanout(head, body, text.len() - body.len(), ctx),
+    ) {
+        (_, Some(admission)) => Ok(Some(admission)),
+        (FanoutHead::EachPlayer, None) => Ok(None),
+        (FanoutHead::AnyNumberOfOpponents, None) => Err("each_player_target_fanout"),
     }
+}
+
+fn admit_player_target_fanout(
+    head: FanoutHead,
+    body: &str,
+    body_offset: usize,
+    ctx: &ParseContext,
+) -> Option<PlayerTargetFanoutAdmission> {
+    let (population, stripped, spec, target_phrase) = match head {
+        FanoutHead::EachPlayer => {
+            // The verb-level strip also accepts counts on untargeted objects.
+            // Require the target article in the original body before peeling it.
+            let (optional_target, target_phrase) =
+                scan_fanout_target_spec(body, is_optional_single_target)?;
+            let (stripped, spec) = strip_any_number_quantifier(body);
+            let spec = spec.unwrap_or(optional_target);
+            if !is_optional_single_target(&spec) {
+                return None;
+            }
+            (PlayerFilter::All, stripped, spec, target_phrase)
+        }
+        FanoutHead::AnyNumberOfOpponents => {
+            let ((), target_phrase) = nom_on_lower(body, &body.to_lowercase(), |input| {
+                parse_listed_verb(MULTI_TARGET_VERBS, input)
+            })?;
+            if !followed_by_target_article(&target_phrase.to_lowercase()) {
+                return None;
+            }
+            // CR 107.1c: "any number" includes zero, so each opponent is
+            // either skipped or supplies one target.
+            (
+                PlayerFilter::Opponent,
+                body.to_string(),
+                MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }),
+                target_phrase,
+            )
+        }
+    };
     let mut scratch = ctx.clone();
     scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
     scratch.head_window = HeadWindowProbe::Armed;
     let (_, target_remainder) =
         parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
-    let population = PlayerFilter::All;
     let clause = parse_per_player_target_fanout_body(
         &stripped,
         &population,
@@ -7377,8 +7589,8 @@ pub(super) fn probe_each_player_target_fanout(
     );
     (is_per_player_target_fanout_clause(&clause, &population)
         && fully_parsed_fanout_target(target_remainder, &clause))
-    .then_some(EachPlayerTargetFanoutAdmission {
-        body_offset: text.len() - body.len(),
+    .then_some(PlayerTargetFanoutAdmission {
+        body_offset,
         population,
         spec,
     })
@@ -11610,6 +11822,64 @@ fn strip_distribute_among_target_quantifier<'a>(
     strip_optional_target_prefix(text)
 }
 
+/// CR 601.2c + CR 702.33d + CR 115.3: one lowercase clause "choose T, then
+/// choose another T for each time ~ was kicked" (no final period) is a single
+/// target declaration. Returns the head noun phrase and the kick count; nouns
+/// that differ fail.
+pub(super) fn parse_choose_then_another_per_kick(
+    input: &str,
+) -> OracleResult<'_, (&str, QuantityRef)> {
+    let (after, (head, tail, qty)) = (
+        preceded(
+            tag::<_, _, OracleError<'_>>("choose "),
+            terminated(
+                take_until(", then choose another "),
+                tag(", then choose another "),
+            ),
+        ),
+        terminated(take_until(" for "), tag(" ")),
+        preceded(
+            nom_quantity::parse_for_each_marker,
+            nom_quantity::parse_kicker_count_time_clause,
+        ),
+    )
+        .parse(input)?;
+    let (bare, _) = opt(tag::<_, _, OracleError<'_>>("any ")).parse(head)?;
+    tag::<_, _, OracleError<'_>>("target").parse(tail)?;
+    if bare != tail {
+        return Err(oracle_err(input));
+    }
+    Ok((after, (head, qty)))
+}
+
+/// CR 608.2c + CR 608.2f + CR 120.2b: "damage to each of them" after a target
+/// choice damages those targets; any other population is scanned.
+fn damage_to_each(
+    amount: QuantityExpr,
+    target: TargetFilter,
+    player_filter: Option<PlayerFilter>,
+    ctx: &ParseContext,
+) -> Effect {
+    if target == TargetFilter::ParentTarget
+        && player_filter.is_none()
+        && ctx.parent_target_is_chosen
+    {
+        Effect::DealDamage {
+            amount,
+            target,
+            damage_source: None,
+            excess: None,
+        }
+    } else {
+        Effect::DamageAll {
+            amount,
+            target,
+            player_filter,
+            damage_source: None,
+        }
+    }
+}
+
 /// Strip optional target-count prefixes before a targeted phrase.
 /// For spells, CR 115.1a + CR 115.6 + CR 601.2c: the caster announces
 /// zero through the stated maximum legal targets as the spell is cast.
@@ -12678,6 +12948,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: None,
         sub_ability: None,
@@ -12761,6 +13032,7 @@ pub(super) fn try_parse_bidirectional_prevent(
         scope,
         damage_source_filter: None,
         prevention_duration: prevention_duration.clone(),
+        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
     };
 
     // CR 601.2c + CR 608.2c: a declared "target <X>" recipient is chosen once,
@@ -12790,6 +13062,7 @@ pub(super) fn try_parse_bidirectional_prevent(
             scope,
             damage_source_filter: Some(anaphor_filter),
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
     );
     by_ability.sub_link = SubAbilityLink::SequentialSibling;
@@ -12957,16 +13230,21 @@ fn rebind_dead_event_player_damage_recipient(
 /// ("... loses all abilities until end of turn. Target creature you control
 /// deals damage equal to its power to that permanent."). Returns `None` when
 /// the phrase is not such an anaphor or the chain registry has no unique match;
-/// coordinated recipients ("that permanent or player") are declined by
-/// `parse_damage_recipient_slot_anaphor`.
+/// a coordinated recipient ("that permanent or player") binds only to a unique
+/// declared slot that admits both a player and a permanent.
 fn resolve_chain_declared_slot_damage_recipient<'a>(
     recipient_text: &'a str,
     ctx: &ParseContext,
 ) -> Option<(TargetFilter, &'a str)> {
+    let lower = recipient_text.to_lowercase();
+    if let Some((slot, remainder)) = nom_on_lower(recipient_text, &lower, |input| {
+        super::parse_coordinated_damage_recipient_slot(input, ctx)
+    }) {
+        return Some((TargetFilter::ParentTargetSlot { index: slot }, remainder));
+    }
     if ctx.damage_recipient_binding != DamageRecipientBinding::PreferDeclaredSlot {
         return None;
     }
-    let lower = recipient_text.to_lowercase();
     let (slot, remainder) = nom_on_lower(recipient_text, &lower, |input| {
         super::parse_damage_recipient_slot_anaphor(input, ctx)
     })?;
@@ -13221,15 +13499,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                             line_index: 0,
                         });
                     }
-                    return Some((
-                        Effect::DamageAll {
-                            amount: qty,
-                            target: filter,
-                            player_filter,
-                            damage_source: None,
-                        },
-                        "",
-                    ));
+                    return Some((damage_to_each(qty, filter, player_filter, ctx), ""));
                 } else if parse_source_chosen_player_damage_target(target_phrase) {
                     return Some((
                         Effect::DealDamage {
@@ -13509,15 +13779,7 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 parse_damage_each_player_scope(after_and, target_anchor_in_scope)
             });
         let rem_out = if player_filter.is_some() { "" } else { rem };
-        return Some((
-            Effect::DamageAll {
-                amount,
-                target,
-                player_filter,
-                damage_source: None,
-            },
-            rem_out,
-        ));
+        return Some((damage_to_each(amount, target, player_filter, ctx), rem_out));
     }
 
     // CR 120.3: "itself" — the source creature is both damage source and recipient.
@@ -13553,6 +13815,21 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
         ));
     }
 
+    // CR 608.2c: A chain-local demonstrative names its unique earlier declared
+    // target slot, outranking the trigger-event references below.
+    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
+        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
+        return Some((
+            Effect::DealDamage {
+                amount,
+                target,
+                damage_source: None,
+                excess: None,
+            },
+            slot_rem,
+        ));
+    }
+
     // CR 115.10a + CR 120.1 + CR 120.3: Check Ghyrson-style mixed event
     // recipients before generic event-context references. This is DealDamage
     // local because `EventTarget` may be a player only for the raw damage
@@ -13566,21 +13843,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                 excess: None,
             },
             ecr_rem,
-        ));
-    }
-
-    // CR 608.2c: A chain-local singular demonstrative names its unique earlier
-    // declared target slot, outranking the trigger-event reference below.
-    if let Some((target, slot_rem)) = resolve_chain_declared_slot_damage_recipient(after_to, ctx) {
-        let (target, slot_rem) = refine_damage_target_remainder(target, slot_rem);
-        return Some((
-            Effect::DealDamage {
-                amount,
-                target,
-                damage_source: None,
-                excess: None,
-            },
-            slot_rem,
         ));
     }
 
@@ -17372,8 +17634,8 @@ mod tests {
     use super::{
         extract_put_counter_multi_target, gate_other_revealed_card_on_multiplayer_reveal,
         match_create_of_those_tokens, nest_whenever_this_turn_token_cleanup_delayed_trigger,
-        parse_enter_counters_clause_body, parse_where_x_quantity_expression,
-        parse_where_x_quantity_expression_with_owner,
+        parse_choose_then_another_per_kick, parse_enter_counters_clause_body,
+        parse_where_x_quantity_expression, parse_where_x_quantity_expression_with_owner,
         patch_choose_from_zone_counter_continuation_target, relink_gated_token_referent_consumers,
         relink_gated_tracked_set_consumers, strip_redundant_flip_win_quantifier,
         strip_repeat_count_suffix, strip_return_destination_ext_with_remainder,
@@ -17436,6 +17698,23 @@ mod tests {
             matches!(delayed.effect.as_ref(), Effect::CreateDelayedTrigger { effect, .. }
             if matches!(effect.effect.as_ref(), Effect::ChangeZone { destination: Zone::Exile, target: TargetFilter::LastCreated, .. }))
         );
+    }
+
+    #[test]
+    fn choose_then_another_per_kick_requires_matching_nouns() {
+        let (rest, (head, qty)) = parse_choose_then_another_per_kick(
+            "choose any target, then choose another target for each time this spell was kicked",
+        )
+        .expect("Comet Storm's clause");
+        assert_eq!(
+            (rest, head, qty),
+            ("", "any target", QuantityRef::KickerCount)
+        );
+        // Synthetic: no printed card changes the noun between the two halves.
+        assert!(parse_choose_then_another_per_kick(
+            "choose target creature, then choose another target player for each time this spell was kicked",
+        )
+        .is_err());
     }
 
     #[test]
@@ -22919,6 +23198,58 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod graveyard_to_library_timing_tests {
+    use super::*;
+
+    fn placement_timing(text: &str, name: &str) -> TargetChoiceTiming {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let execute = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the trigger parses");
+        std::iter::successors(Some(execute), |node| node.sub_ability.as_deref())
+            .find(|node| matches!(*node.effect, Effect::PutAtLibraryPosition { .. }))
+            .expect("the placement parses")
+            .target_choice_timing
+    }
+
+    /// CR 115.10a + CR 608.2d: only the word "target" makes the graveyard card a
+    /// target; otherwise it is chosen on resolution.
+    #[test]
+    fn untargeted_graveyard_card_is_chosen_on_resolution() {
+        for (text, name) in [
+            ("When this creature enters, mill three cards. You may put a land card from your graveyard on top of your library. (To mill a card, put the top card of your library into your graveyard.)", "Glowspore Shaman"),
+            ("When this creature enters, each player mills two cards. Then you may put an instant, sorcery, or battle card from your graveyard on top of your library. (To mill two cards, a player puts the top two cards of their library into their graveyard.)", "Halo-Charged Skaab"),
+            ("Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.", "Ardent Dustspeaker"),
+            ("At the beginning of your upkeep, mill three cards. Then if your library has no cards in it, exile this enchantment and put five cards from your graveyard on top of your library in any order.", "Stillness in Motion"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Resolution,
+                "{name}"
+            );
+        }
+        for (text, name) in [
+            ("Flying\nWhen this creature dies, you may put target Zombie card from your graveyard on top of your library.", "Aphetto Vulture"),
+            ("When this creature enters, you may put target card from a graveyard on the bottom of its owner's library.", "Nantuko Tracer"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Stack,
+                "{name}"
+            );
+        }
     }
 }
 
