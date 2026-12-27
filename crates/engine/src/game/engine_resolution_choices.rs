@@ -458,7 +458,8 @@ pub(crate) fn settle_dig_choice_after_departure(
         .map_or(*keep_count, |w| w.keep_count);
     let live_cards: Vec<ObjectId> = cards.iter().copied().filter(in_library).collect();
     let emptied = live_cards.is_empty();
-    // CR 800.4a: the original pile no longer exists.
+    // CR 800.4a: the pile or its options changed, so the recorded look no longer matches the
+    // prompt.
     if let Some(frame) = state.active_ability_continuation_frame_mut() {
         frame.pending.pending_look = Default::default();
     }
