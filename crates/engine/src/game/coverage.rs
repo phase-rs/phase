@@ -5699,6 +5699,7 @@ fn fmt_trigger_condition(
             format!("dealt damage this turn by {}", fmt_target(source))
         }
         TC::FirstTimeObjectTappedThisTurn => "first time tapped this turn".into(),
+        TC::TappedByAttackDeclaration => "tapped by being declared as an attacker".into(),
         TC::FirstTimeObjectCountersAddedThisTurn => {
             "first time counters put on it this turn".into()
         }
@@ -6437,9 +6438,10 @@ fn without_unspecified_attack_request(debug: String) -> String {
 ///
 /// Covers every parse-time semantic axis on the struct: recipient/player
 /// scope, mode, shield kind, damage source/target/combat/modification,
-/// quantity modification, destination zone, condition, redirect target, draw
-/// scope, token owner scope/redirect, mana modification/scope, additional and
-/// ensure-all token specs, counter match, and controller overrides
+/// quantity modification, destination zone, functional zones, condition,
+/// redirect target, draw scope, token owner scope/redirect, mana
+/// modification/scope, additional and ensure-all token specs, counter match,
+/// and controller overrides
 /// (`enters_under`) and expiry. Deliberately excludes runtime-only state
 /// (`execute`, `runtime_execute`, `consume_on_apply`, `is_consumed`,
 /// `source_controller`) which carries no parse-time signal of its own.
@@ -6484,6 +6486,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(zone) = &repl.destination_zone {
         d.push(("to zone".into(), fmt_zone(zone)));
+    }
+    if !repl.active_zones.is_empty() {
+        let zones: Vec<_> = repl.active_zones.iter().map(fmt_zone).collect();
+        d.push(("active in".into(), zones.join(", ")));
     }
     if let Some(cond) = &repl.condition {
         d.push(("condition".into(), format!("{cond:?}")));
@@ -10040,28 +10046,35 @@ static DEFAULT_VALID_SUBTYPES: std::sync::LazyLock<HashSet<String>> =
             .collect()
     });
 
-/// Default lexicon of valid subtypes across Magic, derived from `oracle-subtypes.json`
-/// and canonical noncreature tables in `card_type.rs`.
+/// CR 205.3: Default lexicon of valid subtypes across Magic, derived from
+/// `oracle-subtypes.json` (every CR 205.3m creature type, including ones printed
+/// on no card face, plus the unofficial ones MTGJSON lists) and canonical
+/// noncreature tables in `card_type.rs`
+/// (CR 205.3g, CR 205.3h, CR 205.3i, CR 205.3j, CR 205.3k, CR 205.3q).
 pub fn default_valid_subtypes() -> &'static HashSet<String> {
     &DEFAULT_VALID_SUBTYPES
 }
 
-/// Build a lexicon of every subtype that appears on at least one printed
-/// card face. Used by
-/// [`check_subtype_lexicon`] to flag parser misfires:
-/// any `AddSubtype { subtype }` whose value isn't a real printed subtype
-/// (e.g. `"Gets"`, `"Until"`, `"+1/+1"`) signals that the animation or
-/// static-ability parser tokenized English filler words as subtypes.
+/// CR 205.3: Build the lexicon of valid subtypes by unioning every subtype
+/// printed on a loaded face's type line with [`default_valid_subtypes()`].
+/// Used by [`check_subtype_lexicon`] to flag parser misfires: any
+/// `AddSubtype { subtype }` whose value isn't a valid subtype (e.g. `"Gets"`,
+/// `"Until"`, `"+1/+1"`) signals that the animation or static-ability parser
+/// tokenized English filler words as subtypes.
 ///
-/// The MTG Comprehensive Rules define valid subtypes (CR 205.3), but the
-/// printed corpus is the authoritative source for the engine — anything
-/// that has appeared on a real card's type line is valid.
+/// CR 205.3 defines valid subtypes including ones that appear only on tokens or
+/// in type-changing effects (`Blinkmoth`, `Llama`, `Balloon` per CR 205.3m;
+/// `Blood`, `Gold` per CR 205.3g). Unioning loaded face headers with the
+/// canonical CR 205.3 vocabulary mirrors `collect_creature_type_vocabulary` in
+/// `database/card_db.rs`, keeping token-only and animating subtypes valid while
+/// also retaining CR 205.3n planar subtypes and newly printed face subtypes.
 ///
 /// Reads face headers, so it types no face on a lazily loaded database.
 pub fn collect_valid_subtypes(card_db: &CardDatabase) -> HashSet<String> {
     card_db
         .face_headers()
         .flat_map(|(_, header)| header.card_type.subtypes.iter().cloned())
+        .chain(default_valid_subtypes().iter().cloned())
         .collect()
 }
 
@@ -10246,8 +10259,9 @@ fn visit_effect_static_carrier_modifications(
 }
 
 /// Validate every `AddSubtype` modification on the face against the lexicon
-/// of real printed subtypes. Flags each invalid subtype as a distinct gap
-/// label so the coverage reporter can group parser misfires by the bad value.
+/// of valid subtypes (CR 205.3 vocabulary unioned with loaded face subtypes).
+/// Flags each invalid subtype as a distinct gap label so the coverage reporter
+/// can group parser misfires by the bad value.
 ///
 /// Background: the animation parser (see `parse_animation_types`) and static
 /// parser can over-eagerly tokenize English filler words as subtypes
@@ -12605,6 +12619,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::DealtDamageBySourceThisTurn
         | TriggerCondition::DealtDamageThisTurnBySource { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
         | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
         | TriggerCondition::WasType { .. }
         | TriggerCondition::LifeTotalGE { .. }
@@ -16169,7 +16184,6 @@ fn line_has_condition_text(lower: &str) -> Option<&'static str> {
             || lower.contains("if it targets")
             // --- Exact-count conditions ("if you have exactly N") — win condition / resolve-time ---
             || lower.contains("if you have exactly")
-            || lower.contains("if target player has exactly")
             // --- Total power conditions ("if creatures you control have total power") ---
             || lower.contains("total power")
             // --- Class/type transformation conditions (resolve-time state checks) ---
@@ -19992,6 +20006,25 @@ mod tests {
         }
     }
 
+    /// CR 113.6b: a replacement's declared zones reach the parse details, so the card
+    /// does not read as one that works from the battlefield. One without them names none.
+    #[test]
+    fn replacement_details_name_the_declared_functional_zones() {
+        let details = |zones: Vec<Zone>| {
+            replacement_details(
+                &ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                    .destination_zone(Zone::Battlefield)
+                    .active_zones(zones),
+            )
+        };
+        assert!(details(vec![Zone::Graveyard])
+            .contains(&("active in".to_string(), "graveyard".to_string())));
+        assert_eq!(
+            details(Vec::new()),
+            [("to zone".to_string(), "battlefield".to_string())]
+        );
+    }
+
     /// A token instruction's named attack destination reaches the parse
     /// details; an unnamed one renders as before.
     #[test]
@@ -22746,7 +22779,7 @@ mod tests {
     }
 
     /// Regression: [`check_subtype_lexicon`] must flag AddSubtype values
-    /// that aren't in the printed-corpus lexicon, catching parser misfires
+    /// that aren't in the subtype lexicon, catching parser misfires
     /// where English filler words leak through as subtypes.
     #[test]
     fn check_subtype_lexicon_flags_unknown_subtype() {
@@ -32086,10 +32119,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert_eq!(mixed.gap_handlers().len(), 2);
     }
 
-    /// The report keeps its corpus-derived lexicon: a subtype printed on another
-    /// face is valid, one absent from the corpus is flagged even if the default
-    /// Oracle vocabulary lists it. Deck verdicts match the report when given the
-    /// same database lexicon, and a caller-supplied lexicon is honored.
+    /// CR 205.3: The report's subtype lexicon unions every subtype printed on a
+    /// loaded face with `default_valid_subtypes()`: subtypes printed on another
+    /// face and unprinted CR 205.3 subtypes (such as `Blinkmoth`, CR 205.3m)
+    /// are both valid, while words in neither set (such as `"Die"`) remain flagged.
+    /// Deck verdicts match the report when given the same database lexicon, and
+    /// a caller-supplied lexicon is still honored verbatim.
     #[test]
     fn subtype_lexicon_is_corpus_derived_and_caller_supplied() {
         let animate = |name: &str, subtype: &str| {
@@ -32108,10 +32143,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         printed.card_type.subtypes = vec!["Zzyzx".to_string()];
         let uses_printed = animate("Uses Printed", "Zzyzx");
         let uses_default_only = animate("Uses Default Only", "Blinkmoth");
+        let uses_invalid = animate("Uses Invalid", "Die");
         assert!(default_valid_subtypes().contains("Blinkmoth"));
+        assert!(!default_valid_subtypes().contains("Die"));
 
         let mut export = serde_json::Map::new();
-        for face in [&printed, &uses_printed, &uses_default_only] {
+        for face in [&printed, &uses_printed, &uses_default_only, &uses_invalid] {
             export.insert(
                 face.name.to_lowercase(),
                 serde_json::to_value(face).expect("test face should serialize"),
@@ -32132,23 +32169,33 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 .collect()
         };
         assert!(report_gaps("Uses Printed").is_empty());
+        assert!(
+            report_gaps("Uses Default Only").is_empty(),
+            "CR 205.3m subtypes from default_valid_subtypes() are valid even when unprinted"
+        );
         assert_eq!(
-            report_gaps("Uses Default Only"),
-            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()],
-            "the report's corpus lexicon is not seeded with the default vocabulary"
+            report_gaps("Uses Invalid"),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()],
+            "words in neither the default vocabulary nor a loaded face remain flagged"
         );
 
         // Deck verdicts with the database lexicon agree with the report.
         let lexicon = collect_valid_subtypes(&db);
         assert!(card_face_coverage_with_subtypes(&uses_printed, &lexicon).is_supported());
+        assert!(card_face_coverage_with_subtypes(&uses_default_only, &lexicon).is_supported());
         assert_eq!(
-            card_face_coverage_with_subtypes(&uses_default_only, &lexicon).gap_handlers(),
-            report_gaps("Uses Default Only")
+            card_face_coverage_with_subtypes(&uses_invalid, &lexicon).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Die)".to_string()]
         );
         // Without the database lexicon the printed-elsewhere subtype is unknown.
         assert_eq!(
             card_face_coverage(&uses_printed).gap_handlers(),
             vec!["ParserMisfire:InvalidSubtype(Zzyzx)".to_string()]
+        );
+        // A caller-supplied lexicon is still honored verbatim.
+        assert_eq!(
+            card_face_coverage_with_subtypes(&uses_default_only, &HashSet::new()).gap_handlers(),
+            vec!["ParserMisfire:InvalidSubtype(Blinkmoth)".to_string()]
         );
     }
 }

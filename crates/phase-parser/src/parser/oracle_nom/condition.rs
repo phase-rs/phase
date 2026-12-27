@@ -4676,19 +4676,53 @@ fn build_superlative_comparison(
     StaticCondition::QuantityComparison {
         lhs: QuantityExpr::Ref { qty: lhs_qty },
         comparator,
-        rhs: QuantityExpr::Ref {
-            qty: QuantityRef::PropertyAggregate(
-                PropertyAggregate::new(
-                    aggregate,
-                    property,
-                    CardTypeSetSource::Objects {
-                        filter: aggregate_filter,
-                    },
-                )
-                .expect("object property aggregate is valid"),
-            ),
-        },
+        rhs: population_extreme(aggregate, property, aggregate_filter),
     }
+}
+
+/// CR 608.2c + CR 208.1: the greatest or least `property` among the objects matching `filter`.
+fn population_extreme(
+    aggregate: AggregateFunction,
+    property: ObjectProperty,
+    filter: TargetFilter,
+) -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(aggregate, property, CardTypeSetSource::Objects { filter })
+                .expect("object property aggregate is valid"),
+        ),
+    }
+}
+
+/// "no other <type> has greater|less <property>", as the comparison of the referent's own
+/// property with the group's extreme.
+///
+/// CR 608.2c + CR 109.2 + CR 208.1: the group is every such permanent on the battlefield,
+/// the referent included. That makes ties pass: the referent's value is at least the maximum
+/// (at most the minimum) exactly when no other member's value is greater (less).
+pub(crate) fn parse_no_other_has_stat(
+    input: &str,
+) -> OracleResult<'_, (ObjectProperty, Comparator, QuantityExpr)> {
+    let (rest, _) = tag("no other ").parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(rest);
+    if !filter.names_enumerable_population() {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = preceded(opt(tag(" ")), tag("has ")).parse(remainder)?;
+    let (rest, (aggregate, comparator)) = alt((
+        value((AggregateFunction::Max, Comparator::GE), tag("greater ")),
+        value((AggregateFunction::Min, Comparator::LE), tag("less ")),
+    ))
+    .parse(rest)?;
+    let (rest, property) = parse_property_keyword(rest)?;
+    Ok((
+        rest,
+        (
+            property,
+            comparator,
+            population_extreme(aggregate, property, filter),
+        ),
+    ))
 }
 
 /// CR 608.2c: Spell-target gate "[least|greatest] <property> among <filter>"
@@ -4743,16 +4777,7 @@ pub(crate) fn parse_spell_target_has_superlative(
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty: lhs_qty },
             comparator,
-            rhs: QuantityExpr::Ref {
-                qty: QuantityRef::PropertyAggregate(
-                    PropertyAggregate::new(
-                        aggregate,
-                        property,
-                        CardTypeSetSource::Objects { filter },
-                    )
-                    .expect("object property aggregate is valid"),
-                ),
-            },
+            rhs: population_extreme(aggregate, property, filter),
         },
     ))
 }
@@ -4851,20 +4876,9 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
         ));
     }
 
-    // "you have exactly N life" → LifeTotal EQ N
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(rest) {
-        let (rest, n) = parse_number(rest)?;
-        let (rest, _) = tag(" life").parse(rest)?;
-        return Ok((
-            rest,
-            make_quantity_comparison(
-                QuantityRef::LifeTotal {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                n,
-            ),
-        ));
+    // "you have exactly N life" (Near-Death Experience)
+    if let Ok(parsed) = parse_exact_life(rest, PlayerScope::Controller) {
+        return Ok(parsed);
     }
 
     // CR 119: "you have at least N life more than your starting life total"
@@ -5693,6 +5707,11 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         }
     }
 
+    // "target player has exactly N life" (Hidetsugu's Second Rite)
+    if let Ok(parsed) = parse_exact_life(rest, player.clone()) {
+        return Some(parsed);
+    }
+
     // CR 119 + CR 603.4: "N or less life" / "N or more life" → scalar
     // comparison against the scoped player's life total. Ezio Auditore da
     // Firenze canonical for the LE arm.
@@ -5704,6 +5723,17 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         ));
     }
     None
+}
+
+/// CR 119 + CR 603.4 + CR 608.2c: "exactly N life", the life total of `player`: "if you have
+/// exactly 1 life" (Near-Death Experience), "if target player has exactly 10 life"
+/// (Hidetsugu's Second Rite).
+fn parse_exact_life(input: &str, player: PlayerScope) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(tag("exactly "), parse_number, tag(" life")).parse(input)?;
+    Ok((
+        rest,
+        make_quantity_comparison(QuantityRef::LifeTotal { player }, Comparator::EQ, n),
+    ))
 }
 
 /// CR 102.2 / CR 102.3 + CR 608.2c: Parse a relationship-qualified predicate
@@ -13944,14 +13974,14 @@ pub fn parse_you_search_library_this_way_condition(
 pub(crate) enum AffirmativeReflexiveConnector {
     BareControllerIf,
     OtherSubjectIf,
-    EchoedDiscardIf,
+    EchoedActionIf,
     ControllerWhen,
 }
 
 impl AffirmativeReflexiveConnector {
     fn condition(self) -> AbilityCondition {
         match self {
-            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedDiscardIf => {
+            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedActionIf => {
                 AbilityCondition::effect_performed()
             }
             Self::ControllerWhen => AbilityCondition::WhenYouDo,
@@ -13972,7 +14002,9 @@ pub(crate) fn parse_affirmative_reflexive_connector(
 fn parse_affirmative_reflexive_connector_form(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::{BareControllerIf, ControllerWhen, OtherSubjectIf};
+    use AffirmativeReflexiveConnector::{
+        BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
+    };
     alt((
         value(ControllerWhen, tag("when you do, ")),
         value(OtherSubjectIf, tag("if a player does, ")),
@@ -13980,6 +14012,8 @@ fn parse_affirmative_reflexive_connector_form(
         value(OtherSubjectIf, tag("if that player does, ")),
         value(OtherSubjectIf, tag("if the player does, ")),
         value(BareControllerIf, tag("if you do, ")),
+        // CR 118.12: the payment echoes the preceding action.
+        value(EchoedActionIf, tag("if you pay, ")),
         parse_discard_this_way_affirmative_connector,
     ))
     .parse(input)
@@ -13999,20 +14033,20 @@ fn parse_affirmative_reflexive_connector_form(
 fn parse_discard_this_way_affirmative_connector(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::EchoedDiscardIf;
+    use AffirmativeReflexiveConnector::EchoedActionIf;
     alt((
-        value(EchoedDiscardIf, tag("if you discard a card this way, ")),
+        value(EchoedActionIf, tag("if you discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if a player discards a card this way, "),
         ),
-        value(EchoedDiscardIf, tag("if they discard a card this way, ")),
+        value(EchoedActionIf, tag("if they discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if that player discards a card this way, "),
         ),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if the player discards a card this way, "),
         ),
     ))
@@ -14206,6 +14240,64 @@ mod tests {
         "controlled by that player",
         "the chosen player controls",
     ];
+
+    /// "no other <type> has greater|less <stat>" over both directions and both stats.
+    #[test]
+    fn no_other_has_stat_covers_direction_and_stat() {
+        for (text, aggregate, comparator, property) in [
+            (
+                "no other creature has greater power",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has less power",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has greater toughness",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Toughness,
+            ),
+            (
+                "no other creature has less toughness",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Toughness,
+            ),
+        ] {
+            let (rest, parsed) = parse_no_other_has_stat(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                parsed,
+                (
+                    property,
+                    comparator,
+                    population_extreme(
+                        aggregate,
+                        property,
+                        TargetFilter::Typed(TypedFilter::creature())
+                    )
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// An empty type and a non-stat property are not this grammar; trailing words are left
+    /// for the caller's `all_consuming` to reject.
+    #[test]
+    fn no_other_has_stat_declines_what_it_cannot_read() {
+        assert!(parse_no_other_has_stat("no other has greater power").is_err());
+        assert!(parse_no_other_has_stat("no other creature has flying").is_err());
+        let (rest, _) =
+            parse_no_other_has_stat("no other creature has greater power than it").expect("head");
+        assert_eq!(rest, " than it");
+    }
 
     /// CR 508.6: the factored pair-attack grammar accepts the "that player"
     /// subject with both "didn't"/"did not" spellings (plus the curly
@@ -15439,7 +15531,7 @@ mod tests {
     #[test]
     fn reflexive_connector_preserves_form_condition_and_remainder() {
         use AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
         let effect = AbilityCondition::effect_performed();
         let not_effect = AbilityCondition::Not {
@@ -15452,33 +15544,34 @@ mod tests {
                 &AbilityCondition::WhenYouDo,
             ),
             ("if you do, ", Some(BareControllerIf), &effect),
+            ("if you pay, ", Some(EchoedActionIf), &effect),
             ("if a player does, ", Some(OtherSubjectIf), &effect),
             ("if they do, ", Some(OtherSubjectIf), &effect),
             ("if that player does, ", Some(OtherSubjectIf), &effect),
             ("if the player does, ", Some(OtherSubjectIf), &effect),
             (
                 "if you discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if a player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if they discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if that player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if the player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             ("if that player doesn't, ", None, &not_effect),
@@ -15496,7 +15589,9 @@ mod tests {
             ),
             ("if they don't discard a card this way, ", None, &not_effect),
         ];
-        let body = "draw a card";
+        // No printed card pairs every connector with Lightning Runner's continuation.
+        // Keep its wording fixed to check that each parser leaves the remainder intact.
+        let body = "untap all creatures you control, and after this phase, there is an additional combat phase.";
         for (connector, form, expected) in cases {
             let input = format!("{connector}{body}");
             assert_eq!(
@@ -15521,6 +15616,11 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+        // No printed card uses these subjects in Lightning Runner's “If you pay”.
+        // Reject them so only the controller's payment matches.
+        for head in ["if they pay, ", "if that player pays, "] {
+            assert!(parse_reflexive_conditional_connector(head).is_err());
+        }
     }
 
     #[test]
@@ -15848,6 +15948,48 @@ mod tests {
             }
             other => panic!("expected QuantityComparison, got {other:?}"),
         }
+    }
+
+    /// CR 119: "exactly N life" compares for equality, beside the "N or less" and
+    /// "N or more" tails. Hidetsugu's Second Rite prints the "target player" subject.
+    #[test]
+    fn target_player_life_predicate_reads_exact_and_threshold_totals() {
+        for (text, comparator) in [
+            ("if target player has exactly 10 life", Comparator::EQ),
+            ("if target player has 10 or less life", Comparator::LE),
+            ("if target player has 10 or more life", Comparator::GE),
+        ] {
+            assert_eq!(
+                parse_condition(text),
+                Ok((
+                    "",
+                    make_quantity_comparison(
+                        QuantityRef::LifeTotal {
+                            player: PlayerScope::Target,
+                        },
+                        comparator,
+                        10,
+                    )
+                )),
+                "{text}"
+            );
+        }
+        // Near-Death Experience reads the same words for its controller.
+        assert_eq!(
+            parse_condition("if you have exactly 1 life"),
+            Ok((
+                "",
+                make_quantity_comparison(
+                    QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                    Comparator::EQ,
+                    1,
+                )
+            ))
+        );
+        assert!(parse_condition("if target player has exactly 10 or less life").is_err());
+        assert!(parse_condition("if target player has 10 life").is_err());
     }
 
     /// CR 119 + CR 603.4: sibling for the GE arm of the life-predicate

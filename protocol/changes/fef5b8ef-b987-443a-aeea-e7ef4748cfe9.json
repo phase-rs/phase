@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A paused return to hand can hold the separate cards of a merged or melded permanent (StagedBatchMember.merged_departure with a Hand request), so a commander among them is asked about in APNAP order before anything moves (CR 101.4, CR 903.9c). An older full-game or P2P peer's checked restore accepts that member only for a library request and refuses the state."
+}

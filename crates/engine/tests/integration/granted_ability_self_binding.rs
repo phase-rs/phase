@@ -2505,13 +2505,17 @@ mod concretizer_seams {
         st.current_trigger_events = vec![
             GameEvent::PermanentTapped {
                 object_id: host,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: other,
+                player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
         ];
         let st = runner.state();

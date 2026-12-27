@@ -708,8 +708,9 @@ pub struct PolicyPenalties {
     /// land being played — an unconditional "enters tapped" replacement, or an
     /// ETB "sacrifice it unless you pay" trigger — charged only while an
     /// alternative land with neither rider is also playable this turn. A land
-    /// carrying both riders (Gateway Plaza) is charged twice. Consumed by
-    /// `LandSequencingPolicy`, which subtracts this magnitude.
+    /// carrying both riders (Gateway Plaza) is charged twice. A land ranked by
+    /// the root's land preference is charged once instead, when it is below the
+    /// best. Consumed by `LandSequencingPolicy`, which subtracts this magnitude.
     #[serde(default = "default_land_tempo_rider_penalty")]
     pub land_tempo_rider_penalty: f64,
     /// Pay-life COUNT at or above which a self-cost activation whose payoff is
@@ -984,17 +985,10 @@ fn default_self_cost_counter_replacement_prevented_penalty() -> f64 {
     3.0
 }
 
-/// 8.0 = mid-`critical` band. Sized for the HEURISTIC branch, which adds the tactical score RAW:
-/// it turns the measured 0.5-vs-0.4 coinflip on a GUARANTEED win into ~88% declare at VeryEasy
-/// (T = 4.0) and ~98% at Easy (T = 2.0). That is the branch where nothing else can differentiate
-/// the two candidates.
-///
-/// On the SEARCH branch (Medium and up) the score is multiplied by `tactical_weight`: 0.1 at a
-/// quiesced `LoopShortcut` node, or 0.35 if an opponent's object is on the stack (the offer is
-/// raised at a priority window, which does not imply an empty stack). So this becomes a
-/// +0.8..+2.8 move-ordering / tie-break nudge on top of the beam's own continuation value, which
-/// already sees the CR 104.2a crown. It is deliberately NOT sized to dominate that value, and
-/// deliberately NOT saturated to `CRITICAL_MAX`: a VeryEasy AI is allowed to miss a free win.
+/// 8.0 = mid-`critical` band. A proposer answers its own offer by the best admitted score on
+/// every difficulty (`search.rs`'s `proposer_loop_answer`), so any positive bonus makes a
+/// winning declare outrank the neutral decline there; the magnitude matters only where the
+/// scorer folds the policy into a wider score (beam interior nodes, rollout priors).
 ///
 /// The symmetric losing case is a `Reject` (`-inf`), which is temperature- AND weight-IMMUNE
 /// (`-inf * 0.1 == -inf * 0.35 == -inf`; `exp(-inf / T) == 0` for every T > 0) — no difficulty
