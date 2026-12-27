@@ -6549,7 +6549,7 @@ mod oversized_publication {
         }
     }
 
-    /// CR 732.2a + CR 732.2c: P0 declares the take of `offer` at `count` and every human seat
+    /// CR 733.2a + CR 733.2c: P0 declares the take of `offer` at `count` and every human seat
     /// accepts it, while every connected seat reads its socket and pings each 5 s. During the
     /// command that runs the take (the declaration when no human answers it, else the last
     /// accept) P0 asks for an export and the holder sends a burst then a correlated action. The
@@ -6682,7 +6682,7 @@ mod oversized_publication {
         count
     }
 
-    /// CR 732.2a: the default count of the Smaug the Impenetrable + Mayhem Devil loop, 1000,
+    /// CR 733.2a: the default count of the Smaug the Impenetrable + Mayhem Devil loop, 1000,
     /// taken in full by a human accept over real sockets. Each repetition is Mayhem Devil's 1
     /// damage to Smaug (CR 120.3e), so Smaug's damage rises by 1000.
     /// Run: `cargo nextest run -p phase-server --cargo-profile server-release --run-ignored only
@@ -6867,7 +6867,7 @@ mod oversized_publication {
         assert_eq!(bears.len(), exiled);
     }
 
-    /// CR 732.2a + CR 732.2c: the take an accept runs, at a bound its frames exceed.
+    /// CR 733.2a + CR 733.2c: the take an accept runs, at a bound its frames exceed.
     async fn declare_and_accept_withheld(
         table: &NativeTable,
         declarer: &mut ClientSocket,
@@ -9010,7 +9010,7 @@ mod oversized_publication {
             });
         }
 
-        /// Under turn control (CR 723.5 / Mindslaver), the controlling seat is the
+        /// Under turn control (CR 724.5 / Mindslaver), the controlling seat is the
         /// authorized submitter for the semantic payer. When the controller submits
         /// the first of two required sayings and then stops, authoritative expiry
         /// resolves the submitter under the session lease, drains the controlling seat's

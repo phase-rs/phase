@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the CR 733 P0 mutation/reachability census generator.
+"""Tests for the CR 734 P0 mutation/reachability census generator.
 
 The generator (`cr733_mutation_census.py`) is an over-approximate inventory, so
 the risk is not that it misses a subtle case but that a detector fires on the
@@ -167,7 +167,7 @@ class WriteSiteTests(unittest.TestCase):
         self.assertEqual(fields_of(sites, "write"), ["life", "turn_number"])
 
     def test_every_compound_assignment_operator_is_a_write(self) -> None:
-        # CR 733 census: the write family is every compound assignment, not just
+        # CR 734 census: the write family is every compound assignment, not just
         # `+=`/`-=`. `state.layers_read_current_step |= read;` in
         # `flush_layers_with_retirement_owner` is the reported miss (#10403).
         for op in ("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="):

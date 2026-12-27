@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""CR 733 Phase-P0 reachability + mutation/write census generator (tooling only).
+"""CR 734 Phase-P0 reachability + mutation/write census generator (tooling only).
 
-The CR 733 resolved-command-journal prerequisite (Phase P0) requires a checked
+The CR 734 resolved-command-journal prerequisite (Phase P0) requires a checked
 inventory of everything the ability-cost / mana-ability / replacement-drain
 closure can *do* to game state, so that Plan 04's architecture remediation can
 later assign every mutation primitive and `GameState` field write to exactly one

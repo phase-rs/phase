@@ -41,7 +41,7 @@
 # coordinate breaks the attachment, which is what keeps
 #     // CR 109.5: `entry_controller_matches` (`fn` at `:406`) answers …
 # unflagged. So does a CR token that FOLLOWS the coordinate, as in
-#     /// | `transformed` (`:261`, CR 712.8a) | …
+#     /// | `transformed` (`:261`, CR 712.6a) | …
 #
 # WHAT THAT RULE COSTS: a SOURCE coordinate written immediately after a CR
 # citation IS matched, because nothing in the line says which file the numeral
@@ -176,7 +176,7 @@ cat > "$control_dir/control.rs" <<'FIXTURE'
 /// :2793) — flagged: the break falls inside the parenthetical.
 // CR 704.5aa (:5554): flagged — the document's one two-character sub-rule letter.
 // The `zone_pipeline` mover (`:481`) must NOT fire — source coordinate, no CR token.
-/// | `transformed` (`:261`, CR 712.8a) | must NOT fire — the CR token FOLLOWS it.
+/// | `transformed` (`:261`, CR 712.6a) | must NOT fire — the CR token FOLLOWS it.
 // CR 109.5: `entry_controller_matches` (`fn` at `:406`) must NOT fire — prose between.
 // `casting.rs`'s builder (~line 13627, "CR 303.4a: ...") must NOT fire — source line.
 // CR 603.3b (#531) and CR 601/602 must NOT fire — an issue number and a rule pair.

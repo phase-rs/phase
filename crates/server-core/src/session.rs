@@ -1161,7 +1161,7 @@ impl GameSession {
         let format_config = self.seated_format_config(player_count);
         let match_config = self.state.match_config;
         self.state = GameState::new(format_config, player_count, rand::rng().random());
-        // CR 732.2a: re-read the immutable match config (incl. the combo-detector
+        // CR 733.2a: re-read the immutable match config (incl. the combo-detector
         // opt-in) so a Bo3 rematch keeps a consistent detector across games. Bo3 is
         // 2-player-only; `loop_detection` is player-count-agnostic.
         let match_config = if player_count == 2 {
@@ -2698,7 +2698,7 @@ impl GameSession {
         }
         self.revived_absent_seats.remove(&player);
         self.connected[player.0 as usize] = false;
-        // CR 732.2a: a departed client sends no release, so its seat's window closes here.
+        // CR 733.2a: a departed client sends no release, so its seat's window closes here.
         self.state
             .set_loop_recording_key(player, LoopRecordingKey::Released);
         // Queue host-stamped presence; the admitted contest driver applies it.
@@ -3161,7 +3161,7 @@ impl SessionManager {
         display_names[0] = display_name;
 
         let mut state = GameState::new(format_config, player_count, rand::rng().random());
-        // CR 732.2a: Bo3 is inherently 2-player, but the combo-detector opt-in is
+        // CR 733.2a: Bo3 is inherently 2-player, but the combo-detector opt-in is
         // player-count-agnostic (infinite loops are a Commander staple), so carry
         // `loop_detection` through for any table size while resetting `match_type`.
         // `set_match_config` is the single authority that projects the opt-in onto
@@ -4363,7 +4363,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a (#4603 opt-in, Best-of-N): the combo-detector opt-in lives on the
+    /// CR 733.2a (#4603 opt-in, Best-of-N): the combo-detector opt-in lives on the
     /// immutable `MatchConfig` and is projected onto `GameState::loop_detection` by
     /// `set_match_config` at BOTH game creation AND the between-games rebuild, so a Bo3
     /// match keeps a consistent detector across every game. No mid-game action can flip
@@ -8035,7 +8035,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
+    /// CR 733.2a: an AI seat's due loop-recording key is AI work on its own, so a run whose
     /// only work is the key reports its own-turn hold while a human holds priority.
     #[test]
     fn an_ai_run_whose_only_work_is_a_key_reports_it() {
@@ -8069,7 +8069,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: a disconnect releases the seat's key, whether it was held before or by a
+    /// CR 733.2a: a disconnect releases the seat's key, whether it was held before or by a
     /// message that landed just before the socket closed; a reconnect does not press it again,
     /// and another seat's hold stands.
     #[test]
@@ -8124,7 +8124,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a: the engine's checked restore releases every key, so none comes back held.
+    /// CR 733.2a: the engine's checked restore releases every key, so none comes back held.
     #[test]
     fn a_restored_session_holds_no_loop_recording_key() {
         use engine::types::game_state::LoopDetectionMode;
@@ -8153,7 +8153,7 @@ mod tests {
         assert!(!restored.state.records_loops_for(PlayerId(0)));
     }
 
-    /// CR 732.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
+    /// CR 733.2a: a key is live input, so it is admitted during a takeback vote; a declined vote
     /// leaves the release standing. Every other action stays frozen.
     #[test]
     fn a_release_during_a_takeback_vote_is_applied() {
