@@ -875,6 +875,88 @@ fn trinisphere_does_not_count_for_an_ability() {
     assert_eq!(runner.life(P0), 18);
 }
 
+/// Activates the only ability of `card` in `zone` beside `permanents` at 20 life, and answers the
+/// prompt for its Phyrexian symbol. The life that is left, and the permanents that are tapped.
+fn activate_from(
+    zone: Zone,
+    card: &str,
+    permanents: &[&str],
+    answer: ShardChoice,
+) -> (i32, Vec<String>) {
+    let mut board = board_against(&["Grizzly Bears"; 2], zone, card, permanents, 20);
+    let activation = legal_actions(board.runner.state()).into_iter().find(
+        |action| matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == board.spell),
+    );
+    let activation = activation.unwrap_or_else(|| panic!("{card} is offered with {permanents:?}"));
+    board.runner.act(activation).expect("the offer is legal");
+    while !matches!(
+        board.runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ) {
+        if let WaitingFor::PhyrexianPayment { .. } = board.runner.state().waiting_for {
+            let choices = vec![answer];
+            board.answer(GameAction::SubmitPhyrexianChoices { choices });
+            continue;
+        }
+        let mut answers = legal_actions(board.runner.state());
+        answers.retain(|answer| !matches!(answer, GameAction::CancelCast));
+        board.answer(answers.swap_remove(0));
+    }
+    assert_eq!(board.count(Zone::Exile, card), 1);
+    let (life, floating, tapped) = board.resources();
+    assert_eq!(floating, 0);
+    let objects = &board.runner.state().objects;
+    let tapped = tapped.iter().map(|id| objects[id].name.clone()).collect();
+    (life, tapped)
+}
+
+#[test]
+fn trinisphere_does_not_count_for_plotting() {
+    // Fblthp, Lost on the Range: "The top card of your library has plot. The plot cost is equal to
+    // its mana cost." Plotting Gut Shot ({R/P}) is a special action (CR 116.2k).
+    let fblthp = ["Trinisphere", "Fblthp, Lost on the Range"];
+    let with_mountain = [fblthp[0], fblthp[1], "Mountain"];
+    let plot =
+        |permanents: &[&str], answer| activate_from(Zone::Library, "Gut Shot", permanents, answer);
+    assert_eq!(plot(&with_mountain, PayMana), (20, vec!["Mountain".into()]));
+    assert_eq!(plot(&with_mountain, PayLife), (18, vec![]));
+    assert_eq!(plot(&fblthp, PayLife), (18, vec![]));
+    // A spell still costs three mana there.
+    let mut sources = with_mountain.to_vec();
+    assert!(board("Gut Shot", &sources, 20).offer().is_none());
+    sources.extend(["Mountain"; 2]);
+    let mut gut_shot = board("Gut Shot", &sources, 20);
+    assert_eq!(gut_shot.cast(&[ManaOrLife], &[PayLife]), 2);
+    assert_eq!(gut_shot.mana_spent(), 3);
+}
+
+#[test]
+fn trinisphere_does_not_count_for_an_ability_from_the_graveyard() {
+    // Varolz, the Scar-Striped: "Each creature card in your graveyard has scavenge. The scavenge
+    // cost is equal to its mana cost." Cathedral Membrane costs {1}{W/P}.
+    let varolz = [
+        "Trinisphere",
+        "Varolz, the Scar-Striped",
+        "Plains",
+        "Plains",
+    ];
+    let scavenge = |permanents: &[&str], answer| {
+        activate_from(Zone::Graveyard, "Cathedral Membrane", permanents, answer)
+    };
+    let plains = vec!["Plains".to_owned(); 2];
+    assert_eq!(scavenge(&varolz, PayMana), (20, plains));
+    assert_eq!(scavenge(&varolz[..3], PayLife), (18, vec!["Plains".into()]));
+}
+
+#[test]
+fn a_targeted_spell_with_improvise_is_offered_for_three_mana_beside_trinisphere() {
+    // Inspiring Statuary: "Nonartifact spells you cast have improvise." Trinisphere can be tapped
+    // for that too, once the total is locked in (CR 601.2f).
+    let sources = ["Trinisphere", "Inspiring Statuary", "Memnite"];
+    assert!(board("Gut Shot", &sources[..2], 20).offer().is_none());
+    assert!(board("Gut Shot", &sources, 20).offer().is_some());
+}
+
 /// P0's main phase with `permanents` and a spell in hand that `add_spell` makes, for cards that
 /// aren't in the fixture.
 fn board_with(permanents: &[&str], add_spell: impl FnOnce(&mut GameScenario) -> ObjectId) -> Board {
@@ -943,6 +1025,7 @@ fn compleated_counts_the_symbol_beside_trinisphere() {
     let helm = "Helm of Awakening";
     let sources = ["Trinisphere", helm, helm, "Forest", "Island"];
     let mut tamiyo = board("Tamiyo, Compleated Sage", &sources, 20);
+    // Two mana are enough here, although the minimum should make it three.
     assert_eq!(tamiyo.cast(&[LifeOnly], &[PayLife]), 2);
     let spell = &tamiyo.runner.state().objects[&tamiyo.spell];
     assert_eq!(spell.phyrexian_life_paid, 1);

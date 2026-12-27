@@ -21805,14 +21805,12 @@ pub(super) fn life_counts_to_announce(
         .map(Iterator::collect)
 }
 
-/// Whether [`announce_life_under_minimum`] asks the prompt that `pending` is paused at.
-pub(super) fn announces_life_under_minimum(
-    state: &GameState,
-    player: PlayerId,
-    pending: &PendingCast,
-) -> bool {
-    let (spell_id, cost) = (pending.object_id, &pending.cost);
-    super::casting::life_payments_under_minimum(state, player, spell_id, cost).is_some()
+/// Whether [`announce_life_under_minimum`] asks the prompt that the pending cast is paused at.
+fn announces_life_under_minimum(state: &GameState, player: PlayerId) -> bool {
+    state.pending_cast.as_deref().is_some_and(|pending| {
+        let (spell_id, cost) = (pending.object_id, &pending.cost);
+        super::casting::life_payments_under_minimum(state, player, spell_id, cost).is_some()
+    })
 }
 
 /// CR 601.2f-h: Continue the cast whose player has announced to pay `by_life` Phyrexian symbols
@@ -21830,6 +21828,38 @@ fn pay_with_life_announced(
     // The total is final: nothing recomputes it from the cost with its Phyrexian symbols.
     pending.base_cost = None;
     pending.accepted_cost_reductions.clear();
+    if pending.payment_mode != CastPaymentMode::Manual {
+        // Decided before the life is paid, because a replacement effect can interrupt that.
+        let life = super::casting::PaymentReservation::life(2 * by_life as u32);
+        let paid = super::casting::reserved_payment_state(state, player, &life);
+        let paid = paid.as_ref().unwrap_or(state);
+        let (cost, none) = (&pending.cost, HashSet::new());
+        let life = super::players::team_life_total(paid, player);
+        match super::casting::life_after_auto_tap(paid, player, spell_id, cost, &none) {
+            // Auto-tap would take the player's last life, or finds no way: the player taps.
+            Some(left) if by_life > 0 && left <= 0 && left < life => {
+                pending.payment_mode = CastPaymentMode::Manual;
+            }
+            None if !super::casting::can_feasibly_pay_mana_cost(
+                paid,
+                player,
+                Some(spell_id),
+                cost,
+            ) =>
+            {
+                pending.payment_mode = CastPaymentMode::Manual;
+            }
+            // The offer chose the mode for less mana than the minimum. A source that is
+            // sacrificed may be needed now, and the player chooses that one.
+            _ if by_life > 0 => {
+                let sources = mana_sources::activatable_mana_source_selections(paid, player);
+                pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
+                    paid, player, spell_id, cost, &sources,
+                );
+            }
+            _ => {}
+        }
+    }
     let resume_at_resolution_depth = state.resolution_stack.len();
     if let Some(remaining_life_payments) = super::casting::pay_life_components(
         state,
@@ -21846,34 +21876,6 @@ fn pay_with_life_announced(
                 resume_at_resolution_depth,
             });
         return Ok(state.waiting_for.clone());
-    }
-    if pending.payment_mode != CastPaymentMode::Manual {
-        let (cost, none) = (&pending.cost, HashSet::new());
-        let life = super::players::team_life_total(state, player);
-        match super::casting::life_after_auto_tap(state, player, spell_id, cost, &none) {
-            // Auto-tap would take the player's last life, or finds no way: the player taps.
-            Some(left) if by_life > 0 && left <= 0 && left < life => {
-                pending.payment_mode = CastPaymentMode::Manual;
-            }
-            None if !super::casting::can_feasibly_pay_mana_cost(
-                state,
-                player,
-                Some(spell_id),
-                cost,
-            ) =>
-            {
-                pending.payment_mode = CastPaymentMode::Manual;
-            }
-            // The offer chose the mode for less mana than the minimum. A source that is
-            // sacrificed may be needed now, and the player chooses that one.
-            _ if by_life > 0 => {
-                let sources = mana_sources::activatable_mana_source_selections(state, player);
-                pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
-                    state, player, spell_id, cost, &sources,
-                );
-            }
-            _ => {}
-        }
     }
     finish_pending_cost_or_cast(state, player, pending, events)
 }
@@ -29535,12 +29537,13 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
     phyrexian_choices: &[crate::types::game_state::ShardChoice],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let announces_life = announces_life_under_minimum(state, player);
     let mut pending = state
         .pending_cast
         .take()
         .ok_or_else(|| EngineError::InvalidAction("No pending cast to finalize".to_string()))?;
     ensure_pending_spell_announcement_is_live(state, &pending)?;
-    if announces_life_under_minimum(state, player, &pending) {
+    if announces_life {
         let by_life = super::casting::symbols_paid_with_life(phyrexian_choices);
         return pay_with_life_announced(state, player, *pending, by_life, events);
     }

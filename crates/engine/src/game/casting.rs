@@ -30187,7 +30187,12 @@ pub(crate) fn life_payments_under_minimum(
     let least = total_with_life_announced(state, player, spell_id, cost, symbols);
     let all_mana = total_with_life_announced(state, player, spell_id, cost, 0);
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
-    let applies = spell.zone != Zone::Battlefield
+    // CR 602.2b + CR 702.170b: The pending payment can be that of an ability (scavenge) or a
+    // special action (plot) of the card instead. A minimum for spells doesn't raise that cost.
+    let is_activation = state.pending_cast.as_deref().is_some_and(|pending| {
+        pending.object_id == spell_id && pending.activation_ability_index.is_some()
+    });
+    let applies = !is_activation
         && !casting_costs::cost_has_x(&spell.mana_cost)
         && !spell.has_keyword(&Keyword::Compleated)
         && !mana_payment::cost_has_life_payable_shard(&all_mana, life_colors)
