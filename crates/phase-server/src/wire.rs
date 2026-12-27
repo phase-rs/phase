@@ -55,8 +55,8 @@ pub(crate) fn encode_json_message_sync(
 
 /// Prefixes every chunk but the last; serde_json escapes U+0000–U+001F, so a raw U+001E never
 /// appears in a server text frame.
-pub(crate) const CHUNK_CONTINUES: char = '\u{1e}';
 // Keep this aligned with client/src/services/nativeEngineSocket.ts.
+pub(crate) const CHUNK_CONTINUES: char = '\u{1e}';
 pub(crate) const MAX_CHUNKED_TEXT_FRAME_BYTES: usize = 1 << 20;
 
 /// Splits a text frame longer than `max` bytes into frames of at most `max` bytes.

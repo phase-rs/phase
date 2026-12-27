@@ -1751,6 +1751,7 @@ const KEPT_BOUNDED_BY_PLAYERS_OR_TYPES: &[&str] = &[
 /// Kept: live state whose entries leave with their subject, fire, or are recomputed.
 const KEPT_LIVE_STATE: &[&str] = &[
     "active_interaction_slots",
+    "staged_attack_declarations",
     "deferred_triggers",
     "delayed_triggers",
     "turns_to_skip",
