@@ -12,7 +12,7 @@
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::multispace0;
-use nom::combinator::value;
+use nom::combinator::{opt, value};
 use nom::sequence::preceded;
 use nom::Parser;
 
@@ -26,6 +26,7 @@ use crate::parser::oracle_ir::effect_chain::{
 };
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
+use crate::parser::oracle_nom::primitives as nom_primitives;
 use crate::parser::oracle_nom::target::chain_text_mentions_chosen_object;
 use crate::types::ability::{
     effect_has_stack_target_declaration, effect_variant_name, AbilityCondition, AbilityCost,
@@ -35,7 +36,7 @@ use crate::types::ability::{
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
     QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
-    TargetFilter, TypeFilter, TypedFilter,
+    TargetChoiceTiming, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::TargetSelectionConstraint;
 use crate::types::zones::Zone;
@@ -62,7 +63,7 @@ use super::lower::{
     fold_token_it_has_grants_into_token_statics, gate_other_revealed_card_on_multiplayer_reveal,
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
-    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount,
+    is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
     nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
@@ -102,12 +103,12 @@ use super::{
     rebind_plural_recall_delayed_payload_to_tracked_set, rebind_tracked_aggregate_to_chain_set,
     release_iteration_destination, resolve_difference_anaphor_in_ability,
     retarget_counter_additional_cost_to_target, rewrite_delayed_singular_recall_to_self,
-    rewrite_grant_parent_to_filter, rewrite_parent_targets_to_tracked_set,
-    rewrite_plural_library_recall_to_tracked_set, rewrite_rounding_mode,
-    rewrite_singular_battlefield_recall_to_self, rewrite_that_type_mana_instead,
-    scan_contains_phrase, singular_battlefield_recall, stamp_delayed_returns,
-    starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
-    starts_with_singular_subject_anaphor, try_fold_die_result_repeat_into_count,
+    rewrite_filter_parent_to_exiled_tracked_set, rewrite_grant_parent_to_filter,
+    rewrite_parent_targets_to_tracked_set, rewrite_plural_library_recall_to_tracked_set,
+    rewrite_rounding_mode, rewrite_singular_battlefield_recall_to_self,
+    rewrite_that_type_mana_instead, scan_contains_phrase, singular_battlefield_recall,
+    stamp_delayed_returns, starts_with_plural_recall_anaphor, starts_with_plural_subject_anaphor,
+    starts_with_singular_subject_anaphor, try_fold_roll_result_repeat_into_count,
     try_fold_token_repeat_into_count, wire_optional_cast_decline_fallback, PrintedColorCarrier,
     PrintedColorCarrierScope,
 };
@@ -1454,26 +1455,27 @@ fn damage_amount_reads_event_context(effect: &Effect) -> bool {
 }
 
 /// CR 615.5 + CR 609.7a + CR 609.7b: true when the chain's most recent
-/// `PreventDamage` is the one-shot TARGET-SOURCE shape — a
-/// `damage_source_filter` matching the shared
-/// `crate::types::ability::is_oneshot_target_source_prevent_shape` predicate
-/// (the single authority, also consumed by the resolver discriminator in
-/// `prevent_damage::resolve`). The bare "prevented this way" rider folds into
-/// the shield only for this root; other prevention roots (Reverse Damage's
-/// `ChosenDamageSource`, Comeuppance's color-axis source filter, ...) keep
-/// their bare rider as an independent `SequentialSibling`.
-fn is_oneshot_target_source_prevent_chain(defs: &[AbilityDefinition]) -> bool {
+/// `PreventDamage` is spent by one damage event: its `lifetime` is
+/// `OneOpportunity` (CR 615.8 — Reverse Damage, Bone Mask), or its
+/// `damage_source_filter` has the target-source shape of
+/// `crate::types::ability::is_oneshot_target_source_prevent_shape` (Awe Strike).
+/// `prevent_damage::resolve` reads the same two facts. The bare "prevented this
+/// way" rider folds into the shield only for these roots; a turn-long root
+/// (Comeuppance) keeps its bare rider as an independent `SequentialSibling`.
+fn is_one_opportunity_prevent_chain(defs: &[AbilityDefinition]) -> bool {
     defs.iter()
         .rfind(|d| matches!(&*d.effect, Effect::PreventDamage { .. }))
         .is_some_and(|d| {
             matches!(
                 &*d.effect,
                 Effect::PreventDamage {
-                    damage_source_filter: Some(source_filter),
+                    lifetime,
+                    damage_source_filter,
                     ..
-                } if crate::types::ability::is_oneshot_target_source_prevent_shape(
-                    source_filter
-                )
+                } if lifetime.is_one_opportunity()
+                    || damage_source_filter.as_ref().is_some_and(
+                        crate::types::ability::is_oneshot_target_source_prevent_shape
+                    )
             )
         })
 }
@@ -1536,14 +1538,8 @@ fn is_oneshot_target_source_prevent_chain(defs: &[AbilityDefinition]) -> bool {
 ///    rider folds and works (`tests/integration/awe_strike_prevention.rs`,
 ///    +3 through a real combat step). What this conjunct leaves out is the bare
 ///    scalar rider, which is already owned by the adjacent
-///    `is_oneshot_target_source_prevent_chain` arm — whose coverage is narrower
-///    than the class: Reverse Damage's `ChosenDamageSource` chain root is
-///    refused there and the card consequently never pays off its CR 615.5 life
-///    gain (measured broken in
-///    `tests/integration/printed_damage_prevention_survives_turn.rs`, the
-///    assertion "the shield must prevent the chosen source's damage in its own
-///    turn"). Fixing that is separate work; this predicate must not change its
-///    behaviour. Deliberately NOT `damage_amount_reads_event_context`, which
+///    `is_one_opportunity_prevent_chain` arm (Awe Strike, Reverse Damage).
+///    Deliberately NOT `damage_amount_reads_event_context`, which
 ///    walks EFFECT quantities and would therefore admit Reverse Damage.
 /// 2. TEXTUAL — the quantifier is BOUND to the prevention anaphor, not merely
 ///    co-located with it (#8849). Conjunct 1 reads a `repeat_for` that
@@ -1753,6 +1749,76 @@ fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefin
                 exclude: None,
             },
         });
+    }
+}
+
+/// CR 608.2c + CR 608.2d: Bind the "that many" / "that much" of the instruction
+/// right after a lone *"choose a number between …"* to the chosen number:
+/// "choose a number between 1 and 5. Flip that many coins." (Yusri, Fortune's
+/// Flame), "Choose a number between 0 and 13. Each player sacrifices that many
+/// creatures" (By Invitation Only).
+///
+/// Left alone, `EventContextAmount` reads the surrounding trigger event (for
+/// Yusri the number of attackers) or, for a spell, nothing.
+///
+/// Refused when the choice is made by several players or several times, or when
+/// an earlier clause also chose a number: "that many" then has no single
+/// antecedent here. With one choice made, the maximum over all players is that
+/// number, whoever made it, also inside a "each player" iteration that rebinds
+/// the controller.
+fn bind_lone_chosen_number(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    let mut number_choices = prior.iter().enumerate().filter(|(_, d)| {
+        matches!(
+            &*d.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::NumberRange { .. },
+                ..
+            }
+        )
+    });
+    let (Some((index, choice)), None) = (number_choices.next(), number_choices.next()) else {
+        return;
+    };
+    if index + 1 != prior.len() || choice.player_scope.is_some() || choice.repeat_for.is_some() {
+        return;
+    }
+    if let Some(count) = def.effect.count_expr_mut() {
+        count.rebind_event_context_amount(&QuantityRef::PlayerChosenNumber {
+            player: PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Max,
+                exclude: None,
+            },
+        });
+    }
+}
+
+/// CR 608.2c: Bind the "that many" of a discard that opens its ability to the
+/// trigger event: "deals combat damage to a player, that player discards that
+/// many cards" (Dreamstealer), "you lose life, discard that many cards" (Marina
+/// Vendrell's Grimoire).
+///
+/// `parse_counted_discard` reads "that many" as the earlier instruction's result
+/// ("draw that many cards, then discard that many cards", Varina, Lich Queen).
+/// With no earlier instruction there is no such result, and the discard would
+/// read 0.
+fn bind_opening_discard_to_event(def: &mut AbilityDefinition, prior: &[AbilityDefinition]) {
+    if !prior.is_empty() {
+        return;
+    }
+    if let Effect::Discard {
+        count: QuantityExpr::Ref { qty },
+        ..
+    } = def.effect.as_mut()
+    {
+        if matches!(
+            qty,
+            QuantityRef::PreviousEffectAmount {
+                channel: DamageChannel::Total,
+                aggregate: AggregateFunction::Sum,
+            }
+        ) {
+            *qty = QuantityRef::EventContextAmount;
+        }
     }
 }
 
@@ -2082,6 +2148,33 @@ fn declares_published_object_target(effect: &Effect) -> bool {
             .is_some_and(|filter| !filter.is_context_ref() && !matches!(filter, TargetFilter::Any))
 }
 
+/// CR 115.10a + CR 608.2d: an exile whose object is chosen while the effect is
+/// applied, so no declared target carries the chosen object to later clauses.
+fn is_resolution_exile_pick(def: &AbilityDefinition) -> bool {
+    def.target_choice_timing == TargetChoiceTiming::Resolution
+        && matches!(
+            &*def.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+}
+
+/// Whether the first "counter(s) on ..." recipient printed in the clause is a
+/// bare object pronoun, as opposed to "that creature".
+fn counter_recipient_is_object_pronoun(clause_lower: &str) -> bool {
+    nom_primitives::scan_at_word_boundaries(clause_lower, |i| {
+        preceded(
+            alt((tag("counters on "), tag("counter on "))),
+            opt(nom_primitives::parse_object_recipient_pronoun),
+        )
+        .parse(i)
+    })
+    .flatten()
+    .is_some()
+}
+
 /// CR 207.2c + CR 608.2c: the "each other `<X>` that shares a color with it"
 /// population of a Radiance fan-out — a mass effect (Untap-all, `DamageAll`)
 /// whose filter is `SharesQuality { Color, ParentTarget }` and excludes "other"
@@ -2407,6 +2500,7 @@ fn is_delayed_source_zone_condition(condition: &StaticCondition) -> bool {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }
@@ -3801,6 +3895,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // CR 608.2c + CR 101.4: bind a "that much … to them" pair back to the
         // number the earlier player selection was made by (Itazura).
         bind_chosen_number_anaphor(&mut def, &defs);
+        // CR 608.2c: "choose a number …. Flip that many coins" (Yusri).
+        bind_lone_chosen_number(&mut def, &defs);
+        // CR 608.2c: "that player discards that many cards" (Dreamstealer).
+        bind_opening_discard_to_event(&mut def, &defs);
         if let Some(prev) = defs.last() {
             if def.sub_link == SubAbilityLink::ContinuationStep
                 && prev.sub_ability.is_none()
@@ -3827,12 +3925,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // CR 615.5: AWE STRIKE — "You gain life equal to the damage prevented
         // this way." is a BARE rider (no when/whenever/if prelude; the "this
         // way" binds to the preceding prevention sentence). It folds into the
-        // shield ONLY when the chain root's prevention is the one-shot
-        // target-source shape (`And { [ParentTargetSlot, Typed(creature)] }`
-        // damage_source_filter) — that is the Awe Strike class. Reverse Damage's
-        // chain root (`ChosenDamageSource`) must NOT fold: its bare rider stays a
-        // `SequentialSibling` (its "equal to the damage prevented this way"
-        // quantity still resolves via `last_effect_count`).
+        // shield ONLY when the chain root's prevention is spent by one damage
+        // event (CR 615.8): Awe Strike, Reverse Damage, Bone Mask.
         //
         // CR 615.5: INKSHIELD / BRACE FOR IMPACT / TEMPER / TEST OF FAITH — "For
         // each 1 damage prevented this way, <effect>" is a DISTRIBUTIVE rider
@@ -3852,8 +3946,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         };
         let is_prevented_this_way_rider = has_prevention
             && (explicit_prevention_gate.is_some()
-                || if is_oneshot_target_source_prevent_chain(&defs) {
-                    crate::parser::oracle_nom::prevention::scan_original_case_prevented_this_way_back_reference(
+                || if is_one_opportunity_prevent_chain(&defs) {
+                    crate::parser::oracle_nom::prevention::is_bare_prevented_this_way_rider(
                         clause_ir.source.fragment().unwrap_or_default(),
                     )
                 } else {
@@ -3996,7 +4090,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     .to_ascii_lowercase(),
             );
         if clause_ir.is_optional
-            && !matches!(&clause_ir.parsed.effect, Effect::SearchOutsideGame { .. })
+            && !matches!(
+                &clause_ir.parsed.effect,
+                Effect::SearchOutsideGame { count, .. } if count.is_up_to()
+            )
             && !matches!(
                 &clause_ir.parsed.effect,
                 Effect::GrantCastingPermission { .. }
@@ -4146,7 +4243,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .or_else(|| clause_ir.optional_player_actor.clone());
             }
         }
-        if matches!(&clause_ir.parsed.effect, Effect::SearchOutsideGame { .. }) {
+        if matches!(
+            &clause_ir.parsed.effect,
+            Effect::SearchOutsideGame { count, .. } if count.is_up_to()
+        ) {
             def.optional = false;
             def.optional_for = None;
             // CR 608.2d: no gate opens, so no announcer exists. Inert at runtime
@@ -4165,7 +4265,19 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                                 super::lower::strip_temporal_prefix(&lower).0,
                             ).is_ok()
                         }));
-            if matches!(*def.effect, Effect::TargetOnly { .. }) {
+            if is_won_flip_count(qty)
+                && defs
+                    .last()
+                    .is_some_and(|run| matches!(*run.effect, Effect::FlipCoins { .. }))
+                && (clause_ir.parsed.sub_ability.is_some()
+                    || !matches!(*def.effect, Effect::Draw { .. } | Effect::DealDamage { .. }))
+            {
+                // CR 705.2: "for each flip you win, <create a token>" (Flock of Rabid
+                // Sheep) stays the flip run's per-win branch:
+                // `consolidate_die_and_coin_defs` attaches it, and the run pays all
+                // wins of a token or counter reward together. A repeat here would
+                // apply it twice.
+            } else if matches!(*def.effect, Effect::TargetOnly { .. }) {
                 if let Some(sub) = def.sub_ability.as_mut() {
                     sub.repeat_for = Some(qty.clone());
                     sub.repeat_timing = clause_ir.repeat_timing;
@@ -4174,13 +4286,14 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     def.repeat_timing = clause_ir.repeat_timing;
                 }
             } else if clause_ir.parsed.sub_ability.is_none()
-                && try_fold_die_result_repeat_into_count(def.effect.as_mut(), qty)
+                && try_fold_roll_result_repeat_into_count(def.effect.as_mut(), qty)
             {
-                // CR 706.4 + CR 701.7a + CR 122.6: one batched creation /
-                // placement for every matching die result (Clown Car, Attempted
-                // Murder). Not limited to single-clause abilities: a die-result
-                // iteration binds no per-iteration referent, and the folded batch
-                // still publishes every created token to `last_created_token_ids`.
+                // CR 706.4 + CR 705.2 + CR 701.7a + CR 122.6: one batched creation,
+                // placement, draw or damage for every matching result (Clown Car,
+                // Attempted Murder, Yusri). Not limited to single-clause abilities: a
+                // result iteration binds no per-iteration referent, and the folded
+                // batch still publishes every created token to
+                // `last_created_token_ids`.
             } else if (ir.clauses.len() == 1 || has_delayed_copy_cleanup)
                 && clause_ir.parsed.sub_ability.is_none()
                 && try_fold_token_repeat_into_count(def.effect.as_mut(), qty)
@@ -4918,6 +5031,26 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 {
                     for current in &mut current_defs {
                         rewrite_grant_parent_to_filter(&mut current.effect, &filter);
+                    }
+                }
+            }
+
+            // CR 400.7j + CR 608.2c: in "exile a card from your hand and put a counter on
+            // it", "it" is the card this effect just exiled. The pick was not a target
+            // (CR 115.10a), so read it from the chain's exiled set. This applies only to
+            // an unconditional continuation with a bare object-pronoun counter recipient.
+            if env
+                .resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+                .is_some_and(|index| is_resolution_exile_pick(&defs[index]))
+                && counter_recipient_is_object_pronoun(&source_text_lower)
+            {
+                for current in &mut current_defs {
+                    if current.sub_link == SubAbilityLink::ContinuationStep
+                        && current.condition.is_none()
+                    {
+                        if let Effect::PutCounter { target, .. } = &mut *current.effect {
+                            rewrite_filter_parent_to_exiled_tracked_set(target);
+                        }
                     }
                 }
             }
@@ -5715,7 +5848,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
-    if matches!(&*result.effect, Effect::SearchOutsideGame { .. }) {
+    if matches!(
+        &*result.effect,
+        Effect::SearchOutsideGame { count, .. } if count.is_up_to()
+    ) {
         result.optional = false;
         result.optional_for = None;
     }

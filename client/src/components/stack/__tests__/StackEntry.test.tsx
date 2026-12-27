@@ -1,21 +1,26 @@
 import { act } from "react";
 import { AnimatePresence } from "framer-motion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 import { StackEntry } from "../StackEntry.tsx";
 import { StackPanelLeavingContext } from "../stackPanelLeaving.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
+import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
-import type { GameState, StackEntry as StackEntryType } from "../../../adapter/types.ts";
+import type { GameObject, GameState, StackEntry as StackEntryType, StackEntryDisplay } from "../../../adapter/types.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import projectedElectrolyze from "../../../test/fixtures/electrolyze-spectator-stack.json";
 import {
   buildChooseXValueWaitingFor,
   buildCopyTargetSlot,
+  buildFormatConfig,
   buildGameState,
   buildPendingCast,
+  buildPlayer,
   buildPriorityWaitingFor,
   buildStackEntry,
   buildTargetSelectionProgress,
@@ -62,6 +67,62 @@ describe("StackEntry", () => {
 
   afterEach(() => {
     cleanup();
+  });
+
+  describe("while a copy of the source is on its way to the entry", () => {
+    const FIRST = 71;
+    const SECOND = 72;
+    const THIRD = 73;
+    const ability = buildStackEntry({
+      id: FIRST, source_id: 42, controller: 0,
+      kind: { type: "ActivatedAbility", data: { source_id: 42, ability: { targets: [], description: "{R}: This creature gets +1/+0 until end of turn." } } },
+    });
+    const show = (props: { groupedObjectIds?: number[]; failedIds?: ReadonlySet<number> } = {}) => {
+      useGameStore.setState({
+        gameState: createGameState({ objects: buildObjectMap(buildGameObject({
+          id: 42, name: "Shivan Dragon", power: 5, toughness: 5, keywords: ["Flying"],
+          mana_cost: { type: "Cost", shards: ["Red", "Red"], generic: 4 },
+          card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Dragon"] },
+        })), stack: [ability] }),
+      });
+      return render(<StackEntry calloutOpen entry={ability} groupedObjectIds={[FIRST, SECOND]} groupCount={2}
+        index={0} isTop={false} cardSize={{ width: 112, height: 156 }} {...props} />);
+    };
+    /** The text bubble looks for its place on the frame after it mounts. */
+    const placed = () => act(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+    });
+    const count = () => screen.queryByTestId("stack-group-count")?.textContent;
+    afterEach(() => {
+      for (const id of [FIRST, SECOND, THIRD]) useAnimationStore.getState().unveilFlight(id);
+    });
+
+    it("counts a new member of the group once its own copy lands", async () => {
+      useAnimationStore.getState().veilFlight(SECOND);
+      show();
+      await placed();
+      expect(count()).toBeUndefined();
+      expect(screen.queryByTestId("stack-callout"), "the entry already there keeps its text").not.toBeNull();
+      act(() => useAnimationStore.getState().unveilFlight(SECOND));
+      expect(count()).toBe("×2");
+    });
+
+    it("counts a member out once when its targets turn illegal before its copy lands", () => {
+      useAnimationStore.getState().veilFlight(THIRD);
+      // The panel's own count has already dropped the failed member.
+      show({ groupedObjectIds: [FIRST, SECOND, THIRD], failedIds: new Set([THIRD]) });
+      expect(count()).toBe("×2");
+    });
+
+    it("shows a hidden entry's text only with the entry", async () => {
+      useAnimationStore.getState().veilFlight(FIRST);
+      show();
+      await placed();
+      expect(screen.queryByTestId("stack-callout")).toBeNull();
+      act(() => useAnimationStore.getState().unveilFlight(FIRST));
+      await placed();
+      expect(screen.queryByTestId("stack-callout")).not.toBeNull();
+    });
   });
 
   it("renders the live pending_cast cost for an in-flight X spell instead of the printed base cost", () => {
@@ -1512,6 +1573,179 @@ describe("StackEntry", () => {
 
       expect(entryNode()).toHaveAttribute("data-grouped-ids", "77 78");
       expect(entryNode()!.style.visibility).toBe("");
+    });
+  });
+
+  it("shows the yield bell to both seated and knocked-out players and hides it from a watcher", async () => {
+    const source = buildGameObject({
+      id: 50, card_id: 9, owner: 1, controller: 1, name: "Elvish Visionary",
+      zone: "Battlefield", power: 1, toughness: 1, base_power: 1, base_toughness: 1,
+      card_types: { core_types: ["Creature"], subtypes: ["Elf", "Shaman"], supertypes: [] },
+      mana_cost: { type: "Cost", shards: ["Green"], generic: 1 }, color: ["Green"], base_color: ["Green"],
+    });
+    const entry = buildStackEntry({
+      id: 88,
+      source_id: source.id,
+      controller: 1,
+      kind: {
+        type: "TriggeredAbility",
+        data: {
+          source_id: source.id,
+          ability: { targets: [], source_card_id: source.card_id },
+          source_name: source.name,
+          description: "When this creature enters, draw a card.",
+        },
+      },
+    });
+    const gameState = createGameState({
+      players: [buildPlayer({ id: 0 }), buildPlayer({ id: 1 }), buildPlayer({ id: 2 })],
+      seat_order: [0, 1, 2],
+      format_config: buildFormatConfig({ format: "FreeForAll", max_players: 6 }),
+      battlefield: [source.id], objects: buildObjectMap(source), stack: [entry],
+      active_player: 1, priority_player: 1,
+      waiting_for: buildPriorityWaitingFor({ data: { player: 1 } }),
+    });
+    const previous = useMultiplayerStore.getState();
+    const mountFor = (mode: "online" | "spectate", eliminated: boolean) => {
+      const state = eliminated ? {
+        ...gameState,
+        players: [buildPlayer({ id: 0, life: 0, is_eliminated: true }), ...gameState.players.slice(1)],
+        eliminated_players: [0],
+      } : gameState;
+      act(() => {
+        useMultiplayerStore.setState({
+          activePlayerId: mode === "spectate" ? SPECTATOR_PLAYER_ID : 0,
+          isSpectator: eliminated || mode === "spectate",
+        });
+        useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: mode });
+      });
+      return render(<StackEntry calloutOpen entry={entry} index={0} isTop cardSize={{ width: 120, height: 168 }} />);
+    };
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.stackEntry === String(entry.id)
+        ? new DOMRect(500, 60, 120, 168)
+        : originalRect.call(this);
+    });
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "stack-callout" ? 180 : 0;
+    });
+    const placedCallout = async () => {
+      const callout = await screen.findByTestId("stack-callout");
+      // Placement controls visibility independently of the entrance animation.
+      await waitFor(() => expect(callout.style.visibility).toBe("visible"));
+      return within(callout);
+    };
+    try {
+      for (const eliminated of [false, true]) {
+        const player = mountFor("online", eliminated);
+        expect((await placedCallout()).getByRole("button", { name: "Auto-pass this trigger" })).toBeInTheDocument();
+        player.unmount();
+      }
+      mountFor("spectate", false);
+      expect((await placedCallout()).queryByRole("button", { name: "Auto-pass this trigger" })).not.toBeInTheDocument();
+    } finally {
+      cleanup();
+      rect.mockRestore();
+      height.mockRestore();
+      useMultiplayerStore.setState({ activePlayerId: previous.activePlayerId, isSpectator: previous.isSpectator });
+      useGameStore.setState({ gameMode: null });
+    }
+  });
+
+  describe("own-seat display names", () => {
+    const cardSize = { width: 120, height: 168 };
+
+    afterEach(() => {
+      useGameStore.setState({ gameMode: null });
+      useMultiplayerStore.setState({ playerNames: new Map() });
+    });
+
+    const controllerEntry = () => buildStackEntry({
+      id: 77,
+      source_id: 42,
+      controller: 0,
+      kind: {
+        type: "Spell",
+        data: { card_id: 1, actual_mana_spent: 1, ability: { targets: [{ Player: 0 }] } },
+      },
+    });
+
+    const bolt = buildGameObject({
+      id: 42, card_id: 1, name: "Lightning Bolt", zone: "Stack", entered_battlefield_turn: null,
+      card_types: { core_types: ["Instant"], subtypes: [], supertypes: [] },
+      mana_cost: { type: "Cost", shards: ["Red"], generic: 0 }, color: ["Red"], base_color: ["Red"],
+    });
+    const mountController = (gameMode: "ai" | "spectate") => {
+      const entry = controllerEntry();
+      const gameState = createGameState({
+        objects: buildObjectMap(bolt),
+        stack: [entry],
+      });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode });
+      });
+      render(<StackEntry entry={entry} index={0} isTop cardSize={cardSize} />);
+    };
+
+    it("names the controller to a watcher instead of calling seat 0 You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      mountController("spectate");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "Ada");
+      expect(screen.queryByTitle("You")).not.toBeInTheDocument();
+    });
+
+    it("falls back to the seat name for a watcher when the controller has no lobby name", () => {
+      mountController("spectate");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "Seat 1");
+    });
+
+    it("still calls the viewer's own controller You", () => {
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      mountController("ai");
+
+      expect(screen.getByTestId("stack-controller-name")).toHaveAttribute("aria-label", "You");
+      expect(screen.queryByTitle("Ada")).not.toBeInTheDocument();
+    });
+
+    it("names both of Electrolyze's player targets to a watcher", () => {
+      // Seat 0 cast Electrolyze at both players on turn 5, with its three lands tapped.
+      const { entry, object, details } = projectedElectrolyze as unknown as {
+        entry: StackEntryType;
+        object: GameObject;
+        details: StackEntryDisplay;
+      };
+      const lands = ["Island", "Mountain", "Mountain"].map((name, index) => buildGameObject({
+        id: 10 + index, card_id: 10 + index, name, zone: "Battlefield", tapped: true,
+        card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+        entered_battlefield_turn: [1, 3, 5][index],
+      }));
+      const gameState = createGameState({
+        turn_number: 5,
+        active_player: 0,
+        objects: buildObjectMap(object, ...lands),
+        battlefield: lands.map((land) => land.id),
+        stack: [entry],
+        derived: { stack_entry_details: { [entry.id]: details } },
+      });
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
+      act(() => {
+        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode: "spectate" });
+      });
+      render(
+        <StackEntry
+          entry={entry}
+          index={0}
+          isTop
+          cardSize={cardSize}
+          details={gameState.derived?.stack_entry_details?.[entry.id]}
+        />,
+      );
+
+      expect(screen.getByTestId("stack-targets-chip")).toHaveTextContent("\u2192 Ada, Grace");
+      expect(screen.queryByText(/You/)).not.toBeInTheDocument();
     });
   });
 });

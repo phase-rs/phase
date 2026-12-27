@@ -903,6 +903,7 @@ export interface GameProviderProps {
   /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
   launchAiSeats?: AiSeatMeta[];
   onWsEvent?: (event: WsAdapterEvent) => void;
+  onWatchFailed?: () => void;
   onP2PEvent?: (event: P2PAdapterEvent) => void;
   onReady?: () => void;
   onCardDataMissing?: () => void;
@@ -936,6 +937,7 @@ export function GameProvider({
   launchAiSeats,
   freshAiLaunch = false,
   onWsEvent,
+  onWatchFailed,
   onP2PEvent,
   onReady,
   onCardDataMissing,
@@ -955,6 +957,7 @@ export function GameProvider({
   // Refs for callback props — these are notifications that should never
   // cause the game setup effect to re-run.
   const onWsEventRef = useRef(onWsEvent);
+  const onWatchFailedRef = useRef(onWatchFailed);
   const onP2PEventRef = useRef(onP2PEvent);
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
@@ -966,6 +969,7 @@ export function GameProvider({
   // switch must not re-run the heavy initGame/resumeGame pipeline.
   const tRef = useRef(t);
   onWsEventRef.current = onWsEvent;
+  onWatchFailedRef.current = onWatchFailed;
   onP2PEventRef.current = onP2PEvent;
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
@@ -981,7 +985,7 @@ export function GameProvider({
     // cleanup have to share an effect. This is a deliberate re-division of the
     // name/avatar authority `setupDraftMatchAvatars` holds for 1v1 pod matches,
     // not the repair of an oversight: the modes above take their names from a
-    // LOBBY (hence `preservePlayerNames`), and a 1v1 pod match has neither a
+    // LOBBY or the server (hence `preservePlayerNames`), and a 1v1 pod match has neither a
     // lobby nor more than two seats. An N-seat Commander game has no lobby names
     // either — it has commanders, which is exactly what `setupCommanderAvatars`
     // already derives an N-player identity map from.
@@ -1080,7 +1084,10 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
-    const hasSession = loadWsSession() !== null;
+    // Names are not kept per game. A waiting room gets its own only with
+    // GameStarted, and must not show the last game's until then.
+    if (isOnline) useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
+    const hasSession = !isSpectate && loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 
     // AbortController threaded through the P2P setup pipeline (below).
@@ -1657,6 +1664,15 @@ export function GameProvider({
 
       // Track adapter for cleanup (needed for StrictMode double-mount)
       let wsAdapter: WebSocketAdapter | null = null;
+      let watchBootstrapped = false;
+      let watchRefusal: string | undefined;
+      const failWatch = () => {
+        wsAdapter?.dispose();
+        wsAdapter = null;
+        mpStore.setConnectionStatus("disconnected");
+        mpStore.showToast(watchRefusal ?? tRef.current("gameProvider.toasts.connectionFailed"));
+        onWatchFailedRef.current?.();
+      };
 
       // Password bridging: prefer sessionStorage over URL params so the
       // password never appears in the URL bar, browser history, or
@@ -1688,8 +1704,13 @@ export function GameProvider({
       const setupWs = async () => {
         if (cancelled) return;
         const reconnectSession = isReconnect ? loadWsSession() : null;
-        if (wsMode === "host" && !reconnectSession) {
-          // Online play is entered by a join code or a saved session; with neither there is no game to attach to.
+        if (!joinCode && !reconnectSession) {
+          // Online play is entered by a join code or a saved session, watching only by the code; without them
+          // there is no game to attach to.
+          if (isSpectate) {
+            failWatch();
+            return;
+          }
           useMultiplayerStore.getState().setConnectionStatus("disconnected");
           useMultiplayerStore.getState().showToast(tRef.current("gameProvider.toasts.connectionFailed"));
           onWsEventRef.current?.({ type: "reconnectFailed" });
@@ -1743,7 +1764,8 @@ export function GameProvider({
           serverUrl,
           wsMode,
           deck,
-          wsMode === "join" ? joinCode : undefined,
+          // A watcher names the game too: the adapter sends it in `SpectatorJoin`.
+          wsMode === "host" ? undefined : joinCode,
           wsMode === "join" ? password : undefined,
           undefined,
           useMultiplayerStore.getState().displayName || "Player",
@@ -1773,6 +1795,19 @@ export function GameProvider({
         // store action: its first board is the load.
         let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
+          // The initialization rejection owns the watch failure and redirect.
+          // Capture the server's reason before that promise settles.
+          if (isSpectate && !watchBootstrapped) {
+            if (event.type === "error" || event.type === "operationFailed") {
+              watchRefusal ??= event.message;
+              return;
+            }
+            if (event.type === "passwordRequired") {
+              watchRefusal ??= tRef.current("multiplayer:lobbyView.passwordRequired");
+              return;
+            }
+            if (event.type === "reconnectFailed") return;
+          }
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
             bindFreshJoinSleeve(event.playerId);
@@ -1811,9 +1846,12 @@ export function GameProvider({
             });
             useMultiplayerStore.getState().setConnectionStatus("connected");
             const wsState = event.snapshot.state;
+            // A watcher's active game is one of their own, not the one that ended here.
             if (
-              wsState.match_phase === "Completed"
-              || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              !isSpectate && (
+                wsState.match_phase === "Completed"
+                || (!wsState.match_phase && wsState.waiting_for.type === "GameOver")
+              )
             ) {
               clearActiveGame();
             }
@@ -1895,11 +1933,16 @@ export function GameProvider({
         } else {
           initGame(gameId, wsAdapter, undefined, undefined, undefined, matchConfig).then(() => {
             if (cancelled) return;
+            watchBootstrapped = true;
             useMultiplayerStore.getState().setConnectionStatus("connected");
             onReadyRef.current?.();
             audioManager.setContext("battlefield");
           }).catch((err) => {
             if (cancelled) return;
+            if (isSpectate) {
+              failWatch();
+              return;
+            }
             useMultiplayerStore.getState().setConnectionStatus("disconnected");
             if (isDeckRejectedError(err)) {
               onWsEventRef.current?.({ type: "deckRejected", reason: err.message });
@@ -1910,7 +1953,13 @@ export function GameProvider({
         }
       };
 
-      setupWs();
+      if (isSpectate) {
+        void setupWs().catch(() => {
+          if (!cancelled) failWatch();
+        });
+      } else {
+        void setupWs();
+      }
 
       return () => {
         cancelled = true;

@@ -261,7 +261,7 @@ describe.each([
       expect(button(/^Pay (squad|replicate|once more)/)).toBeTruthy();
       cleanup();
       vi.clearAllMocks();
-    } else if (name === "Bargain" || name === "Casualty") expect(frame.view).toBeDefined();
+    } else if (["Bargain", "Casualty", "Teamwork", "Conspire"].includes(name)) expect(frame.view).toBeDefined();
     else expect(frame.view).toBeUndefined();
     for (const view of [undefined, capturedDeclaration(primary).view]) for (const index of [0, 1]) {
       mount({ ...frame, view });

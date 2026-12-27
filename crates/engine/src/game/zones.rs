@@ -566,6 +566,85 @@ pub(crate) fn finish_object_departure(
         }
         state.layers_dirty.mark_full();
     }
+    // CR 400.7 + CR 707.2: a spell that became a copy (Kallist Rhoka) and leaves the
+    // stack without resolving onto the battlefield is its printed card again. CR
+    // 400.7a keeps the copy only for the permanent a permanent spell becomes.
+    if from == Zone::Stack && !matches!(to, Zone::Stack | Zone::Battlefield) {
+        if let Some(object) = state
+            .objects
+            .get_mut(&object_id)
+            .filter(|object| object.layer1_copy_effect.is_some())
+        {
+            object.revert_layered_characteristics_to_base();
+            state.layers_dirty.mark_full();
+        }
+    }
+}
+
+/// CR 712.8a + CR 708.9 + CR 710.2: give an object leaving `from` the face its card
+/// has in `to`: the front face of a double-faced card, the identity of a face-down
+/// one and the normal half of a flip card.
+pub(super) fn restore_card_face_on_exit(
+    object: &mut GameObject,
+    rules: CardIdentityRules,
+    from: Zone,
+    to: Zone,
+) {
+    // CR 712.8a + CR 400.7: A double-faced card uses its front face in zones other
+    // than the battlefield or stack.
+    // `swap_object_faces` stores the face shown on the battlefield or stack as
+    // its copiable values (CR 707.2), so the card in its new zone keeps no
+    // anthem, counter or granted ability in it.
+    if object.transformed && object.back_face.is_some() {
+        swap_object_faces(object);
+        object.transformed = false;
+    }
+
+    // CR 712.8a + CR 400.7: MDFC objects showing their back face revert to
+    // front face in any zone other than the stack or battlefield (back face is
+    // valid on the stack while the spell is being cast, and on the battlefield).
+    // `swap_object_faces` stores the face shown on the battlefield or stack as
+    // its copiable values (CR 707.2), so the card in its new zone keeps no
+    // anthem, counter or granted ability in it.
+    if object.modal_back_face
+        && to != Zone::Stack
+        && to != Zone::Battlefield
+        && object.back_face.is_some()
+    {
+        swap_object_faces(object);
+        object.modal_back_face = false;
+    }
+
+    // CR 708.9: A face-down permanent leaving the battlefield, or a
+    // face-down spell leaving the stack for a zone other than the battlefield,
+    // is revealed to all players. Restore its stored identity so public zones
+    // show the real card instead of a face-down 2/2 shell.
+    let face_down_component = rules == CardIdentityRules::Kept && object.is_face_down_component();
+    if (from == Zone::Battlefield && (object.face_down || face_down_component))
+        || (from == Zone::Stack && to != Zone::Battlefield && object.face_down)
+    {
+        object.face_down = false;
+        object.forget_face_down_marks();
+        if let Some(back_face) = object.back_face.take() {
+            apply_back_face_to_object(object, back_face);
+        }
+    }
+
+    // CR 710.4 + CR 110.5: A flipped permanent that leaves the battlefield
+    // retains no memory of its status, and in every zone other than the
+    // battlefield a flip card has only its normal characteristics
+    // (CR 710.2). Restore the normal half and clear the flipped status.
+    //
+    // Ordered AFTER the CR 708.9 face-down restore on purpose: a flipped
+    // permanent that was then turned face down (Ixidron, Cyber Conversion)
+    // shares this one `back_face` slot between both statuses.
+    // `effects::turn_face_down` keeps the flip stash (the normal half) in
+    // it, so the face-down restore above already puts the normal half back
+    // on the object; this call then only has to clear the flipped status
+    // (its `back_face == None` branch). Running it first would instead
+    // consume the flip stash and leave the face-down 2/2 shell to be
+    // restored into the graveyard.
+    crate::game::flip::revert_flip_on_zone_exit(object);
 }
 
 /// CR 400.7: the departing object's own state, and the per-object tables keyed
@@ -673,15 +752,7 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         // this never clobbers the initial set.
         obj_mut.split_from_merge_survivor = None;
 
-        // CR 712.8a + CR 400.7: Transformed permanents revert to front face on any
-        // zone exit (transform DFCs are only valid in transformed state on the battlefield).
-        // `swap_object_faces` stores the face shown on the battlefield or stack as
-        // its copiable values (CR 707.2), so the card in its new zone keeps no
-        // anthem, counter or granted ability in it.
-        if obj_mut.transformed && obj_mut.back_face.is_some() {
-            swap_object_faces(obj_mut);
-            obj_mut.transformed = false;
-        }
+        restore_card_face_on_exit(obj_mut, rules, from, to);
 
         // CR 601.2b + CR 400.7 (#7565): the cast conversation ends with any
         // move that is not onto the stack (resolve, counter, discard, bounce,
@@ -689,53 +760,6 @@ fn reset_departing_object(state: &mut GameState, object_id: ObjectId, from: Zone
         if to != Zone::Stack {
             obj_mut.cast_face_committed = false;
         }
-
-        // CR 712.8a + CR 400.7: MDFC objects showing their back face revert to
-        // front face in any zone other than the stack or battlefield (back face is
-        // valid on the stack while the spell is being cast, and on the battlefield).
-        // `swap_object_faces` stores the face shown on the battlefield or stack as
-        // its copiable values (CR 707.2), so the card in its new zone keeps no
-        // anthem, counter or granted ability in it.
-        if obj_mut.modal_back_face
-            && to != Zone::Stack
-            && to != Zone::Battlefield
-            && obj_mut.back_face.is_some()
-        {
-            swap_object_faces(obj_mut);
-            obj_mut.modal_back_face = false;
-        }
-
-        // CR 708.9: A face-down permanent leaving the battlefield, or a
-        // face-down spell leaving the stack for a zone other than the battlefield,
-        // is revealed to all players. Restore its stored identity so public zones
-        // show the real card instead of a face-down 2/2 shell.
-        let face_down_component =
-            rules == CardIdentityRules::Kept && obj_mut.is_face_down_component();
-        if (from == Zone::Battlefield && (obj_mut.face_down || face_down_component))
-            || (from == Zone::Stack && to != Zone::Battlefield && obj_mut.face_down)
-        {
-            obj_mut.face_down = false;
-            obj_mut.forget_face_down_marks();
-            if let Some(back_face) = obj_mut.back_face.take() {
-                apply_back_face_to_object(obj_mut, back_face);
-            }
-        }
-
-        // CR 710.4 + CR 110.5: A flipped permanent that leaves the battlefield
-        // retains no memory of its status, and in every zone other than the
-        // battlefield a flip card has only its normal characteristics
-        // (CR 710.2). Restore the normal half and clear the flipped status.
-        //
-        // Ordered AFTER the CR 708.9 face-down restore on purpose: a flipped
-        // permanent that was then turned face down (Ixidron, Cyber Conversion)
-        // shares this one `back_face` slot between both statuses.
-        // `effects::turn_face_down` keeps the flip stash (the normal half) in
-        // it, so the face-down restore above already puts the normal half back
-        // on the object; this call then only has to clear the flipped status
-        // (its `back_face == None` branch). Running it first would instead
-        // consume the flip stash and leave the face-down 2/2 shell to be
-        // restored into the graveyard.
-        crate::game::flip::revert_flip_on_zone_exit(obj_mut);
 
         clear_cast_origin_off_provenance_zones(obj_mut, to);
 
@@ -1551,12 +1575,23 @@ fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Z
     if from != Zone::Stack || to == Zone::Stack {
         return;
     }
-    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
-    if !object.base_static_definitions.contains(&canonical) {
+    if let Some(prohibition) = cast_counterprohibition(object) {
         object
             .static_definitions
-            .retain(|definition| *definition != canonical);
+            .retain(|definition| *definition != prohibition);
     }
+}
+
+/// CR 101.2: the "can't be countered" rules prohibition a cast bound to this spell
+/// (Cavern of Souls' mana), as opposed to one its own text prints.
+pub(crate) fn cast_counterprohibition(object: &GameObject) -> Option<StaticDefinition> {
+    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
+    (object
+        .static_definitions
+        .iter_all()
+        .any(|definition| *definition == canonical)
+        && !object.base_static_definitions.contains(&canonical))
+    .then_some(canonical)
 }
 
 pub fn apply_resolved_zone_change(
@@ -2248,10 +2283,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     }
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: the other direction of the same relationship — each
@@ -2262,6 +2294,8 @@ pub(crate) fn move_to_zone_with_entry_flags(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre_bump_incarnation),
         });
     }
 
@@ -3802,11 +3836,7 @@ impl LibraryReorderOperation {
             if surviving.is_empty() {
                 return None;
             }
-            reorder_within_library(state, owner, &surviving, None);
-            // A singleton is already retired above if its position changed.
-            if surviving.len() > 1 {
-                retire_reordered_library_reveals(state, &surviving);
-            }
+            place_ordered_library_bottom(state, owner, &surviving);
             return Some((owner, surviving));
         }
         for (player, before) in self.libraries {
@@ -3826,6 +3856,18 @@ impl LibraryReorderOperation {
             }
         }
         None
+    }
+}
+
+/// CR 701.20d: a private order ends reveals even if the pile stays in place.
+pub(crate) fn place_ordered_library_bottom(
+    state: &mut GameState,
+    owner: PlayerId,
+    ordered: &[ObjectId],
+) {
+    reorder_within_library(state, owner, ordered, None);
+    if ordered.len() > 1 {
+        retire_reordered_library_reveals(state, ordered);
     }
 }
 
@@ -4157,10 +4199,7 @@ pub fn move_to_library_at_index(
     );
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: mirrors the `move_to_zone` emit — the attachments
@@ -4169,6 +4208,8 @@ pub fn move_to_library_at_index(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre),
         });
     }
 
@@ -9408,6 +9449,7 @@ mod tests {
                 GameEvent::Unattached {
                     attachment_id,
                     old_target: crate::types::ability::TargetRef::Object(old_host),
+                    ..
                 } if *attachment_id == equipment && *old_host == host
             )),
             "host exit must announce the unattach: {events:?}"
@@ -9942,7 +9984,8 @@ mod tests {
                     event,
                     GameEvent::Unattached {
                         attachment_id,
-                        old_target
+                        old_target,
+                        ..
                     } if *attachment_id == aura
                         && *old_target == crate::types::ability::TargetRef::Object(host)
                 )

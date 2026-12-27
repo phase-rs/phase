@@ -202,5 +202,12 @@ fn an_effect_loss_records_its_reason_and_fires_loss_observers() {
         losses(&events),
         [(P2, BTreeSet::from([LossReason::EffectStatedLoss]))]
     );
+    let record = board.runner.state().game_record.get().as_ref();
+    let departures = &record.expect("the departure is recorded").departures;
+    assert_eq!(departures.len(), 1);
+    assert_eq!(
+        departures[0].players[0].reasons,
+        BTreeSet::from([LossReason::EffectStatedLoss])
+    );
     assert_observers_paid(board, life_before, hand_before);
 }

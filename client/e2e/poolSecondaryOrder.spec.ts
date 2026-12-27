@@ -60,7 +60,6 @@ async function startSealed(page: Page): Promise<void> {
   await page.getByRole("button", { name: `Fill the remaining 5 packs with ${SET_NAME}` }).click();
   await page.getByRole("button", { name: "Start Sealed", exact: true }).click();
   await page.getByRole("button", { name: "Open all packs", exact: true }).click();
-  await page.getByRole("button", { name: "View your pool", exact: true }).click();
   await page.getByRole("button", { name: "Build deck", exact: true }).click();
 }
 
@@ -192,7 +191,7 @@ async function verifyPoolBoard(page: Page, total: number) {
   return { highCount, lowCount };
 }
 
-test("Sealed deckbuilding orders and filters physical pool cards in WASM", async ({ page }) => {
+test("Sealed deckbuilding orders and filters physical pool cards in WASM", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await serveDraftData(page);
   await page.goto("/draft");

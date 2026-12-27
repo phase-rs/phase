@@ -25,7 +25,7 @@ fn declare_attackers_targets(
     Vec<AttackTarget>,
     std::collections::HashMap<engine::types::identifiers::ObjectId, Vec<AttackTarget>>,
 ) {
-    match build_declare_attackers_waiting_for(state) {
+    match build_declare_attackers_waiting_for(state, state.active_player) {
         WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets,
@@ -86,7 +86,8 @@ fn selectable_target_support_respects_caps_and_combat_alone_without_empty_fallba
         "the aggregate target list is the sorted union of selectable support"
     );
 
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     assert!(
         runner
             .act(GameAction::DeclareAttackers {
@@ -96,7 +97,8 @@ fn selectable_target_support_respects_caps_and_combat_alone_without_empty_fallba
             .is_err(),
         "strict validation still rejects a companion-dependent creature attacking alone"
     );
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(sole, AttackTarget::Player(P1))],
@@ -178,7 +180,8 @@ fn firkraag_goad_produces_selectable_target_support_for_searslicer() {
     runner.state_mut().active_player = P2;
     runner.state_mut().priority_player = P2;
     runner.state_mut().phase = Phase::DeclareAttackers;
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(firkraag, AttackTarget::Player(P0))],
@@ -220,7 +223,8 @@ fn firkraag_goad_produces_selectable_target_support_for_searslicer() {
     runner.state_mut().active_player = P0;
     runner.state_mut().priority_player = P0;
     runner.state_mut().phase = Phase::DeclareAttackers;
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     let (_, _, by_attacker) = declare_attackers_targets(runner.state());
     assert_eq!(
         by_attacker.get(&searslicer),
@@ -237,7 +241,8 @@ fn firkraag_goad_produces_selectable_target_support_for_searslicer() {
             .is_err(),
         "a goaded creature cannot be omitted when P1 is available"
     );
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     assert!(
         runner
             .act(GameAction::DeclareAttackers {
@@ -247,7 +252,8 @@ fn firkraag_goad_produces_selectable_target_support_for_searslicer() {
             .is_err(),
         "attacking the goader scores below the unchanged CR 508.1d free threshold"
     );
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(searslicer, AttackTarget::Player(P1))],

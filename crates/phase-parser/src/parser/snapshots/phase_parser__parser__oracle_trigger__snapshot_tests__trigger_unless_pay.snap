@@ -53,7 +53,7 @@ expression: def
       }
     },
     "payer": {
-      "type": "Controller"
+      "type": "OriginalController"
     }
   },
   "batched": false

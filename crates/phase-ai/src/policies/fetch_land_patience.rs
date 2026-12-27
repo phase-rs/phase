@@ -184,7 +184,7 @@ impl TacticalPolicy for FetchLandPatiencePolicy {
 /// True if `cost` sacrifices the source permanent itself (CR 701.21) — the
 /// signature of a one-shot fetch land. Recurses into composite costs so it
 /// matches "{T}, Sacrifice ~" and "{1}, {T}, Sacrifice ~" alike.
-fn cost_sacrifices_self(cost: Option<&AbilityCost>) -> bool {
+pub(super) fn cost_sacrifices_self(cost: Option<&AbilityCost>) -> bool {
     fn check(c: &AbilityCost) -> bool {
         match c {
             AbilityCost::Sacrifice(sac) => matches!(sac.target, TargetFilter::SelfRef),

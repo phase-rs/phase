@@ -18,14 +18,23 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use engine::database::CardDatabase;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::deck_validation::GrantableCommanderFiller;
+use engine::game::mana_payment::land_subtype_to_mana_type;
+use engine::game::mana_sources::{
+    mana_type_to_color, static_production_colors, StaticProductionColors,
+};
+use engine::types::ability::{is_mana_ability, AbilityKind, Effect};
+use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::mana::{ManaColor, ManaCost};
 use serde::{Deserialize, Serialize};
 
 use crate::types::DraftCardInstance;
+pub use crate::types::DraftWorkspaceLandKind;
 use crate::validation::{
-    drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, STANDARD_BASIC_LANDS,
+    drafted_copies_outside_deck, remaining_grant_copies, DraftedPoolCopy, BASIC_LAND_NAMES,
+    STANDARD_BASIC_LANDS,
 };
+use crate::view::DraftPoolColorCounts;
 
 /// The most virtual additions one workspace may materialize. Mirrored by the
 /// client's structural admission of saved and networked workspaces
@@ -67,6 +76,15 @@ pub struct DraftWorkspacePolicyRequest {
     pub grantable_commander_fillers: Vec<GrantableCommanderFiller>,
     #[serde(default)]
     pub virtual_copies: Vec<DraftWorkspaceVirtualCopy>,
+    /// The names of the drafted copies in the Deck, one entry per copy.
+    #[serde(default)]
+    pub drafted_deck: Vec<String>,
+    /// CR 205.4c: the Deck's drafted names whose engine-owned `land_kind` is
+    /// `Basic`, forwarded from the drafted copies on the view so a P2P guest or
+    /// offline workspace recognizes importable basics (such as Barry's Land)
+    /// before loading the card database.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deck_basic_lands: Vec<String>,
 }
 
 /// How many more copies of an authorized name the workspace may add now.
@@ -75,6 +93,18 @@ pub struct DraftWorkspaceAdditionCapacity {
     pub name: String,
     /// Already bounded by `DraftWorkspacePolicy::remaining_materialization`.
     pub remaining: u32,
+}
+
+/// The Deck's copies of one name, drafted and added together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckCount {
+    pub name: String,
+    pub count: usize,
+    /// CR 205.4c: `Basic` for a name classified by the installed card database
+    /// or, without one, by the drafted copies' carried `land_kind` or the
+    /// built-in fallback list ([`BASIC_LAND_NAMES`]). `None` means the policy has
+    /// no basic-land classification for the name.
+    pub land_kind: Option<DraftWorkspaceLandKind>,
 }
 
 /// The workspace's addition capabilities, computed AFTER the repair it names.
@@ -92,6 +122,9 @@ pub struct DraftWorkspacePolicy {
     /// Saved virtual copies the event does not permit where they sit; the
     /// workspace removes exactly these (with their placements).
     pub remove_virtual_ids: Vec<String>,
+    /// Every name in the Deck with its copy count, in name order. What the Deck
+    /// holds, whether or not the event lets the player add more of it.
+    pub deck_counts: Vec<DraftWorkspaceDeckCount>,
 }
 
 /// CR 903.13e: the event's grants by card name. A name's grant is checked
@@ -131,6 +164,53 @@ fn count_u32(count: usize) -> u32 {
     u32::try_from(count).unwrap_or(u32::MAX)
 }
 
+/// CR 205.4c: "Any land with the supertype 'basic' is a basic land."
+/// Single typed land classifier shared across drafted copies, workspace policy,
+/// deck analysis, and Premier Cube admission.
+pub fn land_kind_for_card_type(card_type: &CardType) -> DraftWorkspaceLandKind {
+    if !card_type.core_types.contains(&CoreType::Land) {
+        DraftWorkspaceLandKind::Nonland
+    } else if card_type.supertypes.contains(&Supertype::Basic) {
+        DraftWorkspaceLandKind::Basic
+    } else {
+        DraftWorkspaceLandKind::Nonbasic
+    }
+}
+
+/// CR 205.1 + CR 205.4a: the land classification of a printed type line
+/// ("Basic Snow Land — Forest"), whose supertypes come directly before its card
+/// types and whose subtypes follow the em dash. `None` when the line names no
+/// card type, as when the pool data has none for the card: the type is unknown
+/// then, never guessed. MTGJSON prints each face of a card on its own line.
+pub fn land_kind_for_type_line(type_line: &str) -> Option<DraftWorkspaceLandKind> {
+    let (types, _subtypes) = type_line.split_once('—').unwrap_or((type_line, ""));
+    let mut card_type = CardType::default();
+    for word in types.split_whitespace() {
+        if let Ok(supertype) = word.parse::<Supertype>() {
+            card_type.supertypes.push(supertype);
+        } else if let Ok(core_type) = word.parse::<CoreType>() {
+            card_type.core_types.push(core_type);
+        }
+    }
+    (!card_type.core_types.is_empty()).then(|| land_kind_for_card_type(&card_type))
+}
+
+/// CR 205.4c: whether `card_type` is a basic land.
+pub fn is_basic_land_type(card_type: &CardType) -> bool {
+    land_kind_for_card_type(card_type) == DraftWorkspaceLandKind::Basic
+}
+
+/// CR 205.4c + CR 712.8a + CR 709.4c: whether `name` resolves to a basic land.
+/// `DeckEntry::from_resolved_face` supplies the front-face type for double-faced
+/// cards and the combined type for split cards, as in deck analysis and cube import.
+pub fn is_basic_land_name(db: &CardDatabase, name: &str) -> bool {
+    let Some(face) = db.get_face_by_name(name) else {
+        return false;
+    };
+    let entry = DeckEntry::from_resolved_face(db, face, 1);
+    is_basic_land_type(entry.off_stack_card_type())
+}
+
 /// The workspace's addition capabilities and the repair a saved workspace
 /// needs, resolved together so capacity is measured on the repaired workspace.
 ///
@@ -138,6 +218,16 @@ fn count_u32(count: usize) -> u32 {
 /// grants and virtual copies come from a peer's view, so nothing here scans
 /// one list per item of another.
 pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftWorkspacePolicy {
+    resolve_workspace_policy_with_db(request, None)
+}
+
+/// Like [`resolve_workspace_policy`], also consulting an installed card
+/// database through [`is_basic_land_name`] (CR 205.4c + CR 712.8a) so policy
+/// and [`analyze_workspace_deck`] share one off-stack basic-land rule.
+pub fn resolve_workspace_policy_with_db(
+    request: &DraftWorkspacePolicyRequest,
+    db: Option<&CardDatabase>,
+) -> DraftWorkspacePolicy {
     let grants = grants_by_name(&request.grantable_commander_fillers);
     let removed = repair_removals(request, &grants);
     let retained: Vec<&DraftWorkspaceVirtualCopy> = request
@@ -186,9 +276,43 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
         })
         .collect();
 
+    // An unplaced copy takes its default seat, which is the Deck.
+    let mut deck_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in request.drafted_deck.iter().chain(
+        retained
+            .iter()
+            .filter(|copy| copy.zone != DraftWorkspaceZone::Pool)
+            .map(|copy| &copy.name),
+    ) {
+        *deck_counts.entry(name.as_str()).or_insert(0) += 1;
+    }
+
+    let carried_basic_lands: HashSet<&str> = request
+        .deck_basic_lands
+        .iter()
+        .map(String::as_str)
+        .collect();
+
     DraftWorkspacePolicy {
         addable,
         remaining_materialization,
+        deck_counts: deck_counts
+            .into_iter()
+            .map(|(name, count)| DraftWorkspaceDeckCount {
+                name: name.to_string(),
+                count,
+                land_kind: if let Some(db) = db {
+                    // CR 205.4c: the installed card database is authoritative,
+                    // so it wins over the `deck_basic_lands` classification the
+                    // drafted copies carried from their host.
+                    is_basic_land_name(db, name).then_some(DraftWorkspaceLandKind::Basic)
+                } else if carried_basic_lands.contains(name) || BASIC_LAND_NAMES.contains(&name) {
+                    Some(DraftWorkspaceLandKind::Basic)
+                } else {
+                    None
+                },
+            })
+            .collect(),
         virtual_deck_only_ids: retained
             .iter()
             .filter(|copy| grants.contains_key(copy.name.as_str()))
@@ -553,6 +677,11 @@ pub struct DraftWorkspaceAddition {
     pub land: Option<bool>,
     /// CR 205.4a: the Snow supertype.
     pub snow: Option<bool>,
+    /// Colored mana this land can produce as far as the card alone tells,
+    /// WUBRG (CR 105.1 + CR 305.6 + CR 605.1a), with the scope of
+    /// [`DraftWorkspaceDeckStatistics::color_sources`]. All-false for nonlands
+    /// and colorless-only lands; `None` when unresolved.
+    pub mana_colors: Option<[bool; 5]>,
     /// Default two-row mana-value stack for an authorized spell.
     pub spell_stack: Option<DraftSpellStack>,
 }
@@ -588,6 +717,20 @@ pub struct DraftWorkspaceDeckStatistics {
     pub type_rows: Vec<DraftWorkspaceTypeRow>,
     /// Mana symbols of each color across the deck's mana costs, WUBRG.
     pub color_pips: [usize; 5],
+    /// Lands able to produce each color of mana as far as each card alone
+    /// tells, WUBRG (CR 105.1 + CR 305.6 + CR 605.1a). A land able to produce
+    /// several colors counts once in each of those colors, and one that makes a
+    /// chosen color (CR 105.4) in all five. A color the card names under a
+    /// condition counts too (River of Tears).
+    ///
+    /// Not every source the deck has: mana from a triggered ability (Crumbling
+    /// Vestige), a color the card leaves to other cards (CR 106.7: Reflecting
+    /// Pool, Exotic Orchard), a commander's color identity (Command Tower) or
+    /// other game state is not counted. A display must say so beside the counts.
+    pub color_sources: [usize; 5],
+    /// Cards of each color across the analyzed set (multicolor counts once per color).
+    #[serde(default)]
+    pub color_counts: DraftPoolColorCounts,
 }
 
 /// A section of the Deck's listing, in display order.
@@ -602,15 +745,6 @@ pub enum DraftWorkspaceDeckSectionKind {
     Lands,
     /// Copies the card database could not classify.
     Unresolved,
-}
-
-/// CR 205.4c: the land classification of a resolved card in the Deck listing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DraftWorkspaceLandKind {
-    Basic,
-    Nonbasic,
-    Nonland,
 }
 
 /// Every copy of one name in one section of the Deck.
@@ -628,6 +762,9 @@ pub struct DraftWorkspaceDeckRow {
     pub colors: Vec<String>,
     /// Absent only when the card could not be resolved.
     pub land_kind: Option<DraftWorkspaceLandKind>,
+    /// As [`DraftWorkspaceAddition::mana_colors`]: a drafted land the event does
+    /// not let the player add has no addition entry to read them from.
+    pub mana_colors: Option<[bool; 5]>,
 }
 
 /// One section of the Deck's listing: its rows in order and its copy count.
@@ -685,12 +822,77 @@ const TYPE_ROWS: [CoreType; 7] = [
     CoreType::Instant,
 ];
 
+/// Signed card-count delta per WUBRG color between base and projected pools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPoolColorDeltas {
+    pub white: i32,
+    pub blue: i32,
+    pub black: i32,
+    pub red: i32,
+    pub green: i32,
+}
+
+/// Signed count delta for one workspace section (`Creatures`, `NoncreatureSpells`, `Lands`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceSectionDelta {
+    pub kind: DraftWorkspaceDeckSectionKind,
+    pub delta: i32,
+}
+
+/// Engine-computed signed impact of committing a candidate pick onto the pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftPickPreviewImpact {
+    /// Signed change in nonland spell count per mana-value bucket (0, 1, 2, 3, 4, 5, 6+).
+    pub curve_deltas: [i32; 7],
+    /// Signed change in card count per display section (creatures, noncreature_spells, lands).
+    pub section_deltas: Vec<DraftWorkspaceSectionDelta>,
+    /// Signed change in card count per WUBRG color (multicolor counts once per color).
+    pub color_deltas: DraftPoolColorDeltas,
+    /// Projected mean mana value after the pick.
+    pub mean_mana_value: f64,
+    /// Signed change in mean mana value (`projected - base`).
+    pub mean_mana_value_delta: f64,
+}
+
+/// Request to project a candidate pick (including any activated draft-effect
+/// cards that leave the pool as instructed by their abilities) onto the drafter's pool.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickPreviewRequest {
+    /// Cards currently in the drafter's pool.
+    #[serde(default)]
+    pub pool: Vec<DraftCardInstance>,
+    /// Candidate pack card(s) under consideration before committing.
+    #[serde(default)]
+    pub candidate_cards: Vec<DraftCardInstance>,
+    /// Activated draft-effect card instance IDs in `pool` that leave the pool
+    /// when this pick commits, as their abilities instruct.
+    /// Name one only when `candidate_cards` is a complete effect pick:
+    /// `pick_pass::selection_requirements` sizes that pick from the session,
+    /// which this stateless projection does not read.
+    #[serde(default)]
+    pub activated_effect_ids: Vec<String>,
+}
+
+/// Engine projection of a candidate pick against the current pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftPickPreviewAnalysis {
+    /// Full analysis of the projected pool after applying the pick transition.
+    /// `None` when the requested effect transition is invalid against `pool`.
+    pub projected: Option<DraftWorkspaceDeckAnalysis>,
+    /// Signed impact between the current pool and the projected pool.
+    /// `None` when the effect transition is invalid or when either pool has unresolved cards.
+    pub impact: Option<DraftPickPreviewImpact>,
+}
+
 /// A card's off-stack characteristics, read through the engine's authorities.
 struct ResolvedCard {
     card_type: CardType,
     mana_value: u32,
     mana_costs: Vec<ManaCost>,
-    colors: Vec<String>,
+    colors: Vec<ManaColor>,
+    /// Colored mana this land can produce as far as the card alone tells
+    /// (`land_mana_colors`), WUBRG. Always all-false for nonlands.
+    land_mana_colors: [bool; 5],
 }
 
 impl ResolvedCard {
@@ -718,8 +920,61 @@ impl ResolvedCard {
 
     /// CR 205.4c: "Any land with the supertype 'basic' is a basic land."
     fn is_basic_land(&self) -> bool {
-        self.is_land() && self.card_type.supertypes.contains(&Supertype::Basic)
+        is_basic_land_type(&self.card_type)
     }
+}
+
+/// Colored mana a land's off-stack face can produce, WUBRG, as far as the card
+/// alone tells. CR 305.6 covers intrinsic basic-land-type mana abilities;
+/// CR 605.1a covers explicit activated mana abilities on the land. Nonlands
+/// return all-false.
+///
+/// Each ability is read through its whole effect sequence: River of Tears'
+/// "add {B} instead" is a continuation of its "Add {U}". CR 105.4: a chosen
+/// color may be any of the five, so it counts for each of them. A color the card
+/// does not name, leaving it to game state (Reflecting Pool, Exotic Orchard,
+/// Command Tower), is not counted, and the statistic says so where it is shown.
+fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
+    if !card_type.core_types.contains(&CoreType::Land) {
+        return [false; 5];
+    }
+    let mut colors = [false; 5];
+    let mut mark = |color: ManaColor| {
+        if let Some(index) = ManaColor::ALL
+            .iter()
+            .position(|&candidate| candidate == color)
+        {
+            colors[index] = true;
+        }
+    };
+    for subtype in &card_type.subtypes {
+        if let Some(mana_type) = land_subtype_to_mana_type(subtype) {
+            if let Some(color) = mana_type_to_color(mana_type) {
+                mark(color);
+            }
+        }
+    }
+    for ability in &face.abilities {
+        if ability.kind != AbilityKind::Activated || !is_mana_ability(ability) {
+            continue;
+        }
+        let mut cursor = Some(ability);
+        while let Some(node) = cursor {
+            if let Effect::Mana { produced, .. } = &*node.effect {
+                match static_production_colors(produced) {
+                    StaticProductionColors::Concrete(colors) => {
+                        colors.into_iter().for_each(&mut mark);
+                    }
+                    StaticProductionColors::Chosen => {
+                        ManaColor::ALL.into_iter().for_each(&mut mark);
+                    }
+                    StaticProductionColors::StateDependent => {}
+                }
+            }
+            cursor = node.sub_ability.as_deref();
+        }
+    }
+    colors
 }
 
 /// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
@@ -731,11 +986,14 @@ impl ResolvedCard {
 fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
     let face = db.get_face_by_name(name)?;
     let entry = DeckEntry::from_resolved_face(db, face, 1);
+    let card_type = entry.off_stack_card_type().clone();
+    let land_mana_colors = land_mana_colors(&card_type, entry.off_stack_face());
     Some(ResolvedCard {
-        card_type: entry.off_stack_card_type().clone(),
+        card_type,
         mana_value: entry.off_stack_mana_value(),
         mana_costs: entry.off_stack_mana_costs().to_vec(),
-        colors: crate::cube::card_colors(db, &entry),
+        colors: db.off_stack_colors_for_face(entry.off_stack_face()),
+        land_mana_colors,
     })
 }
 
@@ -769,6 +1027,7 @@ pub fn analyze_workspace_deck(
                 land: Some(card.is_land()),
                 spell_stack: card.spell_stack(),
                 snow: Some(card.card_type.supertypes.contains(&Supertype::Snow)),
+                mana_colors: Some(card.land_mana_colors),
             },
             None => DraftWorkspaceAddition {
                 name: name.clone(),
@@ -776,6 +1035,7 @@ pub fn analyze_workspace_deck(
                 basic_land: None,
                 land: None,
                 snow: None,
+                mana_colors: None,
                 spell_stack: None,
             },
         })
@@ -845,8 +1105,9 @@ pub fn analyze_workspace_deck(
                 instance_id: copy.instance_id.clone(),
                 name: copy.name.clone(),
                 cmc: u8::try_from(card.mana_value).unwrap_or(u8::MAX),
-                colors: card.colors.clone(),
+                colors: crate::cube::mana_color_letters(&card.colors),
                 type_line: crate::cube::type_line(&card.card_type),
+                land_kind: Some(land_kind_for_card_type(&card.card_type)),
                 rarity: String::new(),
                 set_code: String::new(),
                 collector_number: String::new(),
@@ -913,16 +1174,11 @@ fn deck_sections<'a>(
                 instance_ids: Vec::new(),
                 count: 0,
                 mana_value: card.map(|card| card.mana_value),
-                colors: card.map(|card| card.colors.clone()).unwrap_or_default(),
-                land_kind: card.map(|card| {
-                    if !card.is_land() {
-                        DraftWorkspaceLandKind::Nonland
-                    } else if card.is_basic_land() {
-                        DraftWorkspaceLandKind::Basic
-                    } else {
-                        DraftWorkspaceLandKind::Nonbasic
-                    }
-                }),
+                colors: card
+                    .map(|card| crate::cube::mana_color_letters(&card.colors))
+                    .unwrap_or_default(),
+                land_kind: card.map(|card| land_kind_for_card_type(&card.card_type)),
+                mana_colors: card.map(|card| card.land_mana_colors),
             });
         row.instance_ids.push(instance_id.to_string());
         row.count += 1;
@@ -957,7 +1213,18 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
     let mut mana_value_sum = 0u64;
     let mut spells = 0usize;
     let mut color_pips = [0usize; 5];
+    let mut color_sources = [0usize; 5];
+    let mut color_counts = DraftPoolColorCounts::default();
     for card in deck {
+        for &color in &card.colors {
+            match color {
+                ManaColor::White => color_counts.white += 1,
+                ManaColor::Blue => color_counts.blue += 1,
+                ManaColor::Black => color_counts.black += 1,
+                ManaColor::Red => color_counts.red += 1,
+                ManaColor::Green => color_counts.green += 1,
+            }
+        }
         // CR 709.4b: a split card's symbols are read from each half's cost.
         // A hybrid symbol shows each of its colors; a Phyrexian or monocolored
         // symbol its one color.
@@ -973,6 +1240,11 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             }
         }
         if card.is_land() {
+            for (index, produces) in card.land_mana_colors.into_iter().enumerate() {
+                if produces {
+                    color_sources[index] += 1;
+                }
+            }
             continue;
         }
         spells += 1;
@@ -1001,6 +1273,125 @@ fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
             })
             .collect(),
         color_pips,
+        color_sources,
+        color_counts,
+    }
+}
+
+fn signed_delta(projected: usize, base: usize) -> i32 {
+    let projected = i64::try_from(projected).unwrap_or(i64::MAX);
+    let base = i64::try_from(base).unwrap_or(i64::MAX);
+    i32::try_from(projected - base).unwrap_or(if projected >= base {
+        i32::MAX
+    } else {
+        i32::MIN
+    })
+}
+
+fn section_count(
+    analysis: &DraftWorkspaceDeckAnalysis,
+    kind: DraftWorkspaceDeckSectionKind,
+) -> usize {
+    analysis
+        .sections
+        .iter()
+        .find(|section| section.kind == kind)
+        .map_or(0, |section| section.count)
+}
+
+/// Project committing `candidate_cards` (and returning any
+/// `activated_effect_ids` from `pool` back to the pack) using the same pool-change
+/// transition as the pick reducers, returning the projected analysis and signed
+/// curve, section, color, and mean-mana-value deltas.
+pub fn analyze_pick_preview(
+    db: &CardDatabase,
+    request: &DraftPickPreviewRequest,
+) -> DraftPickPreviewAnalysis {
+    let mut projected_pool = request.pool.clone();
+    if crate::pick_pass::apply_pool_pick_transition(
+        &mut projected_pool,
+        request.candidate_cards.clone(),
+        &request.activated_effect_ids,
+    )
+    .is_err()
+    {
+        return DraftPickPreviewAnalysis {
+            projected: None,
+            impact: None,
+        };
+    }
+
+    let base = analyze_workspace_deck(
+        db,
+        &DraftWorkspaceDeckRequest {
+            physical_deck: request.pool.clone(),
+            ..Default::default()
+        },
+    );
+    let projected = analyze_workspace_deck(
+        db,
+        &DraftWorkspaceDeckRequest {
+            physical_deck: projected_pool,
+            ..Default::default()
+        },
+    );
+
+    let impact = match (&base.statistics, &projected.statistics) {
+        (Some(base_stats), Some(projected_stats)) => {
+            let curve_deltas = std::array::from_fn(|index| {
+                signed_delta(projected_stats.curve[index], base_stats.curve[index])
+            });
+            const PREVIEW_SECTIONS: [DraftWorkspaceDeckSectionKind; 3] = [
+                DraftWorkspaceDeckSectionKind::Creatures,
+                DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                DraftWorkspaceDeckSectionKind::Lands,
+            ];
+            let section_deltas = PREVIEW_SECTIONS
+                .into_iter()
+                .map(|kind| DraftWorkspaceSectionDelta {
+                    kind,
+                    delta: signed_delta(
+                        section_count(&projected, kind),
+                        section_count(&base, kind),
+                    ),
+                })
+                .collect();
+            let color_deltas = DraftPoolColorDeltas {
+                white: signed_delta(
+                    projected_stats.color_counts.white,
+                    base_stats.color_counts.white,
+                ),
+                blue: signed_delta(
+                    projected_stats.color_counts.blue,
+                    base_stats.color_counts.blue,
+                ),
+                black: signed_delta(
+                    projected_stats.color_counts.black,
+                    base_stats.color_counts.black,
+                ),
+                red: signed_delta(
+                    projected_stats.color_counts.red,
+                    base_stats.color_counts.red,
+                ),
+                green: signed_delta(
+                    projected_stats.color_counts.green,
+                    base_stats.color_counts.green,
+                ),
+            };
+            Some(DraftPickPreviewImpact {
+                curve_deltas,
+                section_deltas,
+                color_deltas,
+                mean_mana_value: projected_stats.mean_mana_value,
+                mean_mana_value_delta: projected_stats.mean_mana_value - base_stats.mean_mana_value,
+            })
+        }
+        _ => None,
+    };
+
+    DraftPickPreviewAnalysis {
+        projected: Some(projected),
+        impact,
     }
 }
 
@@ -1009,6 +1400,7 @@ mod tests {
     use super::*;
     use crate::types::DeckAddableCards;
     use crate::validation::{validate_limited_deck, LimitedDeckError};
+    use engine::parser::oracle::draft_effect_from_oracle_text;
     use serde_json::{json, Value};
 
     const PIPER: &str = "The Prismatic Piper";
@@ -1075,6 +1467,7 @@ mod tests {
             addable_cards,
             grantable_commander_fillers,
             virtual_copies,
+            ..Default::default()
         }
     }
 
@@ -1262,6 +1655,7 @@ mod tests {
             addable_cards: names(&["Plains", "Island", "Swamp", "Mountain", "Forest"]),
             grantable_commander_fillers: vec![grant(PIPER, 2), grant(FACELESS, 2)],
             virtual_copies: copies,
+            ..Default::default()
         }
     }
 
@@ -1423,6 +1817,7 @@ mod tests {
                 addable_cards: names(addable),
                 grantable_commander_fillers: vec![grant(PIPER, 2)],
                 virtual_copies: copies,
+                ..Default::default()
             },
             mode,
             requested: requested
@@ -1736,8 +2131,27 @@ mod tests {
             colors: Vec::new(),
             cmc: 0,
             type_line: type_line.to_string(),
+            land_kind: None,
             draft_effect: None,
         }
+    }
+
+    /// Cogwork Librarian's Oracle text (MTGJSON AtomicCards), read by the
+    /// production draft-effect classifier.
+    const COGWORK_LIBRARIAN_TEXT: &str = "Draft this card face up.\nAs you draft a card, you may draft an additional card from that booster pack. If you do, put this card into that booster pack.";
+
+    /// Cogwork Librarian: a {4} Artifact Creature -- Construct, so colorless.
+    fn cogwork_librarian_face() -> Value {
+        let mut librarian = face(
+            "Cogwork Librarian",
+            "o-lib",
+            cost(&[], 4),
+            &[],
+            &["Artifact", "Creature"],
+            &["Construct"],
+        );
+        librarian["oracle_text"] = json!(COGWORK_LIBRARIAN_TEXT);
+        librarian
     }
 
     fn row(statistics: &DraftWorkspaceDeckStatistics, core_type: CoreType) -> usize {
@@ -1780,6 +2194,67 @@ mod tests {
     }
 
     #[test]
+    fn deck_statistics_counts_cards_per_color_including_multicolor() {
+        let db = fixture_db(&[
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+            (
+                "lightning helix",
+                face(
+                    "Lightning Helix",
+                    "o-helix",
+                    cost(&["Red", "White"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "ornithopter",
+                face(
+                    "Ornithopter",
+                    "o-thopter",
+                    cost(&[], 0),
+                    &[],
+                    &["Artifact", "Creature"],
+                    &["Thopter"],
+                ),
+            ),
+        ]);
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("a", "Serra Angel", "Creature — Angel"),
+                    physical("b", "Lightning Helix", "Instant"),
+                    physical("c", "Ornithopter", "Artifact Creature — Thopter"),
+                ],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("all cards resolved");
+        assert_eq!(
+            stats.color_counts,
+            DraftPoolColorCounts {
+                white: 2,
+                blue: 0,
+                black: 0,
+                red: 1,
+                green: 0,
+            }
+        );
+    }
+
+    #[test]
     fn virtual_additions_count_by_their_engine_classification() {
         let analysis = analyze_workspace_deck(
             &fixture_db(&[]),
@@ -1813,6 +2288,7 @@ mod tests {
         assert_eq!(row(&statistics, CoreType::Land), 1);
         assert_eq!(row(&statistics, CoreType::Creature), 2);
         assert_eq!(statistics.color_pips, [0, 0, 1, 0, 1]);
+        assert_eq!(statistics.color_sources, [0, 0, 0, 0, 0]);
         assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["elves"]));
         assert_eq!(analysis.removable_virtual_ids, names(&["ruins", "corpse"]));
         assert!(analysis.unresolved_ids.is_empty());
@@ -2157,7 +2633,8 @@ mod tests {
                 { "instance_id": "kept", "name": PIPER, "zone": "deck" },
                 { "instance_id": "displaced", "name": PIPER, "zone": "pool" },
                 { "instance_id": "loose", "name": "Island", "zone": "unplaced" }
-            ]
+            ],
+            "drafted_deck": ["Forest", PIPER]
         }))
         .unwrap();
         let policy = serde_json::to_value(resolve_workspace_policy(&request)).unwrap();
@@ -2170,7 +2647,12 @@ mod tests {
                 ],
                 "remaining_materialization": 998,
                 "virtual_deck_only_ids": ["kept"],
-                "remove_virtual_ids": ["displaced"]
+                "remove_virtual_ids": ["displaced"],
+                "deck_counts": [
+                    { "name": "Forest", "count": 1, "land_kind": "basic" },
+                    { "name": "Island", "count": 1, "land_kind": "basic" },
+                    { "name": PIPER, "count": 2, "land_kind": null }
+                ]
             })
         );
 
@@ -2187,5 +2669,1139 @@ mod tests {
                 "additions": [{ "name": "Island", "count": 2 }]
             })
         );
+    }
+
+    /// CR 205.4c: `resolve_workspace_policy` recognizes every built-in fallback
+    /// name (`BASIC_LAND_NAMES`, including `Snow-Covered Wastes`) before card
+    /// details load, independently of what `DeckAddableCards` authorizes. A
+    /// basic outside that list (Barry's Land) needs its carried classification.
+    #[test]
+    fn workspace_policy_classifies_every_fallback_basic_name_including_snow_covered_wastes() {
+        let mut drafted_deck: Vec<String> = BASIC_LAND_NAMES
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect();
+        drafted_deck.push("Savannah".to_string());
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: names(&["Island"]),
+            grantable_commander_fillers: Vec::new(),
+            virtual_copies: Vec::new(),
+            drafted_deck,
+            deck_basic_lands: Vec::new(),
+        });
+        let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        for basic in BASIC_LAND_NAMES {
+            assert_eq!(
+                by_name.get(basic),
+                Some(&Some(DraftWorkspaceLandKind::Basic)),
+                "expected {basic} to be classified as a basic land without card data",
+            );
+        }
+        assert_eq!(by_name.get("Savannah"), Some(&None));
+        // Standard default addables remain separate from the fallback names.
+        assert!(!STANDARD_BASIC_LANDS.contains(&"Snow-Covered Wastes"));
+        assert!(
+            !crate::types::DeckAddableCards::standard_basics().is_addable("Snow-Covered Wastes")
+        );
+    }
+
+    /// CR 105.1 + CR 305.6 + CR 605.1a: `color_sources` counts lands able to
+    /// produce each color of mana (WUBRG), counting multi-color lands once per
+    /// producible color, deduplicating basic subtypes against explicit mana
+    /// abilities, and ignoring colorless-only lands and nonland mana dorks.
+    #[test]
+    fn color_sources_counts_land_mana_production_across_subtypes_and_abilities() {
+        let no_cost = json!({ "type": "NoCost" });
+        let tap_cost = json!({ "type": "Tap" });
+        // The printed costs the two filter lands actually carry, so the
+        // descriptor fixtures exercise the composite activation the real
+        // projection test uses instead of a bare tap.
+        let pay_life_cost = json!({
+            "type": "Composite",
+            "costs": [
+                { "type": "Tap" },
+                { "type": "PayLife", "amount": { "type": "Fixed", "value": 1 } },
+            ],
+        });
+        let cascade_bluffs_cost = json!({
+            "type": "Composite",
+            "costs": [
+                { "type": "Mana", "cost": { "type": "Cost", "shards": ["BlueRed"], "generic": 0 } },
+                { "type": "Tap" },
+            ],
+        });
+        let mana_ability = |cost: Value, produced: Value| {
+            json!({
+                "kind": "Activated",
+                "cost": cost,
+                "effect": {
+                    "type": "Mana",
+                    "produced": produced,
+                },
+            })
+        };
+        let tap_mana_ability = |produced: Value| mana_ability(tap_cost.clone(), produced);
+        let with_abilities = |mut record: Value, abilities: Vec<Value>| {
+            record["abilities"] = Value::Array(abilities);
+            record
+        };
+
+        let db = fixture_db(&[
+            (
+                "plains",
+                with_abilities(
+                    face(
+                        "Plains",
+                        "o-plains",
+                        no_cost.clone(),
+                        &["Basic"],
+                        &["Land"],
+                        &["Plains"],
+                    ),
+                    vec![tap_mana_ability(
+                        json!({ "type": "Fixed", "colors": ["White"] }),
+                    )],
+                ),
+            ),
+            (
+                "snow-covered island",
+                face(
+                    "Snow-Covered Island",
+                    "o-snow-island",
+                    no_cost.clone(),
+                    &["Basic", "Snow"],
+                    &["Land"],
+                    &["Island"],
+                ),
+            ),
+            (
+                "dimir guildgate",
+                with_abilities(
+                    face(
+                        "Dimir Guildgate",
+                        "o-dimir",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &["Gate"],
+                    ),
+                    vec![tap_mana_ability(
+                        json!({ "type": "AnyOneColor", "color_options": ["Blue", "Black"] }),
+                    )],
+                ),
+            ),
+            (
+                "mana confluence",
+                with_abilities(
+                    face(
+                        "Mana Confluence",
+                        "o-confluence",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![mana_ability(
+                        pay_life_cost,
+                        json!({ "type": "AnyOneColor" }),
+                    )],
+                ),
+            ),
+            (
+                "thriving grove",
+                with_abilities(
+                    face(
+                        "Thriving Grove",
+                        "o-thriving",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![tap_mana_ability(json!({
+                        "type": "ChosenColor",
+                        "fixed_alternative": "Green"
+                    }))],
+                ),
+            ),
+            (
+                "uncharted haven",
+                with_abilities(
+                    face(
+                        "Uncharted Haven",
+                        "o-haven",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![tap_mana_ability(json!({ "type": "ChosenColor" }))],
+                ),
+            ),
+            (
+                "cascade bluffs",
+                with_abilities(
+                    face(
+                        "Cascade Bluffs",
+                        "o-bluffs",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![
+                        tap_mana_ability(json!({ "type": "Colorless" })),
+                        mana_ability(
+                            cascade_bluffs_cost,
+                            json!({
+                                "type": "ChoiceAmongCombinations",
+                                "options": [["Blue", "Blue"], ["Blue", "Red"], ["Red", "Red"]]
+                            }),
+                        ),
+                    ],
+                ),
+            ),
+            (
+                "command tower",
+                with_abilities(
+                    face(
+                        "Command Tower",
+                        "o-tower",
+                        no_cost.clone(),
+                        &[],
+                        &["Land"],
+                        &[],
+                    ),
+                    vec![tap_mana_ability(
+                        json!({ "type": "AnyInCommandersColorIdentity" }),
+                    )],
+                ),
+            ),
+            (
+                "llanowar elves",
+                with_abilities(
+                    face(
+                        "Llanowar Elves",
+                        "o-elves",
+                        cost(&["Green"], 0),
+                        &[],
+                        &["Creature"],
+                        &["Elf", "Druid"],
+                    ),
+                    vec![tap_mana_ability(
+                        json!({ "type": "Fixed", "colors": ["Green"] }),
+                    )],
+                ),
+            ),
+        ]);
+
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                authorized_addition_names: names(&[
+                    "Plains",
+                    "Snow-Covered Island",
+                    "Savannah",
+                    "Wastes",
+                    "Llanowar Elves",
+                    "Unknown Addition",
+                ]),
+                physical_deck: vec![
+                    physical("savannah", "Savannah", "Land — Forest Plains"),
+                    physical("dimir", "Dimir Guildgate", "Land — Gate"),
+                    physical("confluence", "Mana Confluence", "Land"),
+                    physical("thriving", "Thriving Grove", "Land"),
+                    physical("haven", "Uncharted Haven", "Land"),
+                    physical("bluffs", "Cascade Bluffs", "Land"),
+                    physical("tower", "Command Tower", "Land"),
+                    physical("wastes", "Wastes", "Basic Land"),
+                    physical("elves", "Llanowar Elves", "Creature — Elf Druid"),
+                ],
+                virtual_deck: vec![
+                    copy("plains-1", "Plains", DraftWorkspaceZone::Deck),
+                    copy("snow-u", "Snow-Covered Island", DraftWorkspaceZone::Deck),
+                ],
+                ..Default::default()
+            },
+        );
+
+        let stats = analysis.statistics.expect("every card resolved");
+        // W: Savannah + Confluence + Thriving + Haven + Plains = 5
+        // U: Dimir + Confluence + Thriving + Haven + Bluffs + Snow-Covered Island = 6
+        // B: Dimir + Confluence + Thriving + Haven = 4
+        // R: Confluence + Thriving + Haven + Bluffs = 4
+        // G: Savannah + Confluence + Thriving + Haven = 4 (Llanowar Elves excluded as nonland)
+        assert_eq!(stats.color_sources, [5, 6, 4, 4, 4]);
+        assert_eq!(
+            analysis.additions[0].mana_colors,
+            Some([true, false, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[1].mana_colors,
+            Some([false, true, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[2].mana_colors,
+            Some([true, false, false, false, true])
+        );
+        assert_eq!(
+            analysis.additions[3].mana_colors,
+            Some([false, false, false, false, false])
+        );
+        assert_eq!(
+            analysis.additions[4].mana_colors,
+            Some([false, false, false, false, false])
+        );
+        assert_eq!(analysis.additions[5].mana_colors, None);
+    }
+
+    #[test]
+    fn real_fixture_lands_report_their_produced_mana_sources() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("seat", "Seat of the Synod", "Artifact Land"),
+                    physical("arbor", "Dryad Arbor", "Land Creature — Forest Dryad"),
+                    physical("island", "Island", "Basic Land — Island"),
+                    physical("elves", "Llanowar Elves", "Creature — Elf Druid"),
+                    physical("bolt", "Lightning Bolt", "Instant"),
+                ],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("every fixture card resolved");
+        assert_eq!(stats.color_pips, [0, 0, 0, 1, 1]);
+        assert_eq!(stats.color_sources, [0, 2, 0, 0, 1]);
+    }
+
+    /// The Deck's counts need no card database and no add permission: a
+    /// Custom-only cube that authorizes only Island still reports the drafted
+    /// Forest it holds, with nothing left to add.
+    #[test]
+    fn deck_counts_include_a_drafted_basic_the_event_does_not_authorize() {
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: names(&["Island"]),
+            virtual_copies: vec![
+                copy("added", "Island", DraftWorkspaceZone::Deck),
+                copy("staged", "Island", DraftWorkspaceZone::Pool),
+            ],
+            drafted_deck: names(&["Forest", "Grizzly Bears", "Island"]),
+            ..Default::default()
+        });
+        let count = |name: &str, count, land_kind| DraftWorkspaceDeckCount {
+            name: name.to_string(),
+            count,
+            land_kind,
+        };
+        assert_eq!(
+            policy.deck_counts,
+            [
+                count("Forest", 1, Some(DraftWorkspaceLandKind::Basic)),
+                count("Grizzly Bears", 1, None),
+                count("Island", 2, Some(DraftWorkspaceLandKind::Basic)),
+            ]
+        );
+        assert_eq!(capacity(&policy, "Forest"), None);
+    }
+
+    /// The production projection of a real filter land: Cascade Bluffs' parsed
+    /// `{U/R}, {T}` ability offers {U}{U}, {U}{R} or {R}{R}, so it contributes
+    /// blue and red even though its other ability makes only colorless mana. A
+    /// classifier that rejected composite activation costs would drop both.
+    #[test]
+    fn real_cascade_bluffs_projection_counts_its_filter_colors() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![physical("bluffs", "Cascade Bluffs", "Land")],
+                ..Default::default()
+            },
+        );
+        let stats = analysis.statistics.expect("Cascade Bluffs resolves");
+        assert_eq!(stats.color_sources, [0, 1, 0, 1, 0]);
+        let bluffs = analysis
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .find(|row| row.name == "Cascade Bluffs")
+            .expect("Cascade Bluffs row");
+        assert_eq!(bluffs.mana_colors, Some([false, true, false, true, false]));
+    }
+
+    /// The scope of `color_sources`: colors the card alone gives. River of Tears
+    /// ("Add {U}. If you played a land this turn, add {B} instead.") counts for
+    /// both, a chosen color (Thriving Grove) for all five, and lands whose colors
+    /// depend on other cards or a commander for none, even beside a Forest that
+    /// would let Reflecting Pool make {G} (CR 106.7). `phase_ai::mana_colors`
+    /// reads the same cards for fixing lands and counts neither the chosen color
+    /// nor the continuation.
+    #[test]
+    fn color_sources_count_what_each_card_alone_gives() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let row = |name: &str| {
+            let analysis = analyze_workspace_deck(
+                &db,
+                &DraftWorkspaceDeckRequest {
+                    physical_deck: vec![physical("land", name, "Land")],
+                    ..Default::default()
+                },
+            );
+            analysis.sections[0].rows[0].mana_colors.unwrap()
+        };
+        assert_eq!(row("Forest"), [false, false, false, false, true]);
+        assert_eq!(row("Mana Confluence"), [true; 5]);
+        assert_eq!(row("River of Tears"), [false, true, true, false, false]);
+        assert_eq!(row("Thriving Grove"), [true; 5]);
+        for name in ["Reflecting Pool", "Exotic Orchard", "Command Tower"] {
+            assert_eq!(row(name), [false; 5], "{name}");
+        }
+
+        let statistics = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![
+                    physical("forest", "Forest", "Basic Land — Forest"),
+                    physical("pool", "Reflecting Pool", "Land"),
+                ],
+                ..Default::default()
+            },
+        )
+        .statistics
+        .expect("both lands resolved");
+        assert_eq!(statistics.lands, 2);
+        assert_eq!(statistics.color_sources, [0, 0, 0, 0, 1]);
+    }
+
+    /// CR 205.4c + CR 712.8a: policy (`resolve_workspace_policy_with_db`), deck
+    /// analysis (`analyze_workspace_deck`), and cube import (`cube::import_cube`)
+    /// all share the off-stack `land_kind_for_card_type` rule, agreeing on
+    /// Barry's Land, Snow-Covered Wastes, and Savannah. A P2P guest with no
+    /// local card database classifies drafted basics from the copies' carried
+    /// `land_kind` forwarded into `deck_basic_lands`.
+    #[test]
+    fn policy_analysis_and_cube_import_share_off_stack_basic_land_rule() {
+        use serde_json::json;
+
+        let card_json =
+            |name: &str, supertypes: &[&str], core_types: &[&str], subtypes: &[&str]| {
+                json!({
+                    "name": name,
+                    "mana_cost": { "type": "NoCost" },
+                    "card_type": {
+                        "supertypes": supertypes,
+                        "core_types": core_types,
+                        "subtypes": subtypes,
+                    },
+                    "power": null,
+                    "toughness": null,
+                    "loyalty": null,
+                    "defense": null,
+                    "oracle_text": null,
+                    "non_ability_text": null,
+                    "flavor_name": null,
+                    "keywords": [],
+                    "abilities": [],
+                    "triggers": [],
+                    "static_abilities": [],
+                    "replacements": [],
+                    "color_override": null,
+                    "legalities": {}
+                })
+            };
+        let cards = json!({
+            "barry's land": card_json("Barry's Land", &["Basic"], &["Land"], &["Cloud"]),
+            "snow-covered wastes": card_json("Snow-Covered Wastes", &["Basic", "Snow"], &["Land"], &[]),
+            "savannah": card_json("Savannah", &[], &["Land"], &["Forest", "Plains"]),
+            "grizzly bears": card_json("Grizzly Bears", &[], &["Creature"], &["Bear"]),
+        });
+        let db = CardDatabase::from_json_str(&cards.to_string()).expect("fixture db loads");
+
+        // 1. Cube import classifies each drafted copy via off-stack `land_kind_for_card_type`.
+        let list = "1 Barry's Land
+1 Snow-Covered Wastes
+1 Savannah
+1 Grizzly Bears";
+        let entries = crate::cube::parse_cube_list(list).expect("cube list parses");
+        let imported = crate::cube::cube_cards_from_entries(&entries, &db).expect("cube imports");
+        let imported_kind = |name: &str| {
+            imported
+                .iter()
+                .find(|card| card.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(
+            imported_kind("Barry's Land"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(
+            imported_kind("Snow-Covered Wastes"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(
+            imported_kind("Savannah"),
+            Some(DraftWorkspaceLandKind::Nonbasic)
+        );
+        assert_eq!(
+            imported_kind("Grizzly Bears"),
+            Some(DraftWorkspaceLandKind::Nonland)
+        );
+
+        // 2. Policy with DB and deck analysis agree on every card.
+        let names = ["Barry's Land", "Snow-Covered Wastes", "Savannah"];
+        let policy_with_db = resolve_workspace_policy_with_db(
+            &DraftWorkspacePolicyRequest {
+                addable_cards: vec!["Island".into()],
+                drafted_deck: names.iter().map(|n| (*n).to_string()).collect(),
+                ..Default::default()
+            },
+            Some(&db),
+        );
+        let analysis = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| physical(&format!("c-{i}"), n, ""))
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        let policy_is_basic = |name: &str| {
+            policy_with_db
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+                == Some(DraftWorkspaceLandKind::Basic)
+        };
+        let analysis_is_basic = |name: &str| {
+            analysis
+                .sections
+                .iter()
+                .flat_map(|section| section.rows.iter())
+                .find(|row| row.name == name)
+                .expect(name)
+                .land_kind
+                == Some(DraftWorkspaceLandKind::Basic)
+        };
+        for name in names {
+            assert_eq!(
+                policy_is_basic(name),
+                analysis_is_basic(name),
+                "policy and analysis must agree on {name}"
+            );
+        }
+        assert!(policy_is_basic("Barry's Land"));
+        assert!(policy_is_basic("Snow-Covered Wastes"));
+        assert!(!policy_is_basic("Savannah"));
+
+        // 3. Guest with NO local card database (`db = None`) classifies drafted basics
+        // solely from the copies' carried `land_kind` forwarded into `deck_basic_lands`.
+        let deck_basic_lands: Vec<String> = imported
+            .iter()
+            .filter(|card| card.land_kind == Some(DraftWorkspaceLandKind::Basic))
+            .map(|card| card.name.clone())
+            .collect();
+        let guest_policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: vec!["Island".into()],
+            drafted_deck: imported.iter().map(|card| card.name.clone()).collect(),
+            deck_basic_lands,
+            ..Default::default()
+        });
+        let guest_kind = |name: &str| {
+            guest_policy
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(
+            guest_kind("Barry's Land"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(
+            guest_kind("Snow-Covered Wastes"),
+            Some(DraftWorkspaceLandKind::Basic)
+        );
+        assert_eq!(guest_kind("Savannah"), None);
+    }
+
+    /// CR 205.1 + CR 205.4a + CR 205.4c: only a land with the Basic supertype is
+    /// a basic land. A basic land type (Savannah) or the supertype on another
+    /// card type (Omnipresent Impostor) does not make one, and a line that names
+    /// no card type classifies nothing.
+    #[test]
+    fn land_kind_reads_printed_type_lines() {
+        for (type_line, expected) in [
+            ("Basic Land — Forest", Some(DraftWorkspaceLandKind::Basic)),
+            ("Basic Land — Cloud", Some(DraftWorkspaceLandKind::Basic)),
+            ("Basic Snow Land", Some(DraftWorkspaceLandKind::Basic)),
+            ("Land — Gate", Some(DraftWorkspaceLandKind::Nonbasic)),
+            (
+                "Land — Forest Plains",
+                Some(DraftWorkspaceLandKind::Nonbasic),
+            ),
+            ("Legendary Land", Some(DraftWorkspaceLandKind::Nonbasic)),
+            ("Artifact Land", Some(DraftWorkspaceLandKind::Nonbasic)),
+            (
+                "Basic Creature — Shapeshifter",
+                Some(DraftWorkspaceLandKind::Nonland),
+            ),
+            ("Instant", Some(DraftWorkspaceLandKind::Nonland)),
+            ("", None),
+            ("Summon Licid", None),
+        ] {
+            assert_eq!(land_kind_for_type_line(type_line), expected, "{type_line}");
+        }
+    }
+
+    #[test]
+    fn workspace_policy_uses_card_database_over_carried_basic_lands() {
+        // CR 205.4c: the installed card database is authoritative, so a carried
+        // `deck_basic_lands` that wrongly lists a nonbasic land (a Dragon's Maze
+        // Guildgate) is overridden, and a genuine basic land is still recognized.
+        use serde_json::json;
+
+        let card_json =
+            |name: &str, supertypes: &[&str], core_types: &[&str], subtypes: &[&str]| {
+                json!({
+                    "name": name,
+                    "mana_cost": { "type": "NoCost" },
+                    "card_type": {
+                        "supertypes": supertypes,
+                        "core_types": core_types,
+                        "subtypes": subtypes,
+                    },
+                    "power": null,
+                    "toughness": null,
+                    "loyalty": null,
+                    "defense": null,
+                    "oracle_text": null,
+                    "non_ability_text": null,
+                    "flavor_name": null,
+                    "keywords": [],
+                    "abilities": [],
+                    "triggers": [],
+                    "static_abilities": [],
+                    "replacements": [],
+                    "color_override": null,
+                    "legalities": {}
+                })
+            };
+        let cards = json!({
+            "dimir guildgate": card_json("Dimir Guildgate", &[], &["Land"], &["Gate"]),
+            "plains": card_json("Plains", &["Basic"], &["Land"], &[]),
+        });
+        let db = CardDatabase::from_json_str(&cards.to_string()).expect("fixture db loads");
+
+        let policy = resolve_workspace_policy_with_db(
+            &DraftWorkspacePolicyRequest {
+                addable_cards: vec!["Island".into()],
+                drafted_deck: vec!["Dimir Guildgate".into(), "Plains".into()],
+                deck_basic_lands: vec!["Dimir Guildgate".into(), "Plains".into()],
+                ..Default::default()
+            },
+            Some(&db),
+        );
+        let kind = |name: &str| {
+            policy
+                .deck_counts
+                .iter()
+                .find(|entry| entry.name == name)
+                .expect(name)
+                .land_kind
+        };
+        assert_eq!(
+            kind("Dimir Guildgate"),
+            None,
+            "Guildgate is nonbasic per the card database even though carried as basic"
+        );
+        assert_eq!(
+            kind("Plains"),
+            Some(DraftWorkspaceLandKind::Basic),
+            "Plains is basic per the card database"
+        );
+    }
+
+    #[test]
+    fn pick_preview_matches_committed_legacy_draft_effect_pick_and_reports_signed_deltas() {
+        use crate::pack_source::PackSource;
+        use crate::session;
+        use crate::types::{
+            DraftAction, DraftClockPolicy, DraftConfig, DraftFlow, DraftKind, DraftPack, DraftSeat,
+            DraftSelectionPolicy, DraftSession, DraftSource, PodPolicy, SpectatorVisibility,
+            TournamentFormat,
+        };
+        use crate::view::filter_for_player;
+        use engine::types::card::DraftEffect;
+        use engine::types::player::PlayerId;
+
+        struct EffectCubeSource;
+        impl PackSource for EffectCubeSource {
+            fn generate_pack(&self, _: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+                let make =
+                    |id: &str,
+                     name: &str,
+                     cmc: u8,
+                     colors: &[&str],
+                     type_line: &str,
+                     effect: Option<DraftEffect>| DraftCardInstance {
+                        instance_id: format!("s{seat}-r{round}-{id}"),
+                        name: name.to_string(),
+                        set_code: "CUB".to_string(),
+                        collector_number: "1".to_string(),
+                        printing: None,
+                        rarity: "common".to_string(),
+                        colors: colors.iter().map(|c| (*c).to_string()).collect(),
+                        cmc,
+                        type_line: type_line.to_string(),
+                        land_kind: None,
+                        draft_effect: effect,
+                    };
+                DraftPack(vec![
+                    make(
+                        "lib",
+                        "Cogwork Librarian",
+                        4,
+                        &[],
+                        "Artifact Creature — Construct",
+                        draft_effect_from_oracle_text(COGWORK_LIBRARIAN_TEXT),
+                    ),
+                    make("shock", "Shock", 1, &["R"], "Instant", None),
+                    make("serra", "Serra Angel", 5, &["W"], "Creature — Angel", None),
+                    make("bolt", "Lightning Bolt", 1, &["R"], "Instant", None),
+                ])
+            }
+        }
+
+        let db = fixture_db(&[
+            ("cogwork librarian", cogwork_librarian_face()),
+            (
+                "shock",
+                face(
+                    "Shock",
+                    "o-shock",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+            (
+                "lightning bolt",
+                face(
+                    "Lightning Bolt",
+                    "o-bolt",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+        ]);
+
+        let pod_size = 8u8;
+        let config = DraftConfig {
+            flow: DraftFlow::LegacyBarrier,
+            selection_policy: DraftSelectionPolicy::default(),
+            clock_policy: DraftClockPolicy::default(),
+            source: DraftSource::single_set("CUB".to_string()),
+            set_code: "CUB".to_string(),
+            kind: DraftKind::Premier,
+            pod_size,
+            cards_per_pack: 4,
+            pack_count: 1,
+            min_deck_size: 40,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 7,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+        let seats: Vec<DraftSeat> = (0..pod_size)
+            .map(|i| DraftSeat::Human {
+                player_id: PlayerId(i),
+                display_name: format!("Player {i}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "EFFECT-PREVIEW-1".to_string());
+        session::apply(
+            &mut session,
+            DraftAction::StartDraft,
+            Some(&EffectCubeSource),
+        )
+        .unwrap();
+
+        // Pick 1: seat 0 drafts Cogwork Librarian; all other seats pick their first card so packs pass.
+        for seat in 0..pod_size {
+            let pick_id = session.current_pack[usize::from(seat)].as_ref().unwrap().0[0]
+                .instance_id
+                .clone();
+            session::apply(
+                &mut session,
+                DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![pick_id],
+                },
+                None,
+            )
+            .unwrap();
+        }
+
+        // Pick 2: seat 0 activates Cogwork Librarian and selects Shock + Serra Angel.
+        let view_before = filter_for_player(&session, 0);
+        let librarian_id = view_before
+            .draft_effects
+            .iter()
+            .find(|card| card.name == "Cogwork Librarian")
+            .expect("Cogwork Librarian is offered as a draft effect")
+            .instance_id
+            .clone();
+        let pack = view_before
+            .current_pack
+            .as_ref()
+            .expect("seat 0 has a pack");
+        let shock = pack.iter().find(|c| c.name == "Shock").unwrap().clone();
+        let serra = pack
+            .iter()
+            .find(|c| c.name == "Serra Angel")
+            .unwrap()
+            .clone();
+
+        let preview = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock.clone(), serra.clone()],
+                activated_effect_ids: vec![librarian_id.clone()],
+            },
+        );
+
+        // Commit through the public PickWithDraftEffect path and compare.
+        session::apply(
+            &mut session,
+            DraftAction::PickWithDraftEffect {
+                seat: 0,
+                effect_card_instance_id: librarian_id,
+                card_instance_ids: vec![shock.instance_id.clone(), serra.instance_id.clone()],
+            },
+            None,
+        )
+        .unwrap();
+        let view_after = filter_for_player(&session, 0);
+        let committed = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: view_after.pool.clone(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            preview.projected.as_ref(),
+            Some(&committed),
+            "preview immediately before committing must agree with committed pool and statistics"
+        );
+        let impact = preview.impact.expect("all cards resolved");
+        assert_eq!(impact.curve_deltas, [0, 1, 0, 0, -1, 1, 0]);
+        assert_eq!(
+            impact.section_deltas,
+            vec![
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Creatures,
+                    delta: 0,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                    delta: 1,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Lands,
+                    delta: 0,
+                },
+            ]
+        );
+        assert_eq!(
+            impact.color_deltas,
+            DraftPoolColorDeltas {
+                white: 1,
+                blue: 0,
+                black: 0,
+                red: 1,
+                green: 0,
+            }
+        );
+        assert!((impact.mean_mana_value - 3.0).abs() < f64::EPSILON);
+        assert!((impact.mean_mana_value_delta - (-1.0)).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn pick_preview_matches_committed_fifo_effect_pick_and_reports_negative_section_and_curve_deltas(
+    ) {
+        use crate::pack_source::PackSource;
+        use crate::session;
+        use crate::types::{
+            DraftAction, DraftClockPolicy, DraftConfig, DraftFlow, DraftKind, DraftPack, DraftSeat,
+            DraftSelectionPolicy, DraftSession, DraftSessionId, DraftSource, PodPolicy,
+            SpectatorVisibility, TournamentFormat,
+        };
+        use crate::view::filter_for_player;
+        use engine::types::card::DraftEffect;
+        use engine::types::player::PlayerId;
+
+        struct FifoEffectSource;
+        impl PackSource for FifoEffectSource {
+            fn generate_pack(&self, _: &mut dyn rand::RngCore, seat: u8, round: u8) -> DraftPack {
+                let make =
+                    |id: &str,
+                     name: &str,
+                     cmc: u8,
+                     colors: &[&str],
+                     type_line: &str,
+                     effect: Option<DraftEffect>| DraftCardInstance {
+                        instance_id: format!("s{seat}-r{round}-{id}"),
+                        name: name.to_string(),
+                        set_code: "CUB".to_string(),
+                        collector_number: "1".to_string(),
+                        printing: None,
+                        rarity: "common".to_string(),
+                        colors: colors.iter().map(|c| (*c).to_string()).collect(),
+                        cmc,
+                        type_line: type_line.to_string(),
+                        land_kind: None,
+                        draft_effect: effect,
+                    };
+                DraftPack(vec![
+                    make(
+                        "lib",
+                        "Cogwork Librarian",
+                        4,
+                        &[],
+                        "Artifact Creature — Construct",
+                        draft_effect_from_oracle_text(COGWORK_LIBRARIAN_TEXT),
+                    ),
+                    make("shock", "Shock", 1, &["R"], "Instant", None),
+                    make("bolt", "Lightning Bolt", 1, &["R"], "Instant", None),
+                    make("serra", "Serra Angel", 5, &["W"], "Creature — Angel", None),
+                ])
+            }
+        }
+
+        let db = fixture_db(&[
+            ("cogwork librarian", cogwork_librarian_face()),
+            (
+                "shock",
+                face(
+                    "Shock",
+                    "o-shock",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "lightning bolt",
+                face(
+                    "Lightning Bolt",
+                    "o-bolt",
+                    cost(&["Red"], 0),
+                    &[],
+                    &["Instant"],
+                    &[],
+                ),
+            ),
+            (
+                "serra angel",
+                face(
+                    "Serra Angel",
+                    "o-serra",
+                    cost(&["White", "White"], 3),
+                    &[],
+                    &["Creature"],
+                    &["Angel"],
+                ),
+            ),
+        ]);
+
+        let pod_size = 2u8;
+        let config = DraftConfig {
+            flow: DraftFlow::FifoAsync,
+            selection_policy: DraftSelectionPolicy::default(),
+            clock_policy: DraftClockPolicy::default(),
+            source: DraftSource::single_set("CUB".to_string()),
+            set_code: "CUB".to_string(),
+            kind: DraftKind::Premier,
+            pod_size,
+            cards_per_pack: 4,
+            pack_count: 1,
+            min_deck_size: 40,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 11,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+        let seats: Vec<DraftSeat> = (0..pod_size)
+            .map(|i| DraftSeat::Human {
+                player_id: PlayerId(i),
+                display_name: format!("Player {i}"),
+            })
+            .collect();
+        let mut session = DraftSession::new_fifo(
+            config,
+            seats,
+            "FIFO-EFFECT-PREVIEW".to_string(),
+            DraftSessionId("fifo-effect-preview".to_string()),
+        )
+        .unwrap();
+        session::apply_at(
+            &mut session,
+            DraftAction::StartDraft,
+            Some(&FifoEffectSource),
+            1_000,
+        )
+        .unwrap();
+
+        // Both seats pick card 0 (Cogwork Librarian) via FIFO Select so packs advance.
+        for seat in 0..pod_size {
+            let view = filter_for_player(&session, seat);
+            let prompt_id = session.fifo.as_ref().unwrap().seats[usize::from(seat)]
+                .prompt
+                .as_ref()
+                .unwrap()
+                .id
+                .clone();
+            let pick_id = view.current_pack.as_ref().unwrap()[0].instance_id.clone();
+            session::apply_at(
+                &mut session,
+                DraftAction::Select {
+                    seat,
+                    prompt_id,
+                    picked_card_instance_ids: vec![pick_id],
+                    burned_card_instance_ids: vec![],
+                    effect_card_instance_ids: vec![],
+                },
+                None,
+                2_000 + u64::from(seat),
+            )
+            .unwrap();
+        }
+
+        // Seat 0 activates Cogwork Librarian to take two Instants (Shock + Lightning Bolt),
+        // reducing creatures by 1 and 4-drops by 1.
+        let view_before = filter_for_player(&session, 0);
+        let prompt_id = session.fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let librarian_id = view_before.pool[0].instance_id.clone();
+        let pack = view_before.current_pack.as_ref().unwrap();
+        let shock = pack.iter().find(|c| c.name == "Shock").unwrap().clone();
+        let bolt = pack
+            .iter()
+            .find(|c| c.name == "Lightning Bolt")
+            .unwrap()
+            .clone();
+
+        let preview = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock.clone(), bolt.clone()],
+                activated_effect_ids: vec![librarian_id.clone()],
+            },
+        );
+
+        session::apply_at(
+            &mut session,
+            DraftAction::Select {
+                seat: 0,
+                prompt_id,
+                picked_card_instance_ids: vec![shock.instance_id.clone(), bolt.instance_id.clone()],
+                burned_card_instance_ids: vec![],
+                effect_card_instance_ids: vec![librarian_id],
+            },
+            None,
+            3_000,
+        )
+        .unwrap();
+        let view_after = filter_for_player(&session, 0);
+        let committed = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: view_after.pool.clone(),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(preview.projected.as_ref(), Some(&committed));
+        let impact = preview.impact.expect("all cards resolved");
+        assert_eq!(impact.curve_deltas, [0, 2, 0, 0, -1, 0, 0]);
+        assert_eq!(
+            impact.section_deltas,
+            vec![
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Creatures,
+                    delta: -1,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::NoncreatureSpells,
+                    delta: 2,
+                },
+                DraftWorkspaceSectionDelta {
+                    kind: DraftWorkspaceDeckSectionKind::Lands,
+                    delta: 0,
+                },
+            ]
+        );
+        // CR 105.2: with no colored mana symbol the returned Librarian has no
+        // color to lose, so the only color change is the two red picks.
+        assert_eq!(
+            impact.color_deltas,
+            DraftPoolColorDeltas {
+                red: 2,
+                ..Default::default()
+            }
+        );
+
+        // Invalid effect ID suppresses projected analysis and impact entirely.
+        let invalid = analyze_pick_preview(
+            &db,
+            &DraftPickPreviewRequest {
+                pool: view_before.pool.clone(),
+                candidate_cards: vec![shock],
+                activated_effect_ids: vec!["not-in-pool".to_string()],
+            },
+        );
+        assert!(invalid.projected.is_none());
+        assert!(invalid.impact.is_none());
     }
 }

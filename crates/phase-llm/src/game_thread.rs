@@ -807,6 +807,7 @@ mod tests {
                     importance: LogImportance::Essential,
                     ..LogPresentation::default()
                 },
+                token_image_ref: None,
             })
             .collect()
     }
