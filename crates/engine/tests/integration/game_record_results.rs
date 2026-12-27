@@ -5590,13 +5590,11 @@ fn a_repeated_mode_hits_both_opponents_twice_before_either_leaves() {
 fn a_waiting_life_loss_names_nobody_after_restore() {
     let mut scenario = duel();
     let bolt = in_hand(&mut scenario, P0, "Lightning Bolt");
-    // No two printed cards in the test data need an order for one life loss.
-    let modifiers = scenario
-        .add_creature(P1, "Life-Loss Modifiers", 0, 1)
-        .with_replacement_definition(
-            ReplacementDefinition::new(ReplacementEvent::LoseLife)
-                .quantity_modification(QuantityModification::DOUBLE),
-        )
+    let bloodletter = on_board(&mut scenario, P0, "Bloodletter of Aclazotz");
+    // No printed replacement adds one to a life loss. The nearest, Bloodletter of
+    // Aclazotz, doubles it; a second doubler would make the orders indistinguishable.
+    scenario
+        .add_creature(P1, "One More Life Lost", 0, 1)
         .with_replacement_definition(
             ReplacementDefinition::new(ReplacementEvent::LoseLife)
                 .quantity_modification(QuantityModification::Plus { value: 1 }),
@@ -5624,12 +5622,13 @@ fn a_waiting_life_loss_names_nobody_after_restore() {
     ));
 
     let mut loaded = GameRunner::from_state(restore(save(state)));
-    choose_replacement_first(&mut loaded, P1, modifiers);
+    choose_replacement_first(&mut loaded, P1, bloodletter);
     loaded.advance_until_stack_empty();
     assert_over(&loaded, false);
-    assert!(
-        departed_player(loaded.state(), P1).life < Some(-3),
-        "more than the Bolt's 3"
+    assert_eq!(
+        departed_player(loaded.state(), P1).life,
+        Some(-4),
+        "Bloodletter first: 3 - (3 × 2 + 1)"
     );
     assert_eq!(hit_amounts(loaded.state(), bolt, P1), [3]);
     assert_eq!(final_blow(loaded.state(), P1), None);
@@ -5971,40 +5970,49 @@ fn toxic_counter_order_keeps_the_recorded_final_blow() {
 #[test]
 fn commander_counter_order_keeps_recorded_name() {
     let mut scenario = commander_game(["Swamp", "Forest", "Plains"]);
-    let name = "Skithiryx, the Blight Dragon";
-    let skithiryx = commander_in_command_zone(&mut scenario, P0, name);
+    let name = "Yargle and Multani";
+    let yargle = commander_in_command_zone(&mut scenario, P0, name);
     commander_in_command_zone(&mut scenario, P1, "Ghalta, Primal Hunger");
     commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
+    let formation = in_hand(&mut scenario, P0, "Assault Formation");
+    let phyresis = in_hand(&mut scenario, P0, "Phyresis");
     let growth = in_hand(&mut scenario, P0, "Giant Growth");
     let doubler = in_hand(&mut scenario, P0, "Vorinclex, Monstrous Raider");
     let halver = on_board(&mut scenario, P1, "Vorinclex, Monstrous Raider");
     let mut runner = scenario.build();
-    cast_commander(&mut runner, skithiryx, &[BLACK; 5]);
+    cast_commander(
+        &mut runner,
+        yargle,
+        &[BLACK, BLACK, GREEN, GREEN, GREEN, GREEN],
+    );
     next_round(&mut runner);
-    // The damage record precedes the commander note. Deal the first combat
-    // hit (which dirties layers) to P2 before the two replacements compete.
-    attack_player(&mut runner, &[skithiryx], P2);
-    assert_eq!(commander_damage_on(runner.state(), P2, skithiryx), 4);
+    attack(&mut runner, &[yargle]);
+    assert_eq!(commander_damage_on(runner.state(), P1, yargle), 18);
     next_round(&mut runner);
-    ready(&mut runner, P0, &[GREEN; 6]);
-    runner.cast(doubler).resolve();
+    // Assault Formation uses the boosted toughness (6 + 3): lethal commander
+    // damage, but not lethal poison, so the departure isolates the commander note.
+    ready(&mut runner, P0, &[GREEN; 2]);
+    runner.cast(formation).resolve();
     cast_at(
         &mut runner,
         P0,
-        growth,
-        &[GREEN],
-        TargetRef::Object(skithiryx),
+        phyresis,
+        &[BLACK, BLACK],
+        TargetRef::Object(yargle),
     );
+    ready(&mut runner, P0, &[GREEN; 6]);
+    runner.cast(doubler).resolve();
+    cast_at(&mut runner, P0, growth, &[GREEN], TargetRef::Object(yargle));
     let life = runner.life(P1);
 
-    play_to_poison_counter_order(&mut runner, skithiryx, doubler, halver);
+    play_to_poison_counter_order(&mut runner, yargle, doubler, halver);
     let state = runner.state();
     assert_eq!(runner.life(P1), life);
-    assert_eq!(combat_hits_on(state, P1, skithiryx), [(name, P0, 7)]);
-    assert_eq!(commander_damage_on(state, P1, skithiryx), 7);
+    assert_eq!(combat_hits_on(state, P1, yargle), [(name, P0, 9)]);
+    assert_eq!(commander_damage_on(state, P1, yargle), 27);
     let total = LossTotal::Commander {
         player: P1,
-        commander: skithiryx,
+        commander: yargle,
     };
     let note = state
         .loss_notes
@@ -6018,7 +6026,7 @@ fn commander_counter_order_keeps_recorded_name() {
             controller: P0,
             card,
             cause: BlowCause::CommanderDamage,
-            amount: 7,
+            amount: 9,
             taken_by: Some(P1),
             ..
         } if card.name == name
@@ -6028,9 +6036,17 @@ fn commander_counter_order_keeps_recorded_name() {
     play_out_combat(&mut runner);
     let state = runner.state();
     assert_eq!(runner.life(P1), life);
-    assert_eq!(state.players[1].poison_counters, 7);
-    assert_eq!(combat_hits_on(state, P1, skithiryx), [(name, P0, 7)]);
-    assert_eq!(commander_damage_on(state, P1, skithiryx), 7);
+    assert_eq!(state.players[1].poison_counters, 9);
+    assert_eq!(combat_hits_on(state, P1, yargle), [(name, P0, 9)]);
+    assert_eq!(commander_damage_on(state, P1, yargle), 27);
+    assert_eq!(
+        left_with(&runner, P1, LossReason::CommanderDamage),
+        commander_named(name, P0)
+    );
+    assert_eq!(
+        final_blow(state, P1),
+        blow(name, P0, BlowCause::CommanderDamage, 9, Some(P1))
+    );
 }
 
 /// Lightning Helix is taken back while its hit is still noted: the notes are again those from

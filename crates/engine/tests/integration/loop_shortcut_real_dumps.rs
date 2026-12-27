@@ -573,6 +573,7 @@ fn niv_take_batched_reaches_the_performed_take() {
         .as_ref()
         .expect("the game ended");
     assert_eq!(played.finished.last(), Some(game));
+    assert_eq!(batched.loss_notes.get(), performed.loss_notes.get());
 }
 
 /// Declares `template` (the published declaration's pins replaced by `schedule`, when given) at
