@@ -2,11 +2,16 @@
 //! after it resolves, though the spell itself left the stack.
 
 use engine::game::object_reads::Reader;
-use engine::game::scenario::{GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::game_state::{
+    GameState, PersistedGameState, PersistedRestoreError, StackEntryKind, WaitingFor,
+};
+use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
@@ -88,4 +93,234 @@ fn ancient_imperiosaur_enters_with_two_counters_per_convoker() {
             .copied(),
         Some(2)
     );
+}
+
+/// P0's Venerated Loxodon ({4}{W}) in hand, two Grizzly Bears to convoke it, Ephemerate, and
+/// the Plains that pay for the rest of both spells.
+struct LoxodonBoard {
+    runner: GameRunner,
+    loxodon: ObjectId,
+    bears: [ObjectId; 2],
+    ephemerate: ObjectId,
+}
+
+fn loxodon_board() -> LoxodonBoard {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
+    let ephemerate = scenario.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    LoxodonBoard {
+        runner: scenario.build(),
+        loxodon,
+        bears,
+        ephemerate,
+    }
+}
+
+/// Both players pass once, so only the top of the stack resolves.
+/// (`GameRunner::resolve_top` passes until the stack shrinks, which would also resolve the
+/// enters trigger that replaces the spell.)
+fn resolve_one(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+fn assert_only_loxodon_trigger_on_stack(state: &GameState, loxodon: ObjectId) {
+    assert_eq!(state.objects[&loxodon].zone, Zone::Battlefield);
+    assert_eq!(state.stack.len(), 1);
+    assert_eq!(state.stack[0].source_id, loxodon);
+    assert!(matches!(
+        state.stack[0].kind,
+        StackEntryKind::TriggeredAbility { .. }
+    ));
+}
+
+fn plus_ones(state: &GameState, id: ObjectId) -> u32 {
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// CR 702.51c + CR 400.7: the Grizzly Bears that Ephemerate returns is a new object that did
+/// not convoke Venerated Loxodon, though it keeps its storage id.
+#[test]
+fn venerated_loxodon_gives_no_counter_to_a_blinked_convoker() {
+    let LoxodonBoard {
+        mut runner,
+        loxodon,
+        bears: [blinked, stayed],
+        ephemerate,
+    } = loxodon_board();
+    runner
+        .cast(loxodon)
+        .convoke_with(&[blinked, stayed])
+        .commit();
+    resolve_one(&mut runner);
+    assert_only_loxodon_trigger_on_stack(runner.state(), loxodon);
+
+    let before = runner.state().objects[&blinked].incarnation;
+    runner.cast(ephemerate).target_object(blinked).commit();
+    resolve_one(&mut runner);
+    assert_only_loxodon_trigger_on_stack(runner.state(), loxodon);
+    assert_eq!(runner.state().objects[&blinked].zone, Zone::Battlefield);
+    assert_ne!(runner.state().objects[&blinked].incarnation, before);
+
+    resolve_one(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        [blinked, stayed].map(|id| plus_ones(runner.state(), id)),
+        [0, 1]
+    );
+}
+
+/// Rewrites every convoke record to the bare object ids that v0.151.0 and older wrote.
+fn to_bare_convoke_ids(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(key, inner)| {
+                if key != "convoked_creatures" {
+                    return to_bare_convoke_ids(inner);
+                }
+                let record = inner.as_array_mut().expect("a convoke record is a list");
+                for convoker in record.iter_mut() {
+                    *convoker = convoker["object_id"].clone();
+                }
+                record.len()
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter_mut().map(to_bare_convoke_ids).sum(),
+        _ => 0,
+    }
+}
+
+/// The state's raw and captured saves, each as this version and as an older one writes it.
+fn saves(state: &GameState) -> Vec<(serde_json::Value, serde_json::Value)> {
+    [
+        serde_json::to_value(state).unwrap(),
+        serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap(),
+    ]
+    .into_iter()
+    .map(|current| {
+        let mut older = current.clone();
+        assert!(
+            to_bare_convoke_ids(&mut older) > 0,
+            "reach: the save holds a convoke record"
+        );
+        (current, older)
+    })
+    .collect()
+}
+
+fn restore(save: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save decodes")
+        .into_game_state()
+}
+
+/// CR 702.51c + CR 400.7: an older save names Venerated Loxodon's convokers by bare id. While
+/// the spell is being cast, is on the stack, or has its enters trigger pending, that record is
+/// still to be read, so the save is refused; the current form restores and gives both counters.
+#[test]
+fn a_pending_loxodon_with_a_bare_convoke_record_is_refused() {
+    let LoxodonBoard {
+        mut runner,
+        loxodon,
+        bears,
+        ..
+    } = loxodon_board();
+    let refused = |state: &GameState, stage: &str| {
+        for (current, older) in saves(state) {
+            restore(current).unwrap_or_else(|error| panic!("{stage}: {error}"));
+            assert_eq!(
+                restore(older).err(),
+                Some(PersistedRestoreError::LegacyConvokeRecordNotRestorable {
+                    object_id: loxodon
+                }),
+                "{stage}"
+            );
+        }
+    };
+
+    let card_id = runner.state().objects[&loxodon].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: loxodon,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .unwrap();
+    for bear in bears {
+        runner
+            .act(GameAction::TapForConvoke {
+                object_id: bear,
+                mana_type: ManaType::Colorless,
+            })
+            .unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    refused(runner.state(), "paying for the spell");
+
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(runner.state().objects[&loxodon].zone, Zone::Stack);
+    refused(runner.state(), "spell on the stack");
+
+    resolve_one(&mut runner);
+    assert_only_loxodon_trigger_on_stack(runner.state(), loxodon);
+    refused(runner.state(), "enters trigger on the stack");
+    for (current, _) in saves(runner.state()) {
+        let mut restored = GameRunner::from_state(restore(current).unwrap());
+        resolve_one(&mut restored);
+        assert_eq!(bears.map(|id| plus_ones(restored.state(), id)), [1, 1]);
+    }
+
+    // Once the trigger has resolved, nothing reads the record again.
+    resolve_one(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(bears.map(|id| plus_ones(runner.state(), id)), [1, 1]);
+    for (_, older) in saves(runner.state()) {
+        let restored = restore(older).expect("a record nothing will read does not block the save");
+        assert_eq!(bears.map(|id| plus_ones(&restored, id)), [1, 1]);
+    }
+}
+
+/// Clever Concealment never asks which creatures convoked it, so an older save made while it
+/// waits on the stack still loads and it still resolves.
+#[test]
+fn a_pending_spell_that_ignores_its_convokers_restores_with_a_bare_record() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    let spell = scenario.add_real_card(P0, "Clever Concealment", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+    runner
+        .cast(spell)
+        .target_objects(&[bears[0]])
+        .convoke_with(&bears)
+        .commit();
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    for (_, older) in saves(runner.state()) {
+        let mut restored = GameRunner::from_state(restore(older).expect("the save loads"));
+        resolve_one(&mut restored);
+        assert!(restored.state().objects[&bears[0]].is_phased_out());
+        assert!(!restored.state().objects[&bears[1]].is_phased_out());
+    }
 }

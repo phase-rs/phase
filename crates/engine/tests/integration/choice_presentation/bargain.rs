@@ -786,7 +786,11 @@ pub(super) fn debt_faults(r: &GameRunner, id: ObjectId, bear: ObjectId, family: 
     reject_family(r, family, |s| {
         pending(s).blight_in_flight = Some(ObjectIncarnationRef::of(bear, 0))
     });
-    reject_family(r, family, |s| pending(s).convoked_creatures.push(bear));
+    reject_family(r, family, |s| {
+        pending(s)
+            .convoked_creatures
+            .push(ObjectIncarnationRef::of(bear, 0))
+    });
     reject_family(r, family, |s| pending(s).delved_cards.push(bear));
     edit(|p| p.unpaid_replicate_energy = 1);
     edit(|p| p.ability.context.kickers_paid.push(First));

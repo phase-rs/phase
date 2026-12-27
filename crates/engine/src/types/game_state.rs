@@ -23427,6 +23427,38 @@ pub(crate) fn has_return_result_metadata(ability: &ResolvedAbility) -> bool {
             .any(|(_, child)| has_return_result_metadata(child))
 }
 
+/// Whether `value` holds a [`super::ability::FilterProp::ConvokedSource`] anywhere, the one
+/// filter that reads which creatures a convoke record names. It reads the serialized form
+/// because effects and definitions share no typed filter walk; a value that cannot be
+/// serialized counts as holding one.
+fn names_convoked_source(value: &impl Serialize) -> bool {
+    fn holds(value: &serde_json::Value, prop: &serde_json::Value) -> bool {
+        value == prop
+            || match value {
+                serde_json::Value::Array(items) => items.iter().any(|item| holds(item, prop)),
+                serde_json::Value::Object(fields) => fields.values().any(|item| holds(item, prop)),
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::String(_) => false,
+            }
+    }
+    let prop = serde_json::to_value(super::ability::FilterProp::ConvokedSource);
+    match (serde_json::to_value(value), prop) {
+        (Ok(value), Ok(prop)) => holds(&value, &prop),
+        _ => true,
+    }
+}
+
+/// [`names_convoked_source`] over the effects of a resolving chain. The ability's latched
+/// source also lists that source's other abilities, which this one does not resolve.
+fn chain_names_convoked_source(ability: &ResolvedAbility) -> bool {
+    names_convoked_source(&ability.effect)
+        || ability
+            .child_links()
+            .any(|(_, child)| chain_names_convoked_source(child))
+}
+
 pub(crate) fn reads_return_result_id(ability: &ResolvedAbility, result_id: ReturnResultId) -> bool {
     ability
         .reads_return_result
@@ -28609,37 +28641,94 @@ impl GameState {
         // Root nodes only: the synthesized definition has no sub or else
         // ability, and a copy of the trigger is its own root carrier.
         let mut found = None;
-        self.for_each_loop_ability_carrier(&mut |source_id, ability| {
+        self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
             if found.is_none() && untagged(ability) {
                 found = Some(source_id);
             }
         });
-        let staged = self
-            .persisted_staged_copy_entries()
-            .filter_map(|entry| entry.ability().map(|ability| (entry.source_id, ability)));
-        let optional = self
-            .resolution_stack
-            .iter()
-            .filter_map(|frame| match frame {
-                ResolutionFrame::OptionalEffect(frame) => {
-                    Some((frame.ability.source_id, &*frame.ability))
-                }
-                _ => None,
-            });
-        let continuations = self
-            .resolution_stack
-            .ability_continuations()
-            .map(|pending| (pending.chain.source_id, &*pending.chain));
-        let found = found.or_else(|| {
-            staged
-                .chain(optional)
-                .chain(continuations)
-                .find(|(_, ability)| untagged(ability))
-                .map(|(source_id, _)| source_id)
-        });
         match found {
             Some(object_id) => {
                 Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id })
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The root of every ability a restored state can still resolve, with its carrier's
+    /// `source_id`: the carriers of [`Self::for_each_loop_ability_carrier`], then those a
+    /// parked resolution frame holds (staged copies, an optional effect, continuations).
+    fn for_each_persisted_ability_carrier(&self, f: &mut impl FnMut(ObjectId, &ResolvedAbility)) {
+        self.for_each_loop_ability_carrier(f);
+        for entry in self.persisted_staged_copy_entries() {
+            if let Some(ability) = entry.ability() {
+                f(entry.source_id, ability);
+            }
+        }
+        for frame in self.resolution_stack.iter() {
+            if let ResolutionFrame::OptionalEffect(frame) = frame {
+                f(frame.ability.source_id, &frame.ability);
+            }
+        }
+        for pending in self.resolution_stack.ability_continuations() {
+            f(pending.chain.source_id, &pending.chain);
+        }
+    }
+
+    /// CR 702.51c + CR 400.7: refuse a save whose pending spell or ability must still read
+    /// which creatures convoked it, when an older writer recorded them by object id only
+    /// (see [`PersistedRestoreError::LegacyConvokeRecordNotRestorable`]). Released writers
+    /// kept such a record on many objects nothing will read it from again (a bought-back
+    /// Sprout Swarm, a permanent whose enters trigger is done, this turn's zone-change
+    /// records), and a count of convokers (`QuantityRef::ConvokedCreatureCount`) needs no
+    /// incarnation, so those saves still load.
+    fn refuse_unreadable_convoke_record(&self) -> Result<(), PersistedRestoreError> {
+        let bare = |record: &[ObjectIncarnationRef]| {
+            record
+                .iter()
+                .any(|convoker| convoker.incarnation == super::identifiers::LEGACY_INCARNATION)
+        };
+
+        // A spell on the stack, being cast, or entering: its own abilities will read the record.
+        let on_stack = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.zone == Zone::Stack && bare(&object.convoked_creatures))
+            .map(|(id, _)| *id);
+        let being_cast = self
+            .in_flight_activation_roots()
+            .filter(|(pending, _)| bare(&pending.convoked_creatures))
+            .map(|(pending, _)| pending.object_id);
+        let entering = self
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::SpellResolution(pending) if bare(&pending.convoked_creatures) => {
+                    Some(pending.object_id)
+                }
+                _ => None,
+            });
+        let mut found = on_stack
+            .chain(being_cast)
+            .chain(entering)
+            .find(|id| self.objects.get(id).is_some_and(names_convoked_source));
+
+        // An ability already on its way to resolve reads its latched source or the live one.
+        self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
+            let recorded_bare = ability
+                .trigger_source
+                .as_ref()
+                .is_some_and(|source| bare(&source.convoked_creatures))
+                || self
+                    .objects
+                    .get(&source_id)
+                    .is_some_and(|source| bare(&source.convoked_creatures));
+            if found.is_none() && recorded_bare && chain_names_convoked_source(ability) {
+                found = Some(source_id);
+            }
+        });
+        match found {
+            Some(object_id) => {
+                Err(PersistedRestoreError::LegacyConvokeRecordNotRestorable { object_id })
             }
             None => Ok(()),
         }
@@ -29405,6 +29494,12 @@ pub enum PersistedRestoreError {
     /// chosen, is refused.
     #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
     LegacyGiveControlRecipientNotRestorable,
+    /// CR 702.51c + CR 400.7: a save written before the convoke record kept each
+    /// convoker's incarnation holds a spell or ability that must still find the
+    /// creatures that convoked it (Venerated Loxodon, Everything Comes to Dust). A bare
+    /// id cannot tell a convoker from the new object it became by leaving and returning.
+    #[error("RESTORE_INCOMPATIBLE_CONVOKE_RECORD: This saved game contains a spell or ability, from the object with id {object_id:?}, that affects or checks the creatures that convoked a spell, and it was made by an earlier version of the game that did not record whether those creatures have since left the battlefield and returned. It cannot be continued. Load a save from before the spell was cast or after it finished, or start a new game.")]
+    LegacyConvokeRecordNotRestorable { object_id: ObjectId },
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -30185,6 +30280,7 @@ impl PersistedGameState {
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
         state.refuse_legacy_untagged_modular_trigger()?;
+        state.refuse_unreadable_convoke_record()?;
         state.refuse_unbound_crew_or_saddle_events()?;
         state.restore_or_refuse_legacy_give_control_recipients()?;
         state.refuse_unbound_announced_this_ability()?;
@@ -30209,6 +30305,7 @@ impl PersistedGameState {
                 .restore_or_refuse_legacy_give_control_recipients()?;
             refuse_incomplete_departed_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
+            checkpoint.state.refuse_unreadable_convoke_record()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
@@ -50568,16 +50665,7 @@ impl GameState {
                 ),
                 relations: EventObjectRelationSnapshot {
                     saddled_sources: object.saddled_by.clone(),
-                    convoked_sources: object
-                        .convoked_creatures
-                        .iter()
-                        .filter_map(|convoked_ref| {
-                            self.objects
-                                .get(&convoked_ref.object_id)
-                                .filter(|o| ObjectIncarnationRef::from_object(o) == *convoked_ref)
-                                .map(ObjectIncarnationRef::from_object)
-                        })
-                        .collect(),
+                    convoked_sources: object.convoked_creatures.clone(),
                     // Tracked-set membership is currently raw-ID-only. As with
                     // counter history above, fail closed until it carries exact
                     // membership identity.
@@ -56538,8 +56626,8 @@ impl GameState {
         /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// target, the saddle riders, the convokers, every mana-spent source snapshot, the
+        /// cast's paid object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -56565,7 +56653,7 @@ impl GameState {
                 echo_due: _,
                 harnessed: _,
                 saddled_by,
-                convoked_creatures: _,
+                convoked_creatures,
                 case_state: _,
                 class_level: _,
                 trigger_entries,
@@ -56620,6 +56708,12 @@ impl GameState {
             }
             for reference in saddled_by.iter_mut() {
                 incarnations(reference.object_id, &mut reference.incarnation);
+            }
+            for reference in convoked_creatures.iter_mut() {
+                // An older save's bare id names no incarnation and must not be ranked as one.
+                if reference.incarnation != crate::types::identifiers::LEGACY_INCARNATION {
+                    incarnations(reference.object_id, &mut reference.incarnation);
+                }
             }
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
@@ -75946,6 +76040,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         SaddledBy,
         /// CR 702.171c + CR 400.7: the riders a latched trigger-source context carries.
         TriggerSourceSaddledBy,
+        /// CR 702.51c + CR 400.7: the convokers a latched trigger-source context carries.
+        TriggerSourceConvokers,
         /// CR 400.7 + CR 603.7c + CR 601.2c: a pin a `ResolvedAbility` captured, on one of
         /// the ability carriers `normalize_for_loop` erases source provenance on.
         AbilityPin(AbilityPinSlot, AbilityCarrier),
@@ -76411,11 +76507,15 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let mount = second_object(&mut state);
                 state.objects.get_mut(&mount).unwrap().saddled_by = vec![reference];
             }
-            CarrierKind::TriggerSourceSaddledBy => {
+            CarrierKind::TriggerSourceSaddledBy | CarrierKind::TriggerSourceConvokers => {
                 let mut context = zone_change_record_naming(&state, x, live)
                     .trigger_source_context
                     .expect("a zone-change snapshot carries the trigger context");
-                context.saddled_by = vec![reference];
+                if matches!(kind, CarrierKind::TriggerSourceConvokers) {
+                    context.convoked_creatures = vec![reference];
+                } else {
+                    context.saddled_by = vec![reference];
+                }
                 push_trigger(
                     &mut state,
                     x,
@@ -76653,6 +76753,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             },
             merge: |carrier, live| {
                 carrier_naming(CarrierKind::TriggerSourceSaddledBy, live, carrier)
+            },
+        },
+        CarrierCase {
+            name: "TriggerSourceContext.convoked_creatures",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::TriggerSourceConvokers,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::TriggerSourceConvokers, live, carrier)
             },
         },
         // CR 400.7 + CR 603.7c + CR 601.2c: the pins an ability captured, on every ability

@@ -426,7 +426,11 @@ fn damage_route_evidence() {
             pre_payment_checks: None
         }))
     );
-    veto!(p, p.convoked_creatures.push(other));
+    veto!(
+        p,
+        p.convoked_creatures
+            .push(ObjectIncarnationRef::of(other, 0))
+    );
     veto!(p, p.delved_cards.push(other));
     for mode in [
         AssistState::Offered,

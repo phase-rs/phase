@@ -35,8 +35,8 @@ use super::game_state::{
     WaitingFor, ZoneChangeRecord,
 };
 use super::identifiers::{
-    DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectIncarnationRef, ObjectId,
-    TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
+    DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
+    ObjectIncarnationRef, TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
 };
 use super::keywords::Keyword;
 use super::mana::{ColoredManaCount, ManaPipId, ManaUnit};
