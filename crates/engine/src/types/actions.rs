@@ -147,6 +147,11 @@ pub enum OutsideGameSelection {
     /// CR 702.139a + CR 400.11: the player's revealed, not-yet-used companion.
     /// There is at most one per player, so the selection needs no identity.
     Companion,
+    /// MTR 7.2 + CR 305.6 + CR 400.11a: A basic land from the Limited
+    /// outside-the-game basic-land supply.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -348,8 +353,9 @@ pub enum GameAction {
     ChooseRemoveCounterCostDistribution {
         distribution: Vec<CounterCostChoice>,
     },
-    /// CR 705.1: Krark's Thumb keep-choice — indices into `results` the player
-    /// keeps (ignoring the rest, CR 614.1a). Length must equal `keep_count`.
+    /// CR 705.1: Krark's Thumb keep-choice — `keep_indices[i]` is the coin the player
+    /// keeps from set `i` of the prompt (ignoring the rest of that set, CR 614.1a).
+    /// Length must equal the number of sets.
     SelectCoinFlips {
         keep_indices: Vec<usize>,
     },

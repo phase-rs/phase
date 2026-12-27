@@ -6,7 +6,8 @@
     "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
   },
   "animation": {
-    "hiddenCard": "Verdeckte Karte"
+    "hiddenCard": "Verdeckte Karte",
+    "regenerated": "Regeneriert"
   },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Wenn du sie verkürzt, wird die von dir genannte Stelle zum neuen Endpunkt. Endet die Abkürzung dort, musst du eine andere Spielentscheidung treffen als vorgeschlagen; welche, musst du jetzt noch nicht festlegen.",
+    "watchSubtitle": "{{proposer}} hat eine Schleifen-Abkürzung vorgeschlagen. Warten, bis {{responder}} sie annimmt oder verkürzt.",
+    "shortenedBy": "Verkürzt von {{player}}.",
+    "inFlight": "Spiel wird aktualisiert…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -1706,8 +1711,11 @@
     },
     "outsideGame": {
       "title": "Aus dem Sideboard wählen",
+      "titleRevealed": "Aus aufgedeckten Karten wählen",
       "subtitleExact": "Wähle {{count}}",
-      "subtitleUpTo": "Wähle bis zu {{count}}"
+      "subtitleUpTo": "Wähle bis zu {{count}}",
+      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen",
+      "subtitleUpToDifferentNames": "Wähle bis zu {{count}} mit unterschiedlichen Namen"
     },
     "chooseFromZone": {
       "title": "Karten wählen",
@@ -2073,8 +2081,8 @@
     },
     "revealUntilBottom": {
       "title": "Die restlichen Karten unter die Bibliothek legen",
-      "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
-      "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
+      "subtitle_one": "{{count}} Karte unter deine Bibliothek legen",
+      "subtitle_other": "Lege {{count}} Karten in beliebiger Reihenfolge unter deine Bibliothek",
       "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
     },
     "libraryArrangement": {
@@ -2322,6 +2330,18 @@
       },
       "more": "Noch einmal bezahlen (insgesamt {{total}})",
       "stop": "Bei {{declared}} aufhören"
+    },
+    "teamwork": {
+      "question": "Teamwork {{power}} nutzen?",
+      "pay": "Teamwork {{power}} nutzen",
+      "description": "Tappe beliebig viele Kreaturen, die du kontrollierst und die zusammen Stärke {{power}} oder mehr haben",
+      "without": "Ohne Teamwork fortfahren"
+    },
+    "conspire": {
+      "question": "Verschwören?",
+      "pay": "Verschwören",
+      "description": "Tappe zwei ungetappte Kreaturen, die du kontrollierst und die jeweils eine Farbe mit diesem Zauberspruch gemeinsam haben",
+      "without": "Ohne Verschwören fortfahren"
     },
     "casualty": {
       "question": "Todesopfer {{power}} bezahlen?",
@@ -2715,6 +2735,12 @@
     "keep": "Kein Land abwerfen"
   },
   "choicePrompt": {
+    "payQuestion": "{{cost}} bezahlen?",
+    "payPlayerQuestion": "{{player}} {{cost}} bezahlen lassen?",
+    "pay": "{{cost}} bezahlen",
+    "dontPay": "Nicht bezahlen",
+    "payPlayer": "{{player}} {{cost}} bezahlen lassen",
+    "declinePlayer": "{{player}} ablehnen lassen",
     "step": {
       "lookAtTop_one": "Die oberste {{count}} Karte ansehen",
       "lookAtTop_few": "Die obersten {{count}} Karten ansehen",
@@ -2895,9 +2921,12 @@
     "title": "Ziel ändern",
     "scopeSingle": "Wähle ein neues Ziel für den Zauberspruch",
     "scopeMulti": "Wähle neue Ziele für den Zauberspruch",
+    "scopeNamed": "Wähle ein Ziel, das zu {{target}} geändert wird",
     "subtitle": "{{scope}}. Aktuell: {{current}}",
     "confirm": "Bestätigen",
     "badgeNewTarget": "Neues Ziel",
+    "badgeReplaced": "Wird zu {{target}}",
+    "positionLabel": "Ziel {{index}}",
     "slotLabel": "Ziel {{index}}: {{current}} → {{chosen}}",
     "unselected": "unverändert",
     "keep": "Behalten"
@@ -3010,6 +3039,7 @@
   "outsideGame": {
     "fromExile": "Aus dem Exil",
     "fromCompanion": "Als Gefährte",
+    "fromBasicLandSupply": "Aus dem Standardland-Vorrat",
     "fromSideboard": "Aus dem Sideboard",
     "fromBoosterPack": "Aus einem {{setCode}}-Booster",
     "fromCubeBoosterPack": "Aus einem Cube-Booster"
@@ -3063,7 +3093,11 @@
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Behalte eine der Münzen und ignoriere die übrigen.",
+      "subtitle_few": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "subtitle_many": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "subtitle_other": "Alle {{count}} Würfe liegen auf dem Tisch. Behalte je eine Münze und ignoriere die übrigen.",
+      "flipLabel": "Wurf {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },

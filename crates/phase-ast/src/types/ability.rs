@@ -1298,6 +1298,16 @@ impl OutsideGameSourcePool {
     }
 }
 
+/// CR 400.11 + CR 608.2d: After revealing outside-the-game cards without
+/// bringing them into the game, another player (or the controller) chooses
+/// `count` of the revealed cards to enter the game; unchosen cards stay
+/// outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct OutsideGameOpponentChoice {
+    pub chooser: Chooser,
+    pub count: u32,
+}
+
 /// CR 701.23a + CR 608.2c: A search whose found set is partitioned between two
 /// destinations — e.g. Cultivate ("put one onto the battlefield tapped and the
 /// other into your hand"). `primary_count` cards go to `primary_destination`
@@ -2201,7 +2211,7 @@ impl<'de> Deserialize<'de> for ChoiceType {
 }
 
 /// The five basic land types (CR 305.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BasicLandType {
     Plains,
     Island,
@@ -2889,7 +2899,8 @@ pub enum ShieldKind {
     PreventionOneShot,
 }
 
-/// CR 614.5 vs CR 611.2a: how many damage events one `ShieldKind::Redirection`
+/// CR 614.5 / CR 615.8 vs CR 611.2a: how many damage events one damage shield
+/// (`ShieldKind::Redirection`, or the shield an `Effect::PreventDamage` creates)
 /// applies to.
 ///
 /// This is a genuine grammar-borne axis, NOT derivable from the shield's other
@@ -2921,6 +2932,12 @@ impl RedirectionLifetime {
     pub fn is_one_opportunity(&self) -> bool {
         matches!(self, RedirectionLifetime::OneOpportunity)
     }
+
+    /// True for the CR 611.2a duration-bound lifetime: the serde default, and so
+    /// the `skip_serializing_if` predicate, of `Effect::PreventDamage::lifetime`.
+    pub fn is_continuous(&self) -> bool {
+        matches!(self, RedirectionLifetime::Continuous)
+    }
 }
 
 impl ShieldKind {
@@ -2945,7 +2962,7 @@ impl ShieldKind {
 /// `[Creature]` with no zone/color properties (the CR 609.7b recheck).
 ///
 /// Single authority shared by the parser-side bare-rider gate
-/// (`oracle_effect::assembly::is_oneshot_target_source_prevent_chain`) and the
+/// (`oracle_effect::assembly::is_one_opportunity_prevent_chain`) and the
 /// resolver-side one-shot discriminator (`prevent_damage::resolve`), so the
 /// two cannot drift. Deliberately strict: a `Typed` leaf carrying extra
 /// constraints (e.g. "target creature spell" — `InZone(Stack)` + Creature, or
@@ -5206,7 +5223,8 @@ pub enum RestrictionExpiry {
     /// (`zones.rs` -> `layers.rs::prune_controller_controls_source_on_leave`).
     /// Three operational consequences follow: it is base-installed so it
     /// survives CR 613.1 layer reseeds; it is non-copiable (CR 707.2); and its
-    /// base+live copies are pruned together when the host leaves play.
+    /// base+live copies, and one in the stored face, are pruned together when
+    /// the host leaves play.
     UntilHostLeavesPlay,
 }
 
@@ -6288,9 +6306,9 @@ impl ManaSpendPermission {
 /// are granted distinct permissions tied to different players:
 /// - `ObjectOwner` — Suspend Aggression: "its owner may play it". Each object
 ///   in the tracked set is granted to its own owner (CR 108.3).
-/// - `ParentTargetController` — Expedited Inheritance: "its controller may
-///   exile [N] ... They may play those cards". The grant is tied to the
-///   parent effect's player target rather than the triggered-ability controller.
+/// - `ParentTargetController` — "they may play those cards". The grant is
+///   tied to the parent effect's player target rather than the
+///   triggered-ability controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum PermissionGrantee {
@@ -7279,6 +7297,33 @@ pub enum TypeFilter {
     AnyOf(Vec<TypeFilter>),
 }
 
+impl TypeFilter {
+    /// CR 205.2a: the one card type this filter names, or `None` for a filter
+    /// that names no single card type.
+    pub fn named_card_type(&self) -> Option<CoreType> {
+        match self {
+            TypeFilter::Creature => Some(CoreType::Creature),
+            TypeFilter::Land => Some(CoreType::Land),
+            TypeFilter::Artifact => Some(CoreType::Artifact),
+            TypeFilter::Enchantment => Some(CoreType::Enchantment),
+            TypeFilter::Instant => Some(CoreType::Instant),
+            TypeFilter::Sorcery => Some(CoreType::Sorcery),
+            TypeFilter::Planeswalker => Some(CoreType::Planeswalker),
+            TypeFilter::Battle => Some(CoreType::Battle),
+            // CR 308.1: Kindred maps to its core type.
+            TypeFilter::Kindred => Some(CoreType::Kindred),
+            // CR 314.1: scheme is a card type.
+            TypeFilter::Scheme => Some(CoreType::Scheme),
+            TypeFilter::Permanent
+            | TypeFilter::Card
+            | TypeFilter::Any
+            | TypeFilter::Non(_)
+            | TypeFilter::Subtype(_)
+            | TypeFilter::AnyOf(_) => None,
+        }
+    }
+}
+
 /// Filter for damage type on trigger definitions.
 /// CR 120.2a + CR 120.2b: Damage is dealt as a result of combat (combat damage) or as an effect of a spell or ability (noncombat damage).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -8081,6 +8126,9 @@ pub enum ChosenColorBy {
     #[default]
     Source,
     ObjectController,
+    /// CR 607.2d: the source's LINKED choice, the colour its own "choose a
+    /// color" ability recorded, not a later answer another ability stored.
+    SourceLinked,
 }
 
 impl ChosenColorBy {
@@ -9631,7 +9679,8 @@ pub enum TargetFilter {
     /// stamped on the enclosing definition; unstamped, it resolves to the current
     /// ability source, or inside a filter to no object. `bound` pins the stamped
     /// incarnation into the filter itself for carriers read without the stamp; it
-    /// matches only that incarnation (CR 400.7).
+    /// matches only that incarnation (CR 400.7). A resolved "can't block this
+    /// creature" also uses `bound` to name its ability's source.
     GrantingObject {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bound: Option<ObjectIncarnationRef>,
@@ -9986,7 +10035,10 @@ pub enum TargetFilter {
     ///
     /// At resolution time, returns `ability.original_controller.unwrap_or(ability.controller)`.
     /// This mirrors the quantity-layer behavior in `resolve_quantity_with_targets`,
-    /// where "you" / "your" quantities always read the original controller.
+    /// where "you" / "your" quantities always read the original controller. That is
+    /// its one meaning for every reader, an "unless you pay" payer included. A copy
+    /// is controlled by the player who put it on the stack (CR 707.10), so its
+    /// `original_controller` is that player.
     ///
     /// Used by parser-level distribution of compound subjects like
     /// "you and that player each Y" — the first half ("you") MUST resolve to the
@@ -11082,6 +11134,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -11966,6 +12019,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => {}
     }
 }
@@ -12710,7 +12764,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
             target,
             cant_regenerate: _,
         }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate { target, scope: _ }
         | Effect::RemoveAllDamage { target }
         | Effect::TargetOnly { target }
         | Effect::GainControl { target }
@@ -13201,6 +13255,11 @@ pub fn mass_population_target(effect: &Effect) -> Option<&TargetFilter> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        // CR 701.19a + CR 115.10a: "regenerate each/all ..." shields a population.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
@@ -14572,6 +14631,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::Devotion { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
@@ -15032,11 +15092,9 @@ pub enum CastManaSpentMetric {
     Total,
     /// Number of distinct colors of mana spent.
     DistinctColors,
-    /// CR 106.3 + CR 601.2h: Amount of mana of one specific color spent to pay
-    /// the cost — the Adamant axis ("if at least three white mana was spent to
-    /// cast this spell"). A leaf parameterization of the same payment record
-    /// `Total` and `DistinctColors` aggregate differently.
-    OfColor { color: ManaColor },
+    /// CR 106.1b + CR 601.2h: Amount of one named type of mana actually
+    /// spent, including colorless. Retain the existing wire tag and field.
+    OfColor { color: ManaType },
     /// Amount of mana whose source matched the filter at payment time.
     FromSource { source_filter: TargetFilter },
 }
@@ -16128,7 +16186,8 @@ pub enum QuantityRef {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_zones: Option<Vec<Zone>>,
     },
-    /// CR 500: Number of turns this player has taken so far in the game.
+    /// CR 500: Number of turns this player, or their team under shared team turns (CR 805.4), has
+    /// taken so far in the game.
     /// Resolved against the controller/scope player.
     TurnsTaken,
     /// CR 400.7 + CR 700.4: Count this turn's zone-change records that match
@@ -16471,12 +16530,24 @@ pub enum QuantityRef {
     /// the tally). Used by vote-tally effects ("for each X vote, do Y") whose
     /// per-choice count is bound to this ref during vote-block parsing.
     VoteCount { choice_index: u32 },
-    /// CR 706.4 + CR 706.6 + CR 608.2c: Number of individual results of the
-    /// most recent completed die roll instruction in this resolution that match
-    /// `filter` ("for each even result", "if you rolled 6 exactly seven
-    /// times"). Reads `state.die_results_this_resolution`: post-modifier
+    /// CR 706.4 + CR 706.6 + CR 608.2c: A count over the individual results of
+    /// the most recent completed die roll instruction in this resolution that
+    /// match `filter` (`None`: every result), tallied per `tally` ("for each
+    /// even result", "if you rolled 6 exactly seven times", "for each different
+    /// result"). Reads `state.die_results_this_resolution`: post-modifier
     /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
-    DieResultCount { filter: DieResultFilter },
+    DieResultCount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<DieResultFilter>,
+        #[serde(default, skip_serializing_if = "is_default_die_result_tally")]
+        tally: DieResultTally,
+    },
+    /// CR 705.2 + CR 608.2c: Number of flips of the most recent coin-flip
+    /// instruction in this resolution that match `filter` ("for each flip you
+    /// win", "if you won five flips this way" — Yusri, Fortune's Flame).
+    /// Reads `state.coin_flips_this_resolution`: the kept coin of each flip,
+    /// never an ignored or a prevented one (CR 614.6).
+    CoinFlipCount { filter: CoinFlipFilter },
 }
 
 /// Which name stickers a [`QuantityRef::NameStickerLetterCount`] reads.
@@ -16637,6 +16708,7 @@ impl QuantityRef {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -16804,6 +16876,7 @@ impl QuantityRef {
             | QuantityRef::CommanderCastFromCommandZoneCount
             | QuantityRef::CommanderManaValue { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => false,
         }
     }
@@ -16928,6 +17001,7 @@ impl QuantityRef {
             | QuantityRef::DistinctColorsAmong { .. }
             | QuantityRef::DistinctCounterKindsAmong { .. }
             | QuantityRef::DieResultCount { .. }
+            | QuantityRef::CoinFlipCount { .. }
             | QuantityRef::VoteCount { .. } => None,
         }
     }
@@ -17915,6 +17989,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::ColorsInCommandersColorIdentity | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => ObjectScopeRead::Unscoped,
     }
 }
@@ -19762,6 +19837,14 @@ pub enum StaticCondition {
     /// Sibling of `SourceIsMonstrous` — a distinct CR designation marker, not a
     /// parameterization of it (each marker is its own CR 701.x designation).
     SourceIsHarnessed,
+    /// CR 719.3b + CR 702.169b: True when the source permanent has the solved
+    /// designation. Read from `GameObject::case_state`. This is the gate of a
+    /// Case's Solved static ability: "Solved — [Ability text]" means "As long as
+    /// this Case is solved, [ability text]." The static-ability counterpart of
+    /// `ActivationRestriction::IsSolved` (CR 702.169d). Sibling of
+    /// `SourceIsMonstrous` and `SourceIsHarnessed`: each designation is defined
+    /// by its own rule, so it is not a parameterization of them.
+    SourceIsSolved,
     /// CR 301.5 + CR 303.4: True when the source Aura/Equipment is attached to a creature.
     /// All observed Oracle text uses "attached to a creature"; no filter parameter needed.
     /// Used for "as long as this Equipment is attached to a creature" statics (Pact Weapon, etc.).
@@ -19925,6 +20008,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20081,6 +20165,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20329,6 +20414,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20457,6 +20543,7 @@ impl StaticCondition {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::SourceMatchesFilter { .. }
             | StaticCondition::TopOfLibraryMatches { .. }
@@ -20491,6 +20578,97 @@ impl StaticCondition {
     /// dealt damage, of any kind (`SourceHasDealtDamage`).
     pub fn reads_dealt_damage(&self) -> bool {
         self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
+    }
+
+    /// CR 608.2c: whether any quantity this condition compares or scales by satisfies
+    /// `pred`, through the `Not` / `And` / `Or` wrappers. The static companion of
+    /// [`AbilityCondition::any_quantity_expr`]; it takes a [`QuantityRef`] because a tax
+    /// (`UnlessPayScaling`) carries one without an expression.
+    ///
+    /// Exhaustive, no wildcard arm: a new variant that carries a quantity must be
+    /// classified here. Quantities inside a leaf's object filter are not visited, as in
+    /// `any_quantity_expr`.
+    pub fn any_quantity_ref(&self, pred: &mut dyn FnMut(&QuantityRef) -> bool) -> bool {
+        match self {
+            StaticCondition::QuantityComparison { lhs, rhs, .. } => {
+                lhs.any_ref(pred) || rhs.any_ref(pred)
+            }
+            StaticCondition::QuantityQuality { quantity, .. } => quantity.any_ref(pred),
+            StaticCondition::UnlessPay { scaling, .. } => match scaling {
+                UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => false,
+                UnlessPayScaling::PerQuantityRef { quantity }
+                | UnlessPayScaling::PerAffectedAndQuantityRef { quantity }
+                | UnlessPayScaling::PerAffectedWithRef { quantity } => pred(quantity),
+            },
+            StaticCondition::And { conditions } | StaticCondition::Or { conditions } => conditions
+                .iter()
+                .any(|condition| condition.any_quantity_ref(pred)),
+            StaticCondition::Not { condition } => condition.any_quantity_ref(pred),
+            StaticCondition::DevotionGE { .. }
+            | StaticCondition::IsPresent { .. }
+            | StaticCondition::ChosenColorIs { .. }
+            | StaticCondition::ChosenLabelIs { .. }
+            | StaticCondition::HasMaxSpeed
+            | StaticCondition::SpeedGE { .. }
+            | StaticCondition::DayNightIs { .. }
+            | StaticCondition::HasCounters { .. }
+            | StaticCondition::CastVariantPaid { .. }
+            | StaticCondition::RecipientHasCounters { .. }
+            | StaticCondition::ClassLevelGE { .. }
+            | StaticCondition::DefendingPlayerControls { .. }
+            | StaticCondition::SourceAttackingAlone
+            | StaticCondition::SourceIsAttacking
+            | StaticCondition::SourceIsBlocking
+            | StaticCondition::SourceIsBlocked
+            | StaticCondition::IsMonarch { .. }
+            | StaticCondition::IsDefendingPlayer { .. }
+            | StaticCondition::HasBoon { .. }
+            | StaticCondition::IsInitiative
+            | StaticCondition::NoMonarch
+            | StaticCondition::HasCityBlessing
+            | StaticCondition::HasEnduringStory
+            | StaticCondition::CompletedADungeon
+            | StaticCondition::WasStartingPlayer { .. }
+            | StaticCondition::SpellCastWithVariantThisTurn { .. }
+            | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
+            | StaticCondition::OpponentPoisonAtLeast { .. }
+            | StaticCondition::PlayerIsPoisoned { .. }
+            | StaticCondition::Unrecognized { .. }
+            | StaticCondition::DuringYourTurn
+            | StaticCondition::DuringOpponentsTurn
+            | StaticCondition::SharesColorWithMostCommonColorAmongPermanents
+            | StaticCondition::SourceEnteredThisTurn
+            | StaticCondition::SourceHasDealtDamage { .. }
+            | StaticCondition::SourceExertedThisTurn
+            | StaticCondition::WasCast { .. }
+            | StaticCondition::IsRingBearer
+            | StaticCondition::RingLevelAtLeast { .. }
+            | StaticCondition::ControlsCommander { .. }
+            | StaticCondition::SourceIsTapped
+            | StaticCondition::IsTapped { .. }
+            | StaticCondition::SourceIsFaceUp
+            | StaticCondition::SourceIsSaddled
+            | StaticCondition::SourceControllerEquals { .. }
+            | StaticCondition::SourceIsEquipped
+            | StaticCondition::SourceIsEnchanted
+            | StaticCondition::SourceIsMonstrous
+            | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
+            | StaticCondition::SourceAttachedToCreature
+            | StaticCondition::SourceMatchesFilter { .. }
+            | StaticCondition::TopOfLibraryMatches { .. }
+            | StaticCondition::RecipientMatchesFilter { .. }
+            | StaticCondition::RecipientAttackingOwnerTarget { .. }
+            | StaticCondition::SourceIsPaired
+            | StaticCondition::SourceInZone { .. }
+            | StaticCondition::EnchantedIsFaceDown
+            | StaticCondition::AdditionalCostPaid
+            | StaticCondition::CastingAsVariant { .. }
+            | StaticCondition::PlayerAttackedPlayer { .. }
+            | StaticCondition::CurrentPhaseIs { .. }
+            | StaticCondition::FirstCombatPhaseOfTurn
+            | StaticCondition::None => false,
+        }
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
@@ -20778,8 +20956,8 @@ pub enum ParsedCondition {
     /// cap cannot diverge between the static and restriction readings.
     HasMaxSpeed,
     /// CR 102.1: "The active player is the player whose turn it is." True when
-    /// the scoped player is the active player — gates a casting/restriction
-    /// predicate on "if it's your turn". For "if it's not your turn" the parser
+    /// it is the scoped player's turn, their team's on a shared team turn (CR 805.4a) — gates
+    /// a casting/restriction predicate on "if it's your turn". For "if it's not your turn" the parser
     /// wraps this leaf with `ParsedCondition::Not`. Mirrors
     /// `AbilityCondition::IsYourTurn` (the structural analogue at the
     /// ability-resolution layer), the same way `ParsedCondition::And` mirrors
@@ -20789,18 +20967,8 @@ pub enum ParsedCondition {
     /// scoped player is not on — "a player's opponents are all players not on
     /// their team", so the turn genuinely belongs to an opponent.
     ///
-    /// Deliberately NOT `Not(IsYourTurn)`. `IsYourTurn` compares the scoped
-    /// player against the single `active_player` SEAT, but under the shared
-    /// team turns option (CR 805.4: "Each team takes turns rather than each
-    /// player" — always on in Two-Headed Giant, CR 810.2) a turn belongs to a
-    /// TEAM. When a teammate holds `active_player` the active team is still the
-    /// scoped player's own team, yet `Not(IsYourTurn)` reports it as an
-    /// opponent's turn and wrongly opens an opponent-turn window.
-    ///
-    /// For the same reason this is not a `PlayerRelation` parameterization of
-    /// `IsYourTurn`: the two predicates are asked at different granularities
-    /// (seat vs team), so they are independent leaves rather than two values of
-    /// one scope axis.
+    /// Not the same as Not(IsYourTurn): after the active player leaves, the turn has no active
+    /// player (CR 800.4j), so it is neither your turn nor an opponent's.
     ///
     /// Team membership is never re-derived here — evaluation delegates to the
     /// single authority `crate::game::players::is_opponent`.
@@ -23463,7 +23631,8 @@ pub struct UnlessPayModifier {
     #[serde(deserialize_with = "deserialize_ability_cost_compat")]
     pub cost: AbilityCost,
     /// Who must pay — resolved via TargetFilter at trigger resolution time.
-    /// Typically TargetFilter::TriggeringPlayer for "that player".
+    /// `TargetFilter::OriginalController` is CR 109.5's "you" (the ability's
+    /// controller) and `TargetFilter::TriggeringPlayer` is "that player".
     pub payer: TargetFilter,
     /// CR 702.21a + CR 118.12a: Typed origin of this payment. Written only for
     /// Ward, so a printed "unless" cost keeps its serialized card-data shape.
@@ -24248,14 +24417,25 @@ pub enum CopyRecipient {
     /// Niko's "Shards you control") and untargeted single-object anaphors such
     /// as `AttachedTo` (Assimilation Aegis' enchanted/equipped host).
     Untargeted(TargetFilter),
+    /// CR 707.2 + CR 707.2b: the ability's own source and the copied object
+    /// each become a copy of the other (Kallist Rhoka: "Kallist Rhoka becomes a
+    /// copy of that creature or planeswalker, and that creature or planeswalker
+    /// becomes a copy of Kallist Rhoka").
+    ///
+    /// Both sets of copiable values are read before either copy applies. Under a
+    /// sequential reading, the chosen permanent would copy the values Kallist
+    /// Rhoka just acquired from it (CR 707.3). This implementation reads the
+    /// whole sentence as a swap (CR 608.2c).
+    Exchange,
 }
 
 impl CopyRecipient {
     /// The recipient's selection filter, when it has one. `Source` carries no
-    /// filter — it names the ability source directly.
+    /// filter — it names the ability source directly — and neither does
+    /// `Exchange`, whose second recipient is the copied object itself.
     pub fn filter(&self) -> Option<&TargetFilter> {
         match self {
-            CopyRecipient::Source => None,
+            CopyRecipient::Source | CopyRecipient::Exchange => None,
             CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => Some(filter),
         }
     }
@@ -24274,7 +24454,7 @@ impl CopyRecipient {
     pub fn announced_filter(&self) -> Option<&TargetFilter> {
         match self {
             CopyRecipient::Target(filter) => Some(filter),
-            CopyRecipient::Source | CopyRecipient::Untargeted(_) => None,
+            CopyRecipient::Source | CopyRecipient::Untargeted(_) | CopyRecipient::Exchange => None,
         }
     }
 
@@ -25407,6 +25587,60 @@ impl ChooseOneOfKind {
     }
 }
 
+/// CR 608.2d + CR 701.20a: either source supplies exactly one revealed card.
+/// Only these alternatives can be decided by availability alone.
+pub fn is_hand_or_top_reveal(effect: &Effect) -> bool {
+    fn plain(node: &AbilityDefinition) -> bool {
+        !node.optional && node.condition.is_none()
+    }
+
+    let Effect::ChooseOneOf {
+        kind: ChooseOneOfKind::Ordinary,
+        chooser: PlayerFilter::Controller,
+        branches,
+    } = effect
+    else {
+        return false;
+    };
+    let [hand, top] = branches.as_slice() else {
+        return false;
+    };
+    plain(top)
+        && top.sub_ability.is_none()
+        && matches!(
+            *top.effect,
+            Effect::RevealTop {
+                player: TargetFilter::Controller,
+                count: 1
+            }
+        )
+        && plain(hand)
+        && matches!(&*hand.effect, Effect::ChooseFromZone {
+            count: 1,
+            zone: Zone::Hand,
+            additional_zones,
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::Direct,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            constraint: None,
+        } if additional_zones.is_empty())
+        && hand.sub_ability.as_deref().is_some_and(|reveal| {
+            plain(reveal)
+                && reveal.sub_ability.is_none()
+                && matches!(
+                    *reveal.effect,
+                    Effect::Reveal {
+                        target: TargetFilter::ParentTarget
+                    }
+                )
+        })
+}
+
 /// CR 608.2c + CR 611.2a: the payload of a cast-this-way gains rider — the
 /// continuous modifications granted to the spell cast under the permission
 /// plus the printed spell-quality gate the cast must satisfy for them to
@@ -25790,10 +26024,22 @@ pub enum Effect {
         #[serde(default)]
         cant_regenerate: bool,
     },
-    /// CR 701.19a: Create a regeneration shield on the target permanent.
+    /// CR 701.19a: Create a regeneration shield on a permanent.
+    ///
+    /// `scope` is the single-vs-mass axis:
+    ///   - `Single` == "regenerate target creature" (or a self/anaphoric form);
+    ///     `target_filter()` exposes `target`.
+    ///   - `All` == "regenerate each/all ...": no permanent is a target
+    ///     (CR 115.10a), so `target` is a population filter read when the effect
+    ///     applies (CR 608.2h) and `target_filter()` returns `None`.
     Regenerate {
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
+        #[serde(
+            default = "default_effect_scope_single",
+            skip_serializing_if = "EffectScope::is_single"
+        )]
+        scope: EffectScope,
     },
     /// CR 120.6 + CR 120.3: Remove all damage marked on the target creature(s)
     /// ("all damage already dealt to him is healed"). Unlike `Regenerate`, this
@@ -27469,6 +27715,19 @@ pub enum Effect {
         destination: Zone,
         #[serde(default, skip_serializing_if = "is_default_outside_game_source_pool")]
         source_pool: OutsideGameSourcePool,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction across
+        /// multi-card outside-game reveals (e.g., "with different names").
+        #[serde(
+            default,
+            skip_serializing_if = "is_default_search_selection_constraint"
+        )]
+        selection_constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: When `Some`, the initial selection only
+        /// reveals the cards outside the game; `chooser` then picks `count` of
+        /// those revealed cards to enter `destination` while the rest stay
+        /// outside the game.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        opponent_choice: Option<OutsideGameOpponentChoice>,
     },
     /// CR 400.11 + CR 400.11b + CR 701.20: Open a sealed Magic booster pack —
     /// a set of cards from OUTSIDE the game — reveal them, and bring `count` of
@@ -28051,8 +28310,11 @@ pub enum Effect {
         /// `PaymentCost::ScaledMana`). When `Some(times)` the mana `cost` base
         /// is multiplied by `times` at payment ("pay {N} for each object chosen
         /// this way"); `times == 0` yields `{0}`, a trivial no-op success.
-        /// That first producer is the per-object `TrackedSetSize` payment
-        /// (Thelon's Curse; CR 118.1). The second producer is a `times` that
+        /// That first producer is a count (CR 118.1): a chosen set's
+        /// `TrackedSetSize` (Thelon's Curse), or a printed "for each" count
+        /// (Overencumbered, Rogue Skycaptain), which an optional payment fixes
+        /// when it is offered (`pay::fix_counted_payment_cost`).
+        /// The second producer is a `times` that
         /// still carries the unannounced X (`times.contains_x()`): the
         /// multiplier is then the player-chosen amount of a resolution-time
         /// prompt (`pay::resolve` → `PayableResource::Mana { composition:
@@ -28289,6 +28551,13 @@ pub enum Effect {
         /// combat the same turn. Some(UntilEndOfTurn) from "this turn".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prevention_duration: Option<Duration>,
+        /// CR 615.8 vs CR 611.2a: how many damage events the shield covers. "The next
+        /// time ..." is spent by one; "prevent all damage ... this turn" is not.
+        #[serde(
+            default = "continuous_lifetime",
+            skip_serializing_if = "RedirectionLifetime::is_continuous"
+        )]
+        lifetime: RedirectionLifetime,
     },
     /// CR 614.9 + CR 614.1a + CR 615: Create a one-shot "the next time [source]
     /// would deal [combat] damage [to X] this turn, [modify/redirect] instead"
@@ -28607,7 +28876,7 @@ pub enum Effect {
         /// resolution. Defaults to `AbilityController` for every pre-existing
         /// parse site. `ObjectOwner` powers per-object iteration grants
         /// (Suspend Aggression). `ParentTargetController` binds to the parent
-        /// effect's player target (Expedited Inheritance).
+        /// effect's player target.
         #[serde(default, skip_serializing_if = "is_default_grantee")]
         grantee: PermissionGrantee,
     },
@@ -29171,7 +29440,7 @@ pub enum Effect {
     },
     /// CR 115.7: Change the target(s) of a spell or ability on the stack.
     /// `target` filters which stack entries are valid to select (e.g. "instant or sorcery spell").
-    /// `scope` controls whether a single target or all targets are changed.
+    /// `scope` is which of its targets the wording changes: all or none, one, or any number.
     /// `forced_to` is `Some` only when the new target is specified in Oracle text
     /// (e.g. "change the target of that spell to [target]").
     ChangeTargets {
@@ -29824,6 +30093,13 @@ pub fn mass_all_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
         | Effect::ChangeZoneAll { target, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration reads its population at
+        // resolution; "each creature target player controls" still needs the
+        // companion player slot.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         // CR 701.27a + CR 115.10a: mass Transform's `target` is a resolution-time
         // population scan (`target_filter()`==None), exactly like `TapAll`/`DestroyAll`.
         | Effect::Transform {
@@ -30018,6 +30294,30 @@ pub fn whole_hand_reveal_target(effect: &Effect) -> Option<&TargetFilter> {
         } if cardinality.is_single() => Some(target),
         _ => None,
     }
+}
+
+/// CR 201.2a + CR 201.5: a literal name qualifies the card noun independently
+/// of the source's own name.
+pub fn is_card_with_literal_name(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(card)
+        if card.type_filters == [TypeFilter::Card] && card.controller.is_none()
+            && matches!(card.properties.as_slice(), [FilterProp::Named { .. }]))
+}
+
+/// CR 608.2c: "those cards" places the entire active population.
+pub fn places_whole_tracked_set(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::PutAtLibraryPosition {
+            target: TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::TrackedSetSize
+            },
+            ..
+        }
+    )
 }
 
 /// CR 201.2a + CR 201.4: the card noun qualified only by the chosen name.
@@ -31174,6 +31474,11 @@ fn effect_references_parent_target_combat_relation(effect: &Effect) -> bool {
         | Effect::ChangeZoneAll { target, .. }
         | Effect::DoublePTAll { target, .. }
         | Effect::DamageAll { target, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration's population filter.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         // CR 701.27a + CR 115.10a: parity with the other mass-population `target`
         // filters — mass Transform's population filter is walked here too.
         | Effect::Transform {
@@ -31358,6 +31663,11 @@ pub fn effect_target_slot_filter(effect: &Effect) -> Option<QuantitySlotDerivati
             scope: EffectScope::All,
             target,
             ..
+        }
+        // CR 701.19a + CR 115.10a: mass regeneration's population filter.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
@@ -32060,6 +32370,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => RecipientRead::Unread,
     }
 }
@@ -33118,6 +33429,12 @@ fn default_effect_scope_single() -> EffectScope {
     EffectScope::Single
 }
 
+/// Serde default for `Effect::PreventDamage::lifetime`: a record written before the
+/// field keeps its duration-bound (CR 611.2a) reading.
+fn continuous_lifetime() -> RedirectionLifetime {
+    RedirectionLifetime::Continuous
+}
+
 fn default_target_filter_controller() -> TargetFilter {
     TargetFilter::Controller
 }
@@ -33429,6 +33746,24 @@ pub enum VoterScope {
     /// Pir's Whim, Khorvath's Fury, Regna's Sanction, Virtus's Maneuver,
     /// and Zndrsplt's Judgment.
     ControllerLabels,
+}
+
+impl VoterScope {
+    /// CR 701.38c: text that refers to "voting" ("whenever players finish
+    /// voting", "while voting, you may vote an additional time") means an actual
+    /// vote, never another choice the players make without the word "vote". Of
+    /// the scopes that collect ballots, `AllPlayers` is the printed vote ("each
+    /// player votes for …"), while "each opponent chooses …" (Master of
+    /// Ceremonies, Seize the Spotlight) and "for each player, choose friend or
+    /// foe" are choices.
+    pub fn is_vote(self) -> bool {
+        match self {
+            VoterScope::AllPlayers => true,
+            VoterScope::EachOpponent | VoterScope::AnOpponent | VoterScope::ControllerLabels => {
+                false
+            }
+        }
+    }
 }
 
 /// Card-defined: how a completed top-tally vote selects winners among the
@@ -35917,7 +36252,6 @@ impl Effect {
             | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
-            | Effect::Regenerate { target, .. }
             | Effect::RemoveAllDamage { target, .. }
             | Effect::Counter { target, .. }
             | Effect::Sacrifice { target, .. }
@@ -36207,6 +36541,17 @@ impl Effect {
                 ..
             } => Some(target),
             Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            } => None,
+
+            // CR 115.1 + CR 115.10a: only the single scope declares a target; a
+            // mass regeneration's filter is a population, not a target.
+            Effect::Regenerate {
+                scope: EffectScope::Single,
+                target,
+            } => Some(target),
+            Effect::Regenerate {
                 scope: EffectScope::All,
                 ..
             } => None,
@@ -36611,7 +36956,6 @@ impl Effect {
             | Effect::RememberCard { target, .. }
             | Effect::PairWith { target }
             | Effect::Destroy { target, .. }
-            | Effect::Regenerate { target, .. }
             | Effect::RemoveAllDamage { target, .. }
             | Effect::Counter { target, .. }
             | Effect::Sacrifice { target, .. }
@@ -36782,6 +37126,17 @@ impl Effect {
                 ..
             } => Some(target),
             Effect::SetTapState {
+                scope: EffectScope::All,
+                ..
+            } => None,
+
+            // CR 115.1 + CR 115.10a: only the single scope declares a target; a
+            // mass regeneration's filter is a population, not a target.
+            Effect::Regenerate {
+                scope: EffectScope::Single,
+                target,
+            } => Some(target),
+            Effect::Regenerate {
                 scope: EffectScope::All,
                 ..
             } => None,
@@ -43329,10 +43684,11 @@ pub enum AbilityCondition {
     /// reads the casting-time phase snapshot. `phases` is the set of concrete
     /// `Phase` values that satisfy the named phrase; grouped names like "main
     /// phase" map to both main phases (CR 505.1 / CR 505.1a) without
-    /// proliferating sibling variants. This variant checks only the phase; the
-    /// "your" possessive (active player = controller, CR 102.1) is composed
-    /// separately via `And([CurrentPhaseIs, IsYourTurn])`, and the "isn't"
-    /// polarity via `Not`.
+    /// proliferating sibling variants. This variant checks only the phase, so
+    /// it alone reads "it's a [phase]"; the "your" possessive (the turn is the
+    /// controller's, or their team's on a shared team turn, CR 805.4a) is
+    /// composed separately via `And([CurrentPhaseIs, IsYourTurn])`, and the
+    /// "isn't" polarity via `Not`.
     CurrentPhaseIs { phases: Vec<Phase> },
     /// CR 601.3b + CR 702.8a: The source permanent came from a spell cast using
     /// a specific timing permission this turn.
@@ -43559,11 +43915,12 @@ pub enum AbilityCondition {
         /// first object target, else the triggering source. `EventSource` is
         /// the object the current trigger event names even when the node also
         /// declares a target ("Whenever you cast a spell, earthbend 1. If that
-        /// spell is a Lesson, ..." reads the spell, not the land). Only these two
-        /// values are produced by the parser; every other `ObjectScope` is
-        /// serde-constructible but has no referent here, so the evaluator treats
-        /// it as unmatched. `subject_slot: Some(_)` is meaningful only with
-        /// `Target`.
+        /// spell is a Lesson, ..." reads the spell, not the land). `EventTarget` is
+        /// the creature the current exploit event sacrificed (CR 702.110b). Only
+        /// these three values are produced by the parser; every other
+        /// `ObjectScope` is serde-constructible but has no referent here, so the
+        /// evaluator treats it as unmatched. `subject_slot: Some(_)` is meaningful
+        /// only with `Target`.
         #[serde(
             default = "AbilityCondition::default_subject_target",
             skip_serializing_if = "AbilityCondition::is_subject_target"
@@ -43625,9 +43982,10 @@ pub enum AbilityCondition {
     /// gates on a casting-time snapshot in `SpellContext`, not the resolution-time
     /// battlefield. The parser pre-binds `ControllerRef::You` and battlefield scope.
     ControllerControlledMatchingAsCast { filter: TargetFilter },
-    /// CR 608.2c: "If it's your turn" — gates sub_ability on whether the active player
-    /// is the ability's controller. For "if it's not your turn", wrap with
-    /// `AbilityCondition::Not`.
+    /// CR 608.2c + CR 805.4a: "If it's your turn" — gates sub_ability on whether
+    /// it is the turn of the scoped player (during each-player iteration) or else
+    /// the ability's controller; a shared team turn belongs to every member of the
+    /// active team. For "if it's not your turn", wrap with `AbilityCondition::Not`.
     IsYourTurn,
     /// CR 103.1 + CR 608.2c: "if you were the starting player" — gates a
     /// follow-up effect on whether the scoped player took the first turn of
@@ -44992,14 +45350,14 @@ pub enum TriggerCondition {
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
     /// received one or more counters) has had counters put on it exactly once so
     /// far this turn — i.e. this is the first time. Read from
-    /// `GameState.counter_added_this_turn` by counting records whose `object_id`
-    /// matches the object carried by the `CounterAdded` event (per-OBJECT, NOT the
-    /// per-controller predicate of the sibling `CounterAddedThisTurn`). Per CR
-    /// 603.4 it is checked at both trigger time and resolution; the count model
-    /// keeps the resolution-time re-check correct and blocks self-retrigger (a
-    /// payload +1/+1 raises the count past 1). Shape-sibling of
-    /// `FirstTimeObjectTappedThisTurn`, but it reads the counter board ledger, so
-    /// its fail-open walker classifications mirror `CounterAddedThisTurn`.
+    /// `GameState.object_counter_placement_count_this_turn`, the per-object
+    /// placement tally, at the object carried by the `CounterAdded` event
+    /// (per-OBJECT, NOT the per-controller predicate of the sibling
+    /// `CounterAddedThisTurn`). Per CR 603.4 it is checked at both trigger time and
+    /// resolution; the count model keeps the resolution-time re-check correct and
+    /// blocks self-retrigger (a payload +1/+1 raises the count past 1).
+    /// Shape-sibling of `FirstTimeObjectTappedThisTurn`, but its fail-open walker
+    /// classifications mirror `CounterAddedThisTurn`.
     FirstTimeObjectCountersAddedThisTurn,
 
     /// CR 400.7 + CR 603.10: "if it was a [type]" — true when the trigger source's
@@ -45272,7 +45630,9 @@ pub enum TriggerCondition {
     /// not the permanent that owns the ability. Distinct from
     /// `ZoneChangeObjectMatchesFilter` (zone-change subjects) and
     /// `SourceMatchesFilter` (the ability's own permanent). Used by discard
-    /// riders such as "if it has madness" (Anje Falkenrath).
+    /// riders such as "if it has madness" (Anje Falkenrath). The subject may
+    /// also be the land played, the spell cast or the entering creature ("if it
+    /// shares a card type with the exiled card", Cemetery Protector).
     EventObjectMatchesFilter { filter: TargetFilter },
 
     /// CR 120.1 + CR 108.3 + CR 603.4: Intervening-if predicate that holds when
@@ -45788,7 +46148,7 @@ pub enum ReplacementCondition {
     /// CR 614.1d — Battlebond lands (Luxury Suite, etc.)
     UnlessMultipleOpponents,
     /// "unless it's your turn"
-    /// CR 614.1d + CR 500 — Replacement suppressed when active player is the controller.
+    /// CR 614.1d + CR 500 — Replacement suppressed on the controller's turn, their team's on a shared team turn (CR 805.4a).
     UnlessYourTurn,
     /// General quantity-comparison condition for replacement effects.
     /// "unless <quantity condition>" — suppressed when the comparison is true.
@@ -46194,9 +46554,9 @@ pub enum TriggerConstraint {
     /// OncePerTurn to arbitrary limits. OncePerTurn remains for backward compatibility.
     /// Counts *firings*, like `OncePerTurn { spent_by: Triggering }`.
     MaxTimesPerTurn { max: u32 },
-    /// CR 603.2: "for the first time during each of their turns" — fires once
-    /// per opponent per turn. Used by Valgavoth, Harrower of Souls: "Whenever
-    /// an opponent loses life for the first time during each of their turns, ..."
+    /// Fires once per opponent per turn. Kept for saves from builds that lowered
+    /// "for the first time during each of their turns" (Valgavoth, Harrower of
+    /// Souls) to a firing limit; the parser now uses `event_occurrence` (CR 603.2).
     OncePerOpponentPerTurn,
     /// CR 109.5 + CR 603.2: Fires only when the triggering event was caused by a
     /// spell or ability controlled by `controller` relative to the trigger's
@@ -46318,7 +46678,7 @@ pub struct CounterTriggerFilter {
 }
 
 /// CR 705.2: Typed result filter for coin-flip triggers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoinFlipResult {
     Won,
     Lost,
@@ -46355,10 +46715,21 @@ impl CoinFlipCall {
 }
 
 /// CR 705.1: The side that lands face up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoinFace {
     Heads,
     Tails,
+}
+
+/// CR 705.2: which settled flips a [`QuantityRef::CoinFlipCount`] counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CoinFlipFilter {
+    /// Flips someone won or lost. A flip that only shows a face matches only if an
+    /// effect gave it a result (CR 705.3).
+    Result(CoinFlipResult),
+    /// Flips that show this face, for instructions that care only about the face. A
+    /// called flip records no face and never matches.
+    Face(CoinFace),
 }
 
 /// CR 705.1 + CR 705.2: how many coins one flip instruction flips, and when the run stops.
@@ -46470,6 +46841,21 @@ impl DieResultFilter {
     }
 }
 
+/// CR 706.4: how a [`QuantityRef::DieResultCount`] counts equal results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DieResultTally {
+    /// Each die's result counts, equal or not ("for each even result").
+    #[default]
+    EveryResult,
+    /// Equal results count once ("for each different result", Circuits Act:
+    /// 1, 4 and 4 are two different results).
+    DifferentResults,
+}
+
+fn is_default_die_result_tally(value: &DieResultTally) -> bool {
+    matches!(value, DieResultTally::EveryResult)
+}
+
 /// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
@@ -46495,10 +46881,10 @@ impl DamageReceivedGrouping {
     }
 }
 
-/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// CR 603.1 + CR 603.2c: which matching events qualify,
 /// independent of how often the ability triggers on a qualifying event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ZoneChangeOccurrence {
+pub enum EventOccurrence {
     #[default]
     Any,
     /// The first matching group this turn, even if it preceded the source.
@@ -46654,8 +47040,13 @@ pub struct TriggerDefinition {
     /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
     /// arrival from anywhere with a triggering-spent OncePerTurn must encode
     /// Any explicitly to distinguish it from the legacy first-event encoding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
+    /// Keep the original zone-change key for existing saves and exports.
+    #[serde(
+        default,
+        rename = "zone_change_occurrence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_occurrence: Option<EventOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47626,7 +48017,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -47705,9 +48096,9 @@ impl TriggerDefinition {
 
     /// CR 615.13 (Matt M5): whether this `DamagePreventedOnce` def carries
     /// qualifiers the engine cannot honor. `GameEvent::DamagePrevented`
-    /// carries no combat flag and its `source_id` names the aggregate
-    /// shield host (or the floating-shield sentinel), never the actual
-    /// damage source — so a kind qualifier or a source filter has no true
+    /// carries no rules-readable combat flag (`is_combat` and `hits` are
+    /// display only) and its `source_id` can name the dealer, the
+    /// shield host or the floating-shield sentinel — so a kind qualifier or a source filter has no true
     /// reading. Shared single authority: the runtime matcher refuses to
     /// fire such defs and all three coverage authorities refuse to admit
     /// them as supported. Every other mode answers false (their matchers
@@ -48867,7 +49258,8 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
-    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
+    /// next time" prevention resolves.
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48896,7 +49288,9 @@ pub struct ReplacementDefinition {
     /// change, so a new incarnation is a new object with no memory of the
     /// departed one's shields. `None` for registry-hosted (population) shields
     /// and for player recipients, which intentionally match whatever object is
-    /// damaged at event time.
+    /// damaged at event time. The "for as long as you control ~" lock and the
+    /// "exile it instead" rider record it too, and a load drops one recorded for an
+    /// earlier object.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_recipient_incarnation: Option<u64>,
     /// CR 614.1a: Restricts to combat-only or noncombat-only damage.
@@ -49010,18 +49404,21 @@ pub struct ReplacementDefinition {
     /// `controller` are filled from the replacement source at apply time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_token_spec: Option<Box<AdditionalTokenSpec>>,
-    /// CR 614.1a + CR 111.1: Ensure-all token-creation replacement. Used by
-    /// Academy Manufactor ("If you would create a Clue, Food, or Treasure
-    /// token, instead create one of each"). Each listed spec whose subtype
-    /// is *not already present* in the proposed event's `TokenSpec.subtypes`
-    /// is emitted as an additional `CreateToken` event via the same recursive
-    /// `replace_event` path Chatterfang uses, preserving CR 616.1 ordering
-    /// and idempotence (the `applied: HashSet<AppliedReplacementKey>` set on each
-    /// spawned event blocks re-application of the same Manufactor).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Full multi-token substitution
+    /// replacement. Used by Academy Manufactor ("If you would create a Clue,
+    /// Food, or Treasure token, instead create one of each") and Bilbo, Fellow
+    /// Conspirator ("If you would create a Food token, instead create a Food
+    /// token and a Treasure token"). Per CR 614.6 the original token creation
+    /// never happens, so the proposed event's token characteristics and any
+    /// copy body (`copy = None`) are entirely replaced by the listed predefined
+    /// `TokenSpec`s while preserving creating-instruction entry riders
+    /// (`tapped`, `enters_attacking`, `attack_request`, `blocking`,
+    /// `sacrifice_at`, `enter_with_counters`) on each resulting batch and
+    /// `applied` idempotence (CR 614.5).
     ///
-    /// Distinct from `additional_token_spec` (which always appends): this
-    /// field is *conditional* on subtype absence. The two fields are
-    /// orthogonal — a single replacement may set either, but not both.
+    /// Distinct from `additional_token_spec` (which preserves the original
+    /// token and appends extra batches, e.g. "those tokens plus ..."). The two
+    /// fields are orthogonal — a single replacement may set either, but not both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ensure_token_specs: Option<Vec<crate::types::token_spec::TokenSpec>>,
     /// CR 614.1a + CR 122.1a: Counter-type discriminator for `AddCounter`
@@ -49558,9 +49955,9 @@ impl ReplacementDefinition {
         self
     }
 
-    /// CR 614.1a + CR 111.1: Attach the ensure-all token-spec list (Manufactor).
-    /// At apply time, only specs whose subtype is missing from the proposed
-    /// event's `TokenSpec.subtypes` are emitted.
+    /// CR 614.1a + CR 614.6: Replace each admitted token with one token of each
+    /// listed spec (Manufactor, Bilbo). A matching subtype selects the primary
+    /// batch. Use `additional_token_spec` to keep the original and append tokens.
     pub fn ensure_token_specs(mut self, specs: Vec<crate::types::token_spec::TokenSpec>) -> Self {
         self.ensure_token_specs = Some(specs);
         self
@@ -55382,7 +55779,7 @@ mod tests {
 
     #[test]
     fn zone_change_occurrence_roundtrip() {
-        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        use EventOccurrence::{Any, FirstEachTurn};
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
         trigger.batched = true;
         trigger.destination = Some(Zone::Graveyard);
@@ -55391,7 +55788,7 @@ mod tests {
             (Some(Any), Some("Any")),
             (Some(FirstEachTurn), Some("FirstEachTurn")),
         ] {
-            trigger.zone_change_occurrence = occurrence;
+            trigger.event_occurrence = occurrence;
             let wire = serde_json::to_value(&trigger).unwrap();
             assert_eq!(
                 wire.get("zone_change_occurrence"),
@@ -55446,7 +55843,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -55596,6 +55993,37 @@ mod tests {
         assert!(even.matches(0) && even.matches(2) && even.matches(6));
         assert!(!even.matches(1) && !even.matches(7));
         assert!(odd.matches(1) && odd.matches(7) && !odd.matches(0));
+    }
+
+    /// A `DieResultCount` stored before the `tally` field existed loads as an
+    /// every-result count and serializes to the same bytes; a count of
+    /// different results writes no `filter` key and survives a round-trip.
+    #[test]
+    fn die_result_count_loads_and_rewrites_payloads_without_a_tally() {
+        let stored = r#"{"type":"DieResultCount","filter":{"Parity":"Even"}}"#;
+        let loaded: QuantityRef = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            loaded,
+            QuantityRef::DieResultCount {
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
+            }
+        );
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), stored);
+
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let json = serde_json::to_string(&different).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"DieResultCount","tally":"DifferentResults"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&json).unwrap(),
+            different
+        );
     }
 
     #[test]

@@ -53,8 +53,8 @@ use tracing::{info, warn};
 use crate::filter::filter_state_for_player;
 use crate::game_log::GameFileCache;
 use crate::persist::{PersistedLobbyMeta, PersistedSession};
-use crate::protocol::{PlayerSlotInfo, ServerErrorCode, ServerMessage};
-use crate::reconnect::ReconnectManager;
+use crate::protocol::{AwaitedSeat, PlayerSlotInfo, ServerErrorCode, ServerMessage};
+use crate::reconnect::{grace_seconds_left, ReconnectManager};
 use crate::takeback::{takeback_ledger_for, TakebackLedger, TakebackResolution};
 
 mod ai_run;
@@ -469,8 +469,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 
 /// Deployment shape of this `phase-server` instance. Selected once at startup
 /// from `--single-user`; never per-session, because a session cannot prove it
-/// is unobserved — `SpectatorJoin` admits any started game by code, with no
-/// `public` / password / `ai_seats` check. Deriving capability from the seat
+/// is unobserved — `SpectatorJoin` admits started games by code, subject to the
+/// recorded password requirement and spectator capacity. Deriving capability from the seat
 /// mix would therefore open sandbox on a *shared* server to any client that
 /// created an all-AI game.
 ///
@@ -478,7 +478,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 /// likewise a two-variant `Copy` enum selected from the same CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostingMode {
-    /// A shared instance: other humans may join or spectate any session.
+    /// A shared instance: other humans may join or spectate sessions subject to
+    /// their admission rules.
     Shared,
     /// The desktop shell's sidecar. `SingleUser` asserts that no other client
     /// can reach this instance at all, and that assertion rests on the spawn
@@ -625,6 +626,9 @@ pub struct GameSession {
     /// to be told it is waiting for ([`Self::take_revived_seats`]). A seat's
     /// next connection or disconnection clears it.
     revived_absent_seats: BTreeSet<PlayerId>,
+    /// The awaited seats and their deadlines as last sent to the table.
+    /// Deadlines, not seconds left: those change without any news.
+    announced_awaited: Vec<(PlayerId, Instant)>,
     /// Private so every write is confined to this module. Production writes
     /// both arrays in lockstep: the initializer that creates them empty, the
     /// two per-seat writers, the seat renumbering that replaces both in one
@@ -688,6 +692,8 @@ pub struct GameSession {
     /// Lobby metadata for games waiting for players. Set at creation, cleared when game fills.
     /// Stored here so it's available during shutdown flush without querying the LobbyManager.
     pub lobby_meta: Option<PersistedLobbyMeta>,
+    /// Retains the lobby's password requirement after the game starts.
+    password_protected: bool,
     /// True once the game has started (decks loaded, `start_game` called).
     /// A room can be full (`is_full()`) but not yet started — the host must
     /// send `SeatMutation::Start` to begin. Set by the existing auto-start
@@ -1451,6 +1457,19 @@ impl GameSession {
         self.advance_state_revision();
     }
 
+    pub fn is_password_protected(&self) -> bool {
+        self.password_protected
+            || self
+                .lobby_meta
+                .as_ref()
+                .is_some_and(|meta| meta.password.is_some())
+    }
+
+    /// Keep spectator admission closed for a game created without lobby metadata.
+    pub fn mark_password_protected(&mut self) {
+        self.password_protected = true;
+    }
+
     pub fn start_game(&mut self, db: &Arc<CardDatabase>) -> Result<(), StartGameError> {
         // A faulted game is never restarted in place: doing so would create a
         // new playable state behind the durable terminal fault record. This
@@ -1601,6 +1620,7 @@ impl GameSession {
         self.game_started = true;
         self.advance_state_revision();
         self.ai_session = Some(AiSession::arc_from_game(&self.state));
+        self.password_protected = self.is_password_protected();
         self.lobby_meta = None;
         Ok(())
     }
@@ -1704,6 +1724,7 @@ impl GameSession {
             ranked: self.ranked,
             booster_pack_pool: self.booster_pack_pool.clone(),
             lobby_meta: self.lobby_meta.clone(),
+            password_protected: self.password_protected,
             deck_pools,
         }
     }
@@ -1763,6 +1784,19 @@ impl GameSession {
                 state.rng = engine::types::game_state::GameRng::seed_from_u64(fresh_seed);
                 Ok(())
             })
+            .map_err(|error| error.to_string())?;
+        // CR 508.1a + CR 509.1a: a save from before the scoped attacker
+        // lists existed decodes them as empty, hiding every attacker on a
+        // restored DeclareAttackers prompt. Rebuild the combat declaration
+        // here — after the layers pass inside finalization reapplied ability
+        // grants — mirroring the WASM restore boundary, so legal
+        // attacker/blocker sets read the same board the live game would.
+        // Staged shares are state, not prompt: mid-flow the prompt
+        // legitimately sits with a teammate.
+        engine::game::combat::refresh_combat_declaration_waiting_for(&mut state);
+        // The rebuild writes through the journal after the engine's last check.
+        state
+            .refuse_exhausted_rules_journal()
             .map_err(|error| error.to_string())?;
         // Re-bind rather than trusting any id the blob carries, on the same
         // principle that `restore_session` re-stamps `hosting` and revokes an
@@ -1866,6 +1900,7 @@ impl GameSession {
 
         Ok(GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: ps.game_code,
             full_runtime: None,
             state_revision: ps.state_revision,
@@ -1895,6 +1930,7 @@ impl GameSession {
             ai_configs,
             ai_session,
             lobby_meta: ps.lobby_meta,
+            password_protected: ps.password_protected,
             game_started: ps.game_started,
             start_when_full: ps.start_when_full,
             ranked: ps.ranked,
@@ -2598,6 +2634,56 @@ impl GameSession {
         std::mem::take(&mut self.revived_absent_seats)
     }
 
+    /// The seats the table waits for and until when, in seat order: every
+    /// absent human seat that was at the table and whose lapse would end the
+    /// game.
+    pub fn awaited_seats(&self, reconnect: &ReconnectManager) -> Vec<(PlayerId, Instant)> {
+        let mut awaited = Vec::new();
+        let over = matches!(self.state.waiting_for, WaitingFor::GameOver { .. });
+        if over {
+            return awaited;
+        }
+        for seat in self.human_seats() {
+            if self.connected[usize::from(seat.0)] {
+                continue;
+            }
+            let out = self.is_out_of_running_game(seat);
+            if out {
+                continue;
+            }
+            if let Some(lapses_at) = reconnect.awaited_until(&self.game_code, seat) {
+                awaited.push((seat, lapses_at));
+            }
+        }
+        awaited
+    }
+
+    /// The awaited seats the table was last told of.
+    pub fn announced_awaited(&self) -> &[(PlayerId, Instant)] {
+        &self.announced_awaited
+    }
+
+    /// Keeps `awaited` as what the table was last told, and returns the frame
+    /// that tells it.
+    pub fn announce_awaited(&mut self, awaited: Vec<(PlayerId, Instant)>) -> ServerMessage {
+        let now = Instant::now();
+        let seats = awaited
+            .iter()
+            .map(|&(player, lapses_at)| AwaitedSeat {
+                player,
+                grace_seconds: grace_seconds_left(lapses_at.saturating_duration_since(now)),
+            })
+            .collect();
+        self.announced_awaited = awaited;
+        ServerMessage::AwaitedSeats {
+            full_key: self
+                .full_runtime
+                .as_ref()
+                .map(|runtime| runtime.key.clone()),
+            seats,
+        }
+    }
+
     /// Mark a seat disconnected. The registry half — recording the grace-period
     /// entry — is `SessionManager::record_disconnect`, called by the same
     /// caller under the same held session guard.
@@ -3108,6 +3194,7 @@ impl SessionManager {
         let takeback = takeback_ledger_for(self.hosting, state.game_number);
         let mut session = GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: game_code.clone(),
             full_runtime: None,
             state_revision: 0,
@@ -3128,6 +3215,7 @@ impl SessionManager {
             ai_configs: HashMap::new(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -3263,6 +3351,14 @@ impl SessionManager {
         self.reconnect
             .record_disconnect(game_code, player, default_grace, disconnected_at);
         info!(game = %game_code, player = ?player, "player disconnected");
+    }
+
+    /// Time a seat that has not attached to its game yet, against this
+    /// manager's default grace period.
+    pub fn record_unattached(&mut self, game_code: &str, player: PlayerId, at: Instant) {
+        let default_grace = self.reconnect.grace_period;
+        self.reconnect
+            .record_unattached(game_code, player, default_grace, at);
     }
 
     /// The grace-period half of a reconnect. `GameSession::mark_connected` and
@@ -3585,6 +3681,24 @@ mod tests {
         let (code, token) = mgr.create_game(make_deck(), None);
         assert_eq!(code.len(), 6);
         assert_eq!(token.len(), 32);
+    }
+
+    #[test]
+    fn awaited_seats_are_none_once_the_game_is_over() {
+        let mut manager = SessionManager::new();
+        let (game_code, _) = manager.create_game(make_deck(), None);
+        manager.record_disconnect(&game_code, PlayerId(0), Instant::now());
+        let mut session = manager.try_session(&game_code).unwrap();
+        session.mark_disconnected(PlayerId(0));
+        assert_eq!(
+            session.awaited_seats(&manager.reconnect).len(),
+            1,
+            "reach guard: an absent player is awaited"
+        );
+        session.state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(1)),
+        };
+        assert!(session.awaited_seats(&manager.reconnect).is_empty());
     }
 
     #[test]
@@ -6296,6 +6410,105 @@ mod tests {
         assert_ne!(fresh_epoch, stale_epoch);
     }
 
+    /// CR 508.1a + CR 805.10b: a server save from before the scoped attacker
+    /// lists existed decodes them as empty, which would hide every attacker
+    /// on the restored DeclareAttackers prompt. `from_persisted` rebuilds
+    /// the combat declaration after finalization, so the restored prompt
+    /// carries the Bear in both the bulk list (Attack with All) and the
+    /// per-owner list (card clicks). A restore that skipped the rebuild
+    /// would leave both lists empty.
+    #[test]
+    fn legacy_server_save_restores_selectable_bear() {
+        fn strip_scoped_attacker_lists(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::Object(object) => {
+                    object.remove("declarer_valid_attacker_ids");
+                    object.remove("valid_attacker_ids_by_owner");
+                    for child in object.values_mut() {
+                        strip_scoped_attacker_lists(child);
+                    }
+                }
+                serde_json::Value::Array(values) => {
+                    for child in values {
+                        strip_scoped_attacker_lists(child);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
+        let mut runner: GameRunner = scenario.build();
+        for (_, object) in runner.state_mut().objects.iter_mut() {
+            object.summoning_sick = false;
+        }
+        runner.state_mut().phase = Phase::DeclareAttackers;
+        let prompt = engine::game::combat::build_declare_attackers_waiting_for(runner.state(), P0);
+        runner.state_mut().waiting_for = prompt;
+
+        let mut saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+            .expect("a declare-attackers game must serialize");
+        strip_scoped_attacker_lists(&mut saved);
+        let json = saved.to_string();
+        assert!(
+            !json.contains("declarer_valid_attacker_ids"),
+            "the fixture must predate the scoped lists"
+        );
+        let state: PersistedGameState =
+            serde_json::from_str(&json).expect("a legacy save must decode");
+        let row = PersistedSession {
+            game_code: "legacy-attackers".to_string(),
+            state_revision: 0,
+            ai_driver_fault: None,
+            next_ai_driver_fault_id: 0,
+            state,
+            player_tokens: Vec::new(),
+            deck_choices: Vec::new(),
+            display_names: vec!["a".to_string(), "b".to_string()],
+            timer_seconds: None,
+            player_count: 2,
+            ai_seats: Vec::new(),
+            ai_difficulties: HashMap::new(),
+            game_started: true,
+            start_when_full: true,
+            ranked: false,
+            password_protected: false,
+            booster_pack_pool: None,
+            lobby_meta: None,
+            deck_pools: Vec::new(),
+        };
+        let db = Arc::new(
+            CardDatabase::from_mtgjson(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../data/mtgjson/test_fixture.json"),
+            )
+            .expect("parser fixture must load"),
+        );
+        let restored = GameSession::from_persisted(row, &db, &ComboTable::default())
+            .expect("a legacy server save must restore");
+        match &restored.state.waiting_for {
+            WaitingFor::DeclareAttackers {
+                declarer_valid_attacker_ids,
+                valid_attacker_ids_by_owner,
+                ..
+            } => {
+                assert!(
+                    declarer_valid_attacker_ids.contains(&bear),
+                    "the rebuilt bulk list must offer the Bear, got {declarer_valid_attacker_ids:?}"
+                );
+                assert!(
+                    valid_attacker_ids_by_owner
+                        .get(&P0)
+                        .is_some_and(|offered| offered.contains(&bear)),
+                    "the rebuilt per-owner list must offer the Bear to its owner, got {valid_attacker_ids_by_owner:?}"
+                );
+            }
+            other => panic!("the restored game must park on DeclareAttackers, got {other:?}"),
+        }
+    }
+
     /// Player A acts, then player B acts. A's takeback request must restore
     /// the state to right before A's *own* action — not merely undo B's more
     /// recent action while leaving A's action intact. Regression test for a
@@ -8982,6 +9195,77 @@ mod tests {
             .expect("supported persisted format config")
     }
 
+    /// CR 709.5: a restart keeps the triggers of both halves of a Room, each with its
+    /// door. Ritual Chamber is cast and Unholy Annex is unlocked.
+    #[test]
+    fn a_room_keeps_both_halves_over_a_restart() {
+        use engine::game::game_object::RoomDoor;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::triggers::TriggerMode;
+
+        let db = Arc::new(CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap());
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), Arc::clone(&db));
+        for color in [ManaType::Black, ManaType::Colorless] {
+            for _ in 0..5 {
+                let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+            }
+        }
+        runner.cast(room).modal_back_face(true).resolve();
+        runner.advance_until_stack_empty();
+        runner
+            .act(GameAction::UnlockRoomDoor {
+                object_id: room,
+                door: RoomDoor::Left,
+            })
+            .expect("the door unlocks");
+        runner.advance_until_stack_empty();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session.game_started = true;
+        session.state = runner.state().clone();
+        bind_fresh_interaction_session(&mut session.state, &code);
+        let assert_both_halves = |session: &GameSession| {
+            let object = &session.state.objects[&room];
+            let doors: Vec<_> = object
+                .base_trigger_definitions
+                .iter()
+                .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+                .collect();
+            assert_eq!(
+                doors,
+                [
+                    (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                    (TriggerMode::Phase, Some(RoomDoor::Left)),
+                ]
+            );
+            assert_eq!(object.name, "Unholy Annex // Ritual Chamber");
+        };
+        assert_both_halves(&session);
+        let once = round_trip_through_disk(&session, &db);
+        assert_both_halves(&once);
+        let twice = round_trip_through_disk(&once, &db);
+        assert_both_halves(&twice);
+
+        // One card, 2 life gained and 2 lost: the trigger works once.
+        let mut restored = GameRunner::from_state(twice.state.clone());
+        restored.advance_to_end_step();
+        restored.advance_until_stack_empty();
+        assert_eq!(restored.state().players[0].hand.len(), 1);
+        assert_eq!((restored.life(P0), restored.life(P1)), (22, 18));
+    }
+
     #[test]
     fn native_cube_pool_survives_start_and_disk_recovery_without_deduplication() {
         let db = Arc::new(CardDatabase::default());
@@ -9507,6 +9791,7 @@ mod tests {
 
         let mut session = GameSession {
             revived_absent_seats: BTreeSet::new(),
+            announced_awaited: Vec::new(),
             game_code: "TEST01".to_string(),
             game_log: Arc::default(),
             full_runtime: None,
@@ -9538,6 +9823,7 @@ mod tests {
             ai_configs: [(ai_pid, cedh_config)].into_iter().collect(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -10530,6 +10816,9 @@ mod tests {
             session.state.waiting_for = WaitingFor::DeclareAttackers {
                 player: PlayerId(0),
                 valid_attacker_ids: vec![first, second],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![
                     AttackTarget::Player(PlayerId(1)),
                     AttackTarget::Player(PlayerId(2)),

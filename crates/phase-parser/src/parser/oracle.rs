@@ -767,7 +767,7 @@ pub fn oracle_text_allows_commander(oracle_text: &str, card_name: &str) -> bool 
 /// may perform that action" is a property of the whole printed ability, and the
 /// shell stamps it unconditionally after lowering. Routing it through clause 0
 /// instead would subject it to `assemble_effect_chain`'s conditional clause→root
-/// mapping (four suppressions plus a `SearchOutsideGame` arm that forces
+/// mapping (four suppressions plus an up-to `SearchOutsideGame` arm that forces
 /// `optional = false`) and would additionally assume clause 0 becomes the
 /// emitted root, which `ClauseDisposition` does not guarantee. See
 /// `AbilityShellIr::optional`.
@@ -2607,6 +2607,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => false,
     }
 }
@@ -4721,6 +4722,92 @@ fn is_spell_resolution_instruction_line(
     .value;
     ctx.diagnostics.truncate(snapshot);
     !has_unimplemented(&parsed)
+}
+
+/// CR 702.169b: what the static ability printed behind a Case's "Solved — "
+/// lowers to, already gated on the solved designation.
+enum SolvedStaticBody {
+    Statics(Vec<StaticDefinition>),
+    Replacements(Vec<ReplacementIr>),
+    /// Neither the static nor the replacement authority reads the body.
+    Unread,
+}
+
+/// CR 702.169a + CR 702.169b: read the body of a Solved line that is neither an
+/// activated nor a triggered ability. Such a body is a static ability, so
+/// "Solved — [Ability text]" means "As long as this Case is solved, [ability
+/// text]": every definition it yields is gated on `SourceIsSolved`.
+///
+/// The body is read by the authorities that own an unlabelled permanent line,
+/// in the router's order for one (Priority 7 static, Priority 8 replacement,
+/// then the unconditional static attempt). CR 604.2: a static ability may
+/// create a replacement effect (Case of the Pilfered Proof). The effect parser
+/// is never asked: a one-shot reading of a static ability is wrong by rule.
+fn parse_solved_static_body(
+    line: &str,
+    body: &str,
+    body_lower: &str,
+    card_name: &str,
+) -> SolvedStaticBody {
+    let body_static = normalize_self_refs_for_static(body, card_name);
+    let read_statics = || -> Option<SolvedStaticBody> {
+        let defs = parse_static_line_with_graveyard_keyword_continuation(&body_static, None, None);
+        (!defs.is_empty()).then(|| {
+            SolvedStaticBody::Statics(
+                defs.into_iter()
+                    .map(|mut def| {
+                        // CR 702.169b: conjoin, never replace, a condition the
+                        // ability text already states.
+                        def.condition = Some(match def.condition.take() {
+                            Some(existing) => StaticCondition::And {
+                                conditions: vec![StaticCondition::SourceIsSolved, existing],
+                            },
+                            None => StaticCondition::SourceIsSolved,
+                        });
+                        def.description = Some(line.to_string());
+                        def
+                    })
+                    .collect(),
+            )
+        })
+    };
+
+    let classified_static = is_static_pattern(body_lower);
+    if classified_static {
+        if let Some(statics) = read_statics() {
+            return statics;
+        }
+    }
+    if is_replacement_pattern(body_lower) {
+        let irs = match parse_replacement_sentence_sequence_ir(body, card_name) {
+            Ok(Some(irs)) => irs,
+            Ok(None) => parse_replacement_line_ir(body, card_name)
+                .into_iter()
+                .collect(),
+            // A sentence that fails closed fails the whole line closed.
+            Err(_) => return SolvedStaticBody::Unread,
+        };
+        if !irs.is_empty() {
+            return irs
+                .into_iter()
+                .map(|ir| {
+                    let mut ir = super::oracle_replacement::gate_replacement_on_static_condition(
+                        ir,
+                        StaticCondition::SourceIsSolved,
+                    )?;
+                    ir.definition.description = Some(line.to_string());
+                    Some(ir)
+                })
+                .collect::<Option<Vec<_>>>()
+                .map_or(SolvedStaticBody::Unread, SolvedStaticBody::Replacements);
+        }
+    }
+    if !classified_static {
+        if let Some(statics) = read_statics() {
+            return statics;
+        }
+    }
+    SolvedStaticBody::Unread
 }
 
 /// Map a known ability word name to a typed `StaticCondition`.
@@ -7964,7 +8051,7 @@ fn parse_normalized_oracle_ir(
             }
         }
 
-        // Priority 3b: Case "To solve — {condition}" line (CR 719.1)
+        // Priority 3b: Case "To solve — {condition}" line (CR 719.3a)
         if let Some(((), rest_original)) = nom_on_lower(&line, &lower, |i| {
             value((), alt((tag("to solve \u{2014} "), tag("to solve -- ")))).parse(i)
         }) {
@@ -7975,7 +8062,8 @@ fn parse_normalized_oracle_ir(
             continue;
         }
 
-        // CR 719.3c: Case "Solved — {cost}: {effect}" activated ability.
+        // CR 702.169 + CR 719.3c: Case "Solved — [ability text]". The activated
+        // form (CR 702.169d) and the static form (CR 702.169b) are settled here.
         if let Some(((), rest)) = nom_on_lower(&line, &lower, |i| {
             value((), alt((tag("solved \u{2014} "), tag("solved -- ")))).parse(i)
         }) {
@@ -8002,7 +8090,7 @@ fn parse_normalized_oracle_ir(
                 // so this order is preserved rather than normalized against the
                 // Power-up recognizer below, which is deliberately the reverse.
                 //
-                // CR 719.3c: Solved abilities only activate while Case is solved.
+                // CR 702.169d: "Activate only if this Case is solved."
                 let mut activation_restrictions = vec![ActivationRestriction::IsSolved];
                 // CR 602.5d: `constraints.restrictions` already contains
                 // `AsSorcery` when the source text said "Activate only as a
@@ -8010,6 +8098,39 @@ fn parse_normalized_oracle_ir(
                 activation_restrictions.extend(constraints.restrictions);
                 ir.shell.activation_restrictions = activation_restrictions;
                 emitter.ability_ir_at_route(item_line, ir, OuterRoute::Activated);
+                i += 1;
+                continue;
+            }
+            // CR 702.169a + CR 702.169b: a body that is neither an activated
+            // ability (above) nor a triggered one (CR 603.1 templating; those
+            // lines are claimed below, unchanged) is a static ability, which
+            // applies only as long as this Case is solved. The line is settled
+            // here, before any route that reads past a label.
+            let body_lower = rest.to_lowercase();
+            if !has_trigger_prefix(&body_lower) {
+                match parse_solved_static_body(&line, rest, &body_lower, card_name) {
+                    SolvedStaticBody::Statics(defs) => {
+                        for def in defs {
+                            emitter.static_ir_at(item_line, StaticIr::from_definition(&line, def));
+                        }
+                    }
+                    SolvedStaticBody::Replacements(irs) => {
+                        for ir in irs {
+                            emitter.replacement_ir_at(item_line, ir);
+                        }
+                    }
+                    // Fail closed: an ungated or one-shot reading would be a
+                    // different card (CR 702.169b).
+                    SolvedStaticBody::Unread => emitter.unsupported_ir_at(
+                        item_line,
+                        UnsupportedAbilityIr::new(
+                            UnsupportedAbilityCategory::StaticStructure,
+                            line.clone(),
+                            line.clone(),
+                        ),
+                        min_x_value,
+                    ),
+                }
                 i += 1;
                 continue;
             }
@@ -9184,6 +9305,7 @@ fn parse_normalized_oracle_ir(
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: Some(TargetFilter::Typed(source_filter)),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             ))
             .description(line.to_string());
@@ -9239,7 +9361,10 @@ fn parse_normalized_oracle_ir(
             // is a pure `&AbilityIr -> AbilityDefinition`, so lowering here and
             // again in `ability_ir_at` repeats one computation rather than
             // performing two different ones.
-            let ir = parse_spell_line_ir(&line, &mut ctx, card_spell_root);
+            //
+            // CR 207.2c: an ability word has no rules meaning, so the body is
+            // read without it; its printed "if" is then read as the condition.
+            let ir = parse_spell_line_ir(&prevention_effect_text, &mut ctx, card_spell_root);
             let lowered = lower_ability_ir(&ir);
             // A prevention with a target role or a dynamic quantity this route
             // cannot bind faithfully stays here as its gap: falling through would
@@ -14713,8 +14838,7 @@ fn opponents_turn_activation_restriction() -> ActivationRestriction {
 
 /// CR 602.5b + CR 102.3 + CR 805.4a: "Activate only during an opponent's turn"
 /// gates activation to turns belonging to an opposing TEAM. Not
-/// `Not(IsYourTurn)`: under shared team turns that also admits a turn where a
-/// teammate holds `active_player`, which is the activator's own team's turn.
+/// `Not(IsYourTurn)`: that also admits a turn with no active player (CR 800.4j).
 fn opponents_turn_activation_condition() -> ParsedCondition {
     ParsedCondition::IsOpponentsTurn
 }

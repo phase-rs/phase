@@ -89,6 +89,13 @@ async function settle(): Promise<void> {
   await vi.waitFor(() => expect(useCloudSyncStore.getState().sessionResolved).toBe(true));
 }
 
+// settle() returns once the session is known, while the first sync may still be applying the cloud copy:
+// a test that clears the apply mock or sets up a conflict waits for that sync to finish first.
+async function firstSyncDone(): Promise<void> {
+  await settle();
+  await vi.waitFor(() => expect(useCloudSyncStore.getState().status).toBe("synced"));
+}
+
 async function readySignedIn(): Promise<void> {
   cleanup = useCloudSyncStore.getState().init();
   await settle();
@@ -609,7 +616,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     const snapshot = remote(3);
     useCloudSyncStore.setState({ conflict: snapshot, status: "conflict" });
     provider.pullMeta.mockResolvedValue(meta(3));
@@ -792,7 +799,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     mocks.applyBackup.mockClear();
     const stale = remote(3);
     const fresh = remote(4);
@@ -810,7 +817,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     mocks.applyBackup.mockClear();
     useCloudSyncStore.setState({ conflict: remote(3), status: "conflict" });
     provider.pullMeta.mockResolvedValue(meta(3));
@@ -1039,7 +1046,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     const snapshot = remote(3);
     useCloudSyncStore.setState({ conflict: snapshot, status: "conflict" });
     provider.pullMeta.mockResolvedValueOnce(meta(3)).mockResolvedValue(meta(4));
@@ -1067,7 +1074,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     mocks.applyBackup.mockClear();
     useCloudSyncStore.setState({ conflict: remote(3), status: "conflict" });
     provider.pullMeta.mockResolvedValueOnce(meta(3)).mockResolvedValueOnce(null);
@@ -1086,7 +1093,7 @@ describe("cloud sync serialization", () => {
     provider.restoreSession.mockResolvedValue(identity);
     provider.identity.mockReturnValue(identity);
     cleanup = useCloudSyncStore.getState().init();
-    await settle();
+    await firstSyncDone();
     useCloudSyncStore.setState({ conflict: remote(3), status: "conflict" });
     provider.pullMeta.mockResolvedValue(meta(4));
     provider.pull.mockResolvedValue(null);

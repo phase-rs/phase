@@ -140,10 +140,11 @@ function useAllowsCancelCast(): boolean | undefined {
 
 function selectionInteractionId(
   interaction: ViewerInteraction | null,
+  specType: "select" | "groupedSequence" = "select",
 ): InteractionId | null {
   for (const opportunity of interaction?.opportunities ?? []) {
     if (opportunity.response.type !== "schema") continue;
-    if (opportunity.response.data.spec.type === "select") {
+    if (opportunity.response.data.spec.type === specType) {
       return opportunity.interactionId;
     }
   }
@@ -186,6 +187,9 @@ export function CardChoiceModal() {
   const objects = useGameStore((s) => s.gameState?.objects);
   const activeSelectInteractionId = useGameStore((s) =>
     selectionInteractionId(s.viewerInteraction),
+  );
+  const activeGroupedInteractionId = useGameStore((s) =>
+    selectionInteractionId(s.viewerInteraction, "groupedSequence"),
   );
   const scryPromptId = useGameStore((s) => s.gameState?.derived?.scry_prompt_id);
   const promptIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
@@ -248,7 +252,15 @@ export function CardChoiceModal() {
       );
     case "CoinFlipKeepChoice":
       if (!canActForWaitingState) return null;
-      return <CoinFlipKeepModal data={waitingFor.data} />;
+      // The modal seeds its picks from `data` at mount, and two prompts in a row can
+      // offer the same coins, so the key names this occurrence. `promptIdentity` is a
+      // digest of the prompt's contents and cannot tell the two apart.
+      return (
+        <CoinFlipKeepModal
+          key={activeGroupedInteractionId ?? promptIdentity ?? JSON.stringify(waitingFor.data)}
+          data={waitingFor.data}
+        />
+      );
     case "DieKeepChoice":
       if (!canActForWaitingState) return null;
       return <DieKeepModal data={waitingFor.data} />;
@@ -510,9 +522,12 @@ export function CardChoiceModal() {
     case "RetargetChoice":
       if (!canActForWaitingState) return null;
       // CR 115.7: Single-target retargets are picked directly on the board via
-      // TargetingOverlay; only multi-target (`All`-scope) retargets need the dialog.
+      // TargetingOverlay. "Choose new targets" (`All`) and "change a target to this
+      // creature" (`ForcedTo`) are answered per target and need the dialog.
       if (waitingFor.data.scope.type === "Single") return null;
-      return <RetargetChoiceModal data={waitingFor.data} />;
+      // CR 800.4a: a player leaving can change the offer while it is open, so a
+      // choice made for the earlier prompt is not carried over.
+      return <RetargetChoiceModal key={promptIdentity} data={waitingFor.data} />;
     case "ProliferateChoice":
       if (!canActForWaitingState) return null;
       return <ProliferateModal data={waitingFor.data} />;
@@ -948,6 +963,8 @@ function entryKey(entry: OutsideGameChoiceEntry): string {
       return `bp:${entry.source.data.pack_slot}`;
     case "Companion":
       return "companion";
+    case "LimitedBasicLand":
+      return `basic:${entry.source.data.land_type}`;
   }
 }
 
@@ -975,16 +992,30 @@ function entryToSelection(entry: OutsideGameChoiceEntry): OutsideGameSelection {
       };
     case "Companion":
       return { type: "Companion" };
+    case "LimitedBasicLand":
+      return {
+        type: "LimitedBasicLand",
+        data: { land_type: entry.source.data.land_type },
+      };
   }
+}
+
+function entryMaxCopies(entry: OutsideGameChoiceEntry): number {
+  return entry.max_selectable ?? entry.count;
 }
 
 function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  const objects = useGameStore((s) => s.gameState?.objects);
+  const hoverProps = useInspectHoverProps();
   // Map keyed by `entryKey(entry)` → number of copies the user has selected.
   const [selectedCounts, setSelectedCounts] = useState<Map<string, number>>(
     new Map(),
   );
+
+  const isDifferentNames = data.selection_mode === "DifferentNames";
+  const isRevealedSubset = data.stage?.type === "ChooseRevealedSubset";
 
   const entriesByKey = useMemo(() => {
     const map = new Map<string, OutsideGameChoiceEntry>();
@@ -999,25 +1030,66 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
       Array.from(selectedCounts.entries()).flatMap(([key, count]) => {
         const entry = entriesByKey.get(key);
         if (!entry) return [];
-        const clamped = Math.min(count, entry.count);
+        const maxCopies = entryMaxCopies(entry);
+        const clamped = Math.min(count, maxCopies);
         return Array.from({ length: clamped }, () => entryToSelection(entry));
       }),
     [entriesByKey, selectedCounts],
   );
 
+  const { activeConflictKeys, hasSelectionConflict } = useMemo(() => {
+    const keys = new Set<string>();
+    let conflict = false;
+    for (const [key, count] of selectedCounts.entries()) {
+      if (count <= 0) continue;
+      const entry = entriesByKey.get(key);
+      if (!entry) continue;
+      if (count > entryMaxCopies(entry)) {
+        conflict = true;
+      }
+      for (const conflictKey of entry.conflict_keys ?? []) {
+        if (keys.has(conflictKey)) {
+          conflict = true;
+        }
+        keys.add(conflictKey);
+      }
+    }
+    return { activeConflictKeys: keys, hasSelectionConflict: conflict };
+  }, [entriesByKey, selectedCounts]);
+
   const minCount = data.up_to ? 0 : data.count;
   const countValid =
     selections.length >= minCount && selections.length <= data.count;
+  const canConfirm = countValid && !hasSelectionConflict;
 
   const toggleSelect = useCallback(
-    (key: string, maxCopies: number) => {
+    (key: string) => {
       setSelectedCounts((prev) => {
+        const entry = entriesByKey.get(key);
+        if (!entry) return prev;
+        const maxCopies = entryMaxCopies(entry);
+        if (maxCopies === 0) return prev;
         const next = new Map(prev);
         const current = next.get(key) ?? 0;
         const selectedTotal = Array.from(prev.values()).reduce(
           (sum, count) => sum + count,
           0,
         );
+        if (current === 0) {
+          const selectedConflictKeys = new Set<string>();
+          for (const [selectedKey, count] of prev.entries()) {
+            if (count <= 0) continue;
+            const selectedEntry = entriesByKey.get(selectedKey);
+            for (const conflictKey of selectedEntry?.conflict_keys ?? []) {
+              selectedConflictKeys.add(conflictKey);
+            }
+          }
+          if (
+            (entry.conflict_keys ?? []).some((k) => selectedConflictKeys.has(k))
+          ) {
+            return prev;
+          }
+        }
         if (
           current > 0 &&
           (current >= maxCopies || selectedTotal >= data.count)
@@ -1029,41 +1101,60 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
         return next;
       });
     },
-    [data.count],
+    [data.count, entriesByKey],
   );
 
   const handleConfirm = useCallback(() => {
-    if (countValid) {
+    if (canConfirm) {
       dispatch({
         type: "ChooseOutsideGameCards",
         data: { selections },
       });
     }
-  }, [countValid, dispatch, selections]);
+  }, [canConfirm, dispatch, selections]);
 
   return (
     <ChoiceOverlay
-      title={t("cardChoice.outsideGame.title")}
-      subtitle={
-        data.up_to
-          ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
-          : t("cardChoice.outsideGame.subtitleExact", { count: data.count })
+      title={
+        isRevealedSubset
+          ? t("cardChoice.outsideGame.titleRevealed")
+          : t("cardChoice.outsideGame.title")
       }
-      footer={<ConfirmButton onClick={handleConfirm} disabled={!countValid} />}
+      subtitle={
+        isDifferentNames
+          ? data.up_to
+            ? t("cardChoice.outsideGame.subtitleUpToDifferentNames", {
+                count: data.count,
+              })
+            : t("cardChoice.outsideGame.subtitleDifferentNames", {
+                count: data.count,
+              })
+          : data.up_to
+            ? t("cardChoice.outsideGame.subtitleUpTo", { count: data.count })
+            : t("cardChoice.outsideGame.subtitleExact", { count: data.count })
+      }
+      footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
       <div className="flex max-h-[60vh] min-w-[280px] flex-col gap-2 overflow-y-auto p-1">
         {data.choices.map((entry) => {
           const key = entryKey(entry);
+          const maxCopies = entryMaxCopies(entry);
           const selectedCount = Math.min(
             selectedCounts.get(key) ?? 0,
-            entry.count,
+            maxCopies,
           );
           const isSelected = selectedCount > 0;
+          const isConflicting =
+            !isSelected &&
+            (entry.conflict_keys ?? []).some((k) => activeConflictKeys.has(k));
+          const isDisabled = maxCopies === 0 || isConflicting;
           const sourceLabel =
             entry.source.type === "FaceUpExile"
               ? t("outsideGame.fromExile")
               : entry.source.type === "Companion"
                 ? t("outsideGame.fromCompanion")
+              : entry.source.type === "LimitedBasicLand"
+                ? t("outsideGame.fromBasicLandSupply")
               : entry.source.type === "BoosterPack"
                 ? entry.source.data.origin.type === "Set"
                   ? t("outsideGame.fromBoosterPack", {
@@ -1071,23 +1162,56 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
                     })
                   : t("outsideGame.fromCubeBoosterPack")
                 : t("outsideGame.fromSideboard");
+          const inspectTarget =
+            entry.source.type === "FaceUpExile"
+              ? entry.source.data.object_id
+              : entry.name;
+          const exileObj =
+            entry.source.type === "FaceUpExile"
+              ? objects?.[entry.source.data.object_id]
+              : undefined;
+          const cardOracleId =
+            entry.source.type === "FaceUpExile"
+              ? undefined
+              : (entry.source.data.card.scryfall_oracle_id ?? undefined);
           return (
             <button
               key={key}
               type="button"
-              className={`flex items-center justify-between rounded-md border px-3 py-2 text-left text-sm transition ${
+              disabled={isDisabled}
+              className={`flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-left text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 isSelected
                   ? "border-emerald-400 bg-emerald-500/20 text-white"
                   : "border-white/15 bg-black/30 text-zinc-100 hover:bg-white/10"
               }`}
-              onClick={() => toggleSelect(key, entry.count)}
+              onClick={() => toggleSelect(key)}
+              {...hoverProps(inspectTarget, key)}
             >
-              <span className="flex flex-col">
-                <span>{entry.name}</span>
-                <span className="text-[10px] uppercase tracking-wide text-zinc-400">
-                  {sourceLabel}
+              <div className="flex items-center gap-3">
+                <div aria-hidden="true" className="shrink-0">
+                  {exileObj ? (
+                    <CardImage
+                      {...objectImageProps(exileObj)}
+                      size="small"
+                      className="h-14 w-10 shrink-0 rounded"
+                    />
+                  ) : (
+                    <CardImage
+                      cardName={entry.name}
+                      oracleId={cardOracleId}
+                      faceIndex={0}
+                      size="small"
+                      className="h-14 w-10 shrink-0 rounded"
+                    />
+                  )}
+                </div>
+                <span className="flex flex-col">
+                  <span>{entry.name}</span>
+                  <span className="text-[10px] uppercase tracking-wide text-zinc-400">
+                    {sourceLabel}
+                  </span>
                 </span>
-              </span>
+              </div>
               <span className="text-xs text-zinc-400">
                 {isSelected ? `${selectedCount}/` : ""}x{entry.count}
               </span>
@@ -1101,9 +1225,12 @@ function OutsideGameModal({ data }: { data: OutsideGameChoice["data"] }) {
 
 function outsideGameChoiceKey(data: OutsideGameChoice["data"]) {
   const choicesKey = data.choices
-    .map((entry) => `${entryKey(entry)}:${entry.count}`)
+    .map(
+      (entry) =>
+        `${entryKey(entry)}:${entry.count}:${entry.max_selectable ?? ""}:${(entry.conflict_keys ?? []).join("|")}`,
+    )
     .join(",");
-  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${choicesKey}`;
+  return `${data.player}:${data.source_id}:${data.count}:${data.up_to ?? false}:${data.destination}:${data.stage?.type ?? "Direct"}:${data.selection_mode ?? "Standard"}:${JSON.stringify(data.constraint ?? null)}:${choicesKey}`;
 }
 
 // ── Choose From Zone Modal ───────────────────────────────────────────────────

@@ -40,6 +40,8 @@ use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 use rand::Rng;
 
+use crate::support::coin_sets;
+
 const EDGAR_NAME: &str = "Edgar, King of Figaro";
 const EDGAR: &str = "When Edgar enters, draw a card for each artifact you control.\nTwo-Headed Coin — The first time you flip one or more coins each turn, those coins come up heads and you win those flips.";
 const STITCH_IN_TIME: &str = "Flip a coin. If you win the flip, take an extra turn after this one.";
@@ -171,11 +173,11 @@ fn drive_to_rest(runner: &mut GameRunner) -> Drive {
             WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
                 order: (0..triggers.len()).collect(),
             },
-            WaitingFor::CoinFlipKeepChoice { results, .. } => {
+            WaitingFor::CoinFlipKeepChoice { sets, .. } => {
                 drive.keep_prompts += 1;
-                drive.keep_results.push(results);
+                drive.keep_results.extend(coin_sets(&sets));
                 GameAction::SelectCoinFlips {
-                    keep_indices: vec![0],
+                    keep_indices: vec![0; sets.len()],
                 }
             }
             WaitingFor::ReplacementChoice { .. } => {
@@ -804,7 +806,7 @@ fn until_loss_keep_choice_after_a_fixed_first_flip_survives_save_and_load() {
         }
         events.extend(runner.act(GameAction::PassPriority).expect("pass").events);
     }
-    let WaitingFor::CoinFlipKeepChoice { results, .. } = runner.state().waiting_for.clone() else {
+    let WaitingFor::CoinFlipKeepChoice { sets, .. } = runner.state().waiting_for.clone() else {
         panic!(
             "reach: flip 2 parks a keep choice, got {:?}",
             runner.state().waiting_for
@@ -815,7 +817,11 @@ fn until_loss_keep_choice_after_a_fixed_first_flip_survives_save_and_load() {
         vec![(P0, W)],
         "flip 1 settled inline, fixed"
     );
-    assert_eq!(results, vec![W, L], "flip 2 is unfixed: the actual coins");
+    assert_eq!(
+        coin_sets(&sets),
+        [[W, L]],
+        "flip 2 is unfixed: the actual coins"
+    );
     assert!(
         runner.state().active_coin_flip_frame().is_some(),
         "reach: the run parked"
@@ -855,13 +861,9 @@ fn until_loss_keep_choice_after_a_fixed_first_flip_survives_save_and_load() {
 
 /// ED1-1: a branch choice inside the fixed set. Flock X=3 with Moonlit
 /// Meditation: the first won flip's Sheep raises Moonlit's optional
-/// replacement. Edgar fixed that first flip and the window is spent; the
-/// prompt is declined through the public action and the resolution completes.
-///
-/// Pre-existing, not changed here: a coin run whose branch raises a resolution
-/// choice abandons its remaining flips (the same board without Edgar and with
-/// three pinned wins also stops after one flip at base). This test asserts
-/// Edgar's contribution and the completion boundary, not the truncated count.
+/// replacement. Edgar fixed the whole set, so all three flips are won although
+/// every coin came up tails. The prompt is declined through the public action,
+/// and the other two won flips still make their Sheep (CR 608.2c).
 #[test]
 fn branch_choice_inside_a_fixed_set_completes() {
     let mut scenario = table();
@@ -881,10 +883,17 @@ fn branch_choice_inside_a_fixed_set_completes() {
         "reach: Moonlit's prompt was raised"
     );
     assert_eq!(
-        flips(&drive.events).first(),
-        Some(&(P0, W)),
-        "the first flip is fixed"
+        flips(&drive.events),
+        vec![(P0, W); 3],
+        "every flip of the set is fixed"
     );
+    let sheep = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| runner.state().objects[id].name == "Rabid Sheep")
+        .count();
+    assert_eq!(sheep, 3, "one Sheep per won flip, after the paused one too");
     assert!(runner
         .state()
         .players_who_flipped_coins_this_turn

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Coin keep prompts offer one set of coins per flip (CoinFlipKeepChoice.sets replaces results and keep_count), SelectCoinFlips names one coin of each set, and parked coin-flip runs gain the Settling and Rewards positions."
+}

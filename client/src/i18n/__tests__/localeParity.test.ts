@@ -184,6 +184,7 @@ const WORKSPACE_SHELL_KEYS = [
  */
 const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "game.json", stem: "distributeAmong.assignRemainingTo" },
+  { ns: "game.json", stem: "coinFlip.keep.subtitle" },
   { ns: "game.json", stem: "stack.moreTargets" },
   { ns: "game.json", stem: "stack.paidColorsSpent" },
   { ns: "game.json", stem: "lifeTotal.creaturesLeft" },
@@ -203,6 +204,7 @@ const FOUR_FORM_STEMS: ReadonlyArray<{ ns: string; stem: string }> = [
   { ns: "draft.json", stem: "limitedDeck.spellCount" },
   { ns: "draft.json", stem: "limitedDeck.landCount" },
   { ns: "draft.json", stem: "seat.activePackCount" },
+  { ns: "draft.json", stem: "draftLog.packCardsCount" },
   { ns: "tournament.json", stem: "list.entrants" },
   { ns: "multiplayer.json", stem: "p2pHordeNoAiRun" },
 ] as const;

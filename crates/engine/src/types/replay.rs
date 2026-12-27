@@ -78,7 +78,54 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// in play, or when that equip may have been gained with another permanent's
 /// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
 /// replay as before.
-pub const REPLAY_FORMAT_VERSION: u32 = 16;
+/// Version 17 flips every coin of one instruction before a player keeps any
+/// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
+/// flips before choosing which to ignore"), so one action answers for all of them;
+/// publishes those results together, ahead of the branches; finishes the run after a
+/// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
+/// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
+/// the same time"). Earlier formats did all four one flip at a time. `ReplayPlayer` rejects
+/// such a recording at the first step with a keep choice over several flips, a paused
+/// branch above flips or rewards still owed, a run of several flips that followed a
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
+/// a concession that leaves the game going while a run is parked, or an action that made
+/// several flips, or finished a parked run, and also passed into a new turn. Version 17
+/// also finishes a surviving player's draws when another player leaves the game at a choice inside
+/// a substitute for one of them (Notion Thief, then Abundance; CR 800.4a), where earlier
+/// formats dropped them; an older recording is rejected at such a departure unless it ends
+/// the game. Every other recording replays: within a turn, a single flip, several flips
+/// with no branch to follow, and any other flip-until-you-lose run are unchanged.
+/// Version 18 reads "that many" after a lone "choose a number" as the chosen number
+/// (CR 608.2c), and counts the flips of a finished run for the instructions after it
+/// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
+/// such a recording at the answer to that number choice.
+/// Version 19 removes an old object's effects from the stored face as well as from the face
+/// that is up when a permanent leaves the battlefield, and the can't-untap lock also when
+/// control of its source is lost (CR 400.7, CR 611.2b). The engine restores the
+/// destination-zone characteristics before it sweeps the departing object's effects. That can
+/// move the old battlefield face into storage before the sweep, so an effect put on it, such as
+/// the can't-untap lock or the exile clause, came back when the next object turned that face
+/// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
+/// (see `StoredFaceCleanupRules`).
+/// Version 20 keeps a player whose loss is due in the game until the resolving spell or
+/// ability is done (CR 704.3, CR 704.4), so they make the rest of its choices (Torment of
+/// Hailfire). Earlier formats removed a player at 0 or less life as soon as a resolution
+/// asked them for a choice; `ReplayPlayer` rejects such a recording at that choice.
+pub const REPLAY_FORMAT_VERSION: u32 = RESOLUTION_LOSS_TIMING_FORMAT_VERSION;
+
+/// First format version in which a player whose loss is due still makes the choices of the
+/// spell or ability that is resolving.
+pub const RESOLUTION_LOSS_TIMING_FORMAT_VERSION: u32 = 20;
+
+/// First format version whose departure clean-up also removes an effect from the stored face
+/// of a permanent that leaves the battlefield.
+pub const STORED_FACE_CLEANUP_FORMAT_VERSION: u32 = 19;
+
+/// First format version in which "that many" after a lone number choice is that number.
+pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;
+
+/// First format version whose multi-coin instructions flip every coin at once.
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
 
 /// First format version whose equip abilities are numbered as this engine
 /// numbers them: a token's equip from its own text is one ability instance,

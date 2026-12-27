@@ -1083,13 +1083,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.coin-flip-unsupported",
         area: "prompts",
-        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). Choosing which flips to keep is a bounded subset selection over abstract items — ChooseFromSelection's shape — but its options carry only a label, so the flips would be distinguished by prose alone. That is the general prompt-discriminator problem noted under upstream.display-sequencing-missing rather than a coin-specific gap.",
-        suggested_protocol_extension: "None needed upstream — ChooseFromSelection fits. Adapter work.",
+        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). One prompt holds one set of coins per flip of the instruction, and the player keeps exactly one coin of each. With a single flip that is ChooseFromSelection's shape. With several it is one choice per set, which a single min_total/max_total bound over a flat option list cannot express: it would advertise two coins of one flip as legal, which the engine rejects. Its options also carry only a label, so the flips would be distinguished by prose alone — the general prompt-discriminator problem noted under upstream.display-sequencing-missing.",
+        suggested_protocol_extension: "None for a single flip — ChooseFromSelection fits. For several, option groups with a per-group bound on ChooseFromSelectionInput.",
     },
     UnsupportedCapability {
         code: "local.die-roll-unsupported",
         area: "prompts",
-        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: CoinFlipProjection::selectable_indices is None for CR 705.1 flips and Some(set) for CR 706.6 rolls. Coin flips need no such field and are genuinely just unwritten adapter work; die rolls are not.",
+        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: DieIgnoreProjection::selectable_indices lists the rolls the player may pick, while every coin of a CR 705.1 flip is a legal keep.",
         suggested_protocol_extension: "Give SelectionOption an optional `selectable: bool` (or ChooseFromSelectionInput an optional legal-index set), so a prompt can offer an option for display while marking it unpickable. That is the minimum needed here, and it generalizes: any prompt whose legal picks are a computed subset of what the player must SEE to understand the choice needs it — the roller has to see every roll to grasp why only the tied ones may be ignored. The label-only discriminator half remains adapter work under upstream.display-sequencing-missing.",
     },
     UnsupportedCapability {
@@ -1461,6 +1461,9 @@ fn build_prompt_input(
         WaitingFor::DeclareAttackers {
             player: _,
             valid_attacker_ids,
+            declarer_valid_attacker_ids: _,
+            valid_attacker_ids_by_owner: _,
+            reopened_reason: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             attacker_constraints,
@@ -6386,6 +6389,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -6449,6 +6455,9 @@ mod tests {
         let some_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6477,6 +6486,9 @@ mod tests {
         let none_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -7405,11 +7417,16 @@ mod tests {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                 count: 1,
                 name: "Lesson Card".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: false,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");

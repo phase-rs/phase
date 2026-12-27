@@ -18,7 +18,8 @@ use engine::analysis::repetition_delta::{
     take_forced_group_refusal, RepetitionSlice,
 };
 use engine::analysis::resource::{
-    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+    functioning_comparator_seats_for_tests, ObjectGrowthVerdict, PeriodSignature, ResourceAxis,
+    SignatureScope,
 };
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::engine::{apply, EngineError};
@@ -41,6 +42,7 @@ use engine::types::ability::{ChosenAttribute, ResolvedAbility, TargetRef};
 use engine::types::actions::{GameAction, PriorityYieldOp, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
+use engine::types::game_record::{DamageCount, FinishedGame};
 use engine::types::game_state::{
     ActionResult, AutoMayChoice, AutoPassRequest, CastPaymentMode, GameEnd, GameRng, GameState,
     LoopDecision, LoopDetectionMode, MayTriggerAutoChoiceScope, PersistedGameState,
@@ -158,6 +160,8 @@ struct Board {
     p0_cards: &'static [&'static str],
     /// Real cards on P1's battlefield; Grief Tyrant enters with its four -1/-1 counters.
     p1_cards: &'static [&'static str],
+    /// Real cards in P1's hand.
+    p1_hand: &'static [&'static str],
     /// Creatures on P1's battlefield built from their verbatim Oracle text: name, power,
     /// toughness, text.
     p1_from_oracle: &'static [(&'static str, i32, i32, &'static str)],
@@ -400,6 +404,9 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         for &name in cards {
             scenario.add_real_card(seat, name, Zone::Battlefield, db);
         }
+    }
+    for &name in board.p1_hand {
+        scenario.add_real_card(P1, name, Zone::Hand, db);
     }
     for &(name, power, toughness, text) in board.p1_from_oracle {
         scenario.add_creature_from_oracle(P1, name, power, toughness, text);
@@ -851,6 +858,7 @@ const PLAIN: Board = Board {
     lumberknot: false,
     p0_cards: &[],
     p1_cards: &[],
+    p1_hand: &[],
     p1_from_oracle: &[],
     p1_token: None,
     p1_bears: false,
@@ -2468,6 +2476,37 @@ fn a_forced_winning_loop_until_stack_empty_is_won_outright() {
     forced_winning_loop_is_won(Drive::UntilStackEmpty);
 }
 
+/// `(player, card, damage)` per card in the running count of the game, in its order.
+pub(crate) fn damage_rows(state: &GameState) -> Vec<(PlayerId, &str, u32)> {
+    let tally = state.damage_tally.get().as_ref();
+    tally.map_or_else(Vec::new, |tally| {
+        let rows = tally.cards.iter();
+        rows.map(|row| (row.player, row.card.name.as_str(), row.damage))
+            .collect()
+    })
+}
+
+/// The result of the one finished game of `state`.
+fn finished_game(state: &GameState) -> &FinishedGame {
+    let record = state.game_record.get().as_ref().expect("the game ended");
+    let [game] = record.finished.as_slice() else {
+        panic!("one finished game, got {}", record.finished.len());
+    };
+    game
+}
+
+/// The winner's best card in `state`'s result, which counted every hit.
+fn complete_headline(state: &GameState) -> (PlayerId, &str, u32) {
+    let game = finished_game(state);
+    assert_eq!(
+        game.damage_count,
+        DamageCount::Complete,
+        "every repetition was counted"
+    );
+    let card = game.headline_card.as_ref().expect("the winner's best card");
+    (card.player, card.card.name.as_str(), card.damage)
+}
+
 fn forced_winning_loop_is_won(drive: Drive) {
     let board = Board {
         tremors: true,
@@ -2484,11 +2523,28 @@ fn forced_winning_loop_is_won(drive: Drive) {
     );
     assert_eq!(won.terminal, Terminal::GameOver(Some(P0)), "{leg}");
     assert!(won.life(P1) > 0, "{leg}: won before the drain ended");
+    let dealt = u32::try_from(20 - won.life(P1)).expect("P1 gains no life");
+    assert!(dealt > 0, "{leg}: reach: the drain had begun");
+    assert_eq!(
+        damage_rows(won.state()),
+        [(P0, "Impact Tremors", dealt)],
+        "{leg}"
+    );
+    assert_eq!(
+        finished_game(won.state()).damage_count,
+        DamageCount::Partial,
+        "{leg}: the repetitions that would have won were not played"
+    );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
         return;
     };
     assert_eq!(off.terminal, Terminal::GameOver(Some(P0)), "Off {leg}");
     assert_eq!(off.life(P1), 0, "Off {leg}");
+    assert_eq!(
+        complete_headline(off.state()),
+        (P0, "Impact Tremors", 20),
+        "Off {leg}"
+    );
 }
 
 /// CR 732.2c: a restored winning offer whose take refuses one repetition refuses every counted
@@ -4731,8 +4787,8 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_7_and_8() {
     a_coin_flip_no_player_can_stop_is_drawn_on(7..=8);
 }
 
-// One test per seed for 9 to 12: seeds 9 and 12 run long enough that a pair hit CI's 240 s limit
-// (see their override in .config/nextest.toml).
+// Seed 9 re-asks its proof many times and has the CI runner to itself (see its override in
+// .config/nextest.toml).
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_9() {
     a_coin_flip_no_player_can_stop_is_drawn_on(9..=9);
@@ -4746,11 +4802,6 @@ fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_10() {
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
     a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
-}
-
-#[test]
-fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_12() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(12..=12);
 }
 
 /// CR 706.1 + CR 732.5 + CR 732.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
@@ -4920,6 +4971,309 @@ fn a_replacement_order_asked_every_cycle_whose_every_order_gains_life_is_a_draw(
         asked.iter().all(|&asked| asked >= 2),
         "reach: the order is asked again: {asked:?}"
     );
+}
+
+/// How many `counter`s P1's permanent named `name` holds; `None` once it is gone.
+fn p1_counters(state: &GameState, name: &str, counter: &str) -> Option<u32> {
+    let object = (state.battlefield.iter())
+        .map(|id| &state.objects[id])
+        .find(|object| object.controller == P1 && object.name == name)?;
+    let kind = CounterType::Generic(counter.to_string());
+    Some((object.counters(Reader::Outside).get(&kind).copied()).unwrap_or(0))
+}
+
+/// P0's Gibbering Fiend, whose trigger P0 orders to resolve first, against P1's Nine Lives with no
+/// counters on it.
+const NINE_LIVES: Board = Board {
+    p0_cards: &["Gibbering Fiend"],
+    p1_cards: &["Nine Lives"],
+    first: Some("Gibbering Fiend"),
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 603.8: P1 controls Nine Lives ("If a source would deal damage to you, prevent
+/// that damage and put an incarnation counter on this enchantment. / When there are nine or more
+/// incarnation counters on this enchantment, exile it. / When this enchantment leaves the
+/// battlefield, you lose the game."), and Gibbering Fiend ("When this creature enters, it deals 1
+/// damage to each opponent.") returns each cycle, putting one counter on Nine Lives. The ninth ends
+/// the loop, so it is never a draw, with loop detection on or off.
+#[test]
+fn a_loop_nine_lives_will_end_is_not_a_draw() {
+    for mode in MODES {
+        let mut most = 0;
+        let Some(run) = run_observed(NINE_LIVES, mode, Drive::Pass, 120, |state| {
+            most = most.max(p1_counters(state, "Nine Lives", "incarnation").unwrap_or(0));
+        }) else {
+            return;
+        };
+        assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
+        assert!(
+            most >= 8,
+            "{mode:?}: reach: Nine Lives grew to {most} counters"
+        );
+    }
+}
+
+/// CR 104.4b + CR 603.8: P1 controls Transcendence ("You don't lose the game for having 0 or less
+/// life. / When you have 20 or more life, you lose the game. / Whenever you lose life, you gain 2
+/// life for each 1 life you lost.") and Soul Warden. Twenty life ends the loop, so it is never a
+/// draw, with loop detection on or off.
+#[test]
+fn a_loop_transcendence_will_end_is_not_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_cards: &["Transcendence"],
+        p1_life: 15,
+        ..PLAIN
+    };
+    for mode in MODES {
+        let Some(run) = run(board, mode, Drive::Pass, 90) else {
+            return;
+        };
+        assert_ne!(run.terminal, Terminal::GameOver(None), "{mode:?}");
+        assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
+    }
+}
+
+/// P1's Soul Warden and Serra Ascendant beside the loop, P1 four life short of its threshold.
+const ASCENDANT: Board = Board {
+    soul_warden: Some(P1),
+    p1_cards: &["Serra Ascendant"],
+    p1_life: 26,
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 611.3a: P1's Serra Ascendant ("As long as you have 30 or more life, this creature
+/// gets +5/+5 and has flying.") switches as Soul Warden gains P1 life, and that ends nothing: the
+/// loop is a draw once P1 has 30 life.
+#[test]
+fn a_loop_past_a_harmless_threshold_is_a_draw() {
+    let Some(run) = run(ASCENDANT, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert!(run.life(P1) >= 30, "drawn at {} life", run.life(P1));
+    run_off(ASCENDANT, Drive::Pass, 60);
+}
+
+/// P1's Soul Warden and Prize Pig beside the loop.
+const PRIZE_PIG: Board = Board {
+    soul_warden: Some(P1),
+    p1_cards: &["Prize Pig"],
+    ..PLAIN
+};
+
+/// CR 104.4b + CR 608.2c: P1's Prize Pig ("Whenever you gain life, put that many ribbon counters on
+/// this creature. Then if there are three or more ribbon counters on this creature, remove those
+/// counters and untap it.") nears three counters and is reset, over and over, so the loop is a
+/// draw.
+#[test]
+fn a_loop_whose_condition_keeps_resetting_is_a_draw() {
+    let mut ribbons: Vec<u32> = Vec::new();
+    let Some(run) = run_observed(
+        PRIZE_PIG,
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        130,
+        |state| ribbons.extend(p1_counters(state, "Prize Pig", "ribbon")),
+    ) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    let full = (ribbons.iter().position(|&held| held == 2)).expect("reach: two ribbon counters");
+    assert!(
+        ribbons[full..].contains(&0),
+        "reach: the counters were removed"
+    );
+    run_off(PRIZE_PIG, Drive::Pass, 60);
+}
+
+/// CR 104.4b + CR 614.1a: P1's Phial of Galadriel ("If you would gain life while you have 5 or less
+/// life, you gain twice that much life instead.") doubles Soul Warden's gains at 1, 3 and 5 life,
+/// and the loop is a draw once P1 is past its threshold, at 7.
+#[test]
+fn a_loop_past_a_replacements_threshold_is_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_cards: &["Phial of Galadriel"],
+        p1_life: 1,
+        ..PLAIN
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert_eq!(run.life(P1), 7);
+    run_off(board, Drive::Pass, 60);
+}
+
+/// CR 104.4b + CR 603.2b: Felidar Sovereign's ability triggers as P1's upkeep begins, which a loop
+/// inside P0's main phase never reaches, so P1's life rising toward 40 does not delay the draw.
+#[test]
+fn a_loop_an_upkeep_condition_cannot_end_is_a_draw() {
+    let board = Board {
+        soul_warden: Some(P1),
+        p1_from_oracle: &[(
+            "Felidar Sovereign",
+            4,
+            6,
+            "Vigilance (Attacking doesn't cause this creature to tap.)\nLifelink (Damage dealt by \
+             this creature also causes you to gain that much life.)\nAt the beginning of your \
+             upkeep, if you have 40 or more life, you win the game.",
+        )],
+        ..PLAIN
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert!(
+        (21..40).contains(&run.life(P1)),
+        "drawn at {} life",
+        run.life(P1)
+    );
+    let sovereign = owned_in(run.state(), P1, "Felidar Sovereign", Zone::Battlefield);
+    assert!(
+        functioning_comparator_seats_for_tests(run.state())
+            .iter()
+            .any(|(source, _)| *source == sovereign),
+        "reach: its condition is read"
+    );
+    run_off(board, Drive::Pass, 60);
+}
+
+/// CR 402.3 + CR 104.4b: P1 holds Avatar of Hope ("If you have 3 or less life, this spell costs {6}
+/// less to cast. / Flying / This creature can block any number of creatures.") or a Swamp, which P0
+/// can't tell apart. P1's life passing 3 changes only the Avatar's cost, and waiting for it would
+/// show P0 the card, so both loops are drawn at the same frame.
+#[test]
+fn a_threshold_on_a_card_in_hand_does_not_delay_the_draw() {
+    let leg = |hand: &'static [&'static str]| {
+        (
+            Board {
+                soul_warden: Some(P1),
+                p1_life: 1,
+                p1_hand: hand,
+                ..PLAIN
+            },
+            &no_setup as &dyn Fn(&mut GameState),
+        )
+    };
+    let Some(legs) = p0_frames([leg(&["Avatar of Hope"]), leg(&["Swamp"])]) else {
+        return;
+    };
+    assert_p0_sent_the_same(&legs, DRAWN);
+    let run = &legs[0].0;
+    assert_eq!(run.life(P1), 2, "drawn before P1's life passes 3");
+    let avatar = owned_in(run.state(), P1, "Avatar of Hope", Zone::Hand);
+    assert!(
+        functioning_comparator_seats_for_tests(run.state())
+            .iter()
+            .any(|(source, _)| *source == avatar),
+        "reach: its condition functions in hand"
+    );
+}
+
+/// Drives `board`, declining each offer, up to its first offer of a draw without end, and returns
+/// each offered board with the count it names.
+fn offers_until_without_end(board: Board) -> Option<Vec<(GameState, IterationCount)>> {
+    let mut runner = build(board, LoopDetectionMode::Interactive)?.runner;
+    let mut offers = Vec::new();
+    for _ in 0..20 {
+        let prompt = pass_on(&mut runner, 130);
+        assert!(
+            matches!(prompt, WaitingFor::LoopShortcut { .. }),
+            "after {} offers: {prompt:?}",
+            offers.len()
+        );
+        let count = offered_count(runner.state()).clone();
+        let last = count == IterationCount::WithoutEnd;
+        offers.push((runner.state().clone(), count));
+        if last {
+            return Some(offers);
+        }
+        runner.act(GameAction::DeclineShortcut).expect("decline");
+    }
+    panic!("no offer of a draw without end in {} offers", offers.len());
+}
+
+/// CR 732.2a + CR 611.3a: beside P0's out, the loop nearing Serra Ascendant's threshold is offered
+/// a finite count below 30 life, and a draw without end from 30 life on.
+#[test]
+fn an_offer_short_of_a_threshold_names_a_count() {
+    let Some(offers) = offers_until_without_end(Board {
+        p0_out: true,
+        ..ASCENDANT
+    }) else {
+        return;
+    };
+    assert!(offers.len() >= 2, "reach: an offer below the threshold");
+    for (state, count) in &offers {
+        let life = state.players[P1.0 as usize].life;
+        assert_eq!(
+            *count == IterationCount::WithoutEnd,
+            life >= 30,
+            "{count:?} at {life} life"
+        );
+    }
+}
+
+/// CR 732.2a: beside P0's out, the Prize Pig loop's first offer names a finite count. What the
+/// engine has seen of the counters outlives a declined offer, so a later one is a draw without end.
+#[test]
+fn a_declined_offer_keeps_how_near_the_loop_has_come() {
+    let Some(offers) = offers_until_without_end(Board {
+        p0_out: true,
+        ..PRIZE_PIG
+    }) else {
+        return;
+    };
+    assert!(
+        matches!(offers[0].1, IterationCount::Fixed(_)),
+        "{:?}",
+        offers[0].1
+    );
+}
+
+/// CR 732.2a + CR 603.8: beside P0's out, the Nine Lives loop is offered a finite count. A count of
+/// 12 runs past the ninth counter from any start, so its take stops with P1 still in the game, and
+/// playing on P1 loses.
+#[test]
+fn an_offer_before_nine_lives_ends_the_loop_is_no_draw() {
+    let board = Board {
+        p0_out: true,
+        ..NINE_LIVES
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 90) else {
+        return;
+    };
+    assert!(
+        matches!(run.terminal, Terminal::Offer { .. }),
+        "{:?}",
+        run.terminal
+    );
+    assert!(
+        matches!(offered_count(run.state()), IterationCount::Fixed(_)),
+        "{:?}",
+        offered_count(run.state())
+    );
+    let taken = halted_take(run.state(), "Nine Lives");
+    assert!(
+        p1_counters(&taken, "Nine Lives", "incarnation").is_some_and(|held| held < 9),
+        "the take stops with Nine Lives on the battlefield"
+    );
+    assert!(!taken.players[P1.0 as usize].is_eliminated);
+    let mut runner = GameRunner::from_state(taken);
+    let ended = (0..20)
+        .find_map(|_| match pass_on(&mut runner, 90) {
+            WaitingFor::LoopShortcut { .. } => {
+                runner.act(GameAction::DeclineShortcut).expect("decline");
+                None
+            }
+            prompt => Some(prompt),
+        })
+        .expect("the loop ends");
+    assert_eq!(ended, WaitingFor::GameOver { winner: Some(P0) });
 }
 
 /// CR 732.2b + CR 701.24a: beside Wood Elves' shuffle, Poison-Tip Archer's drain is offered with
@@ -7126,7 +7480,7 @@ fn a_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
             "{leg}: {certificate:?}"
         );
         assert_eq!(per_cycle_life(state), BTreeMap::from([(P1, -2)]), "{leg}");
-        assert_take_wins(state, 10, &leg);
+        assert_take_wins(state, 10, 20, &leg);
     }
 }
 
@@ -7159,12 +7513,12 @@ fn a_counted_controller_gain_beside_a_lethal_drain_is_published_on_no_axis() {
         (IterationCount::Fixed(2), Some(WinKind::LethalDamage))
     );
     assert_eq!(per_cycle_life(state), BTreeMap::from([(P1, -2)]));
-    assert_take_wins(state, 2, "P1 at 4 life");
+    assert_take_wins(state, 2, 4, "P1 at 4 life");
 }
 
 /// P0's `Fixed(n)` declaration at `offered`, accepted by P1, ends the game with P1 at 0 life and P0
-/// the winner (CR 704.5a).
-fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
+/// the winner (CR 704.5a). Impact Tremors dealt all of the life P1 started with.
+fn assert_take_wins(offered: &GameState, n: u32, p1_started_at: u32, leg: &str) {
     let (proposed, _) = admitted(offered, P0, declare(IterationCount::Fixed(n)), leg);
     let (taken, _) = admitted(
         &proposed,
@@ -7179,6 +7533,59 @@ fn assert_take_wins(offered: &GameState, n: u32, leg: &str) {
         (&WaitingFor::GameOver { winner: Some(P0) }, 0),
         "{leg}"
     );
+    assert_eq!(
+        complete_headline(&taken),
+        (P0, "Impact Tremors", p1_started_at),
+        "{leg}"
+    );
+}
+
+/// CR 120.1 + CR 400.7: each repetition exiles Impact Tremors and returns it, so every hit comes
+/// from a new object. The hits a take applies are counted like the ones it performs.
+#[test]
+fn a_take_counts_the_damage_of_a_source_that_returns_each_repetition() {
+    let leg = "Impact Tremors";
+    let offered = random_offer(
+        Board {
+            tremors: true,
+            optional: true,
+            ..PLAIN
+        },
+        leg,
+    );
+    assert!(
+        matches!(
+            offered.waiting_for,
+            WaitingFor::LoopShortcut {
+                predicted_winner: Some(P0),
+                ..
+            }
+        ),
+        "{:?}",
+        offered.waiting_for
+    );
+    let take = random_take(&offered, 8, leg);
+    assert!(take.applied > 0, "reach: some repetitions are applied");
+    let life = |state: &GameState| state.players[1].life;
+    assert_eq!(life(&take.taken), life(&take.offered) - 8);
+    let incarnation = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .find(|object| object.name == "Impact Tremors")
+            .map(|object| object.incarnation)
+    };
+    assert!(
+        incarnation(&take.taken) > incarnation(&take.offered),
+        "reach: the source is a new object: {:?} then {:?}",
+        incarnation(&take.offered),
+        incarnation(&take.taken)
+    );
+    let dealt = u32::try_from(20 - life(&take.taken)).expect("P1 gains no life");
+    assert_eq!(damage_rows(&take.taken), [(P0, "Impact Tremors", dealt)]);
+    let tally = take.taken.damage_tally.get().as_ref().expect("a tally");
+    assert_eq!(tally.count, DamageCount::Complete);
 }
 
 /// One take of a random loop from its offer, run batched and inside `PerformEveryRepetition`

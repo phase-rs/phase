@@ -4522,6 +4522,37 @@ mod codec_bridge_tests {
                         *prompt
                     );
                 }
+                if matches!(
+                    state.waiting_for,
+                    engine::types::game_state::WaitingFor::OptionalEffectChoice { .. }
+                ) {
+                    for viewer in [None, Some(seat.0), Some(255)] {
+                        let encoded = live_handle(viewer).json_inner();
+                        // The codec carries only filtered state. The viewer
+                        // snapshot above adds the derived presentation.
+                        let projection = match viewer {
+                            Some(id) => filter_state_for_viewer(state, PlayerId(id)),
+                            None => {
+                                engine::game::visibility::filter_state_for_unseated_viewer(state)
+                            }
+                        };
+                        assert_eq!(encoded, serde_json::to_string(&projection).unwrap());
+                        let native = serde_json::to_value(
+                            engine::game::derived_views::ClientGameStateRef::wrap(
+                                state,
+                                viewer.map(PlayerId),
+                            ),
+                        )
+                        .unwrap();
+                        let derived = &native["derived"]["choice_presentation"];
+                        if viewer == Some(seat.0) {
+                            assert_eq!(derived, prompt);
+                        } else {
+                            assert!(derived.is_null());
+                        }
+                        assert!(!encoded.contains("printed_clause"));
+                    }
+                }
                 prompt.clone()
             }
         }
@@ -6630,6 +6661,64 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
+    /// CR 702.84a: an unearthed creature that would leave the battlefield is exiled instead.
+    /// Two undos keep that effect on Dregscape Zombie, so Murder exiles it.
+    #[test]
+    fn undo_keeps_the_exile_clause_of_an_unearthed_creature() {
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::zones::Zone;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::clone(&db)));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let zombie = scenario.add_real_card(P0, "Dregscape Zombie", Zone::Graveyard, &db);
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), db);
+        for _ in 0..4 {
+            let unit = ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]);
+            runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+        }
+        runner.activate(zombie, 0).resolve();
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&zombie].zone, Zone::Battlefield);
+        install_recorded_game(runner.state().clone());
+
+        for _ in 0..2 {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            assert!(matches!(
+                submit_action_inner(P0, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+        }
+
+        let mut undone =
+            GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+        undone.cast(murder).target_object(zombie).resolve();
+        undone.advance_until_stack_empty();
+        assert_eq!(undone.state().objects[&zombie].zone, Zone::Exile);
+        clear_game_state();
+    }
+
     /// Selects `mode` for P0 through the real preference action.
     fn select_priority_mode(
         state: &mut GameState,
@@ -8481,6 +8570,297 @@ mod restored_card_db_requirements_tests {
         ));
         let after = local_game_position_inner().unwrap().unwrap();
         assert_eq!(before.position, after.position);
+        clear_game_state();
+    }
+
+    /// A game with Mirage Mirror and with Ritual Chamber, which was cast. Its other half
+    /// is Unholy Annex. Returns the game, the Room and the Mirror.
+    fn cast_ritual_chamber() -> (
+        engine::game::scenario::GameRunner,
+        engine::types::identifiers::ObjectId,
+        engine::types::identifiers::ObjectId,
+    ) {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::zones::Zone;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::clone(&db)));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Hand, &db);
+        let mirror = scenario.add_real_card(P0, "Mirage Mirror", Zone::Battlefield, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), db);
+        for color in [ManaType::Black, ManaType::Colorless] {
+            for _ in 0..8 {
+                let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+            }
+        }
+        runner.cast(room).modal_back_face(true).resolve();
+        runner.advance_until_stack_empty();
+        (runner, room, mirror)
+    }
+
+    /// CR 709.5: an undo keeps the triggers of both halves of a Room, each with its
+    /// door. Ritual Chamber is cast and Unholy Annex is unlocked.
+    #[test]
+    fn undo_keeps_both_halves_of_a_room() {
+        use engine::game::game_object::RoomDoor;
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::triggers::TriggerMode;
+
+        let (mut runner, room, _) = cast_ritual_chamber();
+        runner
+            .act(GameAction::UnlockRoomDoor {
+                object_id: room,
+                door: RoomDoor::Left,
+            })
+            .expect("the door unlocks");
+        runner.advance_until_stack_empty();
+        install_recorded_game(runner.state().clone());
+
+        let room_halves = || {
+            with_installed_state(|state| {
+                let object = &state.objects[&room];
+                let doors: Vec<_> = object
+                    .base_trigger_definitions
+                    .iter()
+                    .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+                    .collect();
+                (doors, object.name.clone())
+            })
+            .unwrap()
+        };
+        let both_halves = (
+            vec![
+                (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                (TriggerMode::Phase, Some(RoomDoor::Left)),
+            ],
+            "Unholy Annex // Ritual Chamber".to_string(),
+        );
+        assert_eq!(room_halves(), both_halves);
+
+        for first_undo in [true, false] {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            assert!(matches!(
+                submit_action_inner(P0, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            // The first undo ends the recording, so the second one has none to end.
+            assert_eq!(has_replay_recording(), first_undo);
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+            assert_eq!(room_halves(), both_halves);
+            if first_undo {
+                assert!(!has_replay_recording());
+            }
+        }
+
+        // One card, 2 life gained and 2 lost: the trigger works once.
+        let mut undone =
+            GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+        undone.advance_to_end_step();
+        undone.advance_until_stack_empty();
+        assert_eq!(undone.state().players[0].hand.len(), 1);
+        assert_eq!((undone.life(P0), undone.life(P1)), (22, 18));
+        clear_game_state();
+    }
+
+    /// The same for Unholy Annex that was never cast: Soul Summons manifests it, and
+    /// Cloudshift returns it face up with both doors locked. Its left door is unlocked, and
+    /// after the undos the right one still makes a Demon.
+    #[test]
+    fn undo_keeps_both_halves_of_a_room_that_was_never_cast() {
+        use engine::game::game_object::RoomDoor;
+        use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::triggers::TriggerMode;
+        use engine::types::zones::Zone;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = std::sync::Arc::new(CardDatabase::from_integration_fixture().unwrap());
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(std::sync::Arc::clone(&db)));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let room = scenario.add_real_card(P0, "Unholy Annex", Zone::Library, &db);
+        let summons = scenario.add_real_card(P0, "Soul Summons", Zone::Hand, &db);
+        let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, &db);
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Forest", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        engine::game::install_card_db(runner.state_mut(), db);
+        for color in [ManaType::White, ManaType::Black, ManaType::Colorless] {
+            for _ in 0..8 {
+                let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+                runner.state_mut().add_mana_to_pool(P0, unit).unwrap();
+            }
+        }
+        runner.cast(summons).resolve();
+        runner.advance_until_stack_empty();
+        assert!(runner.state().objects[&room].face_down);
+        runner.cast(cloudshift).target_object(room).resolve();
+        runner.advance_until_stack_empty();
+        let unlock = |runner: &mut GameRunner, door| {
+            let object_id = room;
+            runner
+                .act(GameAction::UnlockRoomDoor { object_id, door })
+                .expect("the door unlocks");
+            runner.advance_until_stack_empty();
+        };
+        unlock(&mut runner, RoomDoor::Left);
+        install_recorded_game(runner.state().clone());
+
+        for _ in 0..2 {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            assert!(matches!(
+                submit_action_inner(P0, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+            let doors: Vec<_> = with_installed_state(|state| {
+                let triggers = &state.objects[&room].base_trigger_definitions;
+                triggers
+                    .iter()
+                    .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+                    .collect()
+            })
+            .unwrap();
+            assert_eq!(
+                doors,
+                [
+                    (TriggerMode::Phase, Some(RoomDoor::Left)),
+                    (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                ]
+            );
+        }
+
+        let mut undone =
+            GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+        let cast = undone.state().spells_cast_this_game_by_player.values();
+        assert!(cast
+            .flatten()
+            .all(|cast| cast.spell_object_id != Some(room)));
+        unlock(&mut undone, RoomDoor::Right);
+        undone.advance_to_end_step();
+        undone.advance_until_stack_empty();
+        // The Demon turns the loss of 2 life into a drain.
+        assert_eq!(undone.state().players[0].hand.len(), 1);
+        assert_eq!((undone.life(P0), undone.life(P1)), (22, 18));
+        clear_game_state();
+    }
+
+    /// CR 611.2a + CR 514.2: Mirage Mirror copies Ritual Chamber until end of turn. Two
+    /// undos during the copy and one after it leave a plain Mirage Mirror.
+    #[test]
+    fn undo_lets_a_copy_of_a_room_end_cleanly() {
+        use engine::game::game_object::RoomDoor;
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::triggers::TriggerMode;
+
+        let (mut runner, room, mirror) = cast_ritual_chamber();
+        runner.activate(mirror, 0).target_object(room).resolve();
+        runner.advance_until_stack_empty();
+        runner
+            .act(GameAction::UnlockRoomDoor {
+                object_id: mirror,
+                door: RoomDoor::Right,
+            })
+            .expect("the door unlocks");
+        runner.advance_until_stack_empty();
+
+        // One priority pass, taken back.
+        let undo_a_pass = || {
+            let LocalCheckpointCapture::Captured { context, json } =
+                capture_local_checkpoint_inner(None).unwrap()
+            else {
+                panic!("no position was expected, so none can be stale");
+            };
+            let WaitingFor::Priority { player } =
+                with_installed_state(|state| state.waiting_for.clone()).unwrap()
+            else {
+                panic!("a player has priority");
+            };
+            assert!(matches!(
+                submit_action_inner(player, GameAction::PassPriority),
+                Ok(SubmittedAction::Applied { .. })
+            ));
+            assert_eq!(
+                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                Ok(UndoOutcome::Restored)
+            );
+        };
+        let installed =
+            || GameRunner::from_state(with_installed_state(|state| state.clone()).unwrap());
+
+        install_recorded_game(runner.state().clone());
+        for _ in 0..2 {
+            undo_a_pass();
+            assert_eq!(installed().state().objects[&mirror].name, "Ritual Chamber");
+        }
+        let mut runner = installed();
+        runner.advance_to_end_step();
+        runner.advance_to_upkeep();
+        assert_eq!(runner.state().active_player, P1);
+        install_recorded_game(runner.state().clone());
+        undo_a_pass();
+        let mut runner = installed();
+        runner.advance_to_end_step();
+        runner.advance_to_upkeep();
+        runner.advance_to_combat();
+        runner.declare_attackers(&[]).expect("no attack");
+        runner.advance_to_end_step();
+
+        let state = runner.state();
+        assert_eq!((state.phase, state.active_player), (Phase::End, P0));
+        assert!(state.stack.is_empty());
+        let object = &state.objects[&mirror];
+        assert_eq!(object.name, "Mirage Mirror");
+        assert_eq!(object.base_name, "Mirage Mirror");
+        assert_eq!(object.abilities.len(), 1);
+        assert!(object.base_trigger_definitions.is_empty());
+        assert!(object.base_static_definitions.is_empty());
+        let doors: Vec<_> = state.objects[&room]
+            .base_trigger_definitions
+            .iter()
+            .map(|trigger| (trigger.mode.clone(), trigger.room_door))
+            .collect();
+        assert_eq!(
+            doors,
+            [
+                (TriggerMode::UnlockDoor, Some(RoomDoor::Right)),
+                (TriggerMode::Phase, Some(RoomDoor::Left)),
+            ]
+        );
         clear_game_state();
     }
 
@@ -10521,7 +10901,8 @@ mod combat_prompt_restore_tests {
         let pyrogoyf = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let guide_of_souls = scenario.add_creature(P0, "Guide of Souls", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             player,
             valid_attack_targets,
@@ -10590,6 +10971,57 @@ mod combat_prompt_restore_tests {
         clear_game_state();
     }
 
+    /// CR 805.10b: a WASM save of a reopened declaration reloads with the
+    /// displayed reason intact. The restore rebuilds the prompt from the
+    /// board, and the builder always parks a fresh `None` — without the
+    /// same-declarer carry-over the reloaded prompt would lose the
+    /// explanation the team must rebuild around.
+    #[test]
+    fn reopened_declaration_reload_preserves_its_reason() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::DeclareAttackers);
+        scenario.add_creature(P0, "Pyrogoyf", 2, 3);
+        let mut runner = scenario.build();
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
+        let WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason,
+            ..
+        } = &mut runner.state_mut().waiting_for
+        else {
+            panic!("scenario must enter DeclareAttackers");
+        };
+        assert_eq!(*player, P0);
+        *reopened_reason =
+            Some("Declaration obeys 0 attack requirement(s) but 1 are obtainable".to_string());
+
+        let json =
+            serde_json::to_string(runner.state()).expect("a reopened declaration serializes");
+        restore_game_state_inner(&json).expect("a reopened save restores");
+
+        with_state(|state| match &state.waiting_for {
+            WaitingFor::DeclareAttackers {
+                player,
+                reopened_reason: Some(reason),
+                ..
+            } => {
+                assert_eq!(*player, P0);
+                assert!(
+                    reason.contains("attack requirement(s)"),
+                    "the reload must preserve the displayed reason, got {reason:?}"
+                );
+            }
+            waiting_for => panic!("the reload must keep the reopened prompt, got {waiting_for:?}"),
+        })
+        .expect("restored state remains available");
+        clear_game_state();
+    }
+
     #[test]
     fn restore_refuses_an_exhausted_journal_before_and_after_the_declaration_rebuild() {
         set_multiplayer_mode(false);
@@ -10599,7 +11031,8 @@ mod combat_prompt_restore_tests {
         scenario.at_phase(Phase::DeclareAttackers);
         let attacker = scenario.add_creature(P0, "Pyrogoyf", 2, 3).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         let WaitingFor::DeclareAttackers {
             valid_attack_targets,
             valid_attack_targets_by_attacker,
@@ -10664,7 +11097,8 @@ mod combat_prompt_restore_tests {
         let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
         let blocker = scenario.add_creature(P1, "Blocker", 2, 2).id();
         let mut runner = scenario.build();
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         runner
             .act(GameAction::DeclareAttackers {
                 attacks: vec![(attacker, AttackTarget::Player(P1))],
@@ -14595,16 +15029,13 @@ mod tests {
 
         // Combat bypasses the priority planner. Its deterministic empty-attack
         // fallback remains a real bounded declaration, never a fabricated pass.
+        // Built with the shared builder so the prompt carries the same
+        // engine-computed bounds (including the declarer-scoped list) as production.
         let mut combat = GameState::new_two_player(42);
         combat.phase = Phase::DeclareAttackers;
         combat.active_player = player;
-        combat.waiting_for = WaitingFor::DeclareAttackers {
-            player,
-            valid_attacker_ids: vec![],
-            valid_attack_targets: vec![engine::game::combat::AttackTarget::Player(PlayerId(1))],
-            valid_attack_targets_by_attacker: None,
-            attacker_constraints: Default::default(),
-        };
+        combat.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&combat, player);
         assert!(matches!(
             issue_and_submit_public_proposal(combat, player),
             GameAction::DeclareAttackers { .. }

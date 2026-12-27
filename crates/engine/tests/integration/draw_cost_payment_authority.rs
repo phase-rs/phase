@@ -2200,6 +2200,19 @@ fn a_recovered_payment_settles_without_undoing_the_priority_preference() {
             Some(&FullControl),
             "the mode to return to survives the settlement"
         );
+        let views = engine::game::derived_views::derive_views(&state, None);
+        let record = views.game_record.expect("P2's concession is recorded");
+        let left: Vec<_> = record
+            .departures
+            .iter()
+            .flat_map(|departure| &departure.players)
+            .map(|departed| departed.player)
+            .collect();
+        assert_eq!(
+            left,
+            [PlayerId(2)],
+            "the settled payment keeps the departure"
+        );
     }
 }
 
