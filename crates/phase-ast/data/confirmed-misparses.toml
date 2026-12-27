@@ -258,8 +258,10 @@ face = [
   { key = "case of the burning masks", class = "condition_wrong", clauses = ["To solve — Three or more sources you controlled dealt damage this turn.", "Choose one of them."] },
   { key = "case of the gateway express", class = "condition_wrong", clauses = ["To solve — Three or more creatures attacked this turn."] },
   { key = "case of the gorgon's kiss", class = "condition_wrong", clauses = ["To solve — Three or more creature cards were put into graveyards from anywhere this turn."] },
-  { key = "case of the locked hothouse", class = "missing_effect", clauses = ["and you may play lands and cast creature and enchantment spells from the top of your library."] },
-  { key = "case of the lost witness", class = "missing_effect", clauses = ["and you may play lands and cast spells from the top of your library."] },
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  { key = "case of the locked hothouse", class = "trigger_wrong", clauses = ["To solve — You control seven or more lands."] },
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  { key = "case of the lost witness", class = "trigger_wrong", clauses = ["To solve — You control a legendary Homunculus."] },
   { key = "case of the market melee", class = "condition_wrong", clauses = ["To solve — Three or more creatures are damaged.", "Solved — Whenever you attack with one or more creatures, this Case deals that much damage divided as you choose among any number of targets."] },
   { key = "case of the stashed skeleton", class = "missing_effect", clauses = ["When this Case enters, create a 2/1 black Skeleton creature token and suspect it.", "To solve — You control no suspected Skeletons."] },
   { key = "case of the uneaten feast", class = "missing_effect", clauses = ["Solved — Sacrifice this Case: Creature cards in your graveyard gain \"You may cast this card from your graveyard\" until end of turn."] },
@@ -1453,7 +1455,6 @@ face = [
   { key = "quickening licid", class = "missing_effect", clauses = ["{1}{W}, {T}: This creature loses this ability and becomes an Aura enchantment with enchant creature."] },
   { key = "quiet contemplation", class = "wrong_duration", clauses = ["If you do, tap target creature an opponent controls and it doesn't untap during its controller's next untap step."] },
   { key = "quintorius, loremaster", class = "condition_wrong", clauses = ["If that spell would be put into a graveyard, put it on the bottom of its owner's library instead."] },
-  { key = "radha, heart of keld", class = "missing_effect", clauses = ["and you may play lands from the top of your library."] },
   { key = "radiant destiny", class = "missing_effect", clauses = ["As long as you have the city's blessing, they also have vigilance."] },
   { key = "radiant kavu", class = "dropped_qualifier", clauses = ["{R}{G}{W}: Prevent all combat damage blue creatures and black creatures would deal this turn."] },
   { key = "radiant lotus", class = "cost_wrong", clauses = ["{T}, Sacrifice one or more artifacts:", "Target player adds three mana of the chosen color for each artifact sacrificed this way."] },
