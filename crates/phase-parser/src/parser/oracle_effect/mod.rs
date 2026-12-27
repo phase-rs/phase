@@ -2853,10 +2853,9 @@ pub(super) fn propagate_committed_choice_type_to_guesses(ability: &mut AbilityDe
 
 /// CR 608.2c: a verbless "all / each ..." continuation re-heads with the
 /// previous verb only when the shared target grammar reads the WHOLE tail as
-/// its population. A tail with an unconsumed qualifier ("all other cards from
-/// graveyards with the same name as that card" — Moratorium Stone) would
-/// otherwise re-head into a broader population than the card names, so it
-/// stays an honest gap.
+/// its population. A tail with an unconsumed qualifier ("all permanents with
+/// that name" — Moratorium Stone) would otherwise re-head into a broader
+/// population than the card names, so it stays an honest gap.
 fn mass_tail_names_whole_population(text: &str, ctx: &ParseContext) -> bool {
     let only_punctuation = |s: &str| {
         s.chars()
@@ -35806,6 +35805,28 @@ fn clause_names_another_player(clause: &ClauseIr, ctx: &ParseContext) -> bool {
     })
 }
 
+/// CR 608.2c + CR 609.3: "<host>'s controller sacrifices it and you ..." - the
+/// "you" instruction is the controller's own, so it happens even when there is
+/// no host left to sacrifice.
+fn separate_own_instruction_from_host_possessor(clauses: &mut [ClauseIr]) {
+    for index in 1..clauses.len() {
+        let host_possessor = matches!(
+            &clauses[index - 1].parsed.effect,
+            Effect::TargetOnly { target } if target.contains_source_attachment_host()
+        );
+        let own_instruction = clauses[index].source.fragment().is_some_and(|fragment| {
+            let text = strip_leading_sequence_connector(fragment.trim()).trim_start();
+            nom_on_lower(text, &text.to_lowercase(), |i| {
+                value((), tag("you ")).parse(i)
+            })
+            .is_some()
+        });
+        if host_possessor && own_instruction {
+            clauses[index].incoming_link = Some(SubAbilityLink::SequentialSibling);
+        }
+    }
+}
+
 /// A bare choice repeated by the for-each prefix ("For each opponent, choose a
 /// creature you control.") keeps the timing it had before the bare-choice
 /// producer existed: no printed card repeats one, and the resolution-time
@@ -38275,6 +38296,15 @@ fn lower_subject_predicate_ast_body(
             ) {
                 if let Some(object_target) = subject.target.clone() {
                     bind_player_recipient_to_possessive_actor(&mut clause.effect, &affected);
+                    // CR 303.4b + CR 115.10a: an attachment host is no target;
+                    // it is read as the effect resolves, and its controller is
+                    // named as the sacrificer.
+                    if object_target.contains_source_attachment_host() {
+                        ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
+                        if let Effect::Sacrifice { target, .. } = &mut clause.effect {
+                            bind_sacrifice_actor(target, ControllerRef::ParentTargetController);
+                        }
+                    }
                     let mut inner = AbilityDefinition::new(AbilityKind::Spell, clause.effect);
                     // CR 608.2c: declining an optional object leaves no owner
                     // to perform this action; never fall back to the controller.
@@ -39726,6 +39756,19 @@ fn force_controller(filter: &mut TargetFilter, ctrl: ControllerRef) {
     }
 }
 
+/// CR 608.2c + CR 701.21a: name the printed sacrificer beside a bare parent
+/// object, which carries no controller of its own for `force_controller` to set.
+fn bind_sacrifice_actor(target: &mut TargetFilter, actor: ControllerRef) {
+    if *target == TargetFilter::ParentTarget {
+        *target = TargetFilter::And {
+            filters: vec![
+                TargetFilter::ParentTarget,
+                TargetFilter::Typed(TypedFilter::permanent().controller(actor)),
+            ],
+        };
+    }
+}
+
 /// Rewrite all occurrences of `from` controller inside a `QuantityExpr`'s
 /// embedded filters to `to`. Walks DivideRounded/Multiply/Offset/Sum wrappers
 /// and rewrites ObjectCount filter controllers.
@@ -40220,6 +40263,14 @@ impl CarriedPlayerSubject {
     fn from_leading_subject(application: &SubjectApplication) -> Option<Self> {
         match &application.target {
             Some(target) if target_filter_can_target_player(target) => Some(Self::Declared),
+            // CR 608.2c: "<object>'s controller <verb>s ..., then <verb>s" keeps
+            // the possessor's player for the elided verb.
+            Some(_) if application.affected == TargetFilter::ParentTargetController => {
+                Some(Self::Reference {
+                    filter: TargetFilter::ParentTargetController,
+                    lifetime: CarryLifetime::Sentence,
+                })
+            }
             None if application.affected == TargetFilter::ScopedPlayer => Some(Self::Reference {
                 filter: TargetFilter::ScopedPlayer,
                 lifetime: CarryLifetime::Sentence,
@@ -41354,6 +41405,11 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
                 let effective_ctrl =
                     sacrifice_subject_controller(ctrl, subject.target.is_some());
                 force_controller(target, effective_ctrl.clone());
+                if subject.player_anaphor == Some(nom_target::PlayerAnaphor::ItsController)
+                    && effective_ctrl == ControllerRef::ParentTargetController
+                {
+                    bind_sacrifice_actor(target, ControllerRef::ParentTargetController);
+                }
                 // CR 608.2c + CR 701.21a: Once the subject binds the parent target's
                 // controller, "another" can exclude that target from their sacrifice pool.
                 crate::parser::oracle_target::exclude_parent_target_from_its_controllers_others(
@@ -49235,6 +49291,55 @@ pub(super) fn rewrite_conditional_grant_parent_to_filter(
 fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     let mut index = 0;
     while index + 1 < defs.len() {
+        // CR 707.12 + CR 607.2a: "Copy each card exiled with ~. You may cast any number of the
+        // copies without paying their mana costs" (Arcane Bombardment, Wizard's Spellbook).
+        // `CastFromZone { Any }` is the reading of a quantified anaphor (see
+        // `cast_untyped_rest_names_a_restriction`), here "the copies", so both halves are one
+        // `CastCopyOfCard` over the linked cards. A single copy ("cast the copy",
+        // `ParentTarget`: Isochron Scepter) keeps its two separate decisions.
+        if let (
+            Effect::CopySpell {
+                target: target @ TargetFilter::ExiledBySource,
+                retarget: _,
+                copier: None,
+                additional_modifications,
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+            Effect::CastFromZone {
+                target: TargetFilter::Any,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+                driver: _,
+            },
+        ) = (&*defs[index].effect, &*defs[index + 1].effect)
+        {
+            if additional_modifications.is_empty()
+                && defs[index + 1].optional
+                && defs[index + 1].condition.is_none()
+                && defs[index].sub_ability.is_none()
+                && defs[index].repeat_for.is_none()
+                && defs[index + 1].repeat_for.is_none()
+            {
+                *defs[index].effect = Effect::CastCopyOfCard {
+                    target: target.clone(),
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                };
+                let cast = defs.remove(index + 1);
+                defs[index].sub_ability = cast.sub_ability;
+                index += 1;
+                continue;
+            }
+        }
+
         // "Copy [those exiled cards]" — the copy half. The anaphor binds either
         // to `ParentTarget` (legacy "them"/"that card") or the tracked-set
         // sentinel `TrackedSet(0)` ("those exiled cards"/"the copies", via
@@ -58669,9 +58774,12 @@ fn parse_effect_chain_ir_body(
         // A Killer Among Us). Runs after the additional-cost stripper (so
         // Celestial's compound arm still wins first) and before the general
         // handler (which would drop the target-hoist). Rewrites the body to
-        // declare the target as slot 0.
+        // declare the target as slot 0. "If target player has exactly 10 life,
+        // … that player" (Hidetsugu's Second Rite) hoists a player the same way.
         let (condition, text) = if condition.is_none() {
-            match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+            match conditions::strip_target_declaring_chosen_type_conditional(&text)
+                .or_else(|| conditions::strip_target_declaring_player_conditional(&text, ctx))
+            {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
@@ -64358,6 +64466,7 @@ fn parse_effect_chain_ir_body(
     // CR 601.2c: before the anaphor binder reads the clauses' timing, so a
     // withheld choice is bound exactly as it was before the bare-choice producer
     // existed.
+    separate_own_instruction_from_host_possessor(builder.clauses_mut());
     withhold_resolution_timing_from_repeated_choices(builder.clauses_mut());
     withhold_resolution_timing_beside_a_cast_time_choice(builder.clauses_mut(), ctx);
     withhold_resolution_timing_from_choices_feeding_printed_targets(builder.clauses_mut());
