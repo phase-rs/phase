@@ -827,27 +827,32 @@ pub(crate) fn resolve_it_pronoun(ctx: &ParseContext) -> TargetFilter {
 /// "Whenever Questing Beast deals combat damage to an opponent, it deals that
 /// much damage to target planeswalker that player controls.").
 pub(crate) fn resolve_subject_only_it_pronoun(ctx: &ParseContext) -> TargetFilter {
-    match &ctx.subject {
-        // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
-        // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
-        // `Effect::Sacrifice` arm) — a resolution-time referent, not a
-        // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
-        // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
-        // ability's source when no other typed trigger subject exists:
-        // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
-        // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
-        // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
-        // in `oracle_target::resolve_pronoun_target`.
-        Some(subject)
-            if !matches!(
-                subject,
-                TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
-            ) =>
-        {
-            TargetFilter::TriggeringSource
-        }
-        _ => TargetFilter::SelfRef,
+    if subject_binds_it_to_event_object(ctx.subject.as_ref()) {
+        TargetFilter::TriggeringSource
+    } else {
+        TargetFilter::SelfRef
     }
+}
+
+/// CR 608.2k: whether a bare "it" read from the trigger subject alone names the
+/// event's object instead of the ability's source.
+pub(crate) fn subject_binds_it_to_event_object(subject: Option<&TargetFilter>) -> bool {
+    // CR 608.2c + CR 701.21a: `CostPaidObject` is the gated "If you do,"
+    // Sacrifice-antecedent anchor (`if_you_do_object_anchor`'s
+    // `Effect::Sacrifice` arm) — a resolution-time referent, not a
+    // trigger-subject CATEGORY to refine via `TriggeringSource`. Excluded
+    // here alongside `SelfRef`/`Any` so bare "it" keeps binding to the
+    // ability's source when no other typed trigger subject exists:
+    // Bloodcrazed Socialite's "you may sacrifice a Blood token. If you
+    // do, IT gets +2/+2" needs the ATTACKING CREATURE, not the sacrificed
+    // (now nonexistent, CR 111.7) token. Mirrors the identical exclusion
+    // in `oracle_target::resolve_pronoun_target`.
+    subject.is_some_and(|subject| {
+        !matches!(
+            subject,
+            TargetFilter::SelfRef | TargetFilter::Any | TargetFilter::CostPaidObject
+        )
+    })
 }
 
 /// CR 122.1 + CR 608.2k: true when the expression reads a counter total on the
@@ -4144,10 +4149,20 @@ fn lower_whenever_event<'a>(
     let anaphors =
         crate::parser::oracle_trigger::trigger_condition_anaphors(condition_text, &mut inner_ctx);
     inner_ctx.demonstrative_object_ref = anaphors.demonstrative_pin(&trigger_def);
+    // An intervening "if" in a delayed body is read by the chain parser below,
+    // so it does not take part in this pin.
+    let source_pin = anaphors.source_pronoun_pin(&trigger_def, None, &effect_text.to_lowercase());
     inner_ctx.subject = Some(anaphors.subject);
-    inner_ctx.object_pronoun_ref = anaphors.object_pronoun_ref;
-    inner_ctx.object_pronoun_role = anaphors.object_pronoun_role;
-    inner_ctx.condition_object_antecedent = anaphors.condition_object_antecedent;
+    inner_ctx.condition_object_antecedent = source_pin
+        .is_none()
+        .then_some(anaphors.condition_object_antecedent)
+        .flatten();
+    inner_ctx.object_pronoun_role = if source_pin.is_some() {
+        crate::parser::oracle_ir::context::ObjectPronounRole::SubjectAndObject
+    } else {
+        anaphors.object_pronoun_role
+    };
+    inner_ctx.object_pronoun_ref = source_pin.or(anaphors.object_pronoun_ref);
     let inner_lowered = if strict_body {
         let Some(body) = parse_delayed_player_damage_body(effect_text, &mut inner_ctx) else {
             return Some((
