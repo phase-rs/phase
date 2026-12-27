@@ -1,0 +1,113 @@
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+import { openOnlineFixture } from "./onlineGameFixture";
+
+const BEARS = 101;
+const TREASON = 102;
+const SPELL = 104;
+const nativeState = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")).data.state as
+  Record<string, unknown> & { players: Record<string, unknown>[] };
+const nativeObject = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/game_object.json", import.meta.url), "utf8")) as Record<string, unknown>;
+
+function card(name: string, core: "Creature" | "Sorcery", subtypes: string[], generic: number, shard: "Green" | "Red",
+  oracleId: string, printing: string, oracleText: string | null) {
+  const image = (size: string) => `https://cards.scryfall.io/${size}/front/${printing[0]}/${printing[1]}/${printing}.jpg`;
+  const stat = core === "Creature" ? { type: "Fixed", value: 2 } : null;
+  const color = shard[0];
+  return {
+    oracleId,
+    catalog: {
+      oracle_id: oracleId, name, layout: "normal", face_names: [name.toLowerCase()],
+      mana_cost: `{${generic}}{${color}}`, cmc: generic + 1,
+      type_line: subtypes.length ? `${core} — ${subtypes.join(" ")}` : core,
+      colors: [color], color_identity: [color], keywords: [],
+      faces: [{ orientation: "portrait", normal: image("normal"), art_crop: image("art_crop") }],
+    },
+    data: {
+      name, card_type: { supertypes: [], core_types: [core], subtypes }, mana_cost: { type: "Cost", generic, shards: [shard] },
+      oracle_text: oracleText, power: stat, toughness: stat, loyalty: null, defense: null,
+      abilities: [], triggers: [], replacements: [], static_abilities: [], keywords: [],
+    },
+  };
+}
+
+const bears = card("Grizzly Bears", "Creature", ["Bear"], 1, "Green", "14c8f55d-d177-4c25-a931-ebeb9e6062a0", "409f9b88-f03e-40b6-9883-68c14c37c0de", null);
+const treason = card("Act of Treason", "Sorcery", [], 2, "Red", "9d08af23-9f4a-4097-9abc-3b17475ab744", "a1a9d323-fb40-411b-a0e7-64024bc6ba58",
+  "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)");
+const cards = [bears, treason];
+const database = Object.fromEntries(cards.map(({ data }) => [data.name.toLowerCase(), data]));
+const images = Object.fromEntries(cards.flatMap(({ oracleId, catalog }) => [[oracleId, catalog], [catalog.face_names[0], catalog]]));
+
+function object(printed: typeof bears, id: number, owner: number, overrides: Record<string, unknown>) {
+  const { name, card_type, mana_cost, power, toughness } = printed.data;
+  return {
+    ...nativeObject, id, card_id: id, owner, controller: owner, base_controller: owner, tapped: false,
+    name, base_name: name, printed_ref: { oracle_id: printed.oracleId, face_name: name },
+    card_types: card_type, base_card_types: card_type, mana_cost, base_mana_cost: mana_cost,
+    color: mana_cost.shards, base_color: mana_cost.shards, keywords: [], base_keywords: [], counters: {},
+    power: power?.value ?? null, base_power: power?.value ?? null, toughness: toughness?.value ?? null, base_toughness: toughness?.value ?? null,
+    has_summoning_sickness: false, ...overrides,
+  };
+}
+
+function board(resolved: boolean) {
+  return {
+    ...nativeState, rng_seed: 1, turn_number: 2, active_player: 0, phase: "PreCombatMain", seat_order: [0, 1],
+    players: nativeState.players.slice(0, 2).map((player, id) => ({
+      ...player, id, name: id === 0 ? "You" : "Rowan", life: 20, hand: [], library: [],
+      graveyard: id === 0 && resolved ? [TREASON] : [], mana_pool: { mana: [] },
+    })),
+    objects: {
+      [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, keywords: resolved ? ["Haste"] : [] }),
+      [TREASON]: object(treason, TREASON, 0, { zone: resolved ? "Graveyard" : "Stack", incarnation: resolved ? 2 : 1, entered_battlefield_turn: null }),
+    },
+    derived: resolved ? {
+      keyword_markers: { [BEARS]: 0 },
+      keyword_lists: [[{ keyword: "Haste", origin: { kind: "granted", source_name: "Act of Treason" } }]],
+    } : {},
+    battlefield: [BEARS],
+    stack: resolved ? [] : [{ id: SPELL, source_id: TREASON, controller: 0,
+      kind: { type: "Spell", data: { card_id: TREASON, ability: { targets: [{ Object: BEARS }] } } },
+    }],
+    exile: [], command_zone: [], next_object_id: 200, priority_player: 0,
+    waiting_for: { type: "Priority", data: { player: 0 } },
+  };
+}
+
+test("a reported Act of Treason glows once on the new controller's real tile", async ({ page, request }) => {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("https://cards.scryfall.io/**", async (route) => {
+    await route.fulfill({ response: await request.get(route.request().url()) });
+  });
+  const { deliver } = await openOnlineFixture(page, board(false), {
+    database, images, playerCount: 2,
+    viewerInteraction: {
+      waitingForKind: { code: "choose", terminal: false, simultaneous: null },
+      authorizedSubmitters: [0], canSubmit: false, autoPassRecommended: false,
+      opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
+    },
+    preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
+      multiplayerBoardLayout: "focused", battlefieldCardDisplay: "full_card" },
+  });
+  const selector = `[data-permanent-card="${BEARS}"]`;
+  const source = page.getByTestId("player-area-1").locator(selector);
+  await expect(source).toBeInViewport();
+  const art = source.locator('[data-painted-face] img[alt="Grizzly Bears"]');
+  await expect(art).toHaveJSProperty("complete", true);
+  await expect.poll(() => art.evaluate((img) => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  await expect(page.locator(`[data-stack-entry="${SPELL}"]`)).toBeAttached();
+  await expect(page.locator(".control-reported-glow")).toHaveCount(0);
+
+  deliver(board(true), [
+    { type: "ControllerChanged", data: { object_id: BEARS, old_controller: 1, new_controller: 0 } },
+    { type: "ZoneChanged", data: { object_id: TREASON, from: "Stack", to: "Graveyard" } },
+  ]);
+  const destination = page.getByTestId("player-area-0").locator(selector);
+  const glow = destination.locator(":scope > .control-reported-glow");
+  await expect(glow).toHaveCSS("color", "rgb(34, 211, 238)");
+  await expect(page.locator(".control-reported-glow")).toHaveCount(1);
+  await expect(source).toHaveCount(0);
+  await expect(glow).toHaveCount(0);
+  await expect(destination).toBeInViewport();
+});

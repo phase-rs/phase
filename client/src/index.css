@@ -752,6 +752,14 @@ html.game-viewport-lock #root {
   overflow: hidden;
 }
 
+.permanent-card-face > .control-reported-glow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px currentColor, 0 0 14px 5px currentColor;
+}
+
 /* A tile turning over (animation/cardTurn.ts): the copy of its old side lies on
    top while what it covers is transparent, yet keeps focus and hits. Live marks,
    such as a target outline, are seen above the copy. */
