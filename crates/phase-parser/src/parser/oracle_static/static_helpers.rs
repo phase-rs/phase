@@ -4,8 +4,10 @@
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
+use crate::parser::oracle_trigger::parse_cast_origin;
 use crate::types::ability::PlayerScope;
 use crate::types::ability::TurnWindow;
+use nom::combinator::verify;
 use nom::sequence::delimited;
 
 /// CR 113.6 + CR 201.2: Recognize the "sources with the chosen name" / "cards with
@@ -659,20 +661,15 @@ pub(crate) fn try_parse_cost_modification(
     // This must be extracted before type parsing so it doesn't pollute type_desc.
     // The ordinal reader has already put its subject's origin in the filter.
     let mut origin_exclusion: Option<FilterProp> = None;
+    let mut owned_cast_origin = None;
     let cast_from_zones: Vec<Zone> = {
         let mut zones = Vec::new();
-        // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-        let cost_idx = lower.find(" cost");
-        if let Some(cost_idx) = cost_idx.filter(|_| nth_qualified_spell.is_none()) {
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            let prefix = &lower[..cost_idx];
-            // Look for "from <zone> or from <zone>" or "from <zone>" after "cast".
-            // Use the first " from " to capture compound patterns like
-            // "from graveyards or from exile".
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            if let Some(from_idx) = prefix.find(" from ") {
-                // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-                let from_text = &prefix[from_idx..];
+        if let Some((_, (prefix, _))) = nom_primitives::split_once_on(lower, " cost")
+            .ok()
+            .filter(|_| nth_qualified_spell.is_none())
+        {
+            if let Ok((_, (_, tail))) = nom_primitives::split_once_on(prefix, " from ") {
+                let from_text = &prefix[prefix.len() - tail.len() - "from ".len()..];
                 // CR 109.5 + CR 400.3: "your hand" is the static source's
                 // controller's hand, and a card in a hand is identified by its
                 // owner — not by what "Opponent" happens to mean at evaluation
@@ -703,17 +700,46 @@ pub(crate) fn try_parse_cost_modification(
                     // skipping it would reduce every spell the controller casts.
                     return None;
                 } else {
-                    if nom_primitives::scan_contains(from_text, "graveyard") {
-                        zones.push(Zone::Graveyard);
+                    let owned = |input| {
+                        verify(parse_cast_origin, |(_, owner)| owner.is_some()).parse(input)
+                    };
+                    if let Ok((_, (first, second))) = all_consuming((
+                        parse_cast_origin,
+                        opt(preceded(tag(" or from "), parse_cast_origin)),
+                    ))
+                    .parse(tail.trim())
+                    {
+                        let legs = std::iter::once(first).chain(second);
+                        if legs.clone().any(|(_, owner)| owner.is_some()) {
+                            let mut props = Vec::new();
+                            for (zone, owner) in legs {
+                                if !matches!(owner, None | Some(ControllerRef::You)) {
+                                    return None;
+                                }
+                                props.push(FilterProp::CastFromZone { zone: zone?, owner });
+                            }
+                            owned_cast_origin = Some(if props.len() == 1 {
+                                props.remove(0)
+                            } else {
+                                FilterProp::AnyOf { props }
+                            });
+                        }
+                    } else if nom_primitives::scan_at_word_boundaries(tail, owned).is_some() {
+                        // An unconsumed owner-qualified leg cannot fall through to a bare zone.
+                        return None;
                     }
-                    if nom_primitives::scan_contains(from_text, "exile") {
-                        zones.push(Zone::Exile);
-                    }
-                    if nom_primitives::scan_contains(from_text, "hand") {
-                        zones.push(Zone::Hand);
-                    }
-                    if nom_primitives::scan_contains(from_text, "command zone") {
-                        zones.push(Zone::Command);
+                    if owned_cast_origin.is_none() {
+                        zones.extend(
+                            [Zone::Graveyard, Zone::Exile, Zone::Hand, Zone::Command]
+                                .into_iter()
+                                .filter(|zone| {
+                                    nom_primitives::scan_at_word_boundaries(tail, |i| {
+                                        verify(nom_filter::parse_zone_word, |parsed| parsed == zone)
+                                            .parse(i)
+                                    })
+                                    .is_some()
+                                }),
+                        );
                     }
                 }
             }
@@ -874,7 +900,7 @@ pub(crate) fn try_parse_cost_modification(
     // (e.g., "Spells ... cast from exile cost more").
     let spell_filter = compose_cost_mod_property(
         spell_filter,
-        origin_exclusion.or_else(|| {
+        origin_exclusion.or(owned_cast_origin).or_else(|| {
             (!cast_from_zones.is_empty()).then(|| {
                 if cast_from_zones.len() == 1 {
                     FilterProp::InZone {

@@ -3190,6 +3190,7 @@ impl AdvanceOperands for SpellCastRecord {
             has_x_in_cost: _,
             has_adventure: _,
             from_zone: _,
+            from_zone_owner: _,
             from_outside_game: _,
             cast_variant: _,
             was_kicked: _,

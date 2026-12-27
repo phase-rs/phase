@@ -2729,6 +2729,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         } => legacy_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { owner: c, .. }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -2762,7 +2763,6 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3050,6 +3050,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         } => member_bound_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { owner: c, .. }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -3112,7 +3113,6 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -4628,7 +4628,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking

@@ -324,6 +324,9 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::AttackedThisTurn {
             defender: controller,
         }
+        | FilterProp::CastFromZone {
+            owner: controller, ..
+        }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
@@ -404,7 +407,6 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }

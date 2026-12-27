@@ -11996,11 +11996,11 @@ fn parse_descriptive_attachment_host<'a>(
 
 fn filter_props_include_cast_origin(props: &[FilterProp]) -> bool {
     props.iter().any(|prop| {
-        matches!(prop, FilterProp::CastFromZone { zone: _ })
+        matches!(prop, FilterProp::CastFromZone { .. })
             || matches!(
                 prop,
                 FilterProp::Not { prop }
-                    if matches!(prop.as_ref(), FilterProp::CastFromZone { zone: _ })
+                    if matches!(prop.as_ref(), FilterProp::CastFromZone { .. })
             )
     })
 }
@@ -12179,11 +12179,11 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     ))
     .parse(after_that)
     {
-        if let Some((FilterProp::CastFromZone { zone }, suffix_len)) =
+        if let Some((origin @ FilterProp::CastFromZone { .. }, suffix_len)) =
             parse_cast_from_zone_suffix(after_verb)
         {
             let prop = FilterProp::Not {
-                prop: Box::new(FilterProp::CastFromZone { zone }),
+                prop: Box::new(origin),
             };
             return Some((vec![prop], that_len + verb_len + suffix_len));
         }
@@ -12463,7 +12463,7 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
         .parse(rest)
         .ok()?;
     let consumed = leading_ws + trimmed.len() - rest.len();
-    Some((FilterProp::CastFromZone { zone }, consumed))
+    Some((FilterProp::CastFromZone { zone, owner: None }, consumed))
 }
 
 /// CR 105.2 + CR 608.2c: apply the relative clause's polarity to the whole
@@ -22088,7 +22088,7 @@ mod tests {
             assert_eq!(remainder.trim(), "", "{text}");
             assert!(filter_has_property(
                 &filter,
-                &FilterProp::CastFromZone { zone }
+                &FilterProp::CastFromZone { zone, owner: None }
             ));
             assert!(
                 !filter_has_property(&filter, &FilterProp::InZone { zone }),
@@ -22118,7 +22118,7 @@ mod tests {
             assert!(filter_has_property(
                 &filter,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone }),
+                    prop: Box::new(FilterProp::CastFromZone { zone, owner: None }),
                 }
             ));
         }
@@ -22138,7 +22138,10 @@ mod tests {
             assert!(filter_has_property(
                 &base,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+                    prop: Box::new(FilterProp::CastFromZone {
+                        zone: Zone::Hand,
+                        owner: None
+                    }),
                 }
             ));
         }
@@ -22147,7 +22150,10 @@ mod tests {
         assert_eq!(cleave_remainder.trim(), "");
         assert!(!filter_has_property(
             &cleave,
-            &FilterProp::CastFromZone { zone: Zone::Hand }
+            &FilterProp::CastFromZone {
+                zone: Zone::Hand,
+                owner: None
+            }
         ));
     }
 

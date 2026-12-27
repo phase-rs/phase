@@ -48,6 +48,7 @@ fn spell_record(name: &str) -> SpellCastRecord {
         has_x_in_cost: false,
         has_adventure: false,
         from_zone: Zone::Hand,
+        from_zone_owner: None,
         cast_variant: engine::types::game_state::CastingVariant::Normal,
         was_kicked: false,
         spell_object_id: None,

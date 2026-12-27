@@ -48807,10 +48807,53 @@ fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
     };
     assert_eq!(
         tf.properties,
-        vec![FilterProp::InZone {
-            zone: Zone::Graveyard
+        vec![FilterProp::CastFromZone {
+            zone: Zone::Graveyard,
+            owner: Some(ControllerRef::You),
         }]
     );
+}
+
+#[test]
+fn spell_cost_origin_requires_a_readable_owner() {
+    for line in [
+        "Spells you cast from an opponent's graveyard cost {1} less to cast.",
+        "Spells your opponents cast from their graveyard cost {1} more to cast.",
+    ] {
+        assert_eq!(parse_static_line(line), None, "{line}");
+    }
+
+    for (line, expected) in [
+        (
+            "Spells you cast from your graveyard or from exile cost {2} less to cast.",
+            FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::CastFromZone {
+                        zone: Zone::Graveyard,
+                        owner: Some(ControllerRef::You),
+                    },
+                    FilterProp::CastFromZone {
+                        zone: Zone::Exile,
+                        owner: None,
+                    },
+                ],
+            },
+        ),
+        (
+            "Spells you cast from exile cost {1} less to cast.",
+            FilterProp::InZone { zone: Zone::Exile },
+        ),
+    ] {
+        let def = parse_static_line(line).expect("cost reduction should parse");
+        let StaticMode::ModifyCost {
+            spell_filter: Some(TargetFilter::Typed(tf)),
+            ..
+        } = def.mode
+        else {
+            panic!("expected a typed spell filter for {line}");
+        };
+        assert_eq!(tf.properties, vec![expected], "{line}");
+    }
 }
 
 /// An origin exclusion other than the "your hand" form is not modelled: the
@@ -49356,6 +49399,10 @@ fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
                 value: Keyword::Flash,
             },
         ),
+        (
+            "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
+            FilterProp::CastFromZone { zone: Zone::Graveyard, owner: Some(ControllerRef::You) },
+        ),
     ] {
         let defs = parse_static_line_multi(line);
         assert_eq!(defs.len(), 2, "{defs:?}");
@@ -49410,14 +49457,14 @@ fn single_predicate_cost_and_countering_lines_stay_single() {
     }
 }
 
-/// Fail closed: a gated or named-origin-zone cost half can't be restated as a filter
-/// over stack spells, so neither static is kept. Synthetic: no printed card has
+/// Fail closed: an ordinal gate or an origin encoded as the current zone can't be restated
+/// as a filter over stack spells, so neither static is kept. Synthetic: no printed card has
 /// either shape; Radagast of Rhosgobel and Thryx, the Sudden Storm are nearest.
 #[test]
 fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
     for line in [
         "The first creature spell you cast each turn costs {1} less to cast and can't be countered.",
-        "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
+        "Spells you cast from exile cost {1} less to cast and can't be countered.",
     ] {
         assert_eq!(
             parse_static_line_multi(line),

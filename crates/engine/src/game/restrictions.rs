@@ -545,6 +545,20 @@ pub(crate) fn spell_cast_record_for(
             face.layout_kind == Some(crate::types::card::LayoutKind::Adventure)
         }),
         from_zone,
+        // CR 400.1 + CR 400.3 + CR 707.12: A copy starts in the original
+        // card's zone, which can belong to a different player than the copy.
+        from_zone_owner: match from_zone {
+            Zone::Library | Zone::Hand | Zone::Graveyard if !obj.created_outside_game => {
+                Some(CastOrigin::effective(obj).zone_owner)
+            }
+            Zone::Library
+            | Zone::Hand
+            | Zone::Graveyard
+            | Zone::Battlefield
+            | Zone::Stack
+            | Zone::Exile
+            | Zone::Command => None,
+        },
         // CR 702.185c: Capture the alternative-cast variant so per-turn
         // spell-history conditions ("a spell was warped this turn") can
         // resolve after the spell has left the stack.
@@ -5075,6 +5089,7 @@ mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -5115,6 +5130,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -5133,6 +5149,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -5151,6 +5168,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,

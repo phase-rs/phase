@@ -21680,12 +21680,16 @@ fn try_parse_casts_or_copies_trigger(lower: &str) -> Option<(TriggerMode, Trigge
     let mut def = make_base();
     def.mode = TriggerMode::SpellCastOrCopy;
     def.valid_target = Some(caster_filter);
-    let (payload, cast_origin) = match split_cast_origin(payload) {
+    let (payload, cast_origin, origin_prop) = match split_cast_origin(payload) {
         Ok(split) => split,
         Err(unread) => return Some(unread_trigger(lower, unread)),
     };
     def.spell_cast_origin = cast_origin;
-    match parse_cast_spell_quality(payload) {
+    let mut quality = parse_cast_spell_quality(payload);
+    if let Some(prop) = origin_prop {
+        quality = quality.with_property(prop);
+    }
+    match quality {
         CastSpellQuality::Unrestricted => {}
         // CR 707.10: a copy isn't cast, so `TriggeringPlayer` names nobody when this
         // event is a copy, and "their graveyard" has no reading here.
@@ -24080,13 +24084,16 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
     // both via `match_play_card`. Matched before the land-play arm; the
     // "a card" object cannot match the land-play helper's "a land"/"another land"
     // object, so neither shadows the other.
-    if let Some(PlayCardSubject {
-        player,
-        origin,
-        card_filter,
-        qualifier,
-    }) = parse_play_card_trigger_subject(lower)
-    {
+    if let Some(subject) = parse_play_card_trigger_subject(lower) {
+        let PlayCardSubject {
+            player,
+            origin,
+            card_filter,
+            qualifier,
+        } = match subject {
+            Ok(subject) => subject,
+            Err(unread) => return Some(unread_trigger(lower, unread)),
+        };
         let mut def = make_base();
         def.mode = TriggerMode::PlayCard;
         def.valid_target = player;
@@ -24512,7 +24519,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         let (payload, mana_source_gate) = peel_trailing_cast_mana_source(payload);
         attach_event_window(&mut def, mana_source_gate);
 
-        let (payload, cast_origin) = match split_cast_origin(payload) {
+        let (payload, cast_origin, origin_prop) = match split_cast_origin(payload) {
             Ok(split) => split,
             Err(unread) => return Some(unread_trigger(lower, unread)),
         };
@@ -24527,6 +24534,9 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             .unwrap_or((payload, None));
 
         let mut quality = parse_cast_spell_quality(payload);
+        if let Some(prop) = origin_prop {
+            quality = quality.with_property(prop);
+        }
         if is_another {
             quality = quality.with_property(FilterProp::Another);
         }
@@ -24572,7 +24582,7 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
             }
             let (spell_clause, window) = peel_trailing_window(spell_clause, parse_caster_window);
             attach_event_window(&mut def, window);
-            let (spell_clause, cast_origin) = match split_cast_origin(spell_clause) {
+            let (spell_clause, cast_origin, origin_prop) = match split_cast_origin(spell_clause) {
                 Ok(split) => split,
                 Err(unread) => return Some(unread_trigger(lower, unread)),
             };
@@ -24586,6 +24596,9 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
                 .unwrap_or((spell_clause, None));
 
             let mut quality = parse_cast_spell_quality(spell_clause);
+            if let Some(prop) = origin_prop {
+                quality = quality.with_property(prop);
+            }
             if let Some(designation) = designation {
                 quality = quality.with_property(designation);
             }
@@ -25503,8 +25516,8 @@ fn nth_spell_trigger(
     payload: &str,
     timing: NthEventTimingKind,
 ) -> (TriggerMode, TriggerDefinition) {
-    let (quality, origin) = match split_cast_origin(payload) {
-        Ok((quality, origin)) => (parse_cast_spell_quality(quality), origin),
+    let (quality, origin, origin_prop) = match split_cast_origin(payload) {
+        Ok((quality, origin, prop)) => (parse_cast_spell_quality(quality), origin, prop),
         Err(unread) => return unread_trigger(lower, unread),
     };
     // CR 601.2a: the count needs the origin too, so it goes into the filter as the
@@ -25512,7 +25525,10 @@ fn nth_spell_trigger(
     let quality = match &origin {
         OriginConstraint::Any => quality,
         OriginConstraint::Equals(zone) => {
-            quality.with_property(FilterProp::CastFromZone { zone: *zone })
+            quality.with_property(origin_prop.unwrap_or(FilterProp::CastFromZone {
+                zone: *zone,
+                owner: None,
+            }))
         }
         OriginConstraint::NotEquals(_) | OriginConstraint::OneOf(_) => {
             return unread_trigger(lower, payload)
@@ -26887,63 +26903,84 @@ where
     ))
 }
 
-/// CR 601.2a: split the cast origin ("from exile") off a spell payload.
+/// CR 601.2a: Split the cast origin ("from exile") off a spell payload.
+/// `CastFromZone` reads the cast stamp and can match a spell on the stack.
 /// `Err` holds origin text that has no reading.
-///
-/// The origin must not reach the quality reader: it would become a zone property
-/// of `valid_card`, but the spell is on the stack when the trigger is checked.
-fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint), &str> {
+fn split_cast_origin(payload: &str) -> Result<(&str, OriginConstraint, Option<FilterProp>), &str> {
     let Ok((_, (before, after))) = nom_primitives::split_once_on(payload, " from ") else {
-        return Ok((payload, OriginConstraint::Any));
+        return Ok((payload, OriginConstraint::Any, None));
     };
     let tail = format!("from {after}");
-    match parse_origin_constraint_tail(&tail, parse_cast_origin_zone) {
-        Ok((rest, constraint)) if rest.trim().is_empty() => Ok((before, constraint)),
-        _ => Err(after),
+    let (rest, (constraint, owner)) = parse_cast_origin_tail(&tail).map_err(|_| after)?;
+    if !rest.trim().is_empty() {
+        return Err(after);
     }
+    let property = match (&constraint, owner) {
+        (_, None) => None,
+        (
+            OriginConstraint::Equals(zone),
+            Some(owner @ (ControllerRef::You | ControllerRef::Opponent)),
+        ) => Some(FilterProp::CastFromZone {
+            zone: *zone,
+            owner: Some(owner),
+        }),
+        // The cast reader cannot bind "their" or preserve an owner in a zone exclusion.
+        (_, Some(_)) => return Err(after),
+    };
+    Ok((before, constraint, property))
 }
 
-/// CR 601.2a + CR 400.1: Parse a cast-origin zone phrase: the acting player's own
-/// hand ("your hand", "their hand"), the graveyard and library possessives ("your
-/// graveyard", "an opponent's library", "any library"), the shared zones ("exile",
-/// "the command zone"), and the bare "anywhere" leaf.
-///
-/// Returns `Some(Zone)` for a constrained zone, `None` for the bare
-/// "anywhere" leaf. The valid_card filter on the trigger (already narrowed by
-/// `valid_target.controller`) provides the player-scope binding when needed.
+fn parse_cast_origin_tail(
+    input: &str,
+) -> OracleResult<'_, (OriginConstraint, Option<ControllerRef>)> {
+    let mut owner = None;
+    let (rest, constraint) = parse_origin_constraint_tail(input, |input| {
+        let (rest, (zone, parsed_owner)) = parse_cast_origin(input)?;
+        if parsed_owner.is_some() {
+            owner = parsed_owner;
+        }
+        Ok((rest, zone))
+    })?;
+    Ok((rest, (constraint, owner)))
+}
+
 fn parse_cast_origin_zone(input: &str) -> OracleResult<'_, Option<Zone>> {
+    map(parse_cast_origin, |(zone, _)| zone).parse(input)
+}
+
+/// CR 601.2a + CR 400.1 + CR 109.5: Read the cast-origin zone and any explicit
+/// owner. Hand refers to the caster's hand. Shared zones carry no owner.
+pub(crate) fn parse_cast_origin(
+    input: &str,
+) -> OracleResult<'_, (Option<Zone>, Option<ControllerRef>)> {
     alt((
-        // CR 603.6c: bare "anywhere" → no origin restriction.
-        value(None, tag("anywhere")),
-        // Hand — the acting player's own. CR 608.2c: "their" names the caster
-        // introduced by the condition. `Zone::Hand` can't say another player's
-        // hand, so "an opponent's hand" has no reading here.
-        value(Some(Zone::Hand), tag("your hand")),
-        value(Some(Zone::Hand), tag("their hand")),
-        // Graveyard — Snapcaster-class "from your graveyard"; flashback-payoff
-        // forms; opponent-graveyard payoffs.
-        value(Some(Zone::Graveyard), tag("your graveyard")),
-        value(Some(Zone::Graveyard), tag("their graveyard")),
-        value(Some(Zone::Graveyard), tag("an opponent's graveyard")),
-        value(Some(Zone::Graveyard), tag("a player's graveyard")),
-        value(Some(Zone::Graveyard), tag("a graveyard")),
-        value(Some(Zone::Graveyard), tag("any graveyard")),
-        // Library — cascade / impulse-draw "from exile" variants and library
-        // casts (rare but well-defined per CR 400.1).
-        value(Some(Zone::Library), tag("your library")),
-        value(Some(Zone::Library), tag("their library")),
-        value(Some(Zone::Library), tag("an opponent's library")),
-        value(Some(Zone::Library), tag("a player's library")),
-        value(Some(Zone::Library), tag("any library")),
-        // Exile — Mizzix-class exile-cast payoffs; flashback / suspend etc.
-        // Exile has no per-player partition (CR 400.1), so possessive forms
-        // are rare in printed text; bare "exile" is the dominant phrasing.
-        value(Some(Zone::Exile), tag("exile")),
-        // Command zone — commander-payoff cards.
-        value(Some(Zone::Command), tag("the command zone")),
-        value(Some(Zone::Command), tag("a command zone")),
-        // Battlefield (rare for cast triggers but defined per CR 400.1).
-        value(Some(Zone::Battlefield), tag("the battlefield")),
+        value((None, None), tag("anywhere")),
+        value(
+            (Some(Zone::Hand), None),
+            preceded(alt((tag("your "), tag("their "))), tag("hand")),
+        ),
+        map(
+            (
+                alt((
+                    value(Some(ControllerRef::You), tag("your ")),
+                    value(Some(ControllerRef::Opponent), tag("an opponent's ")),
+                    value(Some(ControllerRef::TriggeringPlayer), tag("their ")),
+                    value(None, alt((tag("a player's "), tag("any ")))),
+                )),
+                alt((
+                    value(Zone::Graveyard, tag("graveyard")),
+                    value(Zone::Library, tag("library")),
+                )),
+            ),
+            |(owner, zone)| (Some(zone), owner),
+        ),
+        value((Some(Zone::Graveyard), None), tag("a graveyard")),
+        value((Some(Zone::Exile), None), tag("exile")),
+        value(
+            (Some(Zone::Command), None),
+            preceded(alt((tag("the "), tag("a "))), tag("command zone")),
+        ),
+        value((Some(Zone::Battlefield), None), tag("the battlefield")),
     ))
     .parse(input)
 }
@@ -29053,7 +29090,7 @@ struct PlayCardSubject {
 ///
 /// The explicit "play a land or cast a spell" form shares the unlinked
 /// second-person parser, including its played-card and zone qualifiers.
-fn parse_play_card_trigger_subject(lower: &str) -> Option<PlayCardSubject> {
+fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject, &str>> {
     let (after_prefix, _) = alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
         .parse(lower)
         .ok()?;
@@ -29075,12 +29112,12 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<PlayCardSubject> {
     .parse(after_verb)
     {
         terminator().parse(rest.trim_start()).ok()?;
-        return Some(PlayCardSubject {
+        return Some(Ok(PlayCardSubject {
             player,
             origin: OriginConstraint::Any,
             card_filter: None,
             qualifier: Some(PlayOriginQualifier::ExiledWithSource),
-        });
+        }));
     }
     let player = player?;
     let (after_card, _) = alt((
@@ -29104,18 +29141,21 @@ fn parse_play_card_trigger_subject(lower: &str) -> Option<PlayCardSubject> {
     // combinator consumes the "from " prefix and the zone phrase; absent a
     // "from" clause it returns `Any` (plain "whenever you play a card"). This
     // mirrors the Rocco, Street Chef cast-from-zone shape.
-    let (after_origin, origin) =
-        parse_origin_constraint_tail(after_with.trim_start(), parse_cast_origin_zone).ok()?;
+    let (after_origin, (origin, owner)) = parse_cast_origin_tail(after_with).ok()?;
+    // The land half has no cast stamp to compare with a named owner.
+    if owner.is_some() {
+        return Some(Err(after_with.trim_start()));
+    }
     // The subject must be the whole condition: either end-of-input, or the
     // effect comma ("..., draw a card.") follows directly. `eof` / `tag(",")`
     // reject any further qualifier text.
     terminator().parse(after_origin.trim_start()).ok()?;
-    Some(PlayCardSubject {
+    Some(Ok(PlayCardSubject {
         player: Some(player),
         origin,
         card_filter,
         qualifier: None,
-    })
+    }))
 }
 
 /// CR 725.1: Parse "whenever/when [subject] become(s) the monarch" trigger.
@@ -29925,7 +29965,8 @@ mod two_or_more_card_types_trigger_tests {
         // Prowl, Stoic Strategist's condition; each subject below varies it.
         let linked =
             parse_play_card_trigger_subject("whenever a player plays a card exiled with ~")
-                .expect("the complete linked tail parses");
+                .expect("the complete linked tail parses")
+                .expect("the linked tail has no owned origin");
         assert_eq!(
             linked.qualifier,
             Some(PlayOriginQualifier::ExiledWithSource)

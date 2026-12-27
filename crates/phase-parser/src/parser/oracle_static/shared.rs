@@ -3118,9 +3118,9 @@ fn parse_cost_and_rider_clauses(input: &str) -> OracleResult<'_, (&str, &str, Sp
 /// cast, so "spells you cast" is bound to the caster, not the controller.
 ///
 /// Declines a self-spell (CR 113.6g: it functions on the stack), a gated cost
-/// half (an nth-spell gate reads a pre-cast count), and a named origin zone
-/// (false for an object on the stack). "From anywhere other than your hand"
-/// is not declined; no printed card joins it to this rider.
+/// half (an nth-spell gate reads a pre-cast count), and an origin expressed
+/// as a current-zone requirement. `CastFromZone` reads the cast stamp on the
+/// stack. No printed card joins an origin qualifier to this rider.
 fn cant_be_countered_for_cost_subject(cost: &StaticDefinition) -> Option<StaticDefinition> {
     let StaticMode::ModifyCost { spell_filter, .. } = &cost.mode else {
         return None;
