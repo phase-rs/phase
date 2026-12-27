@@ -78,6 +78,8 @@ interface PopoverMenuProps {
   dismissed?: boolean;
   /** Close when the anchor or trigger scrolls out of view, using `returnFocus` if focus was inside. */
   dismissWhenClipped?: RefObject<HTMLElement | null>;
+  /** Treat a press on an owned surface outside the panel (e.g. a nested portal) as an inside press. */
+  isInsidePress?: (target: Element, panel: HTMLElement) => boolean;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
    *  of its live controls stays in the page. */
@@ -109,6 +111,7 @@ export function PopoverMenu({
   onOpenChange,
   dismissed = false,
   dismissWhenClipped,
+  isInsidePress,
   fadeOnClose = false,
   returnFocus,
   children,
@@ -272,7 +275,9 @@ export function PopoverMenu({
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      const panel = menuRef.current;
+      if (triggerRef.current?.contains(target) || panel?.contains(target)) return;
+      if (isInsidePress && panel && target instanceof Element && isInsidePress(target, panel)) return;
       close();
     };
     const closeOnEscape = () => {
@@ -332,7 +337,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
+  }, [open, close, focusTrigger, isInsidePress, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;

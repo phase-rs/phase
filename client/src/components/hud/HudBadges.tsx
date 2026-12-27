@@ -1,5 +1,5 @@
 import type { ParseKeys, TFunction } from "i18next";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HordeRulesPopover } from "./HordeRulesPopover.tsx";
@@ -267,6 +267,7 @@ interface DungeonBadgeProps {
 export function DungeonBadge({ room }: DungeonBadgeProps) {
   const { t } = useTranslation("game");
   const mode = useContext(BadgeDisplayContext);
+  const chipId = useId();
   const chipRef = useRef<HTMLButtonElement>(null);
   // The panel portals to `document.body`, so containment has to be tested
   // against its own root as well as the chip — see the pointerdown handler.
@@ -346,6 +347,7 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
       <button
         type="button"
         ref={chipRef}
+        id={mode === "inline" ? chipId : undefined}
         aria-label={t("badges.dungeonAriaLabel", labelArgs)}
         aria-expanded={open}
         title={mode === "tooltip" ? tooltip : undefined}
@@ -354,7 +356,7 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
         onFocus={onEnter}
         onBlur={onLeave}
         onClick={() => setPinned((wasPinned) => !wasPinned)}
-        className={chipClass}
+        className={mode === "inline" ? `${chipClass} max-w-full` : chipClass}
       >
         {glyph}
         <span className="relative truncate">{room.dungeon_name}</span>
@@ -368,6 +370,15 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
       ) : null}
     </>
   );
+}
+
+function CounterBadgeValue({ value, glyph }: { value: number; glyph: ReactNode }) {
+  const mode = useContext(BadgeDisplayContext);
+  // The 16px face fits two digits without the glyph, or three fixed-width characters at 8px.
+  if (mode === "face" && value >= 10) {
+    return <span className="font-mono">{value > 99 ? "99+" : value}</span>;
+  }
+  return <>{glyph}{value}</>;
 }
 
 const POISON_LOSS_KEY = {
@@ -413,8 +424,7 @@ export function PoisonCounterBadge({ playerId, value, touch }: PoisonCounterBadg
           className="absolute -bottom-1 left-1/2 h-3 w-5 -translate-x-1/2 rounded-[45%] bg-lime-950/28 blur-[1px]"
         />
         <span className="relative inline-flex items-center gap-px">
-          <span aria-hidden>☠</span>
-          {value}
+          <CounterBadgeValue value={value} glyph={<span aria-hidden>☠</span>} />
         </span>
       </span>
     </BadgeTip>
@@ -444,8 +454,7 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_24%,rgba(255,255,255,0.95)_0_9%,transparent_11%),radial-gradient(circle_at_68%_30%,rgba(207,250,254,0.9)_0_7%,transparent_9%),radial-gradient(circle_at_38%_74%,rgba(8,145,178,0.7)_0_11%,transparent_13%),linear-gradient(135deg,#ecfeff_0%,#67e8f9_36%,#0891b2_72%,#083344_100%)]"
           />
           <span className="relative inline-flex items-center gap-px">
-            <ManaFontIcon iconClass="ms-energy" fallbackText="⚡" />
-            {value}
+            <CounterBadgeValue value={value} glyph={<ManaFontIcon iconClass="ms-energy" fallbackText="⚡" />} />
           </span>
         </span>
       </BadgeTip>
@@ -500,12 +509,13 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             className="absolute -bottom-1 left-1/2 h-3 w-5 -translate-x-1/2 rounded-[45%] bg-amber-950/28 blur-[1px]"
           />
           <span className="relative inline-flex items-center gap-px">
-            <DesignationArt
-              art="radiation"
-              className="h-4 w-4 shrink-0 rounded-full object-cover"
-              fallback={<ManaFontIcon iconClass="ms-counter-rad" fallbackText="☢" />}
-            />
-            {value}
+            <CounterBadgeValue value={value} glyph={
+              <DesignationArt
+                art="radiation"
+                className="h-4 w-4 shrink-0 rounded-full object-cover"
+                fallback={<ManaFontIcon iconClass="ms-counter-rad" fallbackText="☢" />}
+              />
+            } />
           </span>
         </span>
       </BadgeTip>
@@ -526,7 +536,7 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             aria-hidden
             className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_24%,rgba(255,255,255,0.95)_0_9%,transparent_11%),radial-gradient(circle_at_68%_30%,rgba(224,231,255,0.9)_0_7%,transparent_9%),radial-gradient(circle_at_38%_74%,rgba(79,70,229,0.7)_0_11%,transparent_13%),linear-gradient(135deg,#eef2ff_0%,#a5b4fc_36%,#4f46e5_72%,#1e1b4b_100%)]"
           />
-          <span className="relative">✦{value}</span>
+          <span className="relative"><CounterBadgeValue value={value} glyph="✦" /></span>
         </span>
       </BadgeTip>
     );

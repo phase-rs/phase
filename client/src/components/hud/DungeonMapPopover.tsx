@@ -97,6 +97,7 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
   return createPortal(
     <div
       ref={panelRef}
+      data-dungeon-map-for={anchorEl.id || undefined}
       className="fixed z-[130]"
       style={{ left: pos.left, top: pos.top, transform }}
       role="dialog"

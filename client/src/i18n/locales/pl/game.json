@@ -617,7 +617,7 @@
     }
   },
   "badges": {
-    "moreTitle": "Więcej odznak",
+    "moreTitle": "Więcej odznak gracza {{name}}",
     "hordeRulesAriaLabel": "Zasady talii Hordy",
     "monarch": "Monarcha",
     "monarchTooltip": "Monarcha — dobiera dodatkową kartę na końcu tury",

@@ -617,7 +617,7 @@
     }
   },
   "badges": {
-    "moreTitle": "Weitere Abzeichen",
+    "moreTitle": "Weitere Abzeichen von {{name}}",
     "hordeRulesAriaLabel": "Horde-Deck-Regeln",
     "monarch": "Monarch",
     "monarchTooltip": "Der Monarch — zieht am Zugende eine zusätzliche Karte",

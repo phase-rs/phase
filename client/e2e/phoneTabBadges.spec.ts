@@ -24,8 +24,9 @@ function bareState(seats: number): BoardState {
   return state;
 }
 
-function crowdedState(seats: number): BoardState {
+function crowdedState(seats: number, poison: number): BoardState {
   const state = bareState(seats);
+  Object.assign(state.format_config, { poison_counter_threshold: 200 });
   const opponents = opponentIds(seats);
   // An Island is the base for an Aura that carries no statistics.
   const template = Object.values(state.objects).find((object) => object.name === "Island")!;
@@ -47,7 +48,7 @@ function crowdedState(seats: number): BoardState {
     };
     state.battlefield.push(auraId);
     Object.assign(state.players[id], {
-      poison_counters: 3, energy: 4, speed: 2, player_counters: { Rad: 2, Experience: 3 },
+      poison_counters: poison, energy: 14, speed: 2, player_counters: { Rad: 12, Experience: 13 },
     });
   }
   state.next_object_id = nextId;
@@ -97,9 +98,13 @@ async function tapRow(page: Page, row: Locator) {
   await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height - 2);
 }
 
-for (const { width, height, seats } of [
-  { width: 390, height: 844, seats: 4 },
-  { width: 320, height: 568, seats: 8 },
+async function badgeListName(tab: Locator): Promise<string> {
+  return `More badges for ${await tab.locator("[data-opponent-tab-name]").textContent()}`;
+}
+
+for (const { width, height, seats, poison, poisonFace } of [
+  { width: 390, height: 844, seats: 4, poison: 10, poisonFace: "10" },
+  { width: 320, height: 568, seats: 8, poison: 123, poisonFace: "99+" },
 ] as const) {
   test.describe(`phone ${width}x${height}, ${seats} players`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
@@ -111,14 +116,45 @@ for (const { width, height, seats } of [
       state.monarch = Number(await tab.getAttribute("data-player-hud"));
       await openSave(page, JSON.stringify(state));
       const row = tab.locator("..").getByTestId("tab-more-badges");
-      await expect(row).toHaveAccessibleName("More badges");
+      const name = await badgeListName(tab);
+      await expect(row).toHaveAccessibleName(name);
       await expect(row.locator("[data-hud-badge]")).toHaveCount(1);
       await expect(row).not.toHaveText(/\+\d+/);
+
+      const board = page.locator("[data-board-grid]");
+      const reconnectClasses = ["pointer-events-none", "[--tap-through-events:none]"];
+      await board.evaluate((node, classes) => node.classList.add(...classes), reconnectClasses);
+      await expect(tab).toHaveCSS("pointer-events", "none");
+      await expect(row).toHaveCSS("pointer-events", "none");
+      await board.evaluate((node, classes) => node.classList.remove(...classes), reconnectClasses);
       await expectRowHits(row, tab);
       await tapRow(page, row);
-      const list = page.getByRole("dialog", { name: "More badges" });
+      const list = page.getByRole("dialog", { name, exact: true });
       await expect(list.getByRole("img", { name: "Monarch" })).toBeVisible();
       await expect(list.getByText("The Monarch — draws an extra card at end of turn")).toBeVisible();
+    });
+
+    test("the dungeon explanation fits and a map tap keeps the badge list open", async ({ page }) => {
+      const state = bareState(seats);
+      state.dungeon_progress = Object.fromEntries(opponentIds(seats).map((id) => [
+        id, { current_dungeon: "DungeonOfTheMadMage", current_room: 1, completed: [] },
+      ]));
+      await openSave(page, JSON.stringify(state));
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      await expect(row).toBeVisible();
+      await tapRow(page, row);
+
+      const dungeonName = /^Venturing in Dungeon of the Mad Mage, /;
+      const explanation = list.getByText("Venturing in Dungeon of the Mad Mage", { exact: true });
+      await expect(explanation).toBeInViewport({ ratio: 1 });
+      expect((await explanation.boundingBox())!.width).toBeGreaterThan(100);
+      await list.getByRole("button", { name: dungeonName }).tap();
+      const map = page.getByRole("dialog", { name: dungeonName });
+      await map.tap();
+      await expect(map).toBeVisible();
+      await expect(list).toBeVisible();
     });
 
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {
@@ -132,7 +168,7 @@ for (const { width, height, seats } of [
       await expect(page.getByTestId("tab-more-badges")).toHaveCount(0);
       const cleanTop = await boardTop();
 
-      await openSave(page, JSON.stringify(crowdedState(seats)));
+      await openSave(page, JSON.stringify(crowdedState(seats, poison)));
       await expect(page.getByTestId("tab-more-badges").first()).toBeVisible();
       await expect.poll(async () => Math.abs((await boardTop()) - cleanTop), { message: "no badge reserves board height" })
         .toBeLessThanOrEqual(1);
@@ -145,8 +181,13 @@ for (const { width, height, seats } of [
       expect(rowBox.y + rowBox.height, "the row lies over the board").toBeGreaterThan(cleanTop);
 
       const shown = row.locator("[data-hud-badge]");
-      await expect(shown.first(), "the first shown badge is poison").toBeVisible();
-      await expect(shown.first().locator('[aria-label*="poison counter"]')).toHaveCount(1);
+      const poisonChip = shown.first().locator(`[aria-label^="${poison} poison counters"]`);
+      const face = poisonChip.getByText(poisonFace, { exact: true });
+      await expect(face).toBeVisible();
+      const chipBox = (await poisonChip.boundingBox())!;
+      const faceBox = (await face.boundingBox())!;
+      expect(faceBox.x).toBeGreaterThanOrEqual(chipBox.x);
+      expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(chipBox.x + chipBox.width);
 
       await expect(tab.getByTestId("tab-more-badges"), "the row is outside the tab button").toHaveCount(0);
       await expect(row.locator("button, [role=button]")).toHaveCount(0);
@@ -154,14 +195,35 @@ for (const { width, height, seats } of [
       expect(moreText).toMatch(/^\+\d+$/);
       const hidden = Number(moreText.slice(1));
       expect(hidden).toBeGreaterThan(0);
-      await expect(row).toHaveAccessibleName(`More badges +${hidden}`);
+      const name = await badgeListName(tab);
+      await expect(row).toHaveAccessibleName(`${name} +${hidden}`);
       await expectRowHits(row, tab);
 
       await tapRow(page, row);
-      const dialog = page.getByRole("dialog", { name: "More badges" });
+      const dialog = page.getByRole("dialog", { name, exact: true });
       await expect(dialog, "one badge list opens").toHaveCount(1);
-      await expect(dialog.locator("[data-hud-badge]"), "the list holds visible and hidden badges").toHaveCount(hidden + await shown.count());
-      await expect(dialog.getByText(/Ring-bearer is legendary/)).toBeVisible();
+      const expectedBadges = [
+        [new RegExp(`^${poison} poison counters`), new RegExp(`^Poison counters: ${poison} A player with 200 or more`)],
+        ["City's Blessing", /controls ten or more permanents \(Ascend\)/],
+        ["Enduring Story", /gained by controlling a Storied permanent/],
+        ["The Ring tempts you (level 2), Ring-bearer: none", /Ring-bearer is legendary/],
+        ["14 energy counters", /Energy counters: 14 Energy counters are a player-held resource/],
+        ["12 rad counters", /Rad counters: 12 At the beginning of that player's precombat main phase/],
+        ["13 experience counters", /Experience counters: 13 Experience counters are player counters/],
+        ["Speed 2", /Speed: 2 Speed tracks Start your engines progress/],
+      ] as const;
+      for (const [badgeName, explanation] of expectedBadges) {
+        await expect(dialog.getByRole("img", { name: badgeName })).toBeVisible();
+        await expect(dialog.getByText(explanation)).toBeVisible();
+      }
+      const isSeatOne = await tab.getAttribute("data-player-hud") === "1";
+      if (isSeatOne) {
+        await expect(dialog.getByRole("img", { name: "Monarch" })).toBeVisible();
+        await expect(dialog.getByText(/draws an extra card at end of turn/)).toBeVisible();
+        await expect(dialog.getByRole("img", { name: "Initiative" })).toBeVisible();
+        await expect(dialog.getByText(/ventures into Undercity at start of upkeep/)).toBeVisible();
+      }
+      await expect(dialog.locator("[data-hud-badge]")).toHaveCount(expectedBadges.length + (isSeatOne ? 2 : 0));
       const listBox = (await dialog.boundingBox())!;
       expect(
         { left: listBox.x >= 0, top: listBox.y >= 0, right: listBox.x + listBox.width <= width, bottom: listBox.y + listBox.height <= height },

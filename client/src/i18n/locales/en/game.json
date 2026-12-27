@@ -653,7 +653,7 @@
     }
   },
   "badges": {
-    "moreTitle": "More badges",
+    "moreTitle": "More badges for {{name}}",
     "hordeRulesAriaLabel": "Horde deck rules",
     "monarch": "Monarch",
     "monarchTooltip": "The Monarch — draws an extra card at end of turn",

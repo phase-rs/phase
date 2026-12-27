@@ -796,7 +796,8 @@ function OpponentTab({
   const experienceCounters = player.player_counters?.Experience ?? 0;
   const isPhasedOut = player.status?.type === "PhasedOut";
 
-  const label = ally ? t("opponentHud.ally") : getOpponentDisplayName(playerId);
+  const opponentName = getOpponentDisplayName(playerId);
+  const label = ally ? t("opponentHud.ally") : opponentName;
 
   // Two-step click for player-targeting (Option B at the tab level):
   //   - Unfocused tab click → focus this opponent (navigate).
@@ -1002,7 +1003,7 @@ function OpponentTab({
       // ~14rem (~227px at the default 16px root, verified in-browser). Cap at
       // 16rem gives headroom; the reveal is gated at 15rem so a tab too narrow
       // to fit the breakdown collapses to the HAND-only tier (tap to focus).
-      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${phoneBadges ? "pointer-events-auto w-full" : sizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${phoneBadges ? "w-full" : sizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
     >
       {isUnderAttack && (
         <>
@@ -1144,9 +1145,10 @@ function OpponentTab({
 
   if (!phoneBadges) return tab;
   return (
-    <div className={`pointer-events-none relative ${sizeClass}`}>
+    <div data-tap-through="" className={`relative ${sizeClass}`}>
       {tab}
       <OpponentTabBadges
+        opponentName={opponentName}
         badges={companionBadge ? [...badges, companionBadge] : badges}
         tabRef={tabRef}
         auraCount={auraIds.length}
@@ -1161,11 +1163,13 @@ const TAB_MORE_PX = 17;
 const TAB_GAP_PX = 1;
 
 function OpponentTabBadges({
+  opponentName,
   badges,
   tabRef,
   auraCount,
   muted,
 }: {
+  opponentName: string;
   badges: readonly ReactElement[];
   tabRef: RefObject<HTMLButtonElement | null>;
   auraCount: number;
@@ -1195,7 +1199,8 @@ function OpponentTabBadges({
     <div
       ref={rowRef}
       data-hud-tab-badges=""
-      className={`pointer-events-none absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      data-tap-through=""
+      className={`absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
       style={{
         "--tab-badge-size": `${TAB_BADGE_PX}px`,
         "--tab-more-size": `${TAB_MORE_PX}px`,
@@ -1205,13 +1210,13 @@ function OpponentTabBadges({
     >
       {count > 0 && (
         <MoreBadges
-          count={hidden} label={t("badges.moreTitle")} testId="tab-more-badges" tabRef={tabRef}
+          count={hidden} label={t("badges.moreTitle", { name: opponentName })} testId="tab-more-badges" tabRef={tabRef}
           faces={badges.slice(0, visible).map((badge) => (
             <span aria-hidden data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
           ))}
         >
           {badges.map((badge) => (
-            <div className="flex items-start gap-2" data-hud-badge="" key={badge.key}>{badge}</div>
+            <div className={`flex items-start gap-2${badge.key === "dungeon" ? " flex-col" : ""}`} data-hud-badge="" key={badge.key}>{badge}</div>
           ))}
         </MoreBadges>
       )}

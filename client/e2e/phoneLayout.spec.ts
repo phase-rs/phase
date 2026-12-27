@@ -261,7 +261,9 @@ for (const { width, height } of PHONES) {
         await page.touchscreen.tap(point.x, point.y);
         const explanation = "The Monarch — draws an extra card at end of turn";
         if (seats > 2) {
-          const list = page.getByRole("dialog", { name: "More badges" });
+          const tabName = await monarch.locator("xpath=ancestor::div[@data-hud-tab-badges]/..")
+            .locator("[data-opponent-tab-name]").textContent();
+          const list = page.getByRole("dialog", { name: `More badges for ${tabName}`, exact: true });
           await expect(list.getByRole("img", { name: "Monarch" })).toBeVisible();
           await expect(list.getByText(explanation, { exact: true })).toBeVisible();
         } else {
