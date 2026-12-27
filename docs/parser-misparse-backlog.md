@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4226
-- **Total card appearances across root causes:** 4256 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4221
+- **Total card appearances across root causes:** 4251 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -71,11 +71,11 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 654 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 651 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
 | 2 | Dropped intervening-if / gating condition (condition: null) | 545 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
 | 3 | Anaphor bound to wrong referent | 369 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
 | 4 | Conjoined / chained second effect clause dropped | 353 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
-| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 307 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
+| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 306 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 219 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
 | 7 | Wrong / dropped zone parameters on zone-change effect | 194 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
 | 8 | Additional / alternative casting cost dropped | 203 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
@@ -83,7 +83,7 @@ per-player target announcement.
 | 10 | Trigger event/mode unrecognized → Unknown | 159 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
 | 11 | Replacement / prevention / 'instead' effect mis-modeled | 147 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
 | 12 | Modal 'choose one/N' parsed as independent abilities | 128 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
-| 13 | State/game-state condition → StaticCondition::Unrecognized | 122 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
+| 13 | State/game-state condition → StaticCondition::Unrecognized | 121 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
 | 14 | Granted/quoted ability or continuous modification dropped | 86 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
 | 15 | Multi-target / 'up to N' optionality or count dropped | 72 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
 | 16 | Keyword payload / multiplicity / mis-tokenization | 75 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
@@ -101,11 +101,11 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2211 of the 4231 card bullets below (≈ 52.3%); the first 10 cover 3153 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2201 of the 4214 card bullets below (≈ 52.2%); the first 10 cover 3139 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (654 cards)
+### 1. Relative-clause / filter restriction on target dropped  (651 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -144,7 +144,6 @@ per-player target announcement.
 - Arcade Gannon
 - Argivian Blacksmith
 - Arrogant Bloodlord
-- Ashiok's Erasure
 - Ashiok, Nightmare Weaver
 - Assassin's Blade
 - Assembly-Worker
@@ -207,7 +206,6 @@ per-player target announcement.
 - Churning Reservoir
 - Cinder Seer
 - Cinnamon, Seasoned Steed
-- Circle of Confinement
 - City of the Daleks
 - Citystalker Connoisseur
 - Clamilton Estate
@@ -475,7 +473,6 @@ per-player target announcement.
 - Midnight Arsonist
 - Mimeoplasm, Revered One
 - Mindlink Mech
-- Mindreaver
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
 - Misinformation
@@ -2047,7 +2044,7 @@ per-player target announcement.
 
 </details>
 
-### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (307 cards)
+### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (306 cards)
 
 **Signature.** Effect quantity (count/amount/P-T) parses as Fixed(1)/constant instead of a dynamic QuantityExpr::Ref over a 'for each X' / 'that many' / 'equal to' clause; the multiplier is dropped.
 
@@ -2312,7 +2309,6 @@ per-player target announcement.
 - Starlight Spectacular
 - Storm Entity
 - Storm of Forms
-- Strata Scythe
 - Strefan, Maurer Progenitor
 - Takeno, Samurai General
 - Taster of Wares
@@ -3679,7 +3675,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 13. State/game-state condition → StaticCondition::Unrecognized  (122 cards)
+### 13. State/game-state condition → StaticCondition::Unrecognized  (121 cards)
 
 **Signature.** A parseable game-state predicate falls to StaticCondition::Unrecognized (evaluates permissively true) instead of a typed presence/combat/counter/comparison condition.
 
@@ -3751,7 +3747,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Havengul Mystery
 - Intercessor's Arrest
 - Intrepid Ace
-- Invader Parasite
 - Karametra's Blessing
 - Kitesail Corsair
 - Knight of Malice
