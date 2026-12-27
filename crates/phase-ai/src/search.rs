@@ -12637,7 +12637,7 @@ mod tests {
                 runner.state().waiting_for,
                 WaitingFor::ChooseFromZoneChoice { player: P0, .. }
             ));
-            assert_eq!(chooses_battlefield_entries(runner.state()), enters);
+            assert_eq!(choice_moves_permanents(runner.state()), enters);
 
             let mut config = create_config(AiDifficulty::Hard, Platform::Native);
             config.search.time_budget_ms = None;
