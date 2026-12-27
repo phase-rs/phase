@@ -120,7 +120,7 @@ interface Sample {
   /** How many `[data-prevention-shield]` elements the DOM has. */
   rendered: number;
   cues: PreventionCue[];
-  /** Rendered (every stored cue is) and already stamped. */
+  /** Cues whose rendered amount is no longer hidden by the shield's visibility gate. */
   readable: PreventionCue[];
 }
 
@@ -153,10 +153,7 @@ function play(steps: readonly AnimationStep[], container: HTMLElement, source: H
       next += 1;
     }
     act(() => { vi.advanceTimersByTime(0); });
-    const cues = usePreventionCues.getState().cues;
-    const rendered = container.querySelectorAll("[data-prevention-shield]").length;
-    const now = performance.now();
-    samples.push({ at, rendered, cues, readable: cues.filter((cue) => cue.stampsAt <= now) });
+    samples.push(sampleStore(container, at));
     act(() => { vi.advanceTimersByTime(10); });
   }
   return { origin, landings, samples };
@@ -224,22 +221,30 @@ function shieldElements(container: HTMLElement): HTMLElement[] {
   return [...container.querySelectorAll<HTMLElement>("[data-prevention-shield]")];
 }
 
-function readableShields(container: HTMLElement): { cue: PreventionCue; element: HTMLElement }[] {
-  const cues = usePreventionCues.getState().cues;
-  const elements = shieldElements(container);
+function readableShields(
+  container: HTMLElement,
+  cues = usePreventionCues.getState().cues,
+  elements = shieldElements(container),
+): { cue: PreventionCue; element: HTMLElement }[] {
   if (elements.length !== cues.length) throw new Error("every stored cue is rendered");
-  const now = performance.now();
-  return cues.flatMap((cue, index) => cue.stampsAt <= now ? [{ cue, element: elements[index]! }] : []);
+  return cues.flatMap((cue, index) => {
+    const element = elements[index]!;
+    const label = element.querySelector("span");
+    if (element.style.visibility !== "visible" || label?.textContent !== String(cue.amount)) return [];
+    // Fake timers drive the visibility gate, not Framer Motion's opacity animation.
+    const { display, visibility } = getComputedStyle(label);
+    return display !== "none" && visibility !== "hidden" && visibility !== "collapse" ? [{ cue, element }] : [];
+  });
 }
 
 function sampleStore(container: HTMLElement, at: number): Sample {
   const cues = usePreventionCues.getState().cues;
-  const now = performance.now();
+  const elements = shieldElements(container);
   return {
     at,
-    rendered: container.querySelectorAll("[data-prevention-shield]").length,
+    rendered: elements.length,
     cues,
-    readable: cues.filter((cue) => cue.stampsAt <= now),
+    readable: readableShields(container, cues, elements).map(({ cue }) => cue),
   };
 }
 

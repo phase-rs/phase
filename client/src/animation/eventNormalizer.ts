@@ -1318,10 +1318,14 @@ export function normalizeEvents(
   const carryPrevented = (step: AnimationStep, indices: Iterable<number>) => {
     const shares = [...indices].flatMap((index) => prevented.get(events[index]) ?? []);
     if (shares.length === 0) return;
-    step.effects[0].prevented = [...new Set(shares.map(({ report }) => report))].flatMap((report) => {
-      const amounts = shares.filter((share) => share.report === report).map(({ amount }) => amount);
-      return amounts.length === report.data.hits?.length ? [report.data.amount] : amounts;
-    });
+    const reports = new Set(shares.map(({ report }) => report));
+    step.effects[0].prevented = reported
+      .filter((report): report is Extract<GameEvent, { type: "DamagePrevented" }> =>
+        report.type === "DamagePrevented" && reports.has(report))
+      .flatMap((report) => {
+        const amounts = shares.filter((share) => share.report === report).map(({ amount }) => amount);
+        return amounts.length === report.data.hits?.length ? [report.data.amount] : amounts;
+      });
   };
   for (const replacement of aggregateReplacements) {
     carryPrevented(replacement.steps[0], replacement.skipIndices);

@@ -173,6 +173,27 @@ describe("prevented damage batches written by the engine", () => {
     expect(flurries[0]).toMatchObject({ event: { data: { total_damage: 0, hit_count: 12 } }, prevented: [12] });
   });
 
+  it("shows Mending Hands before Fog in a flurry even when Fog stopped the earlier attackers", () => {
+    const responses = batch("fog_swarm").responses.map((response) => ({
+      ...response,
+      events: response.events.flatMap((event) => {
+        if (event.type !== "DamagePrevented" || !("Player" in event.data.target) || !event.data.hits) return [event];
+        const { hits } = event.data;
+        // Publish in shield order, but Fog stopped the first eight and Mending Hands stopped the last four.
+        return [
+          { ...event, data: { ...event.data, amount: 4, hits: hits.slice(8) } },
+          { ...event, data: { ...event.data, amount: 8, hits: hits.slice(0, 8) } },
+        ];
+      }),
+    }));
+    const flurries = stepsOf("fog_swarm", responses)[0]!.flatMap(({ effects }) => effects)
+      .filter(({ event }) => event.type === "GroupedDamageFlurry");
+    expect(flurries).toMatchObject([{
+      event: { data: { hit_count: 12, source_ids: Array.from({ length: 12 }, (_, index) => index + 1) } },
+      prevented: [4, 8],
+    }]);
+  });
+
   it.each([
     ["comeuppance_alone", [["Hill Giant", "player", 0, [3]], ["Comeuppance", "Hill Giant", 3, []]]],
     ["passage_then_comeuppance", [["War Mammoth", "player", 0, [3]], ["Comeuppance", "War Mammoth", 0, [3]]]],
