@@ -29976,7 +29976,7 @@ pub(super) fn life_counts_under_minimum<'a>(
         let mut scratch =
             reserved_payment_state(state, player, &life).unwrap_or_else(|| state.clone());
         // CR 601.2g: mana abilities can be activated before the payment.
-        scratch.waiting_for = WaitingFor::Priority { player };
+        scratch.set_waiting_for(WaitingFor::Priority { player });
         super::layers::flush_layers(&mut scratch);
         match life_after_auto_tap(&scratch, player, spell_id, total, &HashSet::new()) {
             // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
