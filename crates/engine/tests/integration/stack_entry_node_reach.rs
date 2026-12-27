@@ -1792,6 +1792,7 @@ fn a_damage_trigger_reads_the_damaged_player_through_its_scoped_player() {
         source,
         scoped_life_loss(),
         Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -3584,6 +3585,7 @@ fn a_node_below_a_choice_published_for_a_scoped_player_acts_on_nothing() {
         let aimed = creature(&mut state, PlayerId(0));
         let source = creature(&mut state, PlayerId(1));
         let event = damaged.then_some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,

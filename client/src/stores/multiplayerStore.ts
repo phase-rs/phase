@@ -52,7 +52,6 @@ import {
   resolveGuestOver,
   subscribeLobbyOver,
   type BrokerClient,
-  type LookupJoinTargetOptions,
   type LookupJoinTargetResult,
   type RegisterHostRequest,
   type ResolveResult,
@@ -617,7 +616,7 @@ export function compareLobbyGameEntries(a: LobbyGameEntry, b: LobbyGameEntry): n
  * on first multiplayer-home entry via `ensureSubscriptionSocket`, not at app
  * boot: users who never touch multiplayer don't pay for a WS. Shared between
  * the lobby subscribe path (SubscribeLobby / LobbyUpdate traffic) and the
- * join-adjacent RPCs aimed at that same authority. The `withReconnect`
+ * P2P guest resolution and tournament RPCs aimed at that authority. The `withReconnect`
  * wrapper re-handshakes on unexpected drops; `onStateChange` drives
  * pending-RPC rejection, per-source status and re-subscribe.
  */
@@ -627,8 +626,8 @@ interface SourceChannel {
    * `null` if the factory exhausts all retries without ever connecting. */
   firstOpen: Promise<PhaseSocket | null> | null;
   /**
-   * AbortControllers for in-flight join-adjacent RPCs (`resolveGuest`,
-   * `lookupJoinTarget`) on this channel, and for every tournament RPC issued
+   * AbortControllers for in-flight `resolveGuest` calls on this channel,
+   * and for every tournament RPC issued
    * through {@link runTournamentRpc} against this authority
    * (`createTournament`, `joinTournament`, `getTournament`,
    * `startTournamentRound`, `reportMatchResult`, `dropFromTournament`,
@@ -638,6 +637,7 @@ interface SourceChannel {
    * reconnect use fresh controllers.
    */
   pendingRpcAborts: Set<AbortController>;
+  sharedLookups: Map<string, ReturnType<typeof lookupJoinTargetOver>>;
   /** Per-socket detach returned by `subscribeLobbyOver`. Re-bound on
    * reconnect; `null` when no listener is attached. */
   attachDetach: (() => void) | null;
@@ -717,6 +717,7 @@ function channelFor(url: string): SourceChannel {
     reconnect: null,
     firstOpen: null,
     pendingRpcAborts: new Set(),
+    sharedLookups: new Map(),
     attachDetach: null,
     ambientDetach: null,
     snapshot: null,
@@ -975,6 +976,11 @@ function attachAmbientListener(
     }
     const frame = parseAmbientFrame(msg);
     if (!frame) return;
+    if (frame.kind === "passwordRequired") {
+      for (const key of channel.sharedLookups.keys()) {
+        if (key.startsWith(`${frame.gameCode}\n`)) return;
+      }
+    }
     if (frame.kind === "playerCount") {
       const status = get().sourceStatus.get(url);
       // No status row means this channel is not tracked (closed, or never
@@ -1144,8 +1150,7 @@ export type GatedTournamentRpcResult<T> =
  * Single authority for giving a tournament RPC its socket and its abort
  * registration.
  *
- * Delegates to {@link withOriginSocket}, the same funnel the join-adjacent
- * RPCs use, rather than keeping a parallel one: acquiring the channel,
+ * Delegates to {@link withOriginSocket}, which P2P guest resolution also uses: acquiring the channel,
  * registering an `AbortController` so a `reconnecting` transition or a
  * teardown cuts the wait short, and removing it in `finally` are exactly that
  * function's job, and a second copy is one edit away from disagreeing with it
@@ -1923,10 +1928,7 @@ interface MultiplayerActions {
     code: string,
     origin: LobbySource,
     password?: string,
-    opts?: Pick<
-      LookupJoinTargetOptions,
-      "reserve" | "displayName" | "releaseReservationToken"
-    >,
+    opts?: { signal?: AbortSignal },
   ) => Promise<LookupJoinTargetResult>;
   /**
    * Subscribe to lobby-list updates across every enabled source. `onUpdate`
@@ -3310,8 +3312,14 @@ type ConnectionLostResult = {
   message: string;
 };
 
+function canOpenLobbySocket(state: MultiplayerState, url: string): boolean {
+  if (!isValidWebSocketUrl(url)) return false;
+  const listed = unshadowedDirectorySources(state).find((entry) => entry.source.url === url);
+  return !listed || listed.rejection === null;
+}
+
 /**
- * Run one join-adjacent RPC against a specific lobby authority.
+ * Run an RPC on a specific authority's shared lobby channel.
  *
  * Opens (or reuses) that source's channel, registers an abort controller on
  * it so a mid-RPC `reconnecting` transition cuts the wait short, and — when
@@ -4055,7 +4063,6 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
       },
 
       ensureSubscriptionSocket: async (url) => {
-        if (!isValidWebSocketUrl(url)) return null;
         // The protocol window, decided before the socket. A directory-listed
         // authority arrives with its versions already confirmed against that
         // server's own `/info` at announce time, so a verdict exists before any
@@ -4084,8 +4091,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
         // Placed BEFORE `channelFor`: no channel is created and no
         // `sourceStatus` row is written, so a gated server does not read as
         // "offline" and does not light the degraded-sources chip.
-        const listed = unshadowedDirectorySources(get()).find((d) => d.source.url === url);
-        if (listed && listed.rejection !== null) return null;
+        if (!canOpenLobbySocket(get(), url)) return null;
         const channel = channelFor(url);
         // Fast path: handle is live and currently has a connected socket.
         const existing = channel.reconnect?.current();
@@ -4118,7 +4124,7 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
               // quantity the directory's histogram edges are scaled for.
               const startedAt = Date.now();
               // The shared subscription socket carries lobby frames only —
-              // `SubscribeLobby`, the join-target RPCs, `PlayerCount`. Declaring
+              // `SubscribeLobby`, P2P guest resolution and tournament RPCs. Declaring
               // the surface keeps it usable against a server whose full-game
               // protocol has drifted from this build's, which is the whole point
               // of versioning the lobby separately. Server-run hosting and
@@ -4290,15 +4296,64 @@ export const useMultiplayerStore = create<MultiplayerState & MultiplayerActions>
           }),
         ),
 
-      lookupJoinTarget: async (code, origin, password, opts) =>
-        withOriginSocket(set, get, origin.url, (socket, signal) =>
-          lookupJoinTargetOver(socket, code, password, {
-            signal,
-            reserve: opts?.reserve,
-            displayName: opts?.displayName,
-            releaseReservationToken: opts?.releaseReservationToken,
-          }),
-        ),
+      lookupJoinTarget: async (code, origin, password, { signal } = {}) => {
+        const unavailable: ConnectionLostResult = {
+          ok: false,
+          reason: "connection_lost",
+          message: "Lobby connection unavailable. Check your server address.",
+        };
+        if (signal?.aborted || !canOpenLobbySocket(get(), origin.url)) return unavailable;
+        // Bare Error replies carry no game code, so prefer a socket owned by
+        // this lookup. A full server can refuse the extra WebSocket upgrade.
+        let socket: PhaseSocket;
+        try {
+          socket = await openPhaseSocket(origin.url, { surface: "lobby", signal });
+        } catch (err) {
+          if (signal?.aborted || (err instanceof HandshakeError && err.kind === "aborted")) {
+            return unavailable;
+          }
+          const channel = subscriptionChannels.get(origin.url);
+          const shared = channel?.reconnect?.current();
+          if (channel && shared?.ws.readyState === WebSocket.OPEN) {
+            // The lookup handles its own password response, so the ambient
+            // dialog stays shut. No signal here: the reply still arrives after
+            // the caller has moved on (the caller ignores it), and it must
+            // stay owned. A repeat of the same request waits for that reply.
+            const key = `${code}\n${password ?? ""}`;
+            let pending = channel.sharedLookups.get(key);
+            if (!pending) {
+              pending = lookupJoinTargetOver(shared, code, password)
+                .catch(() => unavailable)
+                .finally(() => channel.sharedLookups.delete(key));
+              channel.sharedLookups.set(key, pending);
+            }
+            return pending;
+          }
+          if (err instanceof HandshakeError && err.kind === "protocol_mismatch") {
+            get().showToast(err.message);
+          }
+          return unavailable;
+        }
+
+        // An abort closes the transport before a superseding Watch dials.
+        let closed = false;
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          socket.close();
+        };
+        try {
+          const lookup = lookupJoinTargetOver(socket, code, password, { signal });
+          signal?.addEventListener("abort", close, { once: true });
+          if (signal?.aborted) close();
+          return await lookup;
+        } catch {
+          return unavailable;
+        } finally {
+          signal?.removeEventListener("abort", close);
+          close();
+        }
+      },
 
       subscribeAmbientLobby: (onFrame) => {
         ambientSubscribers.add(onFrame);

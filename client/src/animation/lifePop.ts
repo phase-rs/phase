@@ -23,7 +23,8 @@ export function lifePopOwnsStep(effects: readonly StepEffect[], playerId: Player
   for (const { event } of effects) {
     if (event.type === "LifeChanged") {
       if (event.data.player_id === playerId && event.data.amount !== 0) changes.push(event);
-    } else if (isPlayerDamageAnimationEvent(event, playerId)) {
+    } else if (isPlayerDamageAnimationEvent(event, playerId) && !(event.type === "DamageDealt" && event.data.amount === 0)) {
+      // A hit of 0 was prevented: it draws a shield, no number.
       hits.push(event);
     }
   }
