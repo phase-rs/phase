@@ -5,6 +5,8 @@ import {
   LOBBY_PROTOCOL_VERSION,
   MIN_LOBBY_PROTOCOL_FOR_DANDAN,
   MIN_LOBBY_PROTOCOL_FOR_FREEFORM_FORMATS,
+  MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT,
+  MIN_LOBBY_PROTOCOL_FOR_STAR,
   lobbyProtocolRequiredForFormat,
 } from "../../adapter/ws-adapter";
 import type {
@@ -122,6 +124,13 @@ describe("lobby capability floor for the Dandan format", () => {
 
   it("reads the floor per format, not as a constant", () => {
     expect(lobbyProtocolRequiredForFormat("Freeform")).toBe(MIN_LOBBY_PROTOCOL_FOR_FREEFORM_FORMATS);
+    expect(lobbyProtocolRequiredForFormat("Star")).toBe(30);
+    expect(MIN_LOBBY_PROTOCOL_FOR_STAR).toBe(30);
+    expect(MIN_LOBBY_PROTOCOL_FOR_STAR).toBeLessThanOrEqual(LOBBY_PROTOCOL_VERSION);
+    expect(lobbyProtocolRequiredForFormat("ThreeHeadedGiant")).toBe(30);
+    expect(lobbyProtocolRequiredForFormat("FourHeadedGiant")).toBe(30);
+    expect(MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT).toBe(30);
+    expect(MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT).toBeLessThanOrEqual(LOBBY_PROTOCOL_VERSION);
     expect(lobbyProtocolRequiredForFormat("Standard")).toBeNull();
   });
 });

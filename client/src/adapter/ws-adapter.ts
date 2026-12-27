@@ -1457,6 +1457,29 @@ export const MIN_LOBBY_PROTOCOL_FOR_ARCHENEMY_COMMANDER = 18;
 export const MIN_LOBBY_PROTOCOL_FOR_PLANECHASE_COMMANDER = 19;
 
 /**
+ * Lowest broker `LOBBY_PROTOCOL_VERSION` whose `GameFormat` deserializer knows
+ * `Star`; below it a lobby frame naming it is rejected as malformed.
+ *
+ * Frozen at 30 and written as a bare literal, never derived from
+ * LOBBY_PROTOCOL_VERSION, so a later bump cannot drag it forward and start
+ * refusing v30 brokers. `scripts/check-protocol-version.mjs` refuses a derived
+ * right-hand side for it.
+ */
+export const MIN_LOBBY_PROTOCOL_FOR_STAR = 30;
+
+/**
+ * Lowest broker `LOBBY_PROTOCOL_VERSION` whose `GameFormat` deserializer knows
+ * `ThreeHeadedGiant` and `FourHeadedGiant`; below it a lobby frame naming
+ * either is rejected as malformed.
+ *
+ * Frozen at 30 and written as a bare literal, never derived from
+ * LOBBY_PROTOCOL_VERSION, so a later bump cannot drag it forward and start
+ * refusing v30 brokers. `scripts/check-protocol-version.mjs` refuses a derived
+ * right-hand side for it.
+ */
+export const MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT = 30;
+
+/**
  * The lowest broker `LOBBY_PROTOCOL_VERSION` that parses `format` in a lobby
  * frame, or `null` when every broker this client connects to parses it (see
  * MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL). Consult it before sending any lobby
@@ -1480,6 +1503,11 @@ export function lobbyProtocolRequiredForFormat(format: GameFormat): number | nul
       return MIN_LOBBY_PROTOCOL_FOR_ARCHENEMY_COMMANDER;
     case "PlanechaseCommander":
       return MIN_LOBBY_PROTOCOL_FOR_PLANECHASE_COMMANDER;
+    case "Star":
+      return MIN_LOBBY_PROTOCOL_FOR_STAR;
+    case "ThreeHeadedGiant":
+    case "FourHeadedGiant":
+      return MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT;
     case "Standard":
     case "Commander":
     case "Pioneer":
@@ -1503,9 +1531,6 @@ export function lobbyProtocolRequiredForFormat(format: GameFormat): number | nul
     case "Limited":
     case "Momir":
     case "CommanderDraft":
-    case "Star":
-    case "ThreeHeadedGiant":
-    case "FourHeadedGiant":
       return null;
     default: {
       const unclassified: never = format;
