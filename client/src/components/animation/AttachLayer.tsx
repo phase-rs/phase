@@ -334,17 +334,23 @@ export function AttachLayer() {
     const check = (move: Move): HTMLElement | null => {
       const hostTile = findTurnTile(move.host);
       if (!seatAllows(move, hostTile)) {
-        release(move, false);
+        release(move);
         return null;
       }
       const tile = findTurnTile(move);
       if (tile !== move.tile) releaseTile(move);
-      if (!tile || !hostTile?.contains(tile) || tile.classList.contains("invisible")
-        || !visibleTile(move.full ? hostTile : tile) || !ownTile(move, tile)) {
+      if (!tile || !hostTile?.contains(tile) || tile.classList.contains("invisible")) {
         release(move);
         return null;
       }
+      // Motion projects the tile from its old host, but the peek wrapper
+      // already stands at the resting destination in both display modes.
       const peek = tile.closest<HTMLElement>("[data-attach-peek]") ?? tile;
+      const projected = tile.style.transform.includes("translate") || tile.style.transform.includes("scale");
+      if (!visibleTile(projected ? peek : tile) || !ownTile(move, tile)) {
+        release(move);
+        return null;
+      }
       if (peek !== move.peek) setArriving(move.peek, false);
       move.peek = peek;
       setArriving(peek, true);

@@ -18,6 +18,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
+import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { ArtCropCard } from "../../card/ArtCropCard.tsx";
 import { cardFlightSpecFor } from "../cardVfx/cardFlightSpecs.ts";
 import { AttachLayer } from "../AttachLayer.tsx";
@@ -52,8 +53,15 @@ const DELVER = "Delver of Secrets";
 const ABERRATION = "Insectile Aberration";
 
 /** jsdom lays nothing out: an element titled `box:left,top,width,height` stands there. */
-const boxOf = (element: Element) =>
-  element.getAttribute("title")?.match(/^box:(.*)$/)?.[1].split(",").map(Number);
+function boxOf(element: Element) {
+  const box = element.getAttribute("title")?.match(/^box:(.*)$/)?.[1].split(",").map(Number);
+  if (box) return box;
+  // The real PermanentCard supplies no test title.
+  if (element.hasAttribute("data-attach-peek")) return [122, 300, 120, 90];
+  if (!element.classList.contains("permanent-card-face")) return undefined;
+  const id = Number(element.getAttribute("data-permanent-card"));
+  return id === CARD ? [122, 300, 120, 90] : HOST_BOXES[id];
+}
 const HOST_BOXES: Record<ObjectId, number[]> = { [BEARS]: [100, 300, 120, 90], [GIANT]: [300, 300, 120, 90] };
 /** Smaller than the creatures, as a row of artifacts can be. */
 const LOOSE_BOX = [600, 500, 60, 45];
@@ -253,7 +261,7 @@ function Board({ shown, hidden, glide, seat }: { shown: number; seat: number } &
         title={`box:${boxFor(object, objects)}`}
       >
         {attachments.slice(0, shown).map((one) => (
-          <div key={one.id} data-attach-peek="22">
+          <div key={one.id} data-attach-peek="22" title={`box:${boxFor(one, objects)}`}>
             {tileFor(one)}
           </div>
         ))}
@@ -499,17 +507,50 @@ describe("AttachLayer", () => {
     expect(copy().style.width).toBe("160px");
   });
 
-  it.each(["covered seat", "folded", "hidden", "outside fitted row", "clipped strip", "outside viewport"])(
+  it.each([true, false])("lets the real attachment claim only a refused landing (admitted: %s)", async (admitted) => {
+    useGameStore.setState({ gameState: casting(), events: [], eventsPresented: false });
+    render(
+      <>
+        <div data-play-surface="0"><PermanentCard objectId={BEARS} /></div>
+        <AttachLayer />
+      </>,
+    );
+    stackEntry();
+    const uncover = admitted ? undefined : coverSeat();
+    const arrive = vi.fn();
+    const dropped = vi.fn();
+    rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive, dropped);
+    planAttachMotion(RESOLVES);
+    act(() => {
+      useGameStore.setState({ gameState: enchanted(), events: RESOLVES, eventsPresented: true, lastCommittedSeq: 1 });
+    });
+    await loadImages();
+    await pass(16);
+
+    if (admitted) {
+      expect(drawn()).toHaveLength(1);
+      expect(dropped).toHaveBeenCalledTimes(1);
+      expect(arrive).not.toHaveBeenCalled();
+    } else {
+      expectAtRest();
+      expect(arrive).toHaveBeenCalledExactlyOnceWith(tile());
+      expect(dropped).not.toHaveBeenCalled();
+    }
+    uncover?.();
+  });
+
+  it.each(["covered seat", "folded", "hidden", "outside fitted row", "clipped strip", "clipped full-card strip", "outside viewport"])(
     "keeps the ordinary landing and presents P/T at commit: %s", async (veto) => {
+      if (veto === "clipped full-card strip") usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
       await board(casting(), veto === "folded" ? 0 : 1, { hidden: veto === "hidden" });
       stackEntry();
       const uncover = veto === "covered seat" ? coverSeat() : undefined;
-      if (veto === "outside fitted row" || veto === "clipped strip") {
+      if (veto === "outside fitted row" || veto.startsWith("clipped")) {
         const row = tile(BEARS).parentElement!;
         row.dataset.battlefieldRow = "";
         row.style.overflowY = "auto";
         // Bears ends at x=220; its attachment alone extends to x=242.
-        row.title = veto === "clipped strip" ? "box:0,250,220,150" : "box:0,100,800,150";
+        row.title = veto.startsWith("clipped") ? "box:0,250,220,150" : "box:0,100,800,150";
         Object.defineProperties(row, {
           clientWidth: { value: row.offsetWidth }, clientHeight: { value: row.offsetHeight },
         });
@@ -554,6 +595,33 @@ describe("AttachLayer", () => {
     expectAtRest();
   });
 
+  it("ends a full-card flight when only its strip scrolls out of view", async () => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
+    await equip();
+    expect(drawn()).toHaveLength(1);
+    const row = tile(BEARS).parentElement!;
+    row.dataset.boardScrollport = "";
+    row.title = "box:0,250,220,150";
+    Object.defineProperties(row, { clientWidth: { value: 220 }, clientHeight: { value: 150 } });
+    await pass(16);
+    expectAtRest();
+  });
+
+  it("keeps a re-equip while the tile is projected outside the new host's row", async () => {
+    await board(equipped());
+    commit(equipped(GIANT), [unattached(BEARS), attached(GIANT)]);
+    // The wrapper is at Giant; Motion still paints its child at Bears.
+    tile().title = "box:122,300,120,90";
+    tile().style.transform = "translateX(-200px)";
+    const row = tile(GIANT).parentElement!;
+    row.dataset.boardScrollport = "";
+    row.title = "box:300,250,200,150";
+    Object.defineProperties(row, { clientWidth: { value: 200 }, clientHeight: { value: 150 } });
+    await loadImages();
+    await pass(16);
+    expect(drawn()).toHaveLength(1);
+  });
+
   it("cleans up an active flight when its seat becomes covered", async () => {
     await board(casting());
     stackEntry();
@@ -565,6 +633,7 @@ describe("AttachLayer", () => {
     expect(tilesCoveredBefore({}).has(tile())).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(true);
     expect(seen()).toBe(false);
+    expect(numbers()).toEqual([]);
     const uncover = coverSeat();
     await pass(16);
 
@@ -573,6 +642,8 @@ describe("AttachLayer", () => {
     uncover();
     expect(seen()).toBe(true);
     expect(box(BEARS)).toBe("3/4");
+    await pass(32);
+    expect(numbers()).toEqual(["+1/+2"]);
   });
 
   it.each([false, true])("ends on a host's move to another painted seat (refitting: %s)", async (covered) => {
