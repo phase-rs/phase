@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -66,12 +66,15 @@ function reportShuffle(playerId = 0) {
   });
 }
 
-function seedBoard(faceUp = false, count = 3) {
+function boardState(faceUp: boolean, count: number) {
   const top = gameObjectFactory.withId(TOP).named("Forest").ownedBy(0).inLibrary()
     .params({ display_visible_to_viewer: faceUp }).build();
-  const board = gameStateFactory.withPlayers({ id: 0, library: [TOP, 12, 13].slice(0, count) }, 1)
-    .withObjects(top).priority(0);
-  setGameStoreForTest({ gameMode: "local", gameState: board.build() });
+  return gameStateFactory.withPlayers({ id: 0, library: [TOP, 12, 13].slice(0, count) }, 1)
+    .withObjects(top).priority(0).build();
+}
+
+function seedBoard(faceUp = false, count = 3) {
+  setGameStoreForTest({ gameMode: "local", gameState: boardState(faceUp, count) });
 }
 
 function start({ faceUp = false, count = 3, reportSeat = 0 } = {}) {
@@ -105,9 +108,28 @@ it("does not put riffle backs on a one-card pile", () => {
   expect(riffle()).toBeNull();
 });
 
-it("does not cover the face-up top card", () => {
-  start({ faceUp: true });
+it.each([false, true])("uses the presented top visibility (%s) before the search snapshot commits", (faceUpAfter) => {
+  seedBoard(true, 2);
+  render(tree());
   expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
+  act(() => useAnimationStore.getState().setAnimationNewState(boardState(faceUpAfter, 2)));
+  reportShuffle();
+
+  if (faceUpAfter) {
+    expect(riffle()).toBeNull();
+    expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
+  } else {
+    expect(riffle()).toBeInTheDocument();
+    expect(within(riffle()!.parentElement!).getByRole("img", { name: "Card back" })).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Forest" })).not.toBeInTheDocument();
+  }
+});
+
+it("does not riffle when at most one card remains in the presented library", () => {
+  seedBoard();
+  render(tree());
+  act(() => useAnimationStore.getState().setAnimationNewState(boardState(false, 1)));
+  reportShuffle();
   expect(riffle()).toBeNull();
 });
 

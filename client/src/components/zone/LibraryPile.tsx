@@ -125,6 +125,7 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   const myId = usePlayerId();
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
   const riffle = useLibraryRiffleStore((s) => s.bySeat.get(pileSeat));
+  const presentedState = useAnimationStore((s) => riffle ? s.animationNewState : null);
   const sleeve = useGameStore(useShallow((s) => libraryBack(s.gameState, pileSeat)));
   const count = useGameStore(
     (s) => s.gameState?.players[pileSeat]?.library?.length ?? 0,
@@ -193,9 +194,18 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
     else setPendingAbilityChoice({ objectId: topObjectId as ObjectId, actions: playActions });
   }, [playActions, topObject, topObjectId, dispatchAction, setPendingAbilityChoice]);
 
-  if (count === 0) return null;
+  // A finished search can leave the committed top visible until presentation drains.
+  const riffleAge = riffle ? performance.now() - riffle.startedAt : Infinity;
+  const presentedLibrary = presentedState?.players[pileSeat]?.library;
+  const presentedTop = presentedLibrary?.[0];
+  const riffleCount = presentedState ? presentedLibrary?.length ?? 0 : count;
+  const riffleFaceUp = presentedState
+    ? presentedTop != null && isLibraryCardRevealedToViewer(presentedState, presentedTop, myId)
+    : visibleTopObject != null;
+  const showRiffle = riffle && riffleAge < riffle.duration && riffleCount >= 2 && !riffleFaceUp;
+  if (count === 0 && !showRiffle) return null;
 
-  const stackDepth = Math.min(count - 1, 4);
+  const stackDepth = Math.min((showRiffle ? riffleCount : count) - 1, 4);
   const isPeeking = topCardName != null;
   // A visible top (public reveal or private look) means there's something to
   // see in the library viewer; clicking opens it (when the parent wires onView)
@@ -212,10 +222,8 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   );
   const w = size?.width ?? "var(--card-w)";
   const h = size?.height ?? "var(--card-h)";
-  const faceUp = visibleTopObject != null && !topInFlight;
   const backFacesAway = sleeve != null && sleeve.seat !== myId;
   const backClass = `h-full w-full ${backFacesAway ? "rotate-180" : ""}`;
-  const riffleAge = riffle ? performance.now() - riffle.startedAt : Infinity;
 
   return (
     <div
@@ -266,14 +274,14 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
                 : "border-gray-600 cursor-default"
         }`}
       >
-        {faceUp ? (
+        {visibleTopObject && !topInFlight && !showRiffle ? (
           <VisibleTopCard object={visibleTopObject} />
         ) : (
           // An opponent's library faces them, so its back reads upside down to the viewer.
           <CardBackFallback sleeve={sleeve} className={`${backClass} rounded-lg`} />
         )}
       </button>
-      {riffle && riffleAge < riffle.duration && !faceUp && count >= 2 && (
+      {showRiffle && (
         <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
           duration={riffle.duration} sleeve={sleeve} backClass={backClass}
           facing={backFacesAway ? -1 : 1} />

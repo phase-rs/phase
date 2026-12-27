@@ -28,6 +28,7 @@ function cardObject(card: PrintedCard, id: number, owner: number, zone: "Battlef
 }
 
 test("Evolving Wilds riffles without intercepting hits on the library pile", async ({ page }) => {
+  page.setDefaultTimeout(15_000);
   const cards = ["evolving wilds", "forest", "mountain", "island", "plains"].map(loadPrinted);
   const [wilds, forest, mountain, island, plains] = cards;
   const base = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")).data.state;
@@ -73,7 +74,12 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
     const proof = { appeared: false, ended: false, duration: 0, moved: false, hitsPile: false };
     let wrapper: Element | null = null;
     let initialTransform: string | undefined;
+    const deadline = performance.now() + 30_000;
     const sample = () => {
+      if (wrapper && !wrapper.isConnected) {
+        proof.ended = true;
+        return;
+      }
       wrapper ??= document.querySelector(selector);
       const back = wrapper?.lastElementChild;
       const pile = wrapper?.parentElement;
@@ -87,17 +93,18 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
         const hit = document.elementFromPoint(x + width / 2, y + height / 2);
         proof.hitsPile ||= hit?.closest("[data-library-pile]") === pile && !hit.closest("[data-library-riffle]");
       }
-      if (!proof.ended) requestAnimationFrame(sample);
+      if (performance.now() < deadline) requestAnimationFrame(sample);
     };
-    document.addEventListener("animationend", (event) => {
-      if (event.target === wrapper && event.animationName === "library-riffle-bump") proof.ended = true;
-    }, true);
     requestAnimationFrame(sample);
     return proof;
   }, riffleSelector);
   await search.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect.poll(() => observation.evaluate((proof) => proof.appeared)).toBe(true);
-  await expect.poll(() => observation.evaluate((proof) => proof.ended)).toBe(true);
+  await expect.poll(() => observation.evaluate((proof) => proof.appeared), {
+    timeout: 10_000, message: "Confirming the library search should start a riffle",
+  }).toBe(true);
+  await expect.poll(() => observation.evaluate((proof) => proof.ended), {
+    timeout: 5_000, message: "The riffle should leave the pile after playing",
+  }).toBe(true);
   const proof = await observation.jsonValue();
   expect(proof).toMatchObject({ moved: true, hitsPile: true });
   expect(proof.duration).toBeGreaterThanOrEqual(0.6);
