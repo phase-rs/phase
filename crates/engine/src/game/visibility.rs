@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::game::game_object::{LinkedColor, ObjectIncarnationRefExt};
-use crate::types::ability::DamageInstructionResult;
+use crate::types::ability::{DamageInstructionResult, EffectKind};
 use crate::types::ability_visit::{
     granter_symbols, granter_symbols_mut, DefinitionNode, DefinitionNodeMut,
 };
@@ -4577,7 +4577,17 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 // (e.g. which cards match a required color or type, and how many matching
                 // cards are in hand). Drop candidate IDs and candidate set cardinality entirely
                 // for viewers without private access, preserving public required count metadata.
-                PayCostKind::Reveal { .. } | PayCostKind::Discard => Some(vec![]),
+                PayCostKind::Reveal { .. }
+                | PayCostKind::Discard
+                | PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Hand,
+                    ..
+                } => Some(vec![]),
+                // CR 400.2: cards chosen from a graveyard are public.
+                PayCostKind::PutIntoLibrary {
+                    zone: ExileCostSourceZone::Graveyard,
+                    ..
+                } => None,
                 // Hand-pitch exile cost (Force of Will family): hand is hidden,
                 // so opaque every choice. Graveyard exile is public — no redaction.
                 PayCostKind::ExileFromZone {
@@ -7908,7 +7918,19 @@ fn redact_pending_trigger_context_for_observer(
 /// `Explored` explorer snapshot, pairs a hidden library occurrence's object id
 /// with its identity. The authoritative event keeps it (trigger matching reads
 /// it); a viewer copy drops it.
+///
+/// The subject of a `CastCopyOfCard` is for `ReplayPlayer` alone. The card can be in any zone, or
+/// face down in exile (CR 406.3), so every viewer copy drops it.
 fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<ObjectId>) {
+    if let GameEvent::EffectResolved {
+        kind: EffectKind::CastCopyOfCard,
+        subject,
+        ..
+    } = event
+    {
+        *subject = None;
+        return;
+    }
     let snapshot = match event {
         GameEvent::EffectResolved { subject, .. } => subject,
         GameEvent::Explored { explorer, .. } => explorer,
@@ -17407,6 +17429,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinishPending,
                 requested_cost_count: None,
                 deferred_cost_events: Vec::new(),
@@ -17426,6 +17449,7 @@ mod tests {
                 chosen: vec![hidden],
                 paused_at_index: 0,
                 destination: Zone::Exile,
+                library_position: None,
                 completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                     phyrexian_choices: None,
                     pre_payment_checks: None,
@@ -20707,6 +20731,34 @@ mod tests {
             resolved,
             GameEvent::EffectResolved { subject: None, .. }
         ));
+    }
+
+    /// CR 406.3: the card that a departed player would have copied may be face down in exile. No
+    /// viewer gets it, neither with the event nor with a trigger that holds the event.
+    #[test]
+    fn the_card_of_a_departed_players_copy_reaches_no_viewer() {
+        let mut state = GameState::new_two_player(42);
+        let (owner, name) = (PlayerId(0), "Hidden Card".to_string());
+        let card = create_object(&mut state, CardId(1), owner, name, Zone::Exile);
+        state.objects.get_mut(&card).expect("the card").face_down = true;
+        let event = GameEvent::EffectResolved {
+            kind: EffectKind::CastCopyOfCard,
+            source_id: ObjectId(900),
+            subject: state.capture_event_object_snapshot(card).map(Box::new),
+        };
+        let names_the_card = |event: &GameEvent| matches!(event, GameEvent::EffectResolved { subject, .. } if subject.is_some());
+        assert!(names_the_card(&event), "the snapshot was captured");
+        state.current_trigger_event = Some(event.clone());
+
+        let spectator = PlayerId(99);
+        for viewer in [PlayerId(0), PlayerId(1), spectator] {
+            let events = filter_events_for_viewer(std::slice::from_ref(&event), &state, viewer);
+            assert_eq!(events.len(), 1);
+            assert!(!names_the_card(&events[0]), "{viewer:?}");
+            let shown = filter_state_for_viewer(&state, viewer);
+            let held = shown.current_trigger_event.iter().any(names_the_card);
+            assert!(!held, "{viewer:?}");
+        }
     }
 
     /// CR 400.2 + CR 401.2: an `EffectResolved` subject naming a hidden library

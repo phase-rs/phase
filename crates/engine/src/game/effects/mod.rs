@@ -5294,6 +5294,10 @@ fn parent_referent_context(
         return Some(snapshot);
     }
 
+    if let Some(snapshot) = exiled_card_copy_context_from_events(state, events) {
+        return Some(snapshot);
+    }
+
     if let Some(snapshot) = reveal_until_object_context_from_events(events) {
         return Some(snapshot);
     }
@@ -6045,9 +6049,22 @@ fn library_move_metadata_context_from_events(
     moved.next().is_none().then_some(first)
 }
 
+/// CR 707.12 + CR 608.2c: a `CopySpell` that created a copy of an exiled card
+/// introduces that copy as "the copy" of the later instructions.
+fn exiled_card_copy_context_from_events(
+    state: &GameState,
+    events: &[GameEvent],
+) -> Option<CostPaidObjectSnapshot> {
+    let mut copies = copy_spell::exiled_card_copies(events);
+    let copy = state.objects.get(&copies.next()?)?;
+    copies
+        .next()
+        .is_none()
+        .then(|| CostPaidObjectSnapshot::capture(copy, copy.snapshot_for_mana_spent()))
+}
+
 /// CR 707.10 + CR 608.2c: A `CopySpell` that puts a copy onto the stack
-/// introduces a singular object a chained `ParentTarget` consumer (Isochron
-/// Scepter's free cast) binds to.
+/// introduces a singular object that a chained `ParentTarget` consumer binds to.
 fn stack_pushed_object_context_from_events(
     state: &GameState,
     events: &[GameEvent],
@@ -10318,6 +10335,7 @@ fn resolve_optional_effect_decision_step(
         }
         AutoMayChoice::Decline => {
             publish_unperformed_instruction_tracked_set(state, &ability);
+            cast_from_zone::cease_declined_stack_copy(state, &ability);
             // CR 107.1c + CR 608.2c: a declined player-scoped "may reveal any
             // number" contributes an explicit empty reveal set. Without this
             // marker, the co-scoped quantity reader would fall back to the
@@ -21414,9 +21432,14 @@ pub(crate) fn mandatory_parent_effect_performed(effect: &Effect, events: &[GameE
         // was made" signal. Without this arm CopySpell fell into the `_ => true`
         // default, which claimed a copy always happened and wrongly suppressed
         // the draw on the no-copy branch.
-        Effect::CopySpell { .. } => events
-            .iter()
-            .any(|event| matches!(event, GameEvent::StackPushed { .. })),
+        // CR 707.12: a copy of an exiled card is created in exile, and its completion
+        // event names it.
+        Effect::CopySpell { .. } => {
+            events
+                .iter()
+                .any(|event| matches!(event, GameEvent::StackPushed { .. }))
+                || copy_spell::exiled_card_copies(events).next().is_some()
+        }
         // CR 701.26a: a tap "did anything" iff some permanent became tapped.
         Effect::SetTapState {
             state: TapStateChange::Tap,
@@ -24698,7 +24721,9 @@ fn optional_instruction_is_infeasible(
                     let mut candidate = ability.clone();
                     candidate.set_unpinned_targets(vec![TargetRef::Object(id)]);
                     let mut simulated = state.clone();
+                    // CR 707.12 + CR 704.5e: a copy that can't be cast ceases to exist.
                     cast_from_zone::resolve(&mut simulated, &candidate, &mut Vec::new()).is_ok()
+                        && simulated.objects.contains_key(&id)
                 });
             }
             false
@@ -38496,6 +38521,20 @@ fn resolve_chain_body(
         }
 
         if let Some(ref condition) = sub.condition {
+            // CR 700.2 + CR 608.2c: a later mode is its own instruction, so its condition
+            // reads that mode's own target, never the one an earlier mode announced.
+            let mode_root = crosses_modal_boundary(sub).then(|| {
+                let mut own = sub.as_ref().clone();
+                bind_parent_chain_context(
+                    &mut own,
+                    ability,
+                    effect_context_object.as_ref(),
+                    None,
+                    state,
+                );
+                own
+            });
+
             // CR 608.2c + CR 400.7j: When the parent effect wrote the
             // last-revealed set (a look/reveal/dig), the gated sub may reference
             // that revealed object both in its
@@ -38530,23 +38569,24 @@ fn resolve_chain_body(
             };
 
             let condition_injected_parent;
-            let condition_ability: &ResolvedAbility =
-                if effect_writes_last_revealed_ids(&ability.effect)
-                    && !state.last_revealed_ids.is_empty()
-                    && !ability.targets.is_empty()
-                    && condition_depends_on_result_object(condition)
-                {
-                    let mut clone = ability.clone();
-                    clone.set_unpinned_targets(inject_last_revealed_targets(
-                        state,
-                        ability,
-                        sub.as_ref(),
-                    ));
-                    condition_injected_parent = clone;
-                    &condition_injected_parent
-                } else {
-                    ability
-                };
+            let condition_ability: &ResolvedAbility = if let Some(own) = mode_root.as_ref() {
+                own
+            } else if effect_writes_last_revealed_ids(&ability.effect)
+                && !state.last_revealed_ids.is_empty()
+                && !ability.targets.is_empty()
+                && condition_depends_on_result_object(condition)
+            {
+                let mut clone = ability.clone();
+                clone.set_unpinned_targets(inject_last_revealed_targets(
+                    state,
+                    ability,
+                    sub.as_ref(),
+                ));
+                condition_injected_parent = clone;
+                &condition_injected_parent
+            } else {
+                ability
+            };
 
             // CR 603.12 (#7511): a MANDATORY parent whose witnessed action did
             // nothing — "when you do" never happened. Suppression routes

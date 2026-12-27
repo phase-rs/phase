@@ -2853,10 +2853,9 @@ pub(super) fn propagate_committed_choice_type_to_guesses(ability: &mut AbilityDe
 
 /// CR 608.2c: a verbless "all / each ..." continuation re-heads with the
 /// previous verb only when the shared target grammar reads the WHOLE tail as
-/// its population. A tail with an unconsumed qualifier ("all other cards from
-/// graveyards with the same name as that card" — Moratorium Stone) would
-/// otherwise re-head into a broader population than the card names, so it
-/// stays an honest gap.
+/// its population. A tail with an unconsumed qualifier ("all permanents with
+/// that name" — Moratorium Stone) would otherwise re-head into a broader
+/// population than the card names, so it stays an honest gap.
 fn mass_tail_names_whole_population(text: &str, ctx: &ParseContext) -> bool {
     let only_punctuation = |s: &str| {
         s.chars()
@@ -24084,6 +24083,29 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
                 entry_onset: ContinuousEffectOnset::WhenFollowed,
             });
         }
+        if matches!(
+            ast,
+            TargetedImperativeAst::Tap { .. } | TargetedImperativeAst::Untap { .. }
+        ) {
+            // The sentence without its "for each" tail names who chooses; the
+            // tail then scales how many. Any other reading keeps falling through.
+            let mut tap_ctx = ctx.clone();
+            let mut clause = parse_effect_clause(base_no_duration, &mut tap_ctx);
+            if tap_ctx.target_chooser == Some(TargetFilter::ScopedPlayer) {
+                if let Some(spec) = clause.multi_target.take() {
+                    // CR 608.2h: the count is read once, as the effect applies.
+                    clause.multi_target = Some(MultiTargetSpec {
+                        min: replace_fixed_quantity(spec.min, quantity.clone()),
+                        max: spec
+                            .max
+                            .map(|max| replace_fixed_quantity(max, quantity.clone())),
+                    });
+                    clause.duration = duration.or(clause.duration);
+                    *ctx = tap_ctx;
+                    return Some(clause);
+                }
+            }
+        }
     }
 
     // CR 120.1: "[subject] deals N damage to [target] for each X" → DealDamage.
@@ -37396,6 +37418,41 @@ fn target_announcer_from_subject(
     }
 }
 
+/// CR 608.2d + CR 115.10a: "that player taps an untapped creature they control"
+/// names no target, so the named player picks the permanents while the effect is
+/// applied. Returns how many. Only the phase trigger's scoped player is admitted:
+/// it is the only subject a printed card uses here (Tangle Wire, Hokori, Rising
+/// Waters).
+fn subject_tap_choice_count(
+    effect: &Effect,
+    predicate_lower: &str,
+    affected: &TargetFilter,
+) -> Option<MultiTargetSpec> {
+    let Effect::SetTapState {
+        target,
+        scope: EffectScope::Single,
+        ..
+    } = effect
+    else {
+        return None;
+    };
+    if target.is_context_ref()
+        || *affected != TargetFilter::ScopedPlayer
+        || nom_primitives::scan_contains(predicate_lower, "target ")
+    {
+        return None;
+    }
+    let (_, count) = preceded(
+        alt((tag::<_, _, OracleError<'_>>("tap "), tag("untap "))),
+        terminated(nom_primitives::parse_number, tag(" ")),
+    )
+    .parse(predicate_lower)
+    .ok()?;
+    Some(MultiTargetSpec::exact(QuantityExpr::Fixed {
+        value: i32::try_from(count).ok()?,
+    }))
+}
+
 /// CR 608.2c + CR 608.2k: Lower a subject-predicate clause with the subject
 /// seeded as the antecedent of the predicate's anaphors — its OBJECT antecedent
 /// here, its PLAYER antecedent in
@@ -38196,6 +38253,16 @@ fn lower_subject_predicate_ast_body(
                 target_announcer_from_subject(&clause.effect, &pred_lower, &affected)
             {
                 ctx.target_chooser = Some(chooser);
+            }
+            // CR 608.2d: an untargeted tap/untap a named player is told to
+            // make is that player's choice, made on resolution.
+            if clause.multi_target.is_none() {
+                if let Some(spec) = subject_tap_choice_count(&clause.effect, &pred_lower, &affected)
+                {
+                    clause.multi_target = Some(spec);
+                    ctx.target_chooser = Some(TargetFilter::ScopedPlayer);
+                    ctx.declared_target_choice_timing = Some(TargetChoiceTiming::Resolution);
+                }
             }
             // CR 608.2c + CR 109.4 + CR 115.1: "target <filter>'s controller/owner
             // <verb>s it" (Arcum Dagsson, Mercy Killing). `parse_subject_application`
@@ -49176,6 +49243,55 @@ pub(super) fn rewrite_conditional_grant_parent_to_filter(
 fn fold_cast_copy_of_card_defs(defs: &mut Vec<AbilityDefinition>) {
     let mut index = 0;
     while index + 1 < defs.len() {
+        // CR 707.12 + CR 607.2a: "Copy each card exiled with ~. You may cast any number of the
+        // copies without paying their mana costs" (Arcane Bombardment, Wizard's Spellbook).
+        // `CastFromZone { Any }` is the reading of a quantified anaphor (see
+        // `cast_untyped_rest_names_a_restriction`), here "the copies", so both halves are one
+        // `CastCopyOfCard` over the linked cards. A single copy ("cast the copy",
+        // `ParentTarget`: Isochron Scepter) keeps its two separate decisions.
+        if let (
+            Effect::CopySpell {
+                target: target @ TargetFilter::ExiledBySource,
+                retarget: _,
+                copier: None,
+                additional_modifications,
+                starting_loyalty_from_casualty_sacrifice: false,
+            },
+            Effect::CastFromZone {
+                target: TargetFilter::Any,
+                without_paying_mana_cost: true,
+                mode: CardPlayMode::Cast,
+                cast_transformed: false,
+                alt_ability_cost: None,
+                constraint: None,
+                duration: None,
+                mana_spend_permission: None,
+                additional_cost: None,
+                cast_cost_modifier: None,
+                driver: _,
+            },
+        ) = (&*defs[index].effect, &*defs[index + 1].effect)
+        {
+            if additional_modifications.is_empty()
+                && defs[index + 1].optional
+                && defs[index + 1].condition.is_none()
+                && defs[index].sub_ability.is_none()
+                && defs[index].repeat_for.is_none()
+                && defs[index + 1].repeat_for.is_none()
+            {
+                *defs[index].effect = Effect::CastCopyOfCard {
+                    target: target.clone(),
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                };
+                let cast = defs.remove(index + 1);
+                defs[index].sub_ability = cast.sub_ability;
+                index += 1;
+                continue;
+            }
+        }
+
         // "Copy [those exiled cards]" — the copy half. The anaphor binds either
         // to `ParentTarget` (legacy "them"/"that card") or the tracked-set
         // sentinel `TrackedSet(0)` ("those exiled cards"/"the copies", via
@@ -58582,9 +58698,12 @@ fn parse_effect_chain_ir_body(
         // A Killer Among Us). Runs after the additional-cost stripper (so
         // Celestial's compound arm still wins first) and before the general
         // handler (which would drop the target-hoist). Rewrites the body to
-        // declare the target as slot 0.
+        // declare the target as slot 0. "If target player has exactly 10 life,
+        // … that player" (Hidetsugu's Second Rite) hoists a player the same way.
         let (condition, text) = if condition.is_none() {
-            match conditions::strip_target_declaring_chosen_type_conditional(&text) {
+            match conditions::strip_target_declaring_chosen_type_conditional(&text)
+                .or_else(|| conditions::strip_target_declaring_player_conditional(&text, ctx))
+            {
                 Some((cond, body)) => (Some(cond), body),
                 None => (None, text),
             }
