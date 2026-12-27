@@ -12996,11 +12996,6 @@ fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bo
     }
 }
 
-/// CR 608.2c + CR 111.1: Whether a condition reads the resolution-local
-/// `last_created_token_ids` ledger — the "the token created this way" / "it"
-/// anaphor a token-creating instruction publishes when it COMPLETES
-/// (`record_last_created_token`, the tail of the liminal entry finalization).
-///
 /// Whether any filter or counted population anywhere inside `condition`
 /// satisfies `leaf`.
 ///
