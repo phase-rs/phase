@@ -1292,6 +1292,7 @@ fn strip_this_way_head(
     if let Ok((after_clause, condition)) =
         nom_cond::parse_you_control_or_returned_this_way_condition(rest)
             .or_else(|_| nom_cond::parse_you_put_into_hand_this_way_condition(rest))
+            .or_else(|_| nom_cond::parse_you_return_to_hand_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_put_counters_on_type_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_you_draw_this_way_condition(rest))
             .or_else(|_| nom_cond::parse_counters_moved_or_removed_this_way_condition(rest))
@@ -2730,8 +2731,8 @@ pub(super) fn strip_coin_flip_conditional(text: &str) -> (Option<AbilityConditio
     }
 }
 
-/// CR 608.2c + CR 701.17a: Strip "if [N] cards that share a [quality] were
-/// milled this way," ahead of a "repeat this process" directive →
+/// CR 608.2c + CR 701.17a + CR 701.9a: Strip "if [N] cards that share a
+/// [quality] were milled/are discarded this way," →
 /// `QuantityCheck` over `ObjectCountBySharedQuality { LastZoneChanged, Max }`.
 pub(super) fn strip_milled_shared_quality_conditional(
     text: &str,
@@ -2760,7 +2761,7 @@ pub(super) fn strip_milled_shared_quality_conditional(
         ))
         .parse(i)?;
         let (i, quality) = crate::parser::oracle_target::parse_shared_quality(i)?;
-        let (i, _) = tag(" were milled this way").parse(i)?;
+        let (i, _) = parse_moved_this_way_tail(i)?;
         let (i, _) = opt(alt((tag(","), tag(", ")))).parse(i)?;
         Ok((i, (n, type_filter, quality)))
     }) {
@@ -2786,6 +2787,19 @@ pub(super) fn strip_milled_shared_quality_conditional(
         }
         None => (None, text.to_string()),
     }
+}
+
+/// CR 608.2c: "were milled this way" / "are discarded this way".
+fn parse_moved_this_way_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((tag(" were "), tag(" are "))),
+            alt((tag("milled"), tag("discarded"))),
+            tag(" this way"),
+        ),
+    )
+    .parse(input)
 }
 
 pub(super) fn strip_card_type_conditional(text: &str) -> (Option<AbilityCondition>, String) {
@@ -13034,6 +13048,30 @@ mod tests {
     }
 
     #[test]
+    fn strip_milled_shared_quality_conditional_reads_discarded_card_types() {
+        let (cond, rest) = strip_milled_shared_quality_conditional(
+            "If two cards that share a card type are discarded this way, draw a card",
+        );
+        assert_eq!(rest, "draw a card");
+        assert!(
+            matches!(
+                cond,
+                Some(AbilityCondition::QuantityCheck {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountBySharedQuality {
+                            quality: SharedQuality::CardType,
+                            ..
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 2 },
+                })
+            ),
+            "got {cond:?}"
+        );
+    }
+
+    #[test]
     fn strip_milled_shared_quality_conditional_maps_grindstone_gate() {
         let (cond, rest) = strip_milled_shared_quality_conditional(
             "if two cards that share a color were milled this way, repeat this process",
@@ -13235,7 +13273,10 @@ mod tests {
             conditions.as_slice(),
             [
                 AbilityCondition::ControllerControlsMatching { .. },
-                AbilityCondition::ZoneChangedThisWay { .. }
+                AbilityCondition::ZoneChangedThisWay {
+                    destination: Some(Zone::Hand),
+                    ..
+                }
             ]
         ));
     }
