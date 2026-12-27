@@ -618,14 +618,10 @@ fn public_source(state: &GameState, dealer: ObjectIncarnationRef) -> Option<Publ
 
 fn live_face_is_public(state: &GameState, object: ObjectId) -> bool {
     // CR 730.2a + CR 730.2e: a pile has the top card's face and face-down status.
-    match visibility::unseated_identity(state, object) {
-        None | Some(IdentityProjection::FaceDownComponentRedacted) => true,
-        Some(
-            IdentityProjection::Hidden
-            | IdentityProjection::FaceDownRedacted
-            | IdentityProjection::FaceDownRevealed,
-        ) => false,
-    }
+    matches!(
+        visibility::unseated_identity(state, object),
+        None | Some(IdentityProjection::FaceDownComponentRedacted)
+    )
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with

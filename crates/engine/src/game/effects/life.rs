@@ -1165,7 +1165,18 @@ pub(crate) fn try_apply_life_loss_with_prohibition_board(
 ///
 /// The proposed loss names `source_id`, the damage's source, so the settled
 /// `LifeChanged` says which hit it is the result of, a parked loss included.
-pub(in crate::game) fn apply_damage_life_loss(
+pub fn apply_damage_life_loss(
+    state: &mut GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    amount: u32,
+    events: &mut Vec<GameEvent>,
+) -> Result<u32, ReplacementDeferred> {
+    apply_attributed_damage_life_loss(state, player_id, source_id, None, amount, events)
+}
+
+/// [`apply_damage_life_loss`] for a hit that may name its card as the final blow.
+pub(in crate::game) fn apply_attributed_damage_life_loss(
     state: &mut GameState,
     player_id: PlayerId,
     source_id: ObjectId,
@@ -1272,6 +1283,7 @@ fn settle_life_loss_naming(
     // A loss of 0 changes nothing: no state mutation and no journal command;
     // the event below still fires as before.
     if loss_amount != 0 {
+        // Read the source as damage is dealt, before this hit's own results apply.
         crate::game::game_record::note_life_loss(state, pid, dealer);
         let before = crate::game::players::team_life_total(state, pid);
         apply_final_life_change(state, pid, -i64::from(loss_amount));
@@ -2398,8 +2410,7 @@ mod tests {
 
         let mut events = Vec::new();
         let lost =
-            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), None, 4, &mut events)
-                .unwrap();
+            apply_damage_life_loss(&mut state, PlayerId(0), ObjectId(100), 4, &mut events).unwrap();
 
         assert_eq!(lost, 0);
         assert_eq!(state.players[0].life, 20);

@@ -2221,7 +2221,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.game_record = Default::default();
     // No viewer receives the running count; a finished game's record holds the best of it.
     filtered.damage_tally = Default::default();
-    // Only the finished game's attribution is public.
+    // Running loss notes are private; recorded departures are public.
     filtered.loss_notes = Default::default();
     filtered.settled_discards_this_way = None;
     filtered.spell_cast_reversal = None;

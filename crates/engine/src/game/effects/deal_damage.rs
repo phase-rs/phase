@@ -1284,7 +1284,7 @@ pub(in crate::game) fn apply_damage_after_replacement_naming(
                 }
             } else {
                 // CR 120.3a: Damage to a player causes life loss.
-                if super::life::apply_damage_life_loss(
+                if super::life::apply_attributed_damage_life_loss(
                     state,
                     *player_id,
                     ctx.source_id,
