@@ -1756,7 +1756,7 @@ fn reject_pre_displaced_priority_miracle_answer(
             GameAction::CastSpellAsMiracle { .. }
             | GameAction::DecideOptionalEffect { accept: false },
         ) => priority_recipient_after_departure(state, Some(*displaced_player)) != *player,
-        // A player who left had their priority pass to the next player.
+        // Priority passed to the next player, before any other open offer.
         (
             WaitingFor::MiracleReveal {
                 player,
@@ -1764,9 +1764,11 @@ fn reject_pre_displaced_priority_miracle_answer(
                 ..
             },
             GameAction::Concede { player_id },
-        ) if player_id == player && displaced_player != player => {
-            priority_recipient_after_departure(state, Some(*displaced_player))
-                != players::next_player(state, *player)
+        ) if player_id == player => {
+            !state.pending_miracle_offers.is_empty()
+                || (displaced_player != player
+                    && priority_recipient_after_departure(state, Some(*displaced_player))
+                        != players::next_player(state, *player))
         }
         (
             WaitingFor::CastOffer {

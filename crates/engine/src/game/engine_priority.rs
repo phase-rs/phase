@@ -1646,7 +1646,10 @@ pub(super) fn flush_pending_priority_intercepts(
 /// player's hand (moved/exiled/destroyed between queue time and flush) are
 /// discarded without prompting — the reveal is offered "as you draw it" per
 /// CR 702.94a, and the card can no longer be revealed from hand.
-fn flush_pending_miracle_offer(state: &mut GameState, outgoing: WaitingFor) -> WaitingFor {
+pub(super) fn flush_pending_miracle_offer(
+    state: &mut GameState,
+    outgoing: WaitingFor,
+) -> WaitingFor {
     let WaitingFor::Priority {
         player: displaced_player,
     } = outgoing

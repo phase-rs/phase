@@ -277,7 +277,8 @@ fn consecutive_offers_keep_the_first_displaced_player() {
     assert_priority(runner.state(), P0);
 }
 
-/// CR 117.5: the player who leaves never had priority, so it doesn't pass on from them.
+/// CR 117.5 + CR 702.94a: the player who leaves never had priority, so it doesn't pass on from
+/// them, and P2 is asked about their own card before P0 has it.
 #[test]
 fn an_offered_player_who_concedes_leaves_the_displaced_player_priority() {
     let concede = |runner: &mut GameRunner| {
