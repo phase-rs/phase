@@ -1092,15 +1092,7 @@ function MultiplayerPageContent({
       const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
       const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { signal: watch.signal });
       if (!current()) return;
-      if (!lookup.ok && lookup.reason !== "not_found") {
-        showToast(lookup.reason === "password_required" ? t("lobbyView.passwordRequired") : lookup.message);
-        return;
-      }
-      if (lookup.ok && lookup.info.draft_metadata && lookup.info.is_p2p === true) {
-        showToast(t("page.p2pDraftSpectateUnsupported"));
-        return;
-      }
-      if (!lookup.ok || lookup.info.draft_metadata) {
+      if (!lookup.ok && lookup.reason === "not_found") {
         try {
           const serverUrl = import.meta.env.VITE_WS_URL ?? origin.url;
           const result = await probeDraftSpectator(serverUrl, normalizeSpectatorDraftCode(code), watch.signal);
@@ -1113,14 +1105,20 @@ function MultiplayerPageContent({
             navigate(`/draft-spectator?${spectatorParams.toString()}`);
             return;
           }
-          if (result.status === "failed" || lookup.ok) {
-            showToast((result.status === "failed" ? result.message : undefined) ?? draftT("spectator.errorGeneric"));
+          if (result.status === "failed") {
+            showToast(result.message ?? draftT("spectator.errorGeneric"));
             return;
           }
         } catch {
           if (current()) showToast(draftT("spectator.errorGeneric"));
           return;
         }
+      } else if (!lookup.ok) {
+        showToast(lookup.reason === "password_required" ? t("lobbyView.passwordRequired") : lookup.message);
+        return;
+      } else if (lookup.info.draft_metadata) {
+        watchDraft(lookup.info);
+        return;
       }
       const gameId = crypto.randomUUID();
       useGameStore.setState({ gameId });
