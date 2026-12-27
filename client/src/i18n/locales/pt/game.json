@@ -1711,8 +1711,11 @@
     },
     "outsideGame": {
       "title": "Escolher do Sideboard",
+      "titleRevealed": "Escolher entre Cartas Reveladas",
       "subtitleExact": "Escolha {{count}}",
-      "subtitleUpTo": "Escolha até {{count}}"
+      "subtitleUpTo": "Escolha até {{count}}",
+      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes",
+      "subtitleUpToDifferentNames": "Escolha até {{count}} com nomes diferentes"
     },
     "chooseFromZone": {
       "title": "Escolher Cartas",
@@ -2078,8 +2081,8 @@
     },
     "revealUntilBottom": {
       "title": "Coloque o resto no fundo",
-      "subtitle_one": "Coloque {{count}} card revelado no fundo do seu grimório",
-      "subtitle_other": "Coloque {{count}} cards revelados no fundo do seu grimório em qualquer ordem",
+      "subtitle_one": "Coloque {{count}} card no fundo do seu grimório",
+      "subtitle_other": "Coloque {{count}} cards no fundo do seu grimório em qualquer ordem",
       "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha"
     },
     "libraryArrangement": {
@@ -3036,6 +3039,7 @@
   "outsideGame": {
     "fromExile": "Do exílio",
     "fromCompanion": "Do companheiro",
+    "fromBasicLandSupply": "Do suprimento de terrenos básicos",
     "fromSideboard": "Do sideboard",
     "fromBoosterPack": "De um booster de {{setCode}}",
     "fromCubeBoosterPack": "De um booster do cube"

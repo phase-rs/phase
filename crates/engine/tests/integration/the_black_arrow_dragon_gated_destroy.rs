@@ -198,6 +198,7 @@ fn cast_the_black_arrow(target: ArrowTarget, prevent_damage: bool) -> (Zone, u32
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: engine::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(victim)],
             shield,
