@@ -63,8 +63,10 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
     const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
     const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
     if (effectsPace <= 0) return;
-    const state = useAnimationStore.getState().animationNewState ?? useGameStore.getState().gameState;
+    const committed = useGameStore.getState().gameState;
+    const state = useAnimationStore.getState().animationNewState ?? committed;
     const seat = resolvePileSeat(state, "library", event.data.player_id);
+    if ((committed?.players[seat]?.library?.length ?? 0) < 2) return;
     const library = state?.players[seat]?.library;
     if (!library || library.length < 2 || isLibraryCardRevealedToViewer(state, library[0], getPlayerId())) return;
     startLibraryRiffle(seat, 600 * Math.max(1, effectsPace), snapshotSeq);

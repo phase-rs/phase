@@ -155,16 +155,20 @@ it.each([
   expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(false);
 });
 
-it("never creates an anchor for a shuffle while the committed library is empty", () => {
-  seedBoard(false, 0);
-  render(tree());
-  act(() => useAnimationStore.getState().setAnimationNewState(boardState(false, 3)));
+it.each([0, 1])("does not riffle when the shuffle refills a committed %i-card library", (count) => {
+  seedBoard(false, count);
+  const { container } = render(tree());
+  const filled = boardState(false, 3);
+  act(() => useAnimationStore.getState().setAnimationNewState(filled));
   reportShuffle();
-  expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(true);
-  expect(document.querySelector('[data-library-pile="0"]')).toBeNull();
+  expect(container.querySelectorAll('[data-library-pile="0"]')).toHaveLength(count);
+  expect(riffle()).toBeNull();
 
-  now += 600;
-  seedBoard();
+  now += 100;
+  act(() => {
+    useGameStore.getState().commitEngineSnapshot({ state: filled, legalResult: buildLegalActionsResult(), seq });
+  });
+  expect(container.querySelector("[data-pile-count]")).toHaveTextContent("3");
   expect(riffle()).toBeNull();
   reportShuffle();
   expect(riffle()).toBeInTheDocument();
