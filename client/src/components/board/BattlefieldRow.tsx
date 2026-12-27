@@ -430,12 +430,16 @@ export function BattlefieldRow({
   let railLineWidth: number | "always" | undefined;
   if (usesDockedRailReserve) {
     const canFan = groups.some((group) => group.ids.some((id) => gameObjects?.[id]?.attachments.length));
+    const slotWidth = MAX_CARD_H * (fitted && largeCards ? 1.25 : 1)
+      * ((isArtCrop ? ART_CROP_AR : FULL_CARD_AR) + 2 * overhang.inline);
     railLineWidth = openPileGaps > 0 || canFan ? "always" : Math.ceil(
-      MAX_CARD_H * (fitted && largeCards ? 1.25 : 1) * (isArtCrop ? ART_CROP_AR : FULL_CARD_AR) * totalVisibleSlotWidth
-      + (totalVisibleCardSlots - 1) * ROW_GAP_PX + 2 * RAIL_CREATURE_EDGE_PX * viewportScale,
+      // Give every slot tap room, including the full sweep for classic, before any card taps.
+      slotWidth * totalVisibleSlotWidth + 2 * overhangFixedPx * totalVisibleCardSlots
+      + (totalVisibleCardSlots - 1) * ROW_GAP_PX + totalVisibleStagger + dividerPx
+      + 2 * RAIL_CREATURE_EDGE_PX * viewportScale,
     );
   }
- 
+
   /** The creature row's card height for a band, and whether its wrapped rows still overflow it. */
   const solveCreatureRow = (cw: number, ch: number, besideRail: boolean) => {
     const gap = ROW_GAP_PX;

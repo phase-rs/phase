@@ -91,6 +91,18 @@ export class GameObjectFactory extends Factory<GameObject> {
     return this.params({ tapped: true });
   }
 
+  asToken() {
+    return this.params({ is_token: true });
+  }
+
+  withCounters(counters: GameObject["counters"]) {
+    return this.params({ counters });
+  }
+
+  withCurrentStats(power: number, toughness: number) {
+    return this.params({ power, toughness });
+  }
+
   named(name: string) {
     return this.params({ name });
   }

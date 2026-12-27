@@ -1,4 +1,4 @@
-import { createContext, type RefObject, useLayoutEffect } from "react";
+import { createContext, type RefObject, useLayoutEffect, useRef } from "react";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
 import { screenScale } from "../utils/screenScale.ts";
@@ -36,17 +36,14 @@ export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachm
 /** Reach into the default desktop pane, independent of its rows and of first-run hints. */
 function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, parts: NodeListOf<Element>): number {
   const column = rail.querySelector("[data-corner-controls]");
-  const hint = column?.querySelector("[data-rail-nudge]");
-  // In the bottom-anchored column the hint lifts only the rail siblings above it.
-  const css = hint && column ? getComputedStyle(column) : null;
-  const hintSlot = hint && css ? hint.getBoundingClientRect().height
-    + (parseFloat(css.rowGap) || 0) * (Number(css.zoom) || 1) : 0;
   let reach = 0;
   for (const part of parts) {
     if (part.closest("[data-rail-nudge]")) continue;
     const { left, right, top, bottom, width, height } = part.getBoundingClientRect();
-    const drop = column?.contains(part) ? 0 : hintSlot;
-    if (width && height && top + drop < floor && bottom + drop > pane.top &&
+    // The hint is the first child of the bottom-anchored column. It can lift the siblings above
+    // that column, but not the controls inside it. Always count those siblings' horizontal reach.
+    const canLift = column !== null && !column.contains(part);
+    if (width && height && (canLift || (top < floor && bottom > pane.top)) &&
         (left + right) / 2 > pane.left + pane.width / 2) {
       reach = Math.max(reach, pane.right - left + RAIL_GAP_PX);
     }
@@ -61,6 +58,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
     if (!enabled || !area || !pane) return;
     const row = area.querySelector<HTMLElement>(CREATURE_YIELD);
     if (!row) return;
+    row.style.paddingLeft = ""; // The measured reserve can yield to either side.
     let rail: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => {
@@ -168,11 +166,18 @@ const holdsCard = (node: Node) =>
  * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
  */
 export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, countedCreatures: boolean): void {
+  const usesCountedReserve = useRef(countedCreatures);
+  const remeasureCreatures = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    usesCountedReserve.current = countedCreatures;
+    if (!countedCreatures) remeasureCreatures.current?.();
+  }, [countedCreatures]);
+
   useLayoutEffect(() => {
     const area = areaRef.current;
     if (!enabled || !area) return;
-    const rows = () => area.querySelectorAll<HTMLElement>("[data-rail-yield]");
-    const counted = (row: HTMLElement) => countedCreatures && row.matches(CREATURE_YIELD);
+    const rows = (creaturesOnly = false) => area.querySelectorAll<HTMLElement>(creaturesOnly ? CREATURE_YIELD : "[data-rail-yield]");
+    const counted = (row: HTMLElement) => usesCountedReserve.current && row.matches(CREATURE_YIELD);
     let rail: HTMLElement | null = null;
     let frame = 0;
     const schedule = () => {
@@ -189,7 +194,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const changed = new MutationObserver((records) => {
       if (!onlyFadingPictures(records)) schedule();
     });
-    const reserve = () => {
+    const reserve = (creaturesOnly = false) => {
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
         changed.disconnect();
@@ -204,7 +209,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // A part can change width inside a column that keeps its own (the status line's words).
       for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
-      for (const row of rows()) {
+      const measuredRows = rows(creaturesOnly);
+      for (const row of measuredRows) {
         resized.observe(row);
         const cards = row.querySelectorAll(CARD_SURFACES);
         for (const card of cards) resized.observe(card);
@@ -242,7 +248,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         delete row.dataset.railCrowded;
       }
       // Where the support cards' own width would push the row's end back under the rail, let them wrap.
-      for (const row of rows()) {
+      for (const row of measuredRows) {
         const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
         if (middle && row.dataset.railPadded !== undefined && middle.scrollWidth > middle.clientWidth + 1) {
           row.dataset.railCrowded = "";
@@ -316,10 +322,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 
     resized.observe(area);
+    remeasureCreatures.current = () => reserve(true);
     reserve();
     // The rail mounts after the board on a fresh load.
     schedule();
     return () => {
+      remeasureCreatures.current = null;
       resized.disconnect();
       changed.disconnect();
       arrived.disconnect();
@@ -337,5 +345,5 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       plate?.style.removeProperty("--rail-drop");
       plate?.style.removeProperty("scale");
     };
-  }, [areaRef, enabled, seat, countedCreatures]);
+  }, [areaRef, enabled, seat]);
 }

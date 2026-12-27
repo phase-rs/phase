@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from "@playwright/test";
-import { addBear, creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, withManyLinkedExiles } from "./railFixture";
+import { creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, staggeredBoard, withManyLinkedExiles } from "./railFixture";
 
 const docked = `${creatureRow}[data-rail-padded="dock"]`;
 const budget = `${creatureRow} [data-rail-line-width]`;
@@ -11,7 +11,7 @@ const OBSERVE_MS = 1_600;
 type Layout = { padding: string; sizes: string; lines: string };
 type Trace = {
   layouts: Layout[]; changedAt: number; sampledAt: number; sawHint: boolean;
-  signal: string; firstSignalAt: number; signalFrames: number; overlaps: string[]; lastOverlaps: string[];
+  signal: string; firstSignalAt: number; signalFrames: number; overlaps: string[];
 };
 type TraceWindow = Window & { __creatureTrace: Trace };
 
@@ -20,7 +20,7 @@ async function recordCreatureLayout(page: Page) {
     if (window !== window.top) return;
     const trace: Trace = {
       layouts: [], changedAt: 0, sampledAt: 0, sawHint: false,
-      signal: "", firstSignalAt: 0, signalFrames: 0, overlaps: [], lastOverlaps: [],
+      signal: "", firstSignalAt: 0, signalFrames: 0, overlaps: [],
     };
     (window as unknown as TraceWindow).__creatureTrace = trace;
     const visibleBox = (element: Element) => {
@@ -83,19 +83,23 @@ async function recordCreatureLayout(page: Page) {
         return box ? [box] : [];
       });
       const surfaces = row.querySelectorAll("[data-permanent-card], [data-exile-ghost], [data-attach-peek], [data-attachment-control]");
-      trace.lastOverlaps = Array.from(surfaces).flatMap((surface) => {
+      surfaces.forEach((surface) => {
         const box = visibleBox(surface);
-        return box && controls.some((part) =>
+        if (box && controls.some((part) =>
           Math.min(box.right, part.right) - Math.max(box.left, part.left) > 0.5 &&
-          Math.min(box.bottom, part.bottom) - Math.max(box.top, part.top) > 0.5)
-          ? [surface.getAttribute("data-permanent-card") ?? surface.outerHTML.slice(0, 100)] : [];
+          Math.min(box.bottom, part.bottom) - Math.max(box.top, part.top) > 0.5)) {
+          const overlap = surface.getAttribute("data-permanent-card") ?? surface.outerHTML.slice(0, 100);
+          if (!trace.overlaps.includes(overlap)) trace.overlaps.push(overlap);
+        }
       });
-      const signal = trace.signal && document.querySelector(trace.signal);
+      const signal = trace.signal && row.querySelector(trace.signal);
       if (signal) {
         trace.firstSignalAt ||= trace.sampledAt;
         trace.signalFrames++;
-        if (!visibleBox(signal)) trace.overlaps.push(`clipped: ${trace.signal}`);
-        for (const overlap of trace.lastOverlaps) if (!trace.overlaps.includes(overlap)) trace.overlaps.push(overlap);
+      }
+      if (trace.firstSignalAt && (!signal || !visibleBox(signal))) {
+        const lost = `missing or clipped: ${trace.signal}`;
+        if (!trace.overlaps.includes(lost)) trace.overlaps.push(lost);
       }
     };
     next();
@@ -113,7 +117,7 @@ async function arm(page: Page, signal: string) {
   }, signal);
 }
 
-async function expectSteady(page: Page, { hint = false, signal = false, checkFit = true } = {}) {
+async function expectSteady(page: Page, { hint = false, signal = false, keepGutter = false } = {}) {
   const started = await page.evaluate(() => performance.now());
   await expect.poll(() => page.evaluate(({ started, hint, signal, duration }) => {
     const trace = (window as unknown as TraceWindow).__creatureTrace;
@@ -121,16 +125,14 @@ async function expectSteady(page: Page, { hint = false, signal = false, checkFit
       trace.sampledAt >= Math.max(started, trace.firstSignalAt) + duration;
   }, { started, hint, signal, duration: OBSERVE_MS })).toBe(true);
   const trace = await page.evaluate(() => (window as unknown as TraceWindow).__creatureTrace);
-  if (checkFit) {
-    for (const metric of ["padding", "sizes", "lines"] as const) {
-      const values = trace.layouts.map((layout) => layout[metric]);
-      const transitions = values.filter((value, i) => i === 0 || value !== values[i - 1]);
-      expect(transitions).toEqual([...new Set(transitions)]);
-    }
-    expect(trace.sampledAt - trace.changedAt).toBeGreaterThanOrEqual(600);
+  for (const metric of ["padding", "sizes", "lines"] as const) {
+    const values = trace.layouts.map((layout) => layout[metric]);
+    const transitions = values.filter((value, i) => i === 0 || value !== values[i - 1]);
+    expect(transitions).toEqual([...new Set(transitions)]);
+    if (keepGutter && metric === "padding") expect(transitions).toHaveLength(1);
   }
-  expect(trace.lastOverlaps).toEqual([]);
-  if (signal) expect(trace.overlaps).toEqual([]);
+  expect(trace.sampledAt - trace.changedAt).toBeGreaterThanOrEqual(600);
+  expect(trace.overlaps).toEqual([]);
 }
 
 test.use({ viewport: desktop });
@@ -151,55 +153,80 @@ test("creatures 21 through 24 arrive clear of the dock without returning to a pr
   for (let count = 21; count <= 24; count++) {
     lastId = state.next_object_id;
     await arm(page, card(lastId));
-    state = addBear(state, count);
+    state = crowdedBoard(count);
     deliver({ ...state }, []);
     await expect(page.locator(card(lastId))).toBeAttached();
     await expectSteady(page, { signal: true });
   }
   const tapped = `${card(lastId)}[data-tap-angle="8"]`;
   await arm(page, tapped);
-  deliver({ ...state, objects: { ...state.objects, [lastId]: { ...state.objects[lastId], tapped: true } } },
-    [{ type: "PermanentTapped", data: { object_id: lastId } }]);
+  deliver({ ...crowdedBoard(24, true) }, [{ type: "PermanentTapped", data: { object_id: lastId } }]);
   await expect(page.locator(tapped)).toBeVisible();
-  await expectSteady(page, { signal: true, checkFit: false });
+  await expectSteady(page, { signal: true, keepGutter: true });
 });
 
 test("opening a short creature pile makes room beside the dock", async ({ page }) => {
+  await recordCreatureLayout(page);
   await openRailBoard(page, crowdedBoard(4), { dismissedFlowHelpNudge: true });
   await expect(page.locator(docked)).toHaveCount(0);
+  await expectSteady(page);
+  const expanded = `${creatureRow} [data-expanded-groups]`;
+  await arm(page, `${expanded} [data-permanent-card='3001']`);
   await page.locator(creatureRow).getByRole("button", { name: "Expand Grizzly Bears group" }).click();
-  await expect(page.locator(`${creatureRow} [data-expanded-groups]`)).toBeVisible();
+  await expect(page.locator(expanded)).toBeVisible();
   await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page, { signal: true });
+});
+
+test("four staggered creature piles include their offsets and stay clear of the dock", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await recordCreatureLayout(page);
+  const { deliver } = await openRailBoard(page, staggeredBoard(1), {
+    dismissedFlowHelpNudge: true, tapRotation: "classic",
+  });
+  await expect(page.locator(budget)).toHaveAttribute("data-rail-line-width", /^\d+$/);
+  const singleWidth = Number(await page.locator(budget).getAttribute("data-rail-line-width"));
+  // Four unshrunk 200×150 faces must have room to reach their diagonal in a quarter turn.
+  expect(singleWidth).toBeGreaterThanOrEqual(4 * Math.hypot(200, 150));
+  await expectSteady(page);
+  const pile = `${creatureRow} [data-staggered-group]`;
+  await arm(page, `${pile} [data-permanent-card='1065']`);
+  deliver({ ...staggeredBoard(4) }, []);
+  await expect(page.locator(pile)).toHaveCount(4);
+  await expect(page.locator(budget)).toHaveAttribute("data-rail-line-width", String(singleWidth + 4 * 3 * 20));
+  await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page, { signal: true });
 });
 
 test("a creature and its attachments stay clear when their fan opens", async ({ page }) => {
   await recordCreatureLayout(page);
   await openRailAttachmentBoard(page, 1050, 32);
   const host = page.locator(card(1050));
-  const gutter = await page.locator(docked).evaluate((row) => (row as HTMLElement).style.paddingRight);
-  await arm(page, "[data-attachment-fan]");
+  const peek = `${card(1050)} > [data-attach-peek]`;
+  await expect(page.locator(docked)).toBeVisible();
+  await expect(page.locator(peek)).toBeVisible();
+  await expectSteady(page);
+  await arm(page, peek);
   await host.getByRole("button", { name: "Show 31 hidden attached cards" }).click();
-  const fan = page.locator("[data-attachment-fan]");
-  await expect(fan.locator("[data-object-id]")).toHaveCount(33);
-  await expect(page.locator(docked)).toHaveCSS("padding-right", gutter);
-  await expectSteady(page, { signal: true, checkFit: false });
+  await expect(page.locator("[data-attachment-fan]")).toBeVisible();
+  await expectSteady(page, { signal: true, keepGutter: true });
 });
 
 test("many linked exiles do not feed back into the creature gutter", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 768 });
   await recordCreatureLayout(page);
-  const state = crowdedBoard(16);
-  const { deliver } = await openRailBoard(page, withManyLinkedExiles(state, 1050, 1), { dismissedFlowHelpNudge: true });
+  const state = withManyLinkedExiles(16, 1050, 1);
+  const { deliver } = await openRailBoard(page, state, { dismissedFlowHelpNudge: true });
   const host = page.locator(card(1050));
-  const ghost = `${card(1050)} [data-exile-ghost='${state.next_object_id}']`;
+  const ghost = `${card(1050)} [data-exile-ghost='${state.exile[0]}']`;
   await expect(page.locator(ghost)).toBeVisible();
-  const gutter = await page.locator(docked).evaluate((row) => (row as HTMLElement).style.paddingRight);
+  await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page);
   await arm(page, `${card(1050)} [aria-label="+31 more exiled"]`);
-  deliver({ ...withManyLinkedExiles(state, 1050, 32) }, []);
+  deliver({ ...withManyLinkedExiles(16, 1050, 32) }, []);
   await expect(host.getByLabel("+31 more exiled")).toBeInViewport();
   await expect(host.locator(":scope > [data-exile-ghost]")).toHaveCount(1);
-  await expect(page.locator(docked)).toHaveCSS("padding-right", gutter);
-  await expectSteady(page, { signal: true, checkFit: false });
+  await expectSteady(page, { signal: true, keepGutter: true });
 });
 
 test("a custom action rail does not use the counted creature reserve", async ({ page }) => {

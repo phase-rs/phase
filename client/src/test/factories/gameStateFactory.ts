@@ -1290,6 +1290,29 @@ export class GameStateFactory extends Factory<GameState> {
     });
   }
 
+  withCommandZone(...ids: ObjectId[]) {
+    return this.params({ command_zone: ids });
+  }
+
+  /** Link battlefield objects already supplied to withObjects in both directions. */
+  withAttachments(host: ObjectId, ...ids: ObjectId[]) {
+    return this.afterBuild((state) => {
+      state.objects[host] = { ...state.objects[host], attachments: ids };
+      for (const id of ids) state.objects[id] = { ...state.objects[id], attached_to: { type: "Object", data: host } };
+    });
+  }
+
+  /** Put the supplied exile objects in the shared zone and publish their source links. */
+  withTrackedExiles(source: ObjectId, ...ids: ObjectId[]) {
+    return this.afterBuild((state) => {
+      state.exile.push(...ids);
+      state.exile_links = [...(state.exile_links ?? []),
+        ...ids.map((exiled_id) => ({ exiled_id, source_id: source, kind: "TrackedBySource" as const }))];
+      const linked = state.derived?.linked_exile_ids;
+      state.derived = { ...state.derived, linked_exile_ids: { ...linked, [source]: [...(linked?.[source] ?? []), ...ids] } };
+    });
+  }
+
   withActivationPreviewText(text: NonNullable<DerivedViews["activation_preview_text"]>) {
     return this.params({ derived: { activation_preview_text: text } });
   }

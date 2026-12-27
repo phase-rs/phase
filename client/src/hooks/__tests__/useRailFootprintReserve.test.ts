@@ -26,7 +26,7 @@ function board() {
   vi.spyOn(area, "getBoundingClientRect").mockReturnValue(paneBox);
   const rowBox = vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 325, 1000, 125));
   const cardBox = vi.spyOn(face, "getBoundingClientRect").mockReturnValue(new DOMRect(110, 365, 80, 60));
-  return { ref: { current: area }, row, face, rowBox, cardBox };
+  return { ref: { current: area }, row, face, rail, rowBox, cardBox };
 }
 
 describe("useDockedRailReserve", () => {
@@ -61,15 +61,52 @@ describe("useDockedRailReserve", () => {
     expect(row.dataset.railPadded).toBeUndefined();
   });
 
+  it("reserves a control whose top crosses the creature pane floor only when the hint lifts it", async () => {
+    const { ref, row, rail } = board();
+    const control = rail.firstElementChild!;
+    const controlBox = vi.mocked(control.getBoundingClientRect);
+    controlBox.mockReturnValue(new DOMRect(850, 510, 150, 70));
+    const column = rail.appendChild(document.createElement("div"));
+    column.dataset.cornerControls = "";
+    const hint = document.createElement("div");
+    hint.dataset.railNudge = "flow";
+    vi.spyOn(hint, "getBoundingClientRect").mockReturnValue(new DOMRect(620, 510, 380, 80));
+    const hintButton = hint.appendChild(document.createElement("button"));
+    vi.spyOn(hintButton, "getBoundingClientRect").mockReturnValue(new DOMRect(620, 450, 380, 30));
+
+    renderHook(() => useDockedRailReserve(ref, true, 0));
+    expect(row.style.paddingRight).toBe("200px");
+    await act(async () => {
+      column.prepend(hint);
+      controlBox.mockReturnValue(new DOMRect(850, 430, 150, 70));
+    });
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("200px");
+    await act(async () => {
+      hint.remove();
+      controlBox.mockReturnValue(new DOMRect(850, 510, 150, 70));
+    });
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("200px");
+  });
+
   it("hands the creature gutter back to measured overlap and reclaims it without stale padding", () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
     const { ref, row, cardBox } = board();
     cardBox.mockReturnValue(new DOMRect(865, 365, 80, 60));
+    row.insertAdjacentHTML("afterend", "<div data-rail-yield><div data-board-surface></div></div>");
+    const support = row.nextElementSibling as HTMLElement;
+    vi.spyOn(support, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 340, 1000, 100));
+    vi.spyOn(support.firstElementChild!, "getBoundingClientRect").mockReturnValue(new DOMRect(865, 365, 80, 60));
     const { rerender } = renderHook(({ docked }) => {
       useDockedRailReserve(ref, docked, 0);
       useRailFootprintReserve(ref, true, 0, docked);
     }, { initialProps: { docked: true } });
     expect(row.style.paddingRight).toBe("200px");
+    expect(support.style.paddingRight).toBe("158px");
+    // Clearing and restoring support would disturb its already measured fit, even if the final padding matched.
+    const supportChanges = new MutationObserver(() => {});
+    supportChanges.observe(support, { attributes: true, attributeFilter: ["style"] });
     rerender({ docked: false });
     expect(row.style.paddingRight).toBe("158px");
     expect(row.dataset.railPadded).not.toBe("dock");
@@ -78,5 +115,7 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("200px");
     expect(row.style.paddingLeft).toBe("");
     expect(row.dataset.railPadded).toBe("dock");
+    expect(supportChanges.takeRecords()).toEqual([]);
+    supportChanges.disconnect();
   });
 });

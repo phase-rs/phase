@@ -20,15 +20,14 @@ const bear = gameObjectFactory.creature().named("Grizzly Bears").withCost(["Gree
   .params({ card_types: { subtypes: ["Bear"] } });
 const island = gameObjectFactory.land().named("Island")
   .params({ card_types: { supertypes: ["Basic"], subtypes: ["Island"] } });
-const commander = gameObjectFactory.commander().named("Isamaru, Hound of Konda").withCost(["White"]).colored("White")
-  .params({ card_types: { subtypes: ["Dog"] } }).withId(1090)
-  .build({ power: 2, toughness: 2, base_power: 2, base_toughness: 2 });
+const commander = gameObjectFactory.commander().creature(2, 2).named("Isamaru, Hound of Konda").withCost(["White"]).colored("White")
+  .params({ card_types: { subtypes: ["Dog"] } }).withId(1090).build();
 const aura = gameObjectFactory.enchantment().named("Holy Strength").withCost(["White"]).colored("White")
   .params({ card_types: { subtypes: ["Aura"] } });
 // Keep the original cold-load board shape; assertions only look at the creature band.
 const artifacts = ["Sol Ring", "Arcane Signet", "Mind Stone", "Fellwar Stone", "Thought Vessel", "Prismatic Lens", "Commander's Sphere"]
   .map((name, i) => gameObjectFactory.artifact().withId(1080 + i).named(name)
-    .withCost([], i === 0 ? 1 : i === 6 ? 3 : 2).build({ counters: { charge: i + 1 } }));
+    .withCost([], i === 0 ? 1 : i === 6 ? 3 : 2).withCounters({ charge: i + 1 }).build());
 const database = Object.fromEntries([bear.build(), island.build(), commander, aura.build(), ...artifacts].map((card) => [
   card.name.toLowerCase(), {
     name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
@@ -39,38 +38,49 @@ const database = Object.fromEntries([bear.build(), island.build(), commander, au
   },
 ]));
 
-function counterBear(id: number, count: number, owner = 0) {
-  return bear.withId(id).ownedBy(owner).build({ power: 2 + count, toughness: 2 + count, counters: { P1P1: count } });
+function counterBear(id: number, count: number) {
+  return bear.withId(id).withCurrentStats(2 + count, 2 + count).withCounters({ P1P1: count });
 }
 
-// Four tokens share one slot. Distinct current P/T keeps the other Bears separate.
-export function crowdedBoard(creatures: number): GameState {
+const firstExtraId = 5005;
+
+function railBoardFactory(own: GameObject[], extra: GameObject[] = []) {
   const hand = Array.from({ length: 5 }, (_, i) => (i % 2 ? bear : island).withId(5000 + i).inHand().build());
-  const own = Array.from({ length: creatures - 4 }, (_, i) => counterBear(1050 + i, i + 1));
-  const tokens = Array.from({ length: 4 }, (_, i) => bear.withId(3000 + i).build({ is_token: true }));
   const lands = [0, 1].flatMap((owner) => Array.from({ length: owner ? 3 : 11 }, (_, i) =>
-    island.withId(1000 + owner * 100 + i).ownedBy(owner).build({ counters: !owner && i < 5 ? {} : { charge: i + 1 } })));
+    island.withId(1000 + owner * 100 + i).ownedBy(owner).withCounters(!owner && i < 5 ? {} : { charge: i + 1 }).build()));
   return gameStateFactory.commander().onTurn(5).activePlayer(0).priority(0)
     .withPlayers(playerFactory.withId(0).withLife(40).withHand(...hand.map((card) => card.id)).build(),
       playerFactory.withId(1).withLife(40).build())
-    .withObjects(...lands, ...own, ...artifacts, ...tokens, counterBear(1150, 1, 1), counterBear(1151, 2, 1), ...hand, commander)
-    .build({ command_zone: [commander.id], next_object_id: 9000, priority_passing_modes: { 0: "FullControl" } });
+    .withObjects(...lands, ...own, ...artifacts, counterBear(1150, 1).ownedBy(1).build(),
+      counterBear(1151, 2).ownedBy(1).build(), ...hand, commander, ...extra)
+    .withCommandZone(commander.id).params({ priority_passing_modes: { 0: "FullControl" } });
 }
 
-export function addBear(state: GameState, count: number): GameState {
-  const id = state.next_object_id;
-  return { ...state, next_object_id: id + 1, battlefield: [...state.battlefield, id], objects: { ...state.objects, [id]: counterBear(id, count) } };
+// Four tokens share one slot. Distinct current P/T keeps the other Bears separate.
+function crowdedCreatures(creatures: number, tapLast = false) {
+  const own = Array.from({ length: creatures - 4 }, (_, i) => {
+    const card = counterBear(i < 16 ? 1050 + i : firstExtraId + i - 16, i + 1);
+    return (tapLast && i === creatures - 5 ? card.tapped() : card).build();
+  });
+  const tokens = Array.from({ length: 4 }, (_, i) => bear.withId(3000 + i).asToken().build());
+  return [...own, ...tokens];
 }
 
-export function withManyLinkedExiles(state: GameState, host: number, count: number): GameState {
-  const exiled = Array.from({ length: count }, (_, i) => bear.withId(state.next_object_id + i).ownedBy(1).inExile().build());
-  const ids = exiled.map((card) => card.id);
-  return {
-    ...state, next_object_id: state.next_object_id + count, exile: [...state.exile, ...ids],
-    objects: { ...state.objects, ...Object.fromEntries(exiled.map((card) => [card.id, card])) },
-    exile_links: ids.map((exiled_id) => ({ exiled_id, source_id: host, kind: "TrackedBySource" })),
-    derived: { ...state.derived, linked_exile_ids: { [host]: ids } },
-  };
+export function crowdedBoard(creatures: number, tapLast = false): GameState {
+  return railBoardFactory(crowdedCreatures(creatures, tapLast)).build();
+}
+
+export function staggeredBoard(copies: number): GameState {
+  const piles = Array.from({ length: 4 }, (_, pile) => Array.from({ length: copies }, (_, member) =>
+    counterBear(1050 + pile * 4 + member, pile + 1).build())).flat();
+  return railBoardFactory(piles).build();
+}
+
+export function withManyLinkedExiles(creatures: number, host: number, count: number): GameState {
+  const own = crowdedCreatures(creatures);
+  const start = Math.max(firstExtraId - 1, ...own.map((card) => card.id)) + 1;
+  const exiled = Array.from({ length: count }, (_, i) => bear.withId(start + i).ownedBy(1).inExile().build());
+  return railBoardFactory(own, exiled).withTrackedExiles(host, ...exiled.map((card) => card.id)).build();
 }
 
 export async function openRailBoard(page: Page, state: GameState, preferences: Record<string, unknown> = {},
@@ -84,15 +94,10 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
 }
 
 export async function openRailAttachmentBoard(page: Page, host: number, count: number) {
-  const state = crowdedBoard(8);
-  const cards = Array.from({ length: count }, (_, i) => aura.withId(state.next_object_id + i)
-    .build({ attached_to: { type: "Object", data: host } }));
+  const cards = Array.from({ length: count }, (_, i) => aura.withId(firstExtraId + i).build());
   const ids = cards.map((card) => card.id);
-  await openRailBoard(page, {
-    ...state, next_object_id: state.next_object_id + count, battlefield: [...state.battlefield, ...ids],
-    objects: { ...state.objects, ...Object.fromEntries(cards.map((card) => [card.id, card])),
-      [host]: { ...state.objects[host], attachments: ids } },
-  }, { dismissedFlowHelpNudge: true }, {
+  const state = railBoardFactory(crowdedCreatures(8), cards).withAttachments(host, ...ids).build();
+  await openRailBoard(page, state, { dismissedFlowHelpNudge: true }, {
     waitingForKind: { code: "choose", terminal: false, simultaneous: null },
     authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [], attachmentFans: {},
     availability: { type: "inputRequired" },
