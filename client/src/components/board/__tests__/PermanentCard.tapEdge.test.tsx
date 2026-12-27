@@ -215,13 +215,16 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });
 
-  it("does not dim a phasing-out card before its sweep begins", async () => {
+  it("starts the phase-out sweep when the banner root fades, before it unmounts", async () => {
     vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const island = useGameStore.getState().gameState!.objects[7];
     const { container } = render(<PermanentCard objectId={7} />);
     const opacity = drawn.card.animate?.opacity;
     render(<TurnBanner />);
     act(() => useUiStore.setState({ showTurnBanner: true }));
+    const banner = screen.getByRole("status");
+    await advanceMotionTime(350);
+    expect(banner.style.opacity).toBe("1");
     await act(async () => {
       await processRemoteUpdate({
         state: gameStateFactory.withObjects({
@@ -240,13 +243,13 @@ describe("PermanentCard tap edges", () => {
       // would have elapsed.
       vi.advanceTimersByTime(500);
     });
-    expect(screen.getByRole("status")).toBeInTheDocument();
     expect(drawn.card.animate?.opacity).toBe(opacity);
-    expect(container.querySelector("[data-phasing-sweep]")).toBeNull();
-    for (let elapsed = 0; elapsed < 1_400 && screen.queryByRole("status"); elapsed += 50) {
-      await advanceMotionTime(50);
+    for (let elapsed = 0; elapsed < 500 && banner.style.opacity !== "0"; elapsed += 10) {
+      expect(container.querySelector("[data-phasing-sweep]")).toBeNull();
+      await advanceMotionTime(10);
     }
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(banner.style.opacity).toBe("0");
+    expect(banner).toBeInTheDocument();
     expect(container.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });

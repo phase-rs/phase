@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion, type AnimationDefinition } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { turnBannerPaint } from "../../animation/phasingCues";
@@ -50,14 +50,20 @@ export function TurnBanner() {
     setPunchInScale(titleElement ? fitScaleFor(titleElement, PUNCH_IN_SCALE) : 1);
   }, [titleElement, turnBannerText]);
 
-  // The root stays mounted through AnimatePresence's exit. Only a renderer
-  // that can paint the banner reserves the beat for a show in the same commit.
+  // Reserve on show; release when the root fades, even if descendants are
+  // still exiting. Unmount also releases if the fade never completes.
   const suppressed = startingRoll || choosingHand;
   const bannerRoot = useRef<HTMLDivElement | null>(null);
   const bannerRef = useCallback((node: HTMLDivElement | null) => {
     bannerRoot.current = node;
     turnBannerPaint.setState(node !== null, true);
   }, []);
+  const onBannerAnimationComplete = (played: AnimationDefinition) => {
+    if (typeof played === "object" && "opacity" in played && played.opacity === 0
+        && !useUiStore.getState().showTurnBanner) {
+      turnBannerPaint.setState(false, true);
+    }
+  };
   useLayoutEffect(() => {
     if (suppressed) return;
     const unsubscribe = useUiStore.subscribe((state, previous) => {
@@ -106,6 +112,7 @@ export function TurnBanner() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
+            onAnimationComplete={onBannerAnimationComplete}
             transition={{ duration: 0.2 }}
           >
             <div className="absolute inset-0 bg-black/50" />
@@ -143,6 +150,7 @@ export function TurnBanner() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
+          onAnimationComplete={onBannerAnimationComplete}
           transition={{ duration: TURN_BANNER_FADE_MS / 1000 }}
         >
           {/* Dark overlay */}
