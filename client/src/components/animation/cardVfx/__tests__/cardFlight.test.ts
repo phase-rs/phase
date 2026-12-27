@@ -222,32 +222,47 @@ it("releases a committed board flight at landing, before dispose and any later a
   expect(complete).toHaveBeenCalledTimes(1);
 });
 
-it("WebGL closes after the front turn, keeps the weighted press and releases on the same frame", () => {
+it("WebGL closes after the turn by the first 30 Hz press frame, samples its art, keeps the six-mana press, and releases on schedule", () => {
+  useGameStore.setState({ gameState: buildGameState({ derived: { mana_values: { [X]: 6 } } }) });
+  const tick = 1000 / 30;
+  const pace = 5 * tick / (BOARD_LAND_MS + BOARD_LAND_PRESS_PEAK_MS);
   const front = new Texture(document.createElement("img"));
-  const art = { ...TO, x: TO.x - 7, w: TO.w - 12, h: TO.h - 30 };
+  const art = { ...TO, x: TO.x - 7, y: TO.y + 4, w: 56, h: 28 };
   const board = {
     mode: "resolve-permanent" as const, signal: new AbortController().signal, complete: vi.fn(),
     artAim: (image: HTMLImageElement | null | undefined) => image === front.image ? { pose: art, imageAspect: 1.37 } : null,
   };
-  const flight = fly({ from: "Hand", to: "Battlefield", ownerId: 1 }, { aim: () => own(TO), front, flip: "toFront", board });
+  const flight = fly({ from: "Hand", to: "Battlefield", ownerId: 1 }, { aim: () => own(TO), front, flip: "toFront", board, pace });
   const mesh = card(flight.host);
+  const { uFrontCrop, uFrontCenter, uSize } = mesh.material.uniforms;
   flight.frame(0);
   expect(flight.flight.currentState().flip).toBe(Math.PI);
-  flight.frame(BOARD_LAND_MS * 0.7);
+  flight.frame(tick);
+  flight.frame(2 * tick);
+  flight.frame(3 * tick);
   expect(flight.flight.currentState().flip).toBeGreaterThan(0);
-  expect(mesh.material.uniforms.uFrontCrop.value.toArray()).toEqual([1, 1]);
-  const last = BOARD_LAND_MS + BOARD_LAND_PRESS_MS - 0.001;
-  expect(flight.frame(last)).toBe(true);
+  expect(uFrontCrop.value.toArray()).toEqual([1, 1]);
+  expect(uFrontCenter.value.toArray()).toEqual([0.5, 0.5]);
+  flight.frame(4 * tick);
   expect(flight.flight.currentState().flip).toBe(0);
-  expect(mesh.position.x).toBeCloseTo(art.x, 3);
-  expect(mesh.position.y).toBeCloseTo(-art.y, 3);
-  expect(mesh.scale.x).toBeCloseTo(art.w, 3);
-  expect(mesh.scale.y).toBeCloseTo(art.h, 3);
-  expect(mesh.material.uniforms.uFrontCrop.value.y).toBeLessThan(0.45);
+  expect(uSize.value.x).toBeGreaterThan(art.w);
+  expect(flight.frame(5 * tick)).toBe(true); // First press paint, at peak pressure.
+  // The 90° tile rotates the squash axes; the art centre moves with the press.
+  expect(mesh.position.x).toBeCloseTo(TO.x + (art.x - TO.x) * 0.93, 5);
+  expect(mesh.position.y).toBeCloseTo(-(TO.y + (art.y - TO.y) * 1.04), 5);
+  expect(mesh.scale.x).toBeCloseTo(art.w * 1.04, 5);
+  expect(mesh.scale.y).toBeCloseTo(art.h * 0.93, 5);
+  expect(uFrontCrop.value.x).toBeCloseTo(0.8402, 5);
+  expect(uFrontCrop.value.y).toBeCloseTo(0.4402 * 1.37 / (art.w / art.h), 5);
+  expect(uFrontCenter.value.x).toBeCloseTo(0.5, 5);
+  expect(uFrontCenter.value.y).toBeCloseTo(1 - 0.3348, 5);
+  expect(flight.frame(6 * tick)).toBe(true);
+  expect(uSize.value.x).toBeCloseTo(art.w, 5);
+  expect(uSize.value.y).toBeCloseTo(art.h, 5);
   expect(flight.releases).toEqual([]);
-  expect(flight.frame(last + 1)).toBe(false);
+  expect(flight.frame(7 * tick)).toBe(false);
   expect(flight.releases).toEqual(["land"]);
-  flight.flight.dispose();
+  flight.flight.dispose(false);
 });
 
 it("fades a committed resolve-spell board flight to 0.7 scale with no press, touchdown or dust, releasing once at its duration", () => {

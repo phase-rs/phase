@@ -67,7 +67,7 @@ it.each([
   const tilePose: CardPose = { x: 300, y: 500, w: 128 * zoom, h: 96 * zoom, angleDeg };
   const angle = angleDeg * Math.PI / 180;
   const artPose = { ...tilePose, x: 300 - 6 * zoom * Math.sin(angle), y: 500 + 6 * zoom * Math.cos(angle), w: 110 * zoom, h: 60 * zoom };
-  const amount = arrivalCropAmount(389, 280, 110);
+  const amount = arrivalCropAmount(1);
   const { box, uv } = arrivalCrop(tilePose, tilePose, { pose: artPose, imageAspect: 1.37 }, amount);
   const dx = box.x + box.w / 2 - tilePose.w / 2;
   const dy = box.y + box.h / 2 - tilePose.h / 2;

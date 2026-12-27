@@ -116,6 +116,33 @@ function jsonResponse(value: unknown, status = 200): Response {
 }
 
 describe("speculative landing metadata", () => {
+  it("serves both ordinary readers that join immediately after a speculative skip", async () => {
+    const { warmCardPrintingMetadata, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+    const oracle = "cccccccc-0000-4000-8000-000000000000";
+    const shard = printingsShardUrl(printingsShardKey(oracle)!);
+    const printing = validPrintingEntry();
+    const fetch = vi.fn(async (url: string) =>
+      url === shard ? jsonResponse({ [oracle]: [printing] }) : jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+
+    let ordinary: Promise<PrintingEntry[][]> | undefined;
+    let online = true;
+    const warming = warmCardPrintingMetadata(oracle, () => {
+      if (online) return true;
+      // The slot checks this guard just before skipping, so these callers run
+      // after the skip decision but before ordinary promise-settlement cleanup.
+      queueMicrotask(() => {
+        ordinary = Promise.all([loadOraclePrintings(oracle), loadOraclePrintings(oracle)]);
+      });
+      return false;
+    });
+    online = false;
+
+    await warming;
+    expect(await ordinary).toEqual([[printing], [printing]]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(shard);
+  });
+
   it("drops an offline queued read without poisoning a later online retry", async () => {
     const { warmCardPrintingMetadata, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
     const blockerA = "aaaaaaaa-0000-4000-8000-000000000000";

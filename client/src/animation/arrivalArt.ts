@@ -97,9 +97,9 @@ const ART = { x: 0.5, y: 0.3348, w: 0.8402, h: 0.4402 };
 interface Box { x: number; y: number; w: number; h: number }
 export interface ArrivalCrop { box: Box; uv: Box; amount: number }
 
-export function arrivalCropAmount(elapsed: number, flightMs: number, pressMs: number): number {
-  const begin = flightMs * 0.72; // after the WebGL back-to-front turn
-  const t = Math.min(1, Math.max(0, (elapsed - begin) / (flightMs + pressMs * 0.8 - begin)));
+/** Close between the end of the front turn and touchdown, before any press frame. */
+export function arrivalCropAmount(travel: number): number {
+  const t = Math.max(0, (travel - 0.72) / (1 - 0.72));
   return t * t * (3 - 2 * t);
 }
 

@@ -193,7 +193,7 @@ export function CastArcAnimation({
         departureRef.current.style.opacity = String(1 - faded);
       }
       if (artAim && picture) {
-        const amount = arrivalCropAmount(elapsed, duration, pressMs);
+        const amount = arrivalCropAmount(t);
         const image = amount > 0 && showArrival && liveAim ? ownArrivalRef.current?.querySelector("img") : null;
         const art = amount > 0 ? artAim(image) : null;
         if (art && image) {

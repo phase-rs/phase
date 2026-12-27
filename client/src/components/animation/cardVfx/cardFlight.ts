@@ -685,7 +685,7 @@ class CardFlightEffect implements CardFlight {
     }
     let crop: ArrivalCrop | undefined;
     if (board?.artAim && this.targetFlip === 0 && flip === 0) {
-      const amount = arrivalCropAmount(elapsed, duration, pressMs);
+      const amount = arrivalCropAmount(t);
       const front: unknown = this.params.front?.image;
       const art = amount > 0 ? board.artAim(front instanceof HTMLImageElement ? front : null) : null;
       if (art) {

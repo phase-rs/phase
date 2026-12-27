@@ -729,20 +729,19 @@ function readShard<S>(
 ): Promise<ShardRead<S>> {
   const loading = loads.get(url);
   if (loading) {
-    if (!loading.guards) return loading.pending;
-    if (canStart) {
-      loading.guards.push(canStart);
-      return loading.pending;
-    }
-    // An ordinary lookup still needs its read if a speculative request withdrew.
-    loading.guards = null;
-    return loading.pending.then((read) => read.kind === "skipped" ? readShard(loads, url, admit) : read);
+    if (canStart) loading.guards?.push(canStart);
+    else loading.guards = null;
+    return loading.pending;
   }
   const pending = (async (): Promise<ShardRead<S>> => {
     await parsedShardSlots.acquire();
     try {
       const guards = load.guards;
-      if (guards && !guards.some((allowed) => allowed())) return { kind: "skipped" };
+      if (guards && !guards.some((allowed) => allowed())) {
+        // Evict before publishing "skipped": an ordinary lookup must start a real read.
+        loads.delete(url);
+        return { kind: "skipped" };
+      }
       const response = await fetch(url);
       if (!response.ok) return { kind: shardStatusOutcome(response.status) };
       const data: unknown = await response.json();
