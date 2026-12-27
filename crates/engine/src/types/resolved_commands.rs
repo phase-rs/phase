@@ -35,8 +35,8 @@ use super::game_state::{
     WaitingFor, ZoneChangeRecord,
 };
 use super::identifiers::{
-    DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
-    ObjectIncarnationRef, TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
+    DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectIncarnationRef, ObjectId,
+    TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
 };
 use super::keywords::Keyword;
 use super::mana::{ColoredManaCount, ManaPipId, ManaUnit};
@@ -903,7 +903,7 @@ pub struct CastStamp {
     pub cast_from_zone: Option<Zone>,
     pub cast_controller: Option<PlayerId>,
     pub cost_x_paid: Option<u32>,
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     pub kickers_paid: Vec<KickerVariant>,
     pub gift_recipient: Option<PlayerId>,
     pub chosen_modes: Vec<usize>,

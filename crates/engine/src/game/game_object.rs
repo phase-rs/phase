@@ -1720,7 +1720,7 @@ pub struct GameObject {
     /// classes can inspect identity; `QuantityRef::ConvokedCreatureCount`
     /// currently resolves the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     /// CR 700.2a + CR 700.2d: The modal-mode indices chosen for this spell as it
     /// was cast (ascending, with repeats per CR 700.2d), latched from
     /// `SpellContext.chosen_modes` at cast finalize and surviving on the stack

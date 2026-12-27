@@ -1471,7 +1471,7 @@ pub struct TriggerSourceContext {
     )]
     pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
     /// Class level is a source characteristic used by "becomes level N"
@@ -2212,7 +2212,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn convoked_creatures(self) -> Vec<ObjectId> {
+    pub fn convoked_creatures(self) -> Vec<ObjectIncarnationRef> {
         match self {
             Self::ExactLive(object) => object.convoked_creatures.clone(),
             Self::Latched(context) => context.convoked_creatures.clone(),
@@ -15623,7 +15623,7 @@ pub struct PendingCast {
     /// object when the cast is finalized so "creatures that convoked it"
     /// quantities can resolve later.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     /// CR 702.66a + CR 601.2h: Graveyard cards selected to pay generic mana.
     /// They stay in the graveyard until the total cost is paid at commit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -47633,7 +47633,7 @@ pub struct PendingSpellResolution {
     /// detour so ETB triggers/replacements see the same cast history as the
     /// direct resolution path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50414,8 +50414,11 @@ impl GameState {
                     convoked_sources: object
                         .convoked_creatures
                         .iter()
-                        .filter_map(|id| {
-                            self.objects.get(id).map(ObjectIncarnationRef::from_object)
+                        .filter_map(|convoked_ref| {
+                            self.objects
+                                .get(&convoked_ref.object_id)
+                                .filter(|o| ObjectIncarnationRef::from_object(o) == *convoked_ref)
+                                .map(ObjectIncarnationRef::from_object)
                         })
                         .collect(),
                     // Tracked-set membership is currently raw-ID-only. As with

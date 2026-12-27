@@ -8807,12 +8807,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         .map(|attachment| attachment.identity.object_id)
         .collect();
     object.saddled_by = snapshot.relations.saddled_sources.clone();
-    object.convoked_creatures = snapshot
-        .relations
-        .convoked_sources
-        .iter()
-        .map(|identity| identity.object_id)
-        .collect();
+    object.convoked_creatures = snapshot.relations.convoked_sources.clone();
 
     filter_inner_for_object(
         state,
@@ -12031,7 +12026,7 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) source_is_aura: bool,
     pub(crate) source_is_equipment: bool,
     pub(crate) saddled_by: Vec<ObjectIncarnationRef>,
-    pub(crate) convoked_creatures: Vec<ObjectId>,
+    pub(crate) convoked_creatures: Vec<ObjectIncarnationRef>,
     pub(crate) chosen_creature_type: Option<String>,
     pub(crate) chosen_attributes: Vec<crate::types::ability::ChosenAttribute>,
     /// CR 107.3a + CR 601.2b: The resolving ability, when one is in scope.
@@ -13489,7 +13484,7 @@ fn matches_filter_prop(
         // CR 702.51c: a creature tapped to pay the source spell's convoke cost
         // (recorded in the source's `convoked_creatures`). Source-relative,
         // mirroring `SaddledSource`.
-        FilterProp::ConvokedSource => source.convoked_creatures.contains(&object_id),
+        FilterProp::ConvokedSource => source.convoked_creatures.contains(&ObjectIncarnationRef::from_object(obj)),
         // CR 702.122b + CR 702.122c + CR 400.7: crew-payment relation, answered
         // from the per-turn crew ledger by exact incarnations.
         FilterProp::CrewedThisTurn { relation } => matches_crew_relation(

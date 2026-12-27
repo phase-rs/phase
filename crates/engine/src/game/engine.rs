@@ -19097,7 +19097,12 @@ fn apply_non_priority_pass_action(
                 let pending = state.pending_cast.as_mut().ok_or_else(|| {
                     EngineError::InvalidAction("No pending cast for convoke".to_string())
                 })?;
-                pending.convoked_creatures.push(object_id);
+                let incarnation = state
+                    .objects
+                    .get(&object_id)
+                    .map(ObjectIncarnationRef::from_object)
+                    .unwrap_or_else(|| ObjectIncarnationRef::of(object_id, 0));
+                pending.convoked_creatures.push(incarnation);
             }
             // Only emit waterbend event for Waterbend mode
             if mode == ConvokeMode::Waterbend {
