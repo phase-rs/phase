@@ -70,7 +70,7 @@ const NUMBER_LAYER_Z = "47";
 
 export type PileCardDeparture =
   | { look: "shatter" | "exile" | "sacrifice" }
-  | { look: "flight"; to: () => CardPose | null };
+  | { look: "flight"; to: () => CardPose | null; follow?: boolean };
 
 export interface PileSlideRequest {
   /** The pile's one card, and the button that counts it. */
@@ -138,7 +138,7 @@ const CARD_VARIABLES = [
   "--seat-zoom", "--row-zoom", "--paint-row-zoom",
 ];
 const COPY_LEAVES_OUT =
-  "[data-permanent-card], [data-exile-ghost], [data-pile-ring], [data-card-affordance-highlight], [data-attack-arrow],"
+  "[data-permanent-card], [data-exile-ghost], [data-pile-ring], [data-card-affordance-highlight], [data-attack-arrow], .permanent-status-lane,"
   // A tile that is still turning over: the card that slides shows the face it turns to.
   + ` .${TURN_COPY_CLASS}, .${TURN_RING_CLASS}`;
 
@@ -332,6 +332,7 @@ export function playPileSlide(plan: PileSlidePlan, { onDepart, onFinish }: PileS
   const restBox = rest && poseBox(rest);
   let frame = 0;
   let watching = 0;
+  let followFlight: (() => void) | undefined;
   let stopShatter: (() => void) | undefined;
   let gl: { start: StartPileCard; discard: () => void } | undefined;
   let untrack = () => {};
@@ -418,7 +419,10 @@ export function playPileSlide(plan: PileSlidePlan, { onDepart, onFinish }: PileS
     const regrouped = useGameStore.getState().lastCommittedSeq < snapshotSeq
       && (!pile.isConnected || pile.dataset.groupedIds !== members);
     if (regrouped || document.querySelectorAll(DRAWERS).length > drawersAtStart) finish();
-    else watching = requestAnimationFrame(watch);
+    else {
+      followFlight?.();
+      if (!finished) watching = requestAnimationFrame(watch);
+    }
   };
   watching = requestAnimationFrame(watch);
 
@@ -560,14 +564,32 @@ export function playPileSlide(plan: PileSlidePlan, { onDepart, onFinish }: PileS
 
     const leave = () => {
       if (departure.look === "flight") {
-        const target = departure.to();
+        let target = departure.to();
         // It turns to the angle it lands at on the way, the shorter way round.
-        const to = target
-          ? { ...target, angleDeg: rest.angleDeg + ((target.angleDeg - rest.angleDeg + 540) % 360) - 180 }
+        const landing = (pose: CardPose | null) => pose
+          ? { ...pose, angleDeg: rest.angleDeg + ((pose.angleDeg - rest.angleDeg + 540) % 360) - 180 }
           : { ...rest, w: rest.w * 0.8, h: rest.h * 0.8 };
+        const to = landing(target);
         const timing = { duration: (target ? QUIET_REMOVAL_FLIGHT_MS : QUIET_REMOVAL_BOX_MS) * pace, easing: "ease-in-out" };
-        animate(card, [{ transform: placed(rest) }, { transform: placed(to) }], timing);
-        animate(label, [{ transform: labelAt(rest) }, { transform: labelAt(to) }], timing);
+        const cardFrom = { transform: placed(rest) };
+        const labelFrom = { transform: labelAt(rest) };
+        const cardFlight = animate(card, [cardFrom, { transform: placed(to) }], timing);
+        const labelFlight = animate(label, [labelFrom, { transform: labelAt(to) }], timing);
+        if (departure.follow) {
+          // Like a board return, aim at the live card as its fan settles. Keep the current
+          // animation clocks so retargeting doesn't restart the flight or move the fade.
+          followFlight = guarded(() => {
+            if (useGameStore.getState().lastCommittedSeq < snapshotSeq) return;
+            const live = departure.to();
+            if (!live || (target && live.x === target.x && live.y === target.y
+              && live.w === target.w && live.h === target.h && live.angleDeg === target.angleDeg)) return;
+            target = live;
+            const to = landing(live);
+            (cardFlight.effect as KeyframeEffect).setKeyframes([cardFrom, { transform: placed(to) }]);
+            (labelFlight.effect as KeyframeEffect).setKeyframes([labelFrom, { transform: labelAt(to) }]);
+          });
+          after(timing.duration, () => { followFlight = undefined; });
+        }
         // The number rides on the card and is gone when it is.
         for (const part of [card, label]) {
           animate(part, [{ opacity: 1 }, { opacity: 1, offset: 0.6 }, { opacity: 0 }], { duration: timing.duration });

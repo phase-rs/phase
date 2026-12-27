@@ -8,9 +8,9 @@ import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
-import { type AnimateCall, choreographyContext, pileOnBoard, recordAnimations, runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
+import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { type AnimateCall, boxed, choreographyContext, pileOnBoard, recordAnimations, runeclawBear } from "../../../test/helpers/pileOnBoard.ts";
 import { director } from "../../director.ts";
 import { normalizeEvents } from "../../eventNormalizer.ts";
 import { cancelPresentationTails } from "../../presentationTail.ts";
@@ -85,6 +85,41 @@ function board(ids: ObjectId[]) {
   useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(...ids.map(runeclawBear)) }), lastCommittedSeq: 0 });
   pileOnBoard(ids);
 }
+
+it("flies to the arriving card's slot as the viewer's hand refans after the commit", () => {
+  const bear = gameObjectFactory.named("Runeclaw Bear").creature(2, 2).ownedBy(0).onBattlefield();
+  const returning = bear.withId(100);
+  const survivors = [bear.withId(101).build(), bear.withId(102).build()];
+  useGameStore.setState({
+    gameState: gameStateFactory.withPlayers(0, 1).withObjects(returning.build(), ...survivors).build(),
+    lastCommittedSeq: 0,
+  });
+  pileOnBoard([100, 101, 102]);
+  const hand = boxed(document.createElement("div"), new DOMRect(500, 600, 200, 150));
+  hand.dataset.drawHand = "0";
+  document.body.append(hand);
+
+  const effect = { event: moved(100, "Hand"), duration: 400 };
+  expect(presentEffect(effect, { ...harness.context, stepEffects: [effect] })).toBe(true);
+  vi.advanceTimersByTime(400);
+  const flight = animations.filter(({ target, frames }) =>
+    target.matches("[data-pile-slide] > div") && "transform" in frames[0]).at(-1)!;
+  expect(flight.frames.at(-1)?.transform).toContain("translate(568.5px, 631px)");
+
+  const live = boxed(document.createElement("div"), new DOMRect(680, 610, 63, 88));
+  live.dataset.drawHandCard = "100";
+  hand.append(live);
+  useGameStore.setState({
+    gameState: gameStateFactory.withPlayers(0, 1).withObjects(returning.inHand().build(), ...survivors).build(),
+    lastCommittedSeq: SEQ,
+  });
+  vi.advanceTimersByTime(32);
+  expect(flight.frames.at(-1)?.transform).toContain("translate(680px, 610px)");
+
+  boxed(live, new DOMRect(710, 620, 63, 88));
+  vi.advanceTimersByTime(32);
+  expect(flight.frames.at(-1)?.transform).toContain("translate(710px, 620px)");
+});
 
 describe("one batch, several steps, one pile", () => {
   it("shows no slide when a pile that left whole is reported in part later, and its death once", async () => {

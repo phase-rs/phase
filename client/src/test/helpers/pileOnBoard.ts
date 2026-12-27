@@ -71,6 +71,7 @@ export function recordAnimations(): AnimateCall[] {
       calls.push(call);
       const done = setTimeout(() => animation.onfinish?.(), duration + Number(timing.delay ?? 0));
       const animation = {
+        effect: { setKeyframes: (updated: Keyframe[]) => { call.frames = updated; } },
         onfinish: null as (() => void) | null,
         cancel: () => {
           call.cancelled = true;

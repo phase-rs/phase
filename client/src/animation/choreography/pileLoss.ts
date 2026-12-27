@@ -10,7 +10,7 @@
 
 import type { GameState, ObjectId, Zone } from "../../adapter/types.ts";
 import { hexToRgb } from "../../components/animation/particleEffects.ts";
-import { boardFlightEndpoint, handLandingLayer, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
+import { boardFlightEndpoint, type DrawHandLayer, handLandingLayer, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { FlightDestination } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { type PileCardDeparture, pilePicture, planPileSlide, playPileSlide } from "../../components/animation/pileSlide.ts";
 import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
@@ -109,10 +109,14 @@ function lookOf({ id, report, to, move }: Departure, pre: GameState | null): { d
   const route = {
     from: "Battlefield", to: to as FlightDestination, ownerId, libraryPileSeat: move?.data.record?.library_pile_seat,
   } as const;
-  // An open hand drawer covers the board's hand: the card lands in it, or leaves where it rests.
-  const layer = () => (to === "Hand" ? handLandingLayer(ownerId, "return") : undefined);
+  // Keep the hand layer picked at launch, as a board return does.
+  let layer: DrawHandLayer | undefined;
   return {
-    departure: { look: "flight", to: () => boardFlightEndpoint(route, id, layer()) },
+    departure: {
+      look: "flight",
+      to: () => boardFlightEndpoint(route, id, to === "Hand" ? (layer ??= handLandingLayer(ownerId, "return")) : undefined),
+      follow: to === "Hand" && ownerId === getPerspectivePlayerId(),
+    },
     fate: `${to} of ${ownerId}`,
   };
 }

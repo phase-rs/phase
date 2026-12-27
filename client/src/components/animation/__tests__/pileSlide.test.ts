@@ -88,6 +88,15 @@ describe("a card sliding out of its pile", () => {
     expect(document.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
   });
 
+  it("keeps a survivor's status lane off the departing copy", () => {
+    const board = pileOnBoard(BEARS);
+    board.pile.innerHTML = '<div class="permanent-status-lane"><span data-permanent-status="goaded">Goaded</span></div>';
+    play(board);
+    vi.advanceTimersByTime(SET_OUT_MS);
+    expect(slidingCard()!.textContent).not.toContain("Goaded");
+    expect(board.pile.textContent).toBe("Goaded");
+  });
+
   it("lies in a slot like the pile's, at the pile's own size", () => {
     const board = pileOnBoard(BEARS);
     const slot = document.createElement("div");
