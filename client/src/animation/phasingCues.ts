@@ -88,7 +88,7 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let unsubscribeBanner: (() => void) | undefined;
+  let unsubscribeBanner: () => void = () => {};
   function remove(matches: (id: ObjectId, cue: PhasingCue) => boolean): void {
     usePhasingCues.setState((current) => {
       let next: Map<ObjectId, PhasingCue> | undefined;
