@@ -727,7 +727,6 @@ face = [
   { key = "goblin wardriver", class = "wrong_duration", clauses = ["Battle cry"] },
   { key = "godhunter octopus", class = "condition_wrong", clauses = ["This creature can't attack unless defending player controls an enchantment or an enchanted permanent."] },
   { key = "godo's irregulars", class = "target_wrong", clauses = ["{R}: This creature deals 1 damage to target creature blocking it."] },
-  { key = "godsend", class = "wrong_object", clauses = ["Whenever equipped creature blocks or becomes blocked by one or more creatures, you may exile one of those creatures."] },
   { key = "goldbug, scrappy scout", class = "dropped_qualifier", clauses = ["Whenever Goldbug and at least one Human attack, draw a card and convert Goldbug."] },
   # The engine grants the city's blessing only from permanents with ascend, not from a resolving spell (CR 702.131a).
   { key = "golden demise", class = "missing_effect", clauses = ["Ascend (If you control ten or more permanents, you get the city's blessing for the rest of the game.)"] },
