@@ -13,11 +13,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::database::card_db::CardDbHandle;
+use crate::game::filter::filter_requires_card;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::parser::oracle::{
     parse_attack_exert_header, parse_unknown_conditioned_attack_exert_header,
 };
 use crate::parser::oracle_nom::bridge::nom_on_lower;
+use crate::parser::oracle_trigger::{
+    explicit_trigger_constraint, has_grouped_graveyard_card_head, restore_life_trigger_occurrence,
+};
 
 use super::ability::is_zero_usize;
 use super::ability::{
@@ -31,13 +35,14 @@ use super::ability::{
     CopyTargetPurpose, CostPaidObjectSnapshot, CounterCostSelection, DamageContextSnapshot,
     DamageInstructionResult, DelayedTriggerCondition, DelayedTriggerKind, DigRestOrder,
     DigRestRemainder, DigRestSplitScope, Duration, EffectKind, EntryAttackDestination,
-    FaceDownProfile, GameRestriction, KeywordAction, KickerVariant, LibraryPosition, ModalChoice,
-    PermanentEntryMode, PileSource, QuantityExpr, ReplacementDefinition, ResolvedAbility,
-    ReturnResultId, SearchDestinationSplit, SearchOrderingHint, SearchSelectionConstraint,
-    StackAbilityKind, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
-    TargetRef, ThisWayCause, TriggerBaseSetInstanceRef, TriggerCondition, TriggerDefinition,
+    EventOccurrence, FaceDownProfile, GameRestriction, KeywordAction, KickerVariant,
+    LibraryPosition, ModalChoice, PermanentEntryMode, PileSource, QuantityExpr,
+    ReplacementDefinition, ResolvedAbility, ReturnResultId, SearchDestinationSplit,
+    SearchOrderingHint, SearchSelectionConstraint, StackAbilityKind, StaticCondition,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause,
+    TriggerBaseSetInstanceRef, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerEntry, TriggerGrantProducerKey,
-    TriggerProducerOrigin,
+    TriggerLimitSpend, TriggerProducerOrigin,
 };
 use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
@@ -51,7 +56,8 @@ use super::display_only::{
 use super::events::PreventedHit;
 use super::events::{
     DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
-    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
+    EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, LifeChangePosition,
+    PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
 pub use super::game_state_kinds::{
@@ -107,6 +113,7 @@ use super::resolved_commands::{
     ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, RulesExecutionNodeRef,
 };
+use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
 
@@ -7962,6 +7969,16 @@ impl OutsideGameFaces {
     }
 }
 
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Database-face-order
+/// `(front, back)` pair cached for a multi-face outside-the-game card so
+/// materialization initializes face index 0 as the live face and face index 1
+/// as `back_face` even when `GameState::card_db` is absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideGamePrintedFaces {
+    pub front: CardFace,
+    pub back: BackFaceData,
+}
+
 /// CR 400.7 + CR 614.1: Remaining real battlefield entries for one debug
 /// Create Card request. Each item is materialized immediately before its own
 /// entry attempt, so replacement and as-enters choices can suspend without
@@ -15046,8 +15063,9 @@ impl CastPaymentMode {
 ///
 /// - `None`: no detour ran (direct path; `activation_cost`, if any, is the full
 ///   cost handled by the standard payment fall-through).
-/// - `XMana`: the `{X}`-mana detour (`extract_x_mana_cost`) ran first; the
-///   residual is the non-self DISCARD tail still outstanding after mana payment.
+/// - `XMana`: X was announced and the mana leg is paid first; the residual is
+///   the non-mana tail still outstanding after mana payment (a non-self discard,
+///   exact-count sacrifices, exiles from the graveyard, an announced tap count).
 /// - `ManaLeg`: the non-X mana-leg detour ran first (CR 601.2g window opened on
 ///   the intact board); the residual is a non-self battlefield-removal tail
 ///   (Sacrifice / battlefield Exile / ReturnToHand) still outstanding after
@@ -18193,7 +18211,19 @@ impl GameState {
         let Some(mut resume) = self.pending_cost_move_resume.take() else {
             return Ok(());
         };
-        let stamped = match &mut resume {
+        let stamped = resume
+            .retained_cost_batches_mut()
+            .into_iter()
+            .try_for_each(|events| stamp_legacy_departure_reports(self, events));
+        self.pending_cost_move_resume = Some(resume);
+        stamped
+    }
+}
+
+impl PendingCostMoveResume {
+    /// The active payment first, then each suspended parent.
+    fn retained_cost_batches_mut(&mut self) -> Vec<&mut [GameEvent]> {
+        match self {
             PendingCostMoveResume::Cast {
                 deferred_cost_events,
                 ..
@@ -18205,9 +18235,18 @@ impl GameState {
             | PendingCostMoveResume::TurnFaceUpCostMove {
                 deferred_cost_events,
                 ..
-            } => stamp_legacy_departure_reports(self, deferred_cost_events),
+            } => vec![deferred_cost_events],
             PendingCostMoveResume::ManaAbilityPayment { cursor, .. } => {
-                stamp_legacy_departure_reports_in_cursor(self, cursor)
+                let mut batches = Vec::new();
+                let mut current = Some(cursor);
+                while let Some(cursor) = current {
+                    batches.push(cursor.deferred_cost_events.as_mut_slice());
+                    current = cursor
+                        .parent
+                        .as_deref_mut()
+                        .map(|parent| parent.cursor.as_mut());
+                }
+                batches
             }
             PendingCostMoveResume::CollectEvidencePayment { .. }
             | PendingCostMoveResume::CounterAdditionUnlessPayment { .. }
@@ -18221,22 +18260,8 @@ impl GameState {
             | PendingCostMoveResume::UnlessBouncePayment { .. }
             | PendingCostMoveResume::ActivationMillPayment { .. }
             | PendingCostMoveResume::CounterCostRemovalPayment { .. }
-            | PendingCostMoveResume::LoyaltyActivation { .. } => Ok(()),
-        };
-        self.pending_cost_move_resume = Some(resume);
-        stamped
-    }
-}
-
-/// A parked mana ability's cost cursor and each parked parent cursor.
-fn stamp_legacy_departure_reports_in_cursor(
-    state: &GameState,
-    cursor: &mut ManaAbilityCostCursor,
-) -> Result<(), PersistedRestoreError> {
-    stamp_legacy_departure_reports(state, &mut cursor.deferred_cost_events)?;
-    match cursor.parent.as_deref_mut() {
-        Some(parent) => stamp_legacy_departure_reports_in_cursor(state, &mut parent.cursor),
-        None => Ok(()),
+            | PendingCostMoveResume::LoyaltyActivation { .. } => Vec::new(),
+        }
     }
 }
 
@@ -19833,6 +19858,14 @@ pub enum OutsideGameChoiceSource {
     Companion {
         card: Box<crate::types::card::CardFace>,
     },
+    /// MTR 7.2 + CR 305.6 + CR 400.11a: One of the five basic lands
+    /// (Plains, Island, Swamp, Mountain, Forest) available in arbitrary
+    /// quantity in a Limited event's sideboard / outside-the-game pool.
+    /// Boxed `CardFace` keeps `WaitingFor` within the `GameState` stack budget.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+        card: Box<crate::types::card::CardFace>,
+    },
 }
 
 /// Where an opened booster pack came from, for display. Every card in one pack
@@ -19854,10 +19887,115 @@ pub struct OutsideGameChoiceEntry {
     pub count: u32,
     /// Display name for UI; mirrors the underlying card / object's printed name.
     pub name: String,
+    /// CR 608.2c + CR 201.2b: Engine-computed maximum copies selectable from this
+    /// entry under the prompt's active constraint (`None` defaults to `count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_selectable: Option<u32>,
+    /// CR 201.2b + CR 709.4a: Engine-computed mutual-exclusion keys (sorted,
+    /// deterministic). Two entries sharing any key cannot both be selected in the
+    /// same submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_keys: Vec<String>,
+}
+
+/// Engine-authored prompt presentation hint for `WaitingFor::OutsideGameChoice`.
+/// The frontend renders selection copy from this enum rather than interpreting
+/// `SearchSelectionConstraint` rules in React.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutsideGameSelectionMode {
+    #[default]
+    Standard,
+    /// CR 201.2b: Prompt requires chosen cards to have different names.
+    DifferentNames,
+}
+
+impl OutsideGameSelectionMode {
+    pub fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    pub fn from_constraint(constraint: &SearchSelectionConstraint) -> Self {
+        match constraint {
+            SearchSelectionConstraint::SharesQualities {
+                qualities,
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            } if qualities.contains(&crate::types::ability::SharedQuality::Name) => {
+                Self::DifferentNames
+            }
+            SearchSelectionConstraint::None
+            | SearchSelectionConstraint::SharesQualities { .. }
+            | SearchSelectionConstraint::TotalManaValue { .. }
+            | SearchSelectionConstraint::MatchEachFilter { .. } => Self::Standard,
+        }
+    }
 }
 
 fn default_one_u32() -> u32 {
     1
+}
+
+fn is_default_outside_game_constraint(c: &SearchSelectionConstraint) -> bool {
+    matches!(c, SearchSelectionConstraint::None)
+}
+
+/// CR 400.11 + CR 400.11b + CR 608.2d: Lifecycle stage of an outside-game
+/// selection prompt (`WaitingFor::OutsideGameChoice`).
+///
+/// - `Direct`: Legacy single-step Wish / Learn / Booster Pack prompt; chosen
+///   cards immediately enter the game into `acting_player`'s destination zone.
+/// - `RevealForSubsetChoice`: Stage 1 of a reveal-then-choose outside-game
+///   search (e.g. Extrapolate the Impossible). The controller's selections are
+///   revealed outside the game without bringing them in (CR 701.20b +
+///   CR 400.11b), then `chooser` picks `choose_count` of them in Stage 2.
+/// - `ChooseRevealedSubset`: Stage 2. The revealed cards are public (CR 701.20a)
+///   and the chosen subset enters `owner`'s destination zone while unchosen
+///   cards stay outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum OutsideGameChoiceStage {
+    #[default]
+    Direct,
+    RevealForSubsetChoice {
+        chooser: crate::types::ability::Chooser,
+        choose_count: usize,
+    },
+    ChooseRevealedSubset {
+        owner: PlayerId,
+    },
+}
+
+impl OutsideGameChoiceStage {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    /// CR 701.20a: Stage 2 choices were already revealed to all players at
+    /// Stage 1, so visibility filtering must NOT redact them. Stage 1 and
+    /// `Direct` show the controller's private sideboard/outside-game pool.
+    pub fn choices_are_public(&self) -> bool {
+        matches!(self, Self::ChooseRevealedSubset { .. })
+    }
+
+    /// CR 400.11b + CR 108.3b: The player who owns the outside-game pool and
+    /// receives the brought-in cards in their destination zone.
+    pub fn delivery_owner(&self, acting_player: PlayerId) -> PlayerId {
+        match *self {
+            Self::ChooseRevealedSubset { owner } => owner,
+            Self::Direct | Self::RevealForSubsetChoice { .. } => acting_player,
+        }
+    }
+}
+
+/// CR 400.11 + CR 608.2d: Revealed outside-game entries carried across a
+/// multiplayer `WaitingFor::ChooseFromZoneOpponentChooser` pause while the
+/// spell's controller elects which opponent will choose the Stage 2 subset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOutsideGameSubset {
+    pub owner: PlayerId,
+    pub source_id: ObjectId,
+    pub choices: Vec<OutsideGameChoiceEntry>,
+    pub count: usize,
+    pub destination: Zone,
 }
 
 /// CR 400.11: the sealed booster products a game can open packs from.
@@ -29554,12 +29692,12 @@ impl GameState {
     }
 
     /// CR 601.2h + CR 107.3a: an open kicker prompt (`OptionalCostChoice`)
-    /// whose X is still unannounced is refused when the live offer authority no
-    /// longer offers its kicker (`casting_costs::restored_kicker_offer_stands`):
-    /// an earlier writer, which recorded no printed X floor, priced that X at 0
-    /// when it offered the kicker. The preview prices mana abilities and cost
-    /// statics, so it runs only after the layers are applied to the rehydrated
-    /// faces (CR 613.1).
+    /// whose X is still unannounced and can't be 0 is refused when the live offer
+    /// authority no longer offers its kicker
+    /// (`casting_costs::restored_kicker_offer_stands`): an earlier writer, which
+    /// recorded no printed X floor, priced that X at 0 when it offered the kicker.
+    /// The preview prices mana abilities and cost statics, so it runs only after
+    /// the layers are applied to the rehydrated faces (CR 613.1).
     fn validate_restored_kicker_offer(&mut self) -> Result<(), PersistedRestoreError> {
         if crate::game::casting_costs::restored_kicker_offer_stands(self) {
             Ok(())
@@ -30237,6 +30375,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// next player in turn order after them, elects the player who arranges
     /// that batch.
     SubstituteArranger,
+    /// CR 400.11b + CR 608.2d: After Stage 1 reveals outside-the-game cards in
+    /// a 3+ player game, the controller elects which opponent will choose the
+    /// Stage 2 subset (`PendingOutsideGameSubset`).
+    OutsideGameSubset,
 }
 
 impl ZoneOpponentChooserPurpose {
@@ -31196,13 +31338,14 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reveal_until_hit_snapshot: Option<Box<EventObjectSnapshot>>,
     },
-    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution (PriorLook source) where
-    /// all looked-at cards are put on the bottom of the library "in any order"
-    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for
-    /// the cards. The response is `GameAction::SelectCards { cards }` carrying
-    /// a permutation of `cards`; the engine places them on the library bottom in
-    /// that submitted order. Raised only when 2+ cards are bottomed — a single
-    /// card has no ordering choice.
+    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution where looked-at cards
+    /// are put on the bottom of the library "in any order"
+    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for the
+    /// cards: all of them (PriorLook source), or the rest after a keep that stays on
+    /// top. The response is `GameAction::SelectCards { cards }` carrying a permutation
+    /// of `cards`; the engine places them on the library bottom in that submitted
+    /// order. Raised only when 2+ cards are bottomed — a single card has no ordering
+    /// choice.
     DigBottomOrder {
         player: PlayerId,
         source_id: ObjectId,
@@ -31569,6 +31712,17 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
         destination: Zone,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction propagated
+        /// from `Effect::SearchOutsideGame.selection_constraint`.
+        #[serde(default, skip_serializing_if = "is_default_outside_game_constraint")]
+        constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: Stage of the outside-game choice pipeline.
+        #[serde(default, skip_serializing_if = "OutsideGameChoiceStage::is_direct")]
+        stage: OutsideGameChoiceStage,
+        /// Engine-authored presentation mode so the client renders prompt copy
+        /// without interpreting `constraint`.
+        #[serde(default, skip_serializing_if = "OutsideGameSelectionMode::is_standard")]
+        selection_mode: OutsideGameSelectionMode,
     },
     /// CR 608.2d: Player selects card(s) from a tracked set (e.g., exiled cards).
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
@@ -32989,6 +33143,10 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 400.11b + CR 608.2d: Revealed outside-game cards awaiting Stage 2
+        /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
         /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
         /// controller left the game, held while a `SubstituteChooser` election
         /// picks who makes the remaining labels. `None` for every other choice.
@@ -38473,7 +38631,9 @@ pub fn dellian_loop_test_scenario() -> Value {
             serde_json::json!(["Land"])
         );
         assert_eq!(graveyard["valid_card"]["controller"], "You");
-        assert!(contains_legacy_graveyard_trigger_limit(&graveyard));
+        assert!(has_legacy_graveyard_trigger_limit(
+            &<TriggerDefinition as Deserialize>::deserialize(&graveyard).unwrap()
+        ));
         let live = object["trigger_definitions"].as_array_mut().unwrap();
         assert_eq!(live.len(), 2);
         assert_eq!(live.pop().unwrap()["definition"], graveyard);
@@ -38721,6 +38881,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, exile_window_memo) => {};
     ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
@@ -39000,6 +39161,10 @@ declare_game_state! {
     /// every continuation and trigger journal authoritative.
     #[serde(skip)]
     pub(crate) pre_entry_board_cache: crate::game::pre_entry_view::PreEntryBoardCache,
+    /// CR 601.2b: the X ranges already searched for, checked against the board that asks.
+    /// Never serialized or compared.
+    #[serde(skip)]
+    pub(crate) exile_window_memo: crate::game::exile_window_memo::ExileWindowMemo,
     /// CR 111.1 + CR 603.6a: the tokens the copy-token resolution being drained
     /// inline has already created, which enter in one event with the token it is
     /// creating now (`token_copy::publish_committed_copy_tokens`). `None` outside
@@ -41262,6 +41427,20 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
+    /// CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b: Canonical
+    /// database-face-order `(front, back)` pairs for multi-face cards in
+    /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
+    /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
+    /// `put_outside_game_face_into` initializes face index 0 as the live face
+    /// and face index 1 as `back_face` even when `state.card_db` is absent
+    /// (e.g. `load_and_hydrate_decks` without `install_card_db`).
+    /// Deterministic `BTreeMap` inside `Arc` keeps clones O(1) and stack
+    /// footprint to 8 bytes.
+    #[serde(skip)]
+    pub outside_game_back_faces: Arc<
+        std::collections::BTreeMap<crate::types::card::PrintedCardRef, OutsideGamePrintedFaces>,
+    >,
+
     /// Handle to the loaded card database, for the rare resolver that must
     /// query the WHOLE card corpus at resolution time instead of pre-staging a
     /// copy of it into state.
@@ -41349,7 +41528,7 @@ declare_game_state! {
 
     /// CR 608.2c + CR 609.3 + issue #4950: Set when the most
     /// recently resolved `Dig`/`RevealTop`/`ChooseFromZone`/`RevealHand` reveal-choice/
-    /// `ExileTop` / library search came up with nothing (empty library, no eligible card, an
+    /// `ExileTop` / library search / single-card random `ChangeZone` pick came up with nothing (empty library, no eligible card, an
     /// empty reveal-choice set, or no card exiled respectively; `ExileTop`
     /// since issue #8798; a `RevealUntil` that revealed no matching card) — distinct from "none of those has run
     /// in this chain link," which is `None`. This is a brief, transient
@@ -42525,72 +42704,68 @@ pub(crate) fn contains_ambiguous_serialized_exploited_trigger_definition(
     }
 }
 
-/// Reject obsolete firing limits in any persisted card carrier before its
-/// typed decode, including deck pools stored outside the game state.
-pub fn admit_graveyard_trigger_limits(value: &Value) -> Result<(), String> {
-    if contains_legacy_graveyard_trigger_limit(value) {
-        return Err(
-            "incompatible graveyard trigger limit: legacy once-per-turn firing ledger".into(),
-        );
+/// Check nested grants, copies and snapshots, including detached deck pools.
+pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
+    if value.get("mode").is_some() && value.get("constraint").is_some() {
+        if let Ok(def) = <TriggerDefinition as Deserialize>::deserialize(&*value) {
+            if has_legacy_graveyard_trigger_limit(&def) {
+                return Err(
+                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                        .into(),
+                );
+            }
+            if let Some(restored) = restore_life_trigger_occurrence(def)? {
+                // Keep the original effect and any nested legacy fields intact.
+                value["constraint"] = serde_json::json!(restored.constraint);
+                value["zone_change_occurrence"] = serde_json::json!(restored.event_occurrence);
+                value["condition"] = serde_json::json!(restored.condition);
+            }
+        }
     }
-    Ok(())
+    match value {
+        Value::Array(values) => values.iter_mut().try_for_each(restore_trigger_limits),
+        Value::Object(object) => object.values_mut().try_for_each(restore_trigger_limits),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Ok(()),
+    }
 }
 
 /// The old encoding shared one firing limit with first-event qualifiers.
 /// Reject that ambiguity even if the description or subject was omitted.
-/// Walk nested grants and copy observations even inside current definitions.
-fn contains_legacy_graveyard_trigger_limit(value: &Value) -> bool {
-    use super::ability::{TriggerConstraint, TriggerLimitSpend};
-    use crate::game::filter::filter_requires_card;
-    use crate::parser::oracle_trigger::{
-        explicit_trigger_constraint, has_grouped_graveyard_card_head,
+fn has_legacy_graveyard_trigger_limit(def: &TriggerDefinition) -> bool {
+    let legacy = Some(TriggerConstraint::OncePerTurn {
+        spent_by: TriggerLimitSpend::Triggering,
+    });
+    if def.constraint != legacy {
+        return false;
+    }
+    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(def);
+    if group
+        .as_ref()
+        .is_some_and(|arrival| arrival.origin.is_any())
+    {
+        return def.event_occurrence.is_none();
+    }
+    let Some(description) = def.description.as_deref() else {
+        return false;
     };
-
-    match value {
-        Value::Array(values) => values.iter().any(contains_legacy_graveyard_trigger_limit),
-        Value::Object(object) => {
-            let legacy = Some(TriggerConstraint::OncePerTurn {
-                spent_by: TriggerLimitSpend::Triggering,
-            });
-            (object.contains_key("mode")
-                && object.contains_key("constraint")
-                && <TriggerDefinition as Deserialize>::deserialize(value).is_ok_and(|def| {
-                    if def.constraint != legacy {
-                        return false;
-                    }
-                    let group = crate::game::trigger_matchers::grouped_graveyard_trigger(&def);
-                    if group
-                        .as_ref()
-                        .is_some_and(|arrival| arrival.origin.is_any())
-                    {
-                        return def.zone_change_occurrence.is_none();
-                    }
-                    let Some(description) = def.description.as_deref() else {
-                        return false;
-                    };
-                    let lower = description.to_lowercase();
-                    let explicit = explicit_trigger_constraint(&lower) == legacy;
-                    // Older parsers kept the entire unrecognized event head, without
-                    // a destination or card filter. Require that head on this ability.
-                    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
-                        return explicit
-                            && has_grouped_graveyard_card_head(&head.to_lowercase())
-                            && has_grouped_graveyard_card_head(&lower);
-                    }
-                    let Some(group) = group else {
-                        return false;
-                    };
-                    if group.filter.is_some_and(filter_requires_card) {
-                        explicit
-                    } else {
-                        // A missing Card is incompatible for either kind of limit.
-                        // Confirm the card noun on this head to exclude deaths.
-                        has_grouped_graveyard_card_head(&lower)
-                    }
-                }))
-                || object.values().any(contains_legacy_graveyard_trigger_limit)
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    let lower = description.to_lowercase();
+    let explicit = explicit_trigger_constraint(&lower) == legacy;
+    // Older parsers kept the entire unrecognized event head, without
+    // a destination or card filter. Require that head on this ability.
+    if let crate::types::triggers::TriggerMode::Unknown(head) = &def.mode {
+        return explicit
+            && has_grouped_graveyard_card_head(&head.to_lowercase())
+            && has_grouped_graveyard_card_head(&lower);
+    }
+    let Some(group) = group else {
+        return false;
+    };
+    if group.filter.is_some_and(filter_requires_card) {
+        explicit
+    } else {
+        // A missing Card is incompatible for either kind of limit.
+        // Confirm the card noun on this head to exclude deaths.
+        has_grouped_graveyard_card_head(&lower)
     }
 }
 
@@ -45165,6 +45340,98 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
 }
 
 impl GameStateDecode {
+    /// CR 119.3 + CR 603.2: only batches awaiting ordinary collection need
+    /// positions. Their totals already include these changes.
+    fn restore_life_change_positions(state: &mut GameState) -> Result<(), String> {
+        let mut batches = Vec::new();
+        if let Some(combat) = &mut state.pending_combat_lifelink {
+            batches.push(combat.batch_events.as_mut_slice());
+        }
+        if let Some(delivery) = state
+            .pending_simultaneous_unless
+            .as_deref_mut()
+            .and_then(PendingSimultaneousUnless::delivery_mut)
+        {
+            batches.push(delivery.held_events.as_mut_slice());
+        }
+        // Sacrifice takes the held events from the unless delivery.
+        if let Some(choice) = &mut state.pending_player_scope_sacrifice_choice {
+            batches.push(choice.completion.deferred_events.as_mut_slice());
+        }
+        batches.extend(state.resolution_stack.uncollected_delivery_batches_mut());
+        // Parent and child payments form one ordered batch, parent first.
+        let payment_batch = batches.len();
+        if let Some(payment) = &mut state.pending_cost_move_resume {
+            batches.extend(payment.retained_cost_batches_mut().into_iter().rev());
+        }
+
+        let mut changes = BTreeMap::new();
+        for (index, batch) in batches.into_iter().enumerate() {
+            for event in batch {
+                let GameEvent::LifeChanged {
+                    player_id,
+                    amount,
+                    position,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                if *position != LifeChangePosition::Unreported || *amount == 0 {
+                    continue;
+                }
+                changes
+                    .entry((*player_id, (*amount).cmp(&0)))
+                    .or_insert_with(Vec::new)
+                    .push((index.min(payment_batch), amount.unsigned_abs(), position));
+            }
+        }
+        for ((player, direction), events) in changes {
+            let seat = state.players.iter().find(|p| p.id == player);
+            let (mode, total) = match direction {
+                Ordering::Greater => (
+                    TriggerMode::LifeGained,
+                    seat.map(|p| p.life_gained_this_turn),
+                ),
+                Ordering::Less => (TriggerMode::LifeLost, seat.map(|p| p.life_lost_this_turn)),
+                Ordering::Equal => continue,
+            };
+            let sum: u64 = events.iter().map(|(_, amount, _)| u64::from(*amount)).sum();
+            // Independent batches have no saved order. Reports can be clipped
+            // to i32::MAX and the turn total can saturate.
+            let ordered = events.iter().all(|event| event.0 == events[0].0);
+            let clipped = events
+                .iter()
+                .any(|(_, amount, _)| *amount == i32::MAX as u32);
+            let mut next = match total {
+                Some(t) if ordered && t != u32::MAX && u64::from(t) == sum => {
+                    LifeChangePosition::First
+                }
+                Some(t) if !clipped && u64::from(t) > sum => LifeChangePosition::Later,
+                _ => {
+                    let observes = |def: &TriggerDefinition| {
+                        def.mode == mode
+                            && def.event_occurrence == Some(EventOccurrence::FirstEachTurn)
+                    };
+                    if state.objects.values().any(|obj| {
+                        obj.trigger_definitions
+                            .iter_all()
+                            .any(|entry| observes(&entry.definition))
+                            || obj.base_trigger_definitions.iter().any(observes)
+                    }) {
+                        return Err(format!("incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
+                    }
+                    continue;
+                }
+            };
+            for (_, _, position) in events {
+                *position = next;
+                next = LifeChangePosition::Later;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn decode_persisted_resolution_state(
         mut value: serde_json::Value,
         mode: GameStateDecodeMode,
@@ -45172,7 +45439,7 @@ impl GameStateDecode {
         if !value.is_object() {
             return Err("persisted game state must be a JSON object".to_string());
         }
-        if let Err(error) = admit_graveyard_trigger_limits(&value) {
+        if let Err(error) = restore_trigger_limits(&mut value) {
             // Preserve the existing diagnostic when both ledgers are incompatible.
             reject_legacy_spells_cast_last_turn(&value)?;
             return Err(error);
@@ -45240,6 +45507,7 @@ impl GameStateDecode {
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
         state.validate_restored_life_setup()?;
+        Self::restore_life_change_positions(&mut state)?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
         validate_restored_zone_change_replay_keys(&state)?;
         validate_restored_graveyard_history(&state)?;
@@ -47842,9 +48110,9 @@ impl GameState {
     ///   after the mana ability that triggered it, without waiting for
     ///   priority".
     ///
-    /// Prompts owned by a resolution are deliberately not counted, so the
-    /// #962 safety net still ends a game stuck waiting on a player who has
-    /// already lost. Wider than [`WaitingFor::has_pending_cast`], the display
+    /// Prompts owned by a resolution are deliberately not counted: a resolution
+    /// is not an announcement or a payment. The #962 player-loss safety net holds
+    /// a loss at those prompts by its own check (CR 704.4). Wider than [`WaitingFor::has_pending_cast`], the display
     /// and `CancelCast` predicate.
     pub fn withholds_priority(&self) -> bool {
         self.pending_cast.is_some()
@@ -52981,6 +53249,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            exile_window_memo: Default::default(),
             cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
@@ -53275,6 +53544,7 @@ impl GameState {
             all_card_names: Arc::from([]),
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
+            outside_game_back_faces: Arc::new(std::collections::BTreeMap::new()),
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
@@ -57907,6 +58177,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            exile_window_memo: _,
             cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
@@ -58159,6 +58430,7 @@ impl GameState {
             all_card_names: _,
             card_face_registry: _,
             meld_pair_registry: _,
+            outside_game_back_faces: _,
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
@@ -59362,6 +59634,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        exile_window_memo: _,
         cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
@@ -59681,6 +59954,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         all_card_names: _,
         card_face_registry: _,
         meld_pair_registry: _,
+        outside_game_back_faces: _,
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
@@ -62101,6 +62375,63 @@ mod tests {
     use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
+
+    #[test]
+    fn legacy_life_trigger_limit_restores_the_triggering_players_turn() {
+        let parsed = parse_oracle_text(
+            "Flying\nWard—Pay 2 life.\nWhenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
+            "Valgavoth, Harrower of Souls",
+            &[],
+            &["Creature".into()],
+            &["Elder".into(), "Demon".into()],
+        );
+        let current = parsed
+            .triggers
+            .into_iter()
+            .find(|t| t.mode == TriggerMode::LifeLost)
+            .unwrap();
+        assert!(current.event_occurrence.is_some() && current.condition.is_some());
+        let mut legacy = current.clone();
+        legacy.event_occurrence = None;
+        legacy.condition = None;
+        legacy.constraint = Some(TriggerConstraint::OncePerOpponentPerTurn);
+        let mut saved = serde_json::json!([legacy]);
+        restore_trigger_limits(&mut saved).unwrap();
+        assert_eq!(saved, serde_json::json!([current]));
+
+        legacy.description = None;
+        let error = restore_trigger_limits(&mut serde_json::json!([legacy])).unwrap_err();
+        assert!(error.contains("missing trigger description"), "{error}");
+    }
+
+    /// CR 603.2: before v0.147.1 Cat Collector's life trigger was stored without its limit.
+    #[test]
+    fn legacy_unlimited_cat_collector_trigger_restores_its_own_turn_first_gain() {
+        let life_trigger = |name: &str, text: &str| {
+            parse_oracle_text(text, name, &[], &["Creature".into()], &[])
+                .triggers
+                .into_iter()
+                .find(|t| t.mode == TriggerMode::LifeGained)
+                .unwrap()
+        };
+        let current = life_trigger("Cat Collector", "When this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nWhenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.");
+        assert_eq!(
+            current.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn)
+        );
+        let mut legacy = current.clone();
+        legacy.event_occurrence = None;
+        legacy.constraint = None;
+        let every_gain = life_trigger(
+            "Ajani's Pridemate",
+            "Whenever you gain life, put a +1/+1 counter on this creature.",
+        );
+        let mut undescribed = every_gain.clone();
+        undescribed.description = None;
+        let mut saved = serde_json::json!([legacy, every_gain, undescribed]);
+        restore_trigger_limits(&mut saved).unwrap();
+        assert_eq!(saved, serde_json::json!([current, every_gain, undescribed]));
+    }
 
     /// Today's rule is the default: a live game cleans the stored face when a permanent leaves.
     #[test]
@@ -71415,6 +71746,7 @@ mod tests {
     fn resolving_trigger_context_captures_plural_events_without_singular_event() {
         let mut state = GameState::new_two_player(42);
         let event = GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: -2,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -84923,8 +85255,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     /// CR 608.2 + CR 616.1: a replacement prompt left over from a resolution's
-    /// own life payment keeps the resolution's #962 safety net; the same prompt
-    /// during a cast's payment does not.
+    /// own life payment belongs to the resolution; the same prompt during a
+    /// cast's payment withholds priority for the cast.
     #[test]
     fn cost_owner_decides_whether_priority_is_withheld() {
         let mut state = GameState::new_two_player(42);
@@ -93584,6 +93916,7 @@ pub(crate) mod lazy_sample_and_shared_fence_tests {
 
     fn life_changed(amount: i32) -> GameEvent {
         GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount,
             new_total: crate::types::events::LifeTotalReading::default(),

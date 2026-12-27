@@ -40,12 +40,13 @@ use crate::types::ability::{
     DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
     Parity, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtStat,
     PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition,
-    TargetFilter, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    TargetFilter, ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::event_kinds::PlayerActionKind;
 use crate::types::game_state_kinds::DayNight;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
@@ -747,8 +748,8 @@ fn parse_remaining_state_presence_conditions_tail(
         // Must precede `parse_card_exiled_with_source_condition` — both share
         // the "... exiled with [source]" tail, but this arm's leading "cards
         // with N or more different <quality>" noun phrase is the longer,
-        // more specific match.
-        parse_cards_distinct_quality_exiled_with_source_condition,
+        // more specific match. The arm also reads "... are revealed this way".
+        parse_cards_distinct_quality_in_pool_condition,
         // CR 400.1 + CR 401.1 + CR 402.1 + CR 404.1: existential absence over the
         // controller's hand, library, or graveyard. The bounded "cards in your"
         // grammar distinguishes it from the following linked-exile arm.
@@ -1326,6 +1327,7 @@ fn parse_resolution_context_conditions(input: &str) -> OracleResult<'_, StaticCo
         parse_put_onto_battlefield_this_way,
         parse_passive_discarded_this_way_count,
         parse_exiled_this_way_count,
+        parse_returned_this_way_count,
         parse_created_this_way_count,
         parse_unless_pay_condition,
         parse_player_chooses_label_condition,
@@ -1463,6 +1465,83 @@ fn parse_exiled_this_way_count(input: &str) -> OracleResult<'_, StaticCondition>
             },
             comparator,
             rhs: QuantityExpr::Fixed { value: n as i32 },
+        },
+    ))
+}
+
+/// CR 608.2c: "you return <threshold> <noun> [to your hand] this way" and
+/// "<threshold> <noun> were returned [to your hand] this way" count what the
+/// preceding return instruction returned.
+///
+/// Wording that names no destination is bound to the action, so a permanent a
+/// replacement sent elsewhere still counts (Flood of Tears ruling). Wording that
+/// names "your hand" counts only cards that arrived there (CR 614.6), and a card
+/// goes only to its owner's hand (CR 400.3).
+fn parse_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    alt((
+        parse_active_returned_this_way_count,
+        parse_passive_returned_this_way_count,
+    ))
+    .parse(input)
+}
+
+fn parse_active_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = alt((tag("you returned "), tag("you return "))).parse(input)?;
+    let (rest, subject) = parse_returned_count_subject(rest)?;
+    parse_returned_count_tail(rest, subject)
+}
+
+fn parse_passive_returned_this_way_count(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, subject) = parse_returned_count_subject(input)?;
+    let (rest, _) = alt((
+        tag("were returned "),
+        tag("was returned "),
+        tag("are returned "),
+    ))
+    .parse(rest)?;
+    parse_returned_count_tail(rest, subject)
+}
+
+/// "<threshold> <noun> " — the counted subject shared by both voices.
+fn parse_returned_count_subject(
+    input: &str,
+) -> OracleResult<'_, ((u32, Comparator), TargetFilter)> {
+    let (rest, threshold) = parse_count_threshold(input)?;
+    let (filter, after) = parse_type_phrase_folding(rest);
+    if filter == TargetFilter::Any {
+        return Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        )));
+    }
+    Ok((after.trim_start(), (threshold, filter)))
+}
+
+/// "[to your hand ]this way" — the tail shared by both voices.
+fn parse_returned_count_tail(
+    input: &str,
+    ((n, comparator), filter): ((u32, Comparator), TargetFilter),
+) -> OracleResult<'_, StaticCondition> {
+    let (rest, destination) = opt(value(Zone::Hand, tag("to your hand "))).parse(input)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    let filter = match destination {
+        Some(_) => add_owned_with_props(filter, ControllerRef::You, &[]),
+        None => filter,
+    };
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::FilteredTrackedSetSize {
+                    filter: Box::new(filter),
+                    caused_by: Some(ThisWayCause::Bounced),
+                    destination,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
         },
     ))
 }
@@ -5120,10 +5199,13 @@ fn parse_parent_target_controller_more_life_than_you(
 }
 
 /// Parse the compound target-referent axis shared by player-or-planeswalker
-/// effects. The sequence is deliberately ordered and fail-closed: reversing
-/// its referents changes the Oracle sentence rather than expressing a variant
-/// of the same target relation.
-fn parse_player_or_planeswalker_controller_referent(input: &str) -> OracleResult<'_, ()> {
+/// effects: a life condition (Pulse of the Forge) and an acting subject
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker). The sequence is
+/// deliberately ordered and fail-closed: reversing its referents changes the
+/// Oracle sentence rather than expressing a variant of the same target relation.
+pub(crate) fn parse_player_or_planeswalker_controller_referent(
+    input: &str,
+) -> OracleResult<'_, ()> {
     let (rest, first) = parse_parent_target_referent(input)?;
     if !matches!(first, ParentTargetReferent::Player) {
         return Err(oracle_err(input));
@@ -11759,33 +11841,49 @@ fn parse_all_cards_exiled_with_source_share_quality(
 }
 
 /// CR 202.3 + CR 607.2a: Parse
-/// "cards with N or more different <quality> are exiled with [source]" →
-/// `QuantityComparison { ObjectCountDistinct[quality](ExiledBySource) >= N }`.
+/// "cards with N or more different <quality> are exiled with [source]" and
+/// "cards with at least N different <quality> are revealed this way" →
+/// `QuantityComparison { ObjectCountDistinct[quality](pool) >= N }`
+/// (CR 202.3 + CR 607.2a + CR 608.2c). The pool is `ExiledBySource` for the
+/// first and the preceding instruction's tracked set for the second.
 ///
 /// Azor's Gateway: "If cards with five or more different mana values are
 /// exiled with Azor's Gateway, ...". Structural mirror of
 /// `parse_control_count_ge_distinct_quality` (Field of the Dead / Coven's
 /// "you control N or more [type] with different [quality]"): both read a GE
 /// threshold plus a "different <quality>" suffix into the same
-/// `ObjectCountDistinct` quantity, but here the population is the source's
-/// exile-linked pool (`ExiledBySource`) rather than a `you control` filter,
+/// `ObjectCountDistinct` quantity, but here the population is a linked or
+/// tracked pool rather than a `you control` filter,
 /// and the threshold sits inside the leading "cards with N or more different
 /// quality" noun phrase instead of after "you control".
-fn parse_cards_distinct_quality_exiled_with_source_condition(
+fn parse_cards_distinct_quality_in_pool_condition(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("cards with ").parse(input)?;
     let (rest, n) = parse_ge_threshold(rest)?;
     let (rest, _) = tag("different ").parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
-    let (rest, _) = tag(" are exiled with ").parse(rest)?;
-    let (rest, _) = parse_exiled_with_source_self_ref(rest)?;
+    let (rest, filter) = alt((
+        // CR 607.2a: the pool linked to this object.
+        value(
+            TargetFilter::ExiledBySource,
+            preceded(tag(" are exiled with "), parse_exiled_with_source_self_ref),
+        ),
+        // CR 608.2c + CR 701.20a: the cards the preceding instruction revealed.
+        value(
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            tag(" are revealed this way"),
+        ),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::ObjectCountDistinct {
-                    filter: TargetFilter::ExiledBySource,
+                    filter,
                     qualities: vec![quality],
                 },
             },
@@ -13590,23 +13688,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
             },
         ));
     }
-    let (rest, _) = alt((
-        value((), tag("at least one ")),
-        value((), tag("one or more ")),
-        value(
-            (),
-            nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
-        ),
-    ))
-    .parse(rest)?;
-    let (filter, after_filter) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
-    let (rest, _) = tag("into your hand this way").parse(after_filter.trim_start())?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "into your hand this way")?;
     Ok((
         rest,
         AbilityCondition::ZoneChangedThisWay {
@@ -13672,6 +13754,32 @@ pub fn parse_you_put_counters_on_type_this_way_condition(
 /// filter; the bounce publishes the moved cards into `state.last_zone_changed_ids`.
 pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("returned ").parse(input)?;
+    parse_cards_moved_this_way(rest, "to your hand this way")
+}
+
+/// CR 400.7 + CR 608.2c: "you return a nonland card to your hand this way"
+/// (Vengeful Rebirth).
+pub fn parse_you_return_to_hand_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("you return ").parse(input)?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "to your hand this way")?;
+    Ok((
+        rest,
+        AbilityCondition::ZoneChangedThisWay {
+            filter,
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        },
+    ))
+}
+
+/// CR 608.2c: "[quantifier] [type] <destination>", where `destination` ends the
+/// clause ("into your hand this way").
+fn parse_cards_moved_this_way<'a>(
+    input: &'a str,
+    destination: &'static str,
+) -> OracleResult<'a, TargetFilter> {
     let (rest, _) = alt((
         value((), tag("at least one ")),
         value((), tag("one or more ")),
@@ -13680,7 +13788,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
         ),
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (filter, after_filter) = parse_type_phrase_folding(rest);
     if matches!(filter, TargetFilter::Any) {
         return Err(nom::Err::Error(nom::error::Error::new(
@@ -13688,7 +13796,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::error::ErrorKind::Fail,
         )));
     }
-    let (rest, _) = tag("to your hand this way").parse(after_filter.trim_start())?;
+    let (rest, _) = tag(destination).parse(after_filter.trim_start())?;
     Ok((rest, filter))
 }
 
@@ -13722,7 +13830,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 },
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
-                    destination: None,
+                    destination: Some(Zone::Hand),
                     arrival_controller: None,
                 },
             ],
@@ -13749,6 +13857,46 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::PreviousEffectAmount {
                     channel: crate::types::ability::DamageChannel::Total,
+                    aggregate: AggregateFunction::Sum,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(threshold).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
+/// CR 608.2c + CR 122.5: Parse "<threshold | no> [<kind>] counter[s] are/were
+/// moved/removed this way" (Black Panther, Wakandan King; Bounty of the Luxa).
+/// Reads the total the preceding counter move or removal published. The kind
+/// word names what that instruction handled, so it is not filtered again.
+pub fn parse_counters_moved_or_removed_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    fn counter_noun(input: &str) -> OracleResult<'_, &str> {
+        alt((tag("counters "), tag("counter "))).parse(input)
+    }
+    let (rest, (threshold, comparator)) = alt((
+        parse_count_threshold,
+        value((0, Comparator::EQ), tag("no ")),
+    ))
+    .parse(input)?;
+    let (rest, _) = alt((
+        preceded(terminated(parse_counter_type_typed, tag(" ")), counter_noun),
+        counter_noun,
+    ))
+    .parse(rest)?;
+    let (rest, _) = alt((tag("are "), tag("is "), tag("were "), tag("was "))).parse(rest)?;
+    let (rest, _) = alt((tag("moved "), tag("removed "))).parse(rest)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: DamageChannel::Total,
                     aggregate: AggregateFunction::Sum,
                 },
             },
@@ -17378,6 +17526,53 @@ mod tests {
                 rhs: QuantityExpr::Fixed { value: 5 },
             }
         );
+    }
+
+    /// CR 202.3 + CR 608.2c + CR 701.20a: "cards with N different <quality>
+    /// are revealed this way" counts over the preceding reveal's tracked set.
+    /// "this way" is required.
+    #[test]
+    fn test_cards_with_different_quality_revealed_this_way() {
+        for (text, quality, n) in [
+            (
+                "cards with at least six different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with six or more different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with three or more different names are revealed this way",
+                SharedQuality::Name,
+                3,
+            ),
+        ] {
+            let (rest, c) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                c,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountDistinct {
+                            filter: TargetFilter::TrackedSet {
+                                id: TrackedSetId(0),
+                            },
+                            qualities: vec![quality],
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                },
+                "{text}"
+            );
+        }
+        assert!(parse_inner_condition(
+            "cards with at least six different mana values are revealed"
+        )
+        .is_err());
     }
 
     /// The plain existence check ("a card is exiled with ~") must still route
@@ -28633,6 +28828,128 @@ mod tests {
             ),
             "got {c:?}"
         );
+    }
+
+    /// CR 608.2c: both printed "returned this way" clauses, plus the threshold
+    /// wordings, the active form with a destination, and the near misses.
+    #[test]
+    fn parse_inner_condition_returned_this_way_count() {
+        let parse = |text: &str| {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert!(rest.is_empty(), "must fully consume {text:?}: {rest:?}");
+            let StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::FilteredTrackedSetSize {
+                                filter,
+                                caused_by,
+                                destination,
+                            },
+                    },
+                comparator,
+                rhs: QuantityExpr::Fixed { value },
+            } = condition
+            else {
+                panic!("unexpected condition for {text:?}: {condition:?}");
+            };
+            assert_eq!(caused_by, Some(ThisWayCause::Bounced), "{text:?}");
+            (*filter, destination, comparator, value)
+        };
+
+        let (filter, destination, comparator, value) =
+            parse("you return four or more nontoken permanents you control this way");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Permanent)
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::NonToken])
+            )
+        );
+        assert_eq!((destination, comparator, value), (None, Comparator::GE, 4));
+
+        let (filter, destination, comparator, value) =
+            parse("eight or more cards were returned to your hand this way");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Owned {
+                controller: ControllerRef::You
+            }]))
+        );
+        assert_eq!(
+            (destination, comparator, value),
+            (Some(Zone::Hand), Comparator::GE, 8)
+        );
+
+        for (text, comparator, value) in [
+            (
+                "at least three creatures were returned this way",
+                Comparator::GE,
+                3,
+            ),
+            (
+                "exactly two creatures were returned this way",
+                Comparator::EQ,
+                2,
+            ),
+            (
+                "two or fewer creatures were returned this way",
+                Comparator::LE,
+                2,
+            ),
+            (
+                "fewer than two creatures were returned this way",
+                Comparator::LT,
+                2,
+            ),
+        ] {
+            let (_, destination, got_comparator, got_value) = parse(text);
+            assert_eq!(
+                (destination, got_comparator, got_value),
+                (None, comparator, value),
+                "{text:?}"
+            );
+        }
+
+        let (_, destination, comparator, value) =
+            parse("you return two or more creatures to your hand this way");
+        assert_eq!(
+            (destination, comparator, value),
+            (Some(Zone::Hand), Comparator::GE, 2)
+        );
+
+        for text in [
+            "you return a nonland card to your hand this way",
+            "eight or more cards were returned to the battlefield this way",
+            "you return four or more nontoken permanents you control",
+        ] {
+            assert!(parse_inner_condition(text).is_err(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn parse_you_return_to_hand_this_way_condition_binds_the_hand() {
+        let (rest, condition) = parse_you_return_to_hand_this_way_condition(
+            "you return a nonland card to your hand this way",
+        )
+        .unwrap();
+        assert!(rest.is_empty());
+        let AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(filter),
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        } = condition
+        else {
+            panic!("unexpected condition: {condition:?}");
+        };
+        assert!(filter
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Land))));
+        assert!(parse_you_return_to_hand_this_way_condition(
+            "you return four or more nontoken permanents you control this way"
+        )
+        .is_err());
     }
 
     /// CR 701.23a + CR 608.2c: only the controller's own "you search your library this way" is

@@ -7,8 +7,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    ControllerRef, Effect, FilterProp, OriginConstraint, QuantityExpr, TargetFilter, TargetRef,
-    TriggerDefinition, TypeFilter, ZoneChangeClause, ZoneChangeOccurrence,
+    ControllerRef, Effect, EventOccurrence, FilterProp, OriginConstraint, QuantityExpr,
+    TargetFilter, TargetRef, TriggerDefinition, TypeFilter, ZoneChangeClause,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -4418,7 +4418,7 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
     genuine.constraint = Some(TriggerConstraint::OncePerTurn {
         spent_by: TriggerLimitSpend::Triggering,
     });
-    genuine.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+    genuine.event_occurrence = Some(EventOccurrence::Any);
     object.push_printed_trigger(genuine);
     // Unknown heads do not borrow a sibling's restriction or the description's event.
     let mut unknown = scout.clone();
@@ -4523,10 +4523,10 @@ fn doubler_reads_only_the_selected_graveyard_firing_ceiling() {
     once.constraint = Some(TriggerConstraint::OncePerTurn {
         spent_by: TriggerLimitSpend::Triggering,
     });
-    once.zone_change_occurrence = Some(ZoneChangeOccurrence::Any);
+    once.event_occurrence = Some(EventOccurrence::Any);
     // No printed source combines Sensation's first event and Scout's ceiling.
     let mut combined = titania.clone();
-    combined.zone_change_occurrence = Some(ZoneChangeOccurrence::FirstEachTurn);
+    combined.event_occurrence = Some(EventOccurrence::FirstEachTurn);
     combined.constraint = scout.constraint.clone();
     for (sibling, prior, firings) in [
         (&titania, false, 2),
@@ -4734,8 +4734,8 @@ fn copied_sensation_rejects_a_legacy_land_filter_after_the_first_arrival() {
     assert_eq!(insects, 1);
 
     assert_eq!(
-        printed.zone_change_occurrence,
-        Some(ZoneChangeOccurrence::FirstEachTurn)
+        printed.event_occurrence,
+        Some(EventOccurrence::FirstEachTurn)
     );
     assert_eq!(printed.constraint, None);
     let printed = serde_json::to_value(printed).unwrap();
@@ -5411,8 +5411,8 @@ fn first_zone_change_reaches_parse_details_and_requires_turn_history() {
     let db = shared_card_db().expect("integration card database");
     let mut face = db.get_face_by_name("Crawling Sensation").unwrap().clone();
     assert_eq!(
-        face.triggers[1].zone_change_occurrence,
-        Some(ZoneChangeOccurrence::FirstEachTurn)
+        face.triggers[1].event_occurrence,
+        Some(EventOccurrence::FirstEachTurn)
     );
     let mut matcher = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
     matcher.batched = true;
@@ -5420,14 +5420,14 @@ fn first_zone_change_reaches_parse_details_and_requires_turn_history() {
     matcher.valid_card = Some(TargetFilter::Typed(TypedFilter::land()));
     for (occurrence, expected, stable) in [
         (
-            Some(ZoneChangeOccurrence::FirstEachTurn),
+            Some(EventOccurrence::FirstEachTurn),
             Some("first each turn"),
             false,
         ),
-        (Some(ZoneChangeOccurrence::Any), None, true),
+        (Some(EventOccurrence::Any), None, true),
         (None, None, true),
     ] {
-        face.triggers[1].zone_change_occurrence = occurrence;
+        face.triggers[1].event_occurrence = occurrence;
         let items = build_parse_details_for_face(&face);
         assert_eq!(items.len(), 2);
         let value = items[1]
@@ -5435,7 +5435,7 @@ fn first_zone_change_reaches_parse_details_and_requires_turn_history() {
             .iter()
             .find(|(key, _)| key == "zone change occurrence");
         assert_eq!(value.map(|(_, v)| v.as_str()), expected);
-        matcher.zone_change_occurrence = occurrence;
+        matcher.event_occurrence = occurrence;
         assert_eq!(
             trigger_definition_is_cast_stable_for_pre_cast(&matcher),
             stable

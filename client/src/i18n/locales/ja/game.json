@@ -6,7 +6,8 @@
     "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
   },
   "animation": {
-    "hiddenCard": "非公開のカード"
+    "hiddenCard": "非公開のカード",
+    "regenerated": "再生"
   },
   "priorZoneChoices": {
     "heading": "これまでの選択",
@@ -1751,8 +1752,11 @@
     },
     "outsideGame": {
       "title": "サイドボードから選択",
+      "titleRevealed": "公開されたカードから選択",
       "subtitleExact": "{{count}}枚を選択",
-      "subtitleUpTo": "最大{{count}}枚を選択"
+      "subtitleUpTo": "最大{{count}}枚を選択",
+      "subtitleDifferentNames": "異なる名前のカードを{{count}}枚選択",
+      "subtitleUpToDifferentNames": "異なる名前のカードを最大{{count}}枚選択"
     },
     "chooseFromZone": {
       "title": "カードを選択",
@@ -2118,8 +2122,8 @@
     },
     "revealUntilBottom": {
       "title": "残りを一番下に並べる",
-      "subtitle_one": "公開したカード{{count}}枚をあなたのライブラリーの一番下に置く",
-      "subtitle_other": "公開したカード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
+      "subtitle_one": "カード{{count}}枚をあなたのライブラリーの一番下に置く",
+      "subtitle_other": "カード{{count}}枚を好きな順番であなたのライブラリーの一番下に置く",
       "hint": "ドラッグして並べ替え · 位置1がこの束の一番上になる"
     },
     "libraryArrangement": {
@@ -2772,6 +2776,12 @@
     "keep": "土地を捨てない"
   },
   "choicePrompt": {
+    "payQuestion": "{{cost}}を支払いますか？",
+    "payPlayerQuestion": "{{player}}に{{cost}}を支払わせますか？",
+    "pay": "{{cost}}を支払う",
+    "dontPay": "支払わない",
+    "payPlayer": "{{player}}に{{cost}}を支払わせる",
+    "declinePlayer": "{{player}}に断らせる",
     "step": {
       "lookAtTop_one": "上から{{count}}枚を見る",
       "lookAtTop_few": "上から{{count}}枚を見る",
@@ -3052,6 +3062,7 @@
   "outsideGame": {
     "fromExile": "追放領域から",
     "fromCompanion": "相棒から",
+    "fromBasicLandSupply": "基本土地の供給から",
     "fromSideboard": "サイドボードから",
     "fromBoosterPack": "{{setCode}}ブースターパックから",
     "fromCubeBoosterPack": "キューブ・ブースターパックから"

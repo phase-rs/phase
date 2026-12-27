@@ -416,6 +416,8 @@ fn encode(key: Key, db: &CardDatabase) -> Option<Vec<u8>> {
             header,
             face: _,
             may_read_damage: _,
+            // Re-stamped on decode via `super::stamp_split_off_stack_names`.
+            off_stack_names: _,
         } = &**raw;
         let FaceHeader {
             name,
@@ -648,6 +650,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
                     rarities,
                 },
                 may_read_damage: true,
+                off_stack_names: Vec::new(),
                 face: OnceLock::new(),
             })),
         );
@@ -673,6 +676,7 @@ fn decode(index: &[u8], text: Arc<String>) -> Option<CardDatabase> {
     for _ in 0..n {
         layout_index.insert(input.string()?, *input.atom(&layout_atoms)?);
     }
+    super::stamp_split_off_stack_names(&mut face_index, &oracle_id_index, &layout_index);
     let maps = (0..input.count()?)
         .map(|_| {
             (0..input.count()?)
