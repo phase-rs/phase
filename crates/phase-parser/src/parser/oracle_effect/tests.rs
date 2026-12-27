@@ -123243,7 +123243,7 @@ fn will_scion_of_peace_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, Some(TargetFilter::Controller));
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }
@@ -123261,7 +123261,7 @@ fn legend_of_arena_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 2);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::LastCreated));
+        assert_eq!(*target, Some(TargetFilter::Controller));
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }
@@ -131525,4 +131525,200 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
         .map(|def| &*def.effect)
         .collect();
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
+}
+
+/// One temporary cost change: the effect's target, its carrier static's
+/// affected set and the granted `spell_filter`.
+struct TemporaryCostChange {
+    target: Option<TargetFilter>,
+    affected: Option<TargetFilter>,
+    spell_filter: Option<TargetFilter>,
+}
+
+/// Every temporary cost change `text` grants.
+fn temporary_cost_changes(
+    name: &str,
+    core_type: &str,
+    subtypes: &[&str],
+    text: &str,
+) -> Vec<TemporaryCostChange> {
+    let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &subtypes);
+    let mut nodes = Vec::new();
+    collect_parsed_roots(&parsed, false, &mut nodes);
+    let mut changes = Vec::new();
+    for node in nodes {
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = node.effect.as_ref()
+        else {
+            continue;
+        };
+        for carrier in static_abilities {
+            for modification in &carrier.modifications {
+                let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                    continue;
+                };
+                let StaticMode::ModifyCost { spell_filter, .. } = &definition.mode else {
+                    continue;
+                };
+                changes.push(TemporaryCostChange {
+                    target: target.clone(),
+                    affected: carrier.affected.clone(),
+                    spell_filter: spell_filter.clone(),
+                });
+            }
+        }
+    }
+    changes
+}
+
+/// CR 601.2f: a "this turn" cost change keeps the spell quality printed on the
+/// card (CR 700.6 historic, CR 708.4 face-down).
+#[test]
+fn temporary_cost_change_reads_the_printed_spell_quality() {
+    let typed = |kind: TypeFilter| TargetFilter::Typed(TypedFilter::new(kind));
+    let card_with = |prop: FilterProp| {
+        Some(TargetFilter::Typed(
+            TypedFilter::card().properties(vec![prop]),
+        ))
+    };
+    let either = |kinds: Vec<TypeFilter>| {
+        Some(TargetFilter::Or {
+            filters: kinds.into_iter().map(typed).collect(),
+        })
+    };
+    let artifact = Some(typed(TypeFilter::Artifact));
+    for (name, core_type, subtypes, text, expected) in [
+        (
+            "Izzet Steam Maze",
+            "Plane",
+            vec![],
+            "Whenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
+            either(vec![TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            "Spellbinding Soprano",
+            "Creature",
+            vec![],
+            "Whenever this creature attacks, instant and sorcery spells you cast this turn cost {1} less to cast.",
+            either(vec![TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            "Urza, Planeswalker",
+            "Planeswalker",
+            vec!["Urza"],
+            "[+2]: Artifact, instant, and sorcery spells you cast this turn cost {2} less to cast. You gain 2 life.",
+            either(vec![
+                TypeFilter::Artifact,
+                TypeFilter::Instant,
+                TypeFilter::Sorcery,
+            ]),
+        ),
+        (
+            "Ballad of the Black Flag",
+            "Enchantment",
+            vec!["Saga"],
+            "IV — Historic spells you cast this turn cost {2} less to cast.",
+            card_with(FilterProp::Historic),
+        ),
+        (
+            "Goblin Maskmaker",
+            "Creature",
+            vec![],
+            "Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast.",
+            card_with(FilterProp::FaceDown),
+        ),
+        (
+            "Rowan, Scion of War",
+            "Creature",
+            vec![],
+            "{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.",
+            card_with(FilterProp::AnyOf {
+                props: vec![
+                    FilterProp::HasColor {
+                        color: ManaColor::Black,
+                    },
+                    FilterProp::HasColor {
+                        color: ManaColor::Red,
+                    },
+                ],
+            }),
+        ),
+        (
+            "The Pieces Are Coming Together",
+            "Scheme",
+            vec![],
+            "When you set this scheme in motion, draw two cards. Artifact spells you cast this turn cost {2} less to cast.",
+            artifact.clone(),
+        ),
+        (
+            "Armor Wars",
+            "Enchantment",
+            vec!["Saga"],
+            "II — Artifact spells you cast this turn cost {1} less to cast.",
+            artifact.clone(),
+        ),
+    ] {
+        let filters: Vec<_> = temporary_cost_changes(name, core_type, &subtypes, text)
+            .into_iter()
+            .map(|change| change.spell_filter)
+            .collect();
+        assert_eq!(filters, [expected], "{name}");
+    }
+}
+
+/// CR 601.2f: a quality the static authority cannot read leaves the sentence
+/// unimplemented. It must not become a change to every spell.
+#[test]
+fn temporary_cost_change_with_an_unreadable_quality_fails_closed() {
+    for text in [
+        "Whenever this creature attacks, xyzzy spells you cast this turn cost {1} less to cast.",
+        "{T}: Spells you cast this turn that are xyzzy cost {1} less to cast.",
+    ] {
+        let parsed = parse_oracle_text(text, "Probe", &[], &["Creature".to_string()], &[]);
+        let effects: Vec<&Effect> = all_card_defs(&parsed)
+            .into_iter()
+            .map(|def| &*def.effect)
+            .collect();
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Unimplemented { .. })),
+            "{text}: {effects:#?}"
+        );
+        assert!(
+            temporary_cost_changes("Probe", "Creature", &[], text).is_empty(),
+            "{text}"
+        );
+    }
+}
+
+/// CR 611.2a + CR 611.2c + CR 113.7a: the change is held by the player, not by
+/// the source, nor by the token an earlier sentence created.
+#[test]
+fn temporary_cost_change_is_held_by_the_player() {
+    for (name, core_type, subtypes, text) in [
+        (
+            "Will, Scion of Peace",
+            "Creature",
+            vec![],
+            "{T}: Spells you cast this turn that are white and/or blue cost {X} less to cast, where X is the amount of life you gained this turn. Activate only as a sorcery.",
+        ),
+        (
+            "The Legend of Arena",
+            "Enchantment",
+            vec!["Saga"],
+            "I, II — Create a 2/1 red Human Wizard creature token. Spells you cast this turn cost {1} less to cast for each Wizard you control.",
+        ),
+    ] {
+        let changes = temporary_cost_changes(name, core_type, &subtypes, text);
+        assert!(!changes.is_empty(), "{name}: no cost change found");
+        for change in changes {
+            assert_eq!(change.target, Some(TargetFilter::Controller), "{name}");
+            assert_eq!(change.affected, None, "{name}");
+        }
+    }
 }

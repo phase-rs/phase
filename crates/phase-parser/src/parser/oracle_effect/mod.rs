@@ -7995,38 +7995,65 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// end of turn.
 ///
 /// The static-line authority (`parse_static_line`) already lowers the entire
-/// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
+/// `ModifyCost` payload (spell-quality `spell_filter`, dynamic-X
 /// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
-/// rather than re-implementing cost-modifier parsing. The resulting static is
-/// then granted onto the resolving source for one turn via `GrantStaticAbility`
-/// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
-/// installs it on the source's `static_definitions` where
-/// `collect_battlefield_cost_modifiers` reads it at cast time.
+/// rather than re-implementing cost-modifier parsing. Only the subject's own
+/// "this turn" is removed first, so the quality words ("instant and sorcery",
+/// "historic", ...) sit where the static authority expects them. The resulting
+/// static is held by the player for the turn ([`player_held_static_grant`]).
 fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     // The "this turn" subject duration is the structural discriminator that
     // separates this temporary effect from a printed cost-mod static. The
     // subject is "spells you cast this turn ..." (a duration on the affected
     // SET, CR 611.2a), so require the marker on the cost-modify subject before
     // delegating to the static authority.
-    if !scan_contains_phrase(tp.lower, "spells you cast this turn") {
-        return None;
-    }
+    const SUBJECT: &str = "spells you cast";
+    const DURATION_SUBJECT: &str = "spells you cast this turn";
+    let (_, (before, after)) = nom_primitives::split_once_on(tp.lower, DURATION_SUBJECT).ok()?;
     if !scan_contains_phrase(tp.lower, "less to cast")
         && !scan_contains_phrase(tp.lower, "more to cast")
     {
         return None;
     }
 
-    let static_def = super::oracle_static::parse_static_line(tp.original)?;
-    if !matches!(static_def.mode, StaticMode::ModifyCost { .. }) {
+    let after_start = before.len() + DURATION_SUBJECT.len();
+    let static_text = format!(
+        "{}{}",
+        tp.original.get(..before.len() + SUBJECT.len())?,
+        tp.original.get(after_start..)?
+    );
+    let mut static_def = super::oracle_static::parse_static_line(&static_text)?;
+    let StaticMode::ModifyCost { spell_filter, .. } = &static_def.mode else {
+        return None;
+    };
+    // CR 601.2f: fail closed. A quality the static authority could not read must
+    // surface as unimplemented, never as a change to every spell.
+    let has_quality =
+        !before.trim().is_empty() || tag::<_, _, OracleError<'_>>(" that ").parse(after).is_ok();
+    if has_quality && spell_filter.is_none() {
         return None;
     }
+    static_def.description = Some(tp.original.to_string());
 
-    // CR 611.2c: Grant the parsed cost-mod static onto the resolving source for
-    // one turn. `affected: SelfRef` anchors the host grant to the source; the
-    // inner static carries its own controller-scoped `affected` (cards you
-    // control) so it functions exactly as if printed on the source.
-    Some(ParsedEffectClause {
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilEndOfTurn),
+    ))
+}
+
+/// A static ability that a resolving spell or ability gives to the player who
+/// controls it, rather than to any object.
+///
+/// CR 611.2a: the continuous effect lasts as long as the ability states.
+/// CR 611.2c (second sentence): it does not modify the characteristics of
+/// objects, so it applies at large, including to objects that appear later.
+/// CR 113.7a: the effect exists independently of the source that created it.
+/// CR 109.5: "you" in the granted static is that controller.
+pub(super) fn player_held_static_grant(
+    definition: StaticDefinition,
+    duration: Option<Duration>,
+) -> ParsedEffectClause {
+    ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
         head_text: None,
@@ -8034,24 +8061,24 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
         unlowered_guard: None,
         linked_exile_return: None,
         effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                }])],
-            duration: Some(Duration::UntilEndOfTurn),
-            target: Some(TargetFilter::SelfRef),
+            static_abilities: vec![StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(definition.resolution_installed()),
+                },
+            ])],
+            duration: duration.clone(),
+            target: Some(TargetFilter::Controller),
             end_cost: None,
         },
         distribute: None,
         multi_target: None,
-        duration: Some(Duration::UntilEndOfTurn),
+        duration,
         sub_ability: None,
         condition: None,
         optional: false,
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    }
 }
 
 /// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until

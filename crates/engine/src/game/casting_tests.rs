@@ -30804,7 +30804,7 @@ fn battlefield_cost_increase_applies_before_reduction_floor() {
 /// CR 601.2f + CR 611.2c + CR 611.2d + CR 119.3 + CR 105.2: End-to-end Rowan,
 /// Scion of War. Parsing the activated ability, resolving its `GenericEffect`
 /// through the real effect pipeline, and re-evaluating layers must install a
-/// turn-duration `ModifyCost` static on Rowan that reduces black/red spells
+/// turn-duration `ModifyCost` static on the player that reduces black/red spells
 /// by exactly the controller's life LOST this turn AT THE MOMENT THE ABILITY
 /// RESOLVED — and leave other-color spells untouched.
 ///

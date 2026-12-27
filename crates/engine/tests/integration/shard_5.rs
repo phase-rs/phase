@@ -369,6 +369,7 @@ mod temporal_anchor;
 mod temporal_extortion_priority;
 mod temporal_prefix_cast_activate_prohibition;
 mod temporary_cant_be_blocked_view;
+mod temporary_player_effects;
 mod tempt_with_discovery;
 mod tenuous_truce_reciprocal_attack;
 mod tergrid_mirrormade_copy_on_effect_entry;

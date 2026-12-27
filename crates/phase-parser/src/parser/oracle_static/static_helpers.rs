@@ -57,7 +57,8 @@ fn parse_bare_supertype_spell_filter(base: &str) -> Option<TargetFilter> {
 
 /// CR 105.2 + CR 700.6 + CR 205.4a + CR 601.2f: Resolve a BARE-word spell-subject
 /// filter for a cost modifier — a color or color-CATEGORY ("white", "colorless",
-/// "monocolored", "multicolored"), "historic", or a supertype ("legendary").
+/// "monocolored", "multicolored"), "historic", "face-down", or a supertype
+/// ("legendary").
 /// `parse_type_phrase_folding` declines all of these because they carry no trailing type
 /// noun (it needs "white creature", not a lone "white"), so without this the
 /// whole restriction dropped and the cost modifier (mis)applied to EVERY spell.
@@ -84,6 +85,15 @@ fn parse_bare_spell_subject_filter(base: &str) -> Option<TargetFilter> {
     {
         return Some(TargetFilter::Typed(
             TypedFilter::card().properties(vec![FilterProp::Historic]),
+        ));
+    }
+    // CR 708.4: a spell cast face down is cast as a face-down spell.
+    if all_consuming(tag::<_, _, OracleError<'_>>("face-down"))
+        .parse(lower.as_str())
+        .is_ok()
+    {
+        return Some(TargetFilter::Typed(
+            TypedFilter::card().properties(vec![FilterProp::FaceDown]),
         ));
     }
     // CR 205.4a: a lone supertype word ("legendary", "snow", ...).

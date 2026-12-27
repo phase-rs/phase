@@ -1111,10 +1111,7 @@ pub fn room_effects(
             const ORACLE: &str =
                 "Instant and sorcery spells you cast this turn cost {3} less to cast.";
             let def = parse_effect_chain(ORACLE, AbilityKind::Spell);
-            (
-                patch_moonrise_cost_grant(build_resolved_from_def(&def, source_id, controller)),
-                vec![],
-            )
+            (build_resolved_from_def(&def, source_id, controller), vec![])
         }
         // 12: Gauntlet of Shar — "Each opponent loses 5 life"
         (DungeonId::BaldursGateWilderness, 12) => {
@@ -1414,59 +1411,6 @@ fn patch_circus_commander_choice(mut root: ResolvedAbility) -> ResolvedAbility {
     );
     choice.sub_ability = Some(Box::new(root));
     choice
-}
-
-/// CR 309.4c: Baldur's Gate Wilderness room 11 (Moonrise Towers).
-/// The parser lowers "Instant and sorcery spells you cast this turn cost {3}
-/// less to cast" with a null spell filter, which the cost collector would
-/// read as "all spells you cast". Pin the granted reduction to instant and
-/// sorcery spells. The controller axis stays None: caster scope ("spells YOU
-/// cast") is enforced separately from the granted static's affected filter,
-/// and resolving "you" against the sentinel source would only add a
-/// stale-source dependency.
-///
-/// The same parse binds the grant `SelfRef` — both the `GenericEffect`
-/// target descriptor and the static's `affected` — which installation
-/// resolves to the room's sentinel, an object that is never on the
-/// battlefield, so the layer-6 graft can never land and the functioning-static
-/// path stays blind. Rebind a sentinel-sourced grant to the controller: the
-/// granted effect is player-scoped (CR 611.2), and only the player arm
-/// installs a TCE the cost collector is allowed to read. The declared target
-/// goes back to `None` (the room trigger targets nothing); the application
-/// filter falls through to the controller binding. Printed-card grants keep
-/// their `SelfRef` (their source is a real permanent); this rewrite is
-/// room-local.
-fn patch_moonrise_cost_grant(mut root: ResolvedAbility) -> ResolvedAbility {
-    if let Effect::GenericEffect {
-        target,
-        static_abilities,
-        ..
-    } = &mut root.effect
-    {
-        if *target == Some(TargetFilter::SelfRef) {
-            *target = None;
-        }
-        for static_ability in static_abilities.iter_mut() {
-            if static_ability.affected == Some(TargetFilter::SelfRef) {
-                static_ability.affected = Some(TargetFilter::Controller);
-            }
-            for modification in static_ability.modifications.iter_mut() {
-                if let ContinuousModification::GrantStaticAbility { definition } = modification {
-                    if let StaticMode::ModifyCost { spell_filter, .. } = &mut definition.mode {
-                        *spell_filter = Some(TargetFilter::Typed(TypedFilter {
-                            type_filters: vec![TypeFilter::AnyOf(vec![
-                                TypeFilter::Instant,
-                                TypeFilter::Sorcery,
-                            ])],
-                            controller: None,
-                            properties: vec![],
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    root
 }
 
 /// CR 309.4c: Baldur's Gate Wilderness room 17 (Ansur's Sanctum).
@@ -1983,7 +1927,7 @@ mod tests {
         DungeonId::BaldursGateWilderness,
     ];
 
-    /// CR 611.2: Moonrise Towers' cost grant binds the controller, not the
+    /// CR 611.2: Moonrise Towers' cost grant is held by the player, not by the
     /// room sentinel — installation must take the player arm (a `SelfRef`
     /// grant would resolve to a sentinel no graft can ever land on, leaving
     /// the reduction readable by neither cost path).
@@ -2001,20 +1945,15 @@ mod tests {
                 static_abilities,
                 ..
             } => {
-                assert_eq!(
-                    *target, None,
-                    "the room trigger declares no target, got {target:?}"
-                );
+                assert_eq!(*target, Some(TargetFilter::Controller));
                 assert!(
                     !static_abilities.is_empty(),
                     "Moonrise Towers must grant a cost reduction"
                 );
                 for static_ability in static_abilities {
                     assert_eq!(
-                        static_ability.affected,
-                        Some(TargetFilter::Controller),
-                        "room cost grants bind the controller, got {:?}",
-                        static_ability.affected
+                        static_ability.affected, None,
+                        "a player-held grant names no affected object"
                     );
                 }
             }
@@ -2500,17 +2439,18 @@ mod tests {
                     Some((
                         CostModifyMode::Reduce,
                         ManaCost::Cost { generic, .. },
-                        Some(TargetFilter::Typed(spell_filter)),
+                        Some(spell_filter),
                     )) => {
                         assert_eq!(*generic, 3);
                         assert_eq!(
-                            spell_filter.type_filters,
-                            vec![TypeFilter::AnyOf(vec![
-                                TypeFilter::Instant,
-                                TypeFilter::Sorcery,
-                            ])],
-                            "only instant and sorcery spells are reduced, got {:?}",
-                            spell_filter.type_filters
+                            *spell_filter,
+                            TargetFilter::Or {
+                                filters: vec![
+                                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                                ],
+                            },
+                            "only instant and sorcery spells are reduced"
                         );
                     }
                     other => panic!("expected a Reduce static, got {other:?}"),
