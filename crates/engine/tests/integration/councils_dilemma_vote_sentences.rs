@@ -1,0 +1,354 @@
+//! Council's dilemma, printed cards and rulings from MTGJSON 5.3.0+20261204.
+//! Fateful Tempest (2026-03-20) retains normal timing and costs. Lieutenants
+//! of the Guard (2016-08-23) still offers both choices after leaving play.
+//! Both ballots happen during resolution, in turn order, without abstention.
+
+use engine::ai_support::legal_actions_full;
+use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const P2: PlayerId = PlayerId(2);
+const BEARS: &str = "Grizzly Bears";
+const COURSER: &str = "Centaur Courser";
+
+fn table() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+fn finished(runner: &GameRunner) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+// CR 701.38a + CR 117.2e: each vote passes directly to the next voter.
+// The last answer must finish both instructions before priority returns.
+fn vote(runner: &mut GameRunner, labels: [&str; 2], ballots: [&str; 3]) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for (voter, choice) in [P0, P1, P2].into_iter().zip(ballots) {
+        let WaitingFor::VoteChoice {
+            player,
+            options,
+            remaining_votes,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected {voter:?}'s ballot, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*player, voter);
+        assert_eq!(*remaining_votes, 1);
+        assert_eq!(options.as_slice(), labels);
+        let result = runner
+            .act(GameAction::ChooseOption {
+                choice: choice.into(),
+            })
+            .unwrap();
+        if voter != P2 {
+            assert!(!result.events.iter().any(|event| matches!(
+                event,
+                GameEvent::VoteResolved { .. } | GameEvent::DamageDealt { .. }
+            )));
+        }
+        events.extend(result.events);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::VoteResolved { .. }))
+            .count(),
+        1
+    );
+    finished(runner);
+    events
+}
+
+fn tempest(
+    top: [&str; 3],
+    ballots: [&str; 3],
+    milled: usize,
+    damage: u32,
+) -> (GameRunner, [ObjectId; 3], ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = table();
+    let spell = scenario.add_real_card(P0, "Fateful Tempest", Zone::Hand, db);
+    let prior = scenario.add_real_card(P0, COURSER, Zone::Graveyard, db);
+    let unrelated = scenario.add_real_card(P0, BEARS, Zone::Exile, db);
+    let cards = top.map(|name| scenario.add_real_card(P0, name, Zone::Library, db));
+    for player in [P0, P1, P2] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Forest", Zone::Library, db);
+        }
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+    );
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    assert_eq!(runner.state().players[0].library.front(), Some(&cards[0]));
+    let events = vote(&mut runner, ["past", "present"], ballots);
+    let state = runner.state();
+    // CR 608.2c + CR 701.17c: mill first, then exile from the new top.
+    assert_eq!(state.players[0].library.len(), 4);
+    assert_eq!(state.players[0].graveyard.len(), milled + 2);
+    assert_eq!(state.objects[&prior].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+    assert_eq!(state.exile.len(), 1 + cards.len() - milled);
+    assert_eq!(state.objects[&unrelated].zone, Zone::Exile);
+    for (i, id) in cards.iter().enumerate() {
+        assert_eq!(
+            state.objects[id].zone,
+            if i < milled {
+                Zone::Graveyard
+            } else {
+                Zone::Exile
+            }
+        );
+    }
+    // CR 120.3a: one damage event for the aggregate, never one per ballot.
+    let mut hits = Vec::new();
+    for event in events {
+        if let GameEvent::DamageDealt {
+            source_id,
+            target,
+            amount,
+            is_combat,
+            ..
+        } = event
+        {
+            assert_eq!(source_id, spell);
+            assert!(!is_combat);
+            let TargetRef::Player(player) = target else {
+                panic!("damage to a nonplayer")
+            };
+            hits.push((player, amount));
+        }
+    }
+    hits.sort_by_key(|(player, _)| player.0);
+    let expected = if damage == 0 {
+        vec![]
+    } else {
+        vec![(P1, damage), (P2, damage)]
+    };
+    assert_eq!(hits, expected);
+    assert_eq!(state.players[0].life, 20);
+    for opponent in [1, 2] {
+        assert_eq!(state.players[opponent].life, 20 - damage as i32);
+    }
+    assert!(!can_cast_object_now(state, P0, unrelated));
+    (runner, cards, unrelated)
+}
+
+#[test]
+fn tempest_sums_only_the_two_milled_cards_once_per_opponent() {
+    // CR 202.3: two different positive values distinguish the sum from either card.
+    let (runner, cards, _) = tempest([BEARS, COURSER, BEARS], ["past", "present", "past"], 2, 5);
+    assert!(can_cast_object_now(runner.state(), P0, cards[2]));
+}
+
+#[test]
+fn tempest_all_past_counts_a_land_as_zero_and_exiles_nothing() {
+    // CR 202.3a: a basic land has no mana cost and contributes zero.
+    tempest([BEARS, "Forest", COURSER], ["past"; 3], 3, 5);
+}
+
+#[test]
+fn tempest_all_present_skips_mill_and_damage() {
+    let (runner, cards, _) = tempest([BEARS, COURSER, BEARS], ["present"; 3], 0, 0);
+    assert!(cards
+        .iter()
+        .all(|&id| can_cast_object_now(runner.state(), P0, id)));
+}
+
+// CR 601.2h: cast each card independently from the same main phase. Spending
+// its printed cost distinguishes the permission from a free cast.
+fn assert_paid_cast(runner: &GameRunner, card: ObjectId, cost: u32) {
+    assert!(can_cast_object_now(runner.state(), P0, card));
+    let mut branch = GameRunner::from_state(runner.state().clone());
+    for _ in 0..cost {
+        let (_, _, grouped) = legal_actions_full(branch.state());
+        let tap = grouped
+            .values()
+            .flatten()
+            .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+            .expect("untapped Forest")
+            .clone();
+        branch.act(tap).unwrap();
+    }
+    let committed = branch.cast(card).commit();
+    assert!(
+        matches!(committed.state().stack[0].kind, StackEntryKind::Spell { actual_mana_spent, .. } if actual_mana_spent == cost)
+    );
+    let outcome = committed.resolve();
+    outcome.assert_zone(&[card], Zone::Battlefield);
+    assert_eq!(outcome.mana_pool_total(P0), 0);
+    finished(&branch);
+}
+
+fn next_main(runner: &mut GameRunner, active: PlayerId) {
+    runner.advance_to_end_step();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner.declare_attackers(&[]).unwrap();
+        runner.advance_to_end_step();
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, active);
+}
+
+#[test]
+fn tempest_two_present_permissions_obey_cost_timing_and_expiration() {
+    let (mut runner, [_, bears, courser], unrelated) = tempest(
+        [BEARS, BEARS, COURSER],
+        ["present", "past", "present"],
+        1,
+        2,
+    );
+    // CR 302.1 + CR 611.2a: both creatures are available in each main
+    // phase of ours, but neither becomes an instant during combat.
+    for _ in 0..2 {
+        finished(&runner);
+        assert_paid_cast(&runner, bears, 2);
+        assert_paid_cast(&runner, courser, 3);
+        assert!(!can_cast_object_now(runner.state(), P0, unrelated));
+        runner.advance_to_phase(Phase::BeginCombat);
+        assert_eq!(runner.state().phase, Phase::BeginCombat);
+        for id in [bears, courser] {
+            assert!(!can_cast_object_now(runner.state(), P0, id));
+        }
+        for seat in [P1, P2, P0] {
+            next_main(&mut runner, seat);
+        }
+    }
+    // CR 514.2: after the next turn's cleanup, the cards remain in exile.
+    finished(&runner);
+    for id in [bears, courser] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Exile);
+        assert!(!can_cast_object_now(runner.state(), P0, id));
+    }
+}
+
+fn lieutenants(ballots: [&str; 3], response: Option<&str>, counters: u32, soldiers: usize) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = table();
+    let source = scenario.add_real_card(P0, "Lieutenants of the Guard", Zone::Hand, db);
+    let bounce = response.map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+    let mut mana = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 5];
+    if bounce.is_some() {
+        // Leave blue available regardless of how the generic cost was paid.
+        mana.extend(vec![
+            ManaUnit::new(
+                ManaType::Blue,
+                ObjectId(0),
+                false,
+                vec![]
+            );
+            5
+        ]);
+    }
+    scenario.with_mana_pool(P0, mana);
+    let mut runner = scenario.build();
+    // CR 117.4 + CR 603.6a: resolve only the creature, leaving the ETB on the stack.
+    runner.cast(source).commit();
+    for _ in 0..3 {
+        runner.pass_holding_team().unwrap();
+    }
+    assert_eq!(runner.state().objects[&source].zone, Zone::Battlefield);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(
+        matches!(runner.state().stack[0].kind,StackEntryKind::TriggeredAbility { source_id, .. } if source_id == source)
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    if let Some(spell) = bounce {
+        runner.cast(spell).target_object(source).resolve();
+        assert_eq!(runner.state().objects[&source].zone, Zone::Hand);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    } else {
+        runner.resolve_top();
+    }
+    vote(&mut runner, ["strength", "numbers"], ballots);
+    let state = runner.state();
+    // CR 113.7a + CR 400.7: the trigger survives, but the card in hand
+    // is a new object and cannot receive the original creature's counters.
+    let guard = &state.objects[&source];
+    assert_eq!(
+        guard.zone,
+        if bounce.is_some() {
+            Zone::Hand
+        } else {
+            Zone::Battlefield
+        }
+    );
+    assert_eq!(
+        guard
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        counters
+    );
+    // CR 111.2: every Soldier belongs to the trigger's controller.
+    let tokens: Vec<_> = state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|obj| obj.is_token)
+        .collect();
+    assert_eq!(tokens.len(), soldiers);
+    for token in tokens {
+        assert_eq!(token.controller, P0);
+        assert_eq!(token.owner, P0);
+        assert!(token.card_types.core_types.contains(&CoreType::Creature));
+        assert!(token.card_types.subtypes.iter().any(|s| s == "Soldier"));
+        assert_eq!(token.color, vec![ManaColor::White]);
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
+    }
+}
+
+#[test]
+fn lieutenants_counts_each_imperative_independently() {
+    lieutenants(["strength", "numbers", "strength"], None, 2, 1);
+    lieutenants(["strength"; 3], None, 3, 0);
+    lieutenants(["numbers"; 3], None, 0, 3);
+}
+
+#[test]
+fn lieutenants_leaving_before_the_vote_still_creates_soldiers() {
+    lieutenants(["numbers", "strength", "numbers"], Some("Unsummon"), 0, 2);
+}

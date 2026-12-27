@@ -1431,6 +1431,9 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
             ..
         } => end_cost.is_some() || static_abilities.iter().any(static_definition_has_optional),
         Effect::ChooseOneOf { branches, .. } => branches.iter().any(def_tree_has_optional),
+        Effect::Vote {
+            per_choice_effect, ..
+        } => per_choice_effect.iter().any(|slot| def_tree_has_optional(slot)),
         Effect::CreateDelayedTrigger { effect, .. } => def_tree_has_optional(effect),
         Effect::CreateBoon { trigger, .. } => trigger_tree_has_optional(trigger),
         Effect::CreateEmblem { statics, triggers } => {
@@ -10058,6 +10061,56 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    const VOTE_WITH_PLAY_PERMISSION: &str =
+        "Council's dilemma — Starting with you, each player votes for past or present. \
+         Draw a card for each past vote and exile the top card of your library for each \
+         present vote. Until the end of your next turn, you may play the exiled cards.";
+
+    #[test]
+    fn optional_you_may_accepts_play_permission_in_vote_slot_chain() {
+        let parsed = parse(VOTE_WITH_PLAY_PERMISSION, &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &*parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        let permission = per_choice_effect[1]
+            .sub_ability
+            .as_deref()
+            .expect("play permission");
+        assert!(matches!(
+            *permission.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ExiledBySource,
+                mode: CardPlayMode::Play,
+                ..
+            }
+        ));
+        assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    #[test]
+    fn optional_you_may_warns_when_vote_slot_loses_play_permission() {
+        let mut parsed = parse(VOTE_WITH_PLAY_PERMISSION, &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &mut *parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        // Simulate swallowing just the rider while retaining both mandatory outcomes.
+        assert!(per_choice_effect[1].sub_ability.take().is_some());
+        let mut diagnostics = Vec::new();
+        super::detect_optional_you_may(
+            &VOTE_WITH_PLAY_PERMISSION.to_lowercase(),
+            VOTE_WITH_PLAY_PERMISSION,
+            &parsed,
+            &mut diagnostics,
+        );
+        assert_eq!(optional_you_may_count(&diagnostics), 1);
     }
 
     #[test]

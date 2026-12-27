@@ -426,11 +426,12 @@ pub(crate) fn resolve_tally_step(
         if per_choice_player_scope.is_some() {
             // player_scope path — single dispatch, fan-out handled by
             // the chain resolver's player_scope driver.
-            let chain = build_resolved_from_def_with_chain_root(
+            let chain = build_vote_result(
+                state,
                 &per_choice_effect[idx],
                 source_id,
                 controller,
-                chain_root_targets.to_vec(),
+                chain_root_targets,
             );
             progress =
                 progress.combined_with(resolve_ability_chain_step(state, &chain, events, 1)?);
@@ -444,11 +445,12 @@ pub(crate) fn resolve_tally_step(
             // `QuantityRef::VoteCount`, so the effect resolves as ONE aggregate
             // event whose `resolve_ref` sums the full tally — do NOT repeat it
             // per ballot, which would multiply the tally by itself.
-            let chain = build_resolved_from_def_with_chain_root(
+            let chain = build_vote_result(
+                state,
                 &per_choice_effect[idx],
                 source_id,
                 controller,
-                chain_root_targets.to_vec(),
+                chain_root_targets,
             );
             progress =
                 progress.combined_with(resolve_ability_chain_step(state, &chain, events, 1)?);
@@ -585,11 +587,12 @@ fn resolve_top_votes_tally(
                     if let Some(winner_obj) =
                         winning_permanent(state, candidate_objects, winner as usize)
                     {
-                        let mut chain = build_resolved_from_def_with_chain_root(
+                        let mut chain = build_vote_result(
+                            state,
                             template,
                             source_id,
                             controller,
-                            chain_root_targets.to_vec(),
+                            chain_root_targets,
                         );
                         chain.set_unpinned_targets(vec![TargetRef::Object(winner_obj)]);
                         progress = progress
@@ -599,11 +602,12 @@ fn resolve_top_votes_tally(
                 // Named vote: `per_choice_effect` is populated.
                 None => {
                     if let Some(winning_effect) = per_choice_effect.get(winner as usize) {
-                        let chain = build_resolved_from_def_with_chain_root(
+                        let chain = build_vote_result(
+                            state,
                             winning_effect,
                             source_id,
                             controller,
-                            chain_root_targets.to_vec(),
+                            chain_root_targets,
                         );
                         progress = progress
                             .combined_with(resolve_ability_chain_step(state, &chain, events, 1)?);
@@ -632,11 +636,12 @@ fn resolve_top_votes_tally(
                             if let Some(winner_obj) =
                                 winning_permanent(state, candidate_objects, idx)
                             {
-                                let mut chain = build_resolved_from_def_with_chain_root(
+                                let mut chain = build_vote_result(
+                                    state,
                                     template,
                                     source_id,
                                     controller,
-                                    chain_root_targets.to_vec(),
+                                    chain_root_targets,
                                 );
                                 chain.set_unpinned_targets(vec![TargetRef::Object(winner_obj)]);
                                 progress = progress.combined_with(resolve_ability_chain_step(
@@ -647,11 +652,12 @@ fn resolve_top_votes_tally(
                         // Named vote: `per_choice_effect` is populated.
                         None => {
                             if let Some(winning_effect) = per_choice_effect.get(idx) {
-                                let chain = build_resolved_from_def_with_chain_root(
+                                let chain = build_vote_result(
+                                    state,
                                     winning_effect,
                                     source_id,
                                     controller,
-                                    chain_root_targets.to_vec(),
+                                    chain_root_targets,
                                 );
                                 progress = progress.combined_with(resolve_ability_chain_step(
                                     state, &chain, events, 1,
@@ -800,22 +806,38 @@ fn title_case_word(s: &str) -> String {
     }
 }
 
+/// CR 113.7a + CR 400.7: the vote resolves independently of its source.
+/// Preserve the resolving ability's identity so SelfRef cannot affect a new
+/// object that now occupies the same id.
+fn build_vote_result(
+    state: &GameState,
+    template: &AbilityDefinition,
+    source_id: ObjectId,
+    controller: PlayerId,
+    chain_root_targets: &[TargetRef],
+) -> ResolvedAbility {
+    let mut result = build_resolved_from_def_with_chain_root(
+        template,
+        source_id,
+        controller,
+        chain_root_targets.to_vec(),
+    );
+    crate::game::ability_utils::inherit_result_branch_source_identity(state, &mut result);
+    result
+}
+
 /// Build a `ResolvedAbility` for a single per-ballot vote body, binding
 /// `scoped_player` to the voter so that `ZoneOwner::ScopedPlayer` resolves
 /// to the correct player's permanents.
 fn build_per_ballot_ability(
+    state: &GameState,
     template: &AbilityDefinition,
     voter: PlayerId,
     source_id: crate::types::identifiers::ObjectId,
     controller: PlayerId,
     chain_root_targets: &[TargetRef],
 ) -> ResolvedAbility {
-    let mut ability = build_resolved_from_def_with_chain_root(
-        template,
-        source_id,
-        controller,
-        chain_root_targets.to_vec(),
-    );
+    let mut ability = build_vote_result(state, template, source_id, controller, chain_root_targets);
     ability.scoped_player = Some(voter);
     ability.original_controller = Some(controller);
     ability
@@ -835,8 +857,14 @@ fn resolve_ballot(
     chain_root_targets: &[TargetRef],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let ballot_ability =
-        build_per_ballot_ability(template, voter, source_id, controller, chain_root_targets);
+    let ballot_ability = build_per_ballot_ability(
+        state,
+        template,
+        voter,
+        source_id,
+        controller,
+        chain_root_targets,
+    );
     super::within_counted_repeat_iteration(state, |state| {
         resolve_ability_chain(state, &ballot_ability, events, 1)
     })
@@ -966,6 +994,7 @@ pub(crate) fn reseat_ballot_choice_after_departure(state: &mut GameState) -> Opt
     }
 
     let ballot = build_per_ballot_ability(
+        state,
         &frame.ability_template,
         voter,
         frame.source_id,
@@ -1077,8 +1106,14 @@ mod tests {
         per_ballot.distribute = Some(crate::types::game_state::DistributionUnit::Counters(
             "charge".to_string(),
         ));
-        let per_ballot_runtime =
-            build_per_ballot_ability(&per_ballot, PlayerId(1), source_id, controller, &[]);
+        let per_ballot_runtime = build_per_ballot_ability(
+            &GameState::new_two_player(42),
+            &per_ballot,
+            PlayerId(1),
+            source_id,
+            controller,
+            &[],
+        );
 
         assert_eq!(player_scope_runtime.distribute, player_scope.distribute);
         assert_eq!(aggregate_runtime.distribute, aggregate.distribute);
