@@ -1591,7 +1591,7 @@ fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
 }
 
-fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
+fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     let committed = ConfirmedMisparses::committed();
     assert_eq!(
         committed.class_of(key),
@@ -1638,7 +1638,27 @@ fn counter_card_census_rows_are_retired() {
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
     ] {
-        assert_counter_card_row_retired(key, class);
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_cost_cards.rs`.
+#[test]
+fn cost_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bigger on the inside", MisparseClass::WrongDuration),
+        ("boommobile", MisparseClass::Other),
+        ("firecat blitz", MisparseClass::CostWrong),
+        ("gargantuan leech", MisparseClass::WrongZone),
+        ("immoral bargain", MisparseClass::CostWrong),
+        ("origin of thor", MisparseClass::TargetWrong),
+        ("panoptic projektor", MisparseClass::DroppedQualifier),
+        ("quicken", MisparseClass::WrongDuration),
+        ("storm, force of nature", MisparseClass::WrongDuration),
+        ("tardis", MisparseClass::WrongDuration),
+        ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
     }
 }
 
