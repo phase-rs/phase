@@ -9910,8 +9910,8 @@ fn extract_if_condition_with_card_name(
         );
     }
 
-    // CR 603.4 + CR 702.33d-f + CR 702.166a: an ETB "if it was kicked
-    // [twice]" or "if it was bargained" clause is an
+    // CR 603.4 + CR 702.33d-f + CR 702.166a: an enters or cast trigger's "if
+    // it / that spell was kicked [twice]" or "bargained" clause is an
     // intervening-if, so an unpaid trigger must never be put on the stack or
     // ask for targets. The effect parser's resolution-time condition is too
     // late for this shape.
@@ -12938,48 +12938,63 @@ fn parse_additional_cost_intervening_if(
 ) -> OracleResult<'_, TriggerCondition> {
     use nom::bytes::complete::tag_no_case;
 
-    let (input, _) = preceded(
+    // CR 603.4 + CR 608.2k: "that spell" is the cast spell the trigger
+    // condition names, so the payment asked about is that spell's.
+    let (input, names_cast_spell) = preceded(
         tag_no_case("if "),
         alt((
-            tag_no_case("it was "),
-            tag_no_case("~ was "),
-            verify(
-                alt((
-                    tag_no_case("he was "),
-                    tag_no_case("she was "),
-                    tag_no_case("they were "),
-                )),
-                |_: &str| self_entry,
+            value(false, tag_no_case("it was ")),
+            value(false, tag_no_case("~ was ")),
+            value(
+                false,
+                verify(
+                    alt((
+                        tag_no_case("he was "),
+                        tag_no_case("she was "),
+                        tag_no_case("they were "),
+                    )),
+                    |_: &str| self_entry,
+                ),
             ),
+            value(true, tag_no_case("that spell was ")),
         )),
     )
     .parse(input)?;
-    let (input, (source, min_count, kicker_cost)) = terminated(
-        alt((
-            map(
-                preceded(
-                    tag_no_case("kicked"),
-                    alt((
-                        map(
-                            delimited(
-                                tag_no_case(" with its "),
-                                nom_primitives::parse_mana_cost,
-                                tag_no_case(" kicker"),
+    let (input, (source, min_count, kicker_cost)) = verify(
+        terminated(
+            alt((
+                map(
+                    preceded(
+                        tag_no_case("kicked"),
+                        alt((
+                            map(
+                                delimited(
+                                    tag_no_case(" with its "),
+                                    nom_primitives::parse_mana_cost,
+                                    tag_no_case(" kicker"),
+                                ),
+                                |cost| (1, Some(cost)),
                             ),
-                            |cost| (1, Some(cost)),
-                        ),
-                        value((2, None), tag_no_case(" twice")),
-                        value((1, None), peek(tag(","))),
-                    )),
+                            value((2, None), tag_no_case(" twice")),
+                            value((1, None), peek(tag(","))),
+                        )),
+                    ),
+                    |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
                 ),
-                |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
-            ),
-            value(
-                (AdditionalCostPaymentSource::NonKicker, 1, None),
-                tag_no_case("bargained"),
-            ),
-        )),
-        peek(tag(",")),
+                value(
+                    (AdditionalCostPaymentSource::NonKicker, 1, None),
+                    tag_no_case("bargained"),
+                ),
+            )),
+            peek(tag(",")),
+        ),
+        // CR 702.33f: "kicked with its [A] kicker" is linked to the object's
+        // own kicker ability, so it is not accepted for another spell.
+        |(_, _, kicker_cost): &(
+            AdditionalCostPaymentSource,
+            u32,
+            Option<crate::types::mana::ManaCost>,
+        )| { !names_cast_spell || kicker_cost.is_none() },
     )
     .parse(input)?;
     Ok((
