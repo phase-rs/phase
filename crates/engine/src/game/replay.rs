@@ -58,9 +58,9 @@ use super::deck_loading::{
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
-    apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
-    priority_window_holder, resolution_waits_on_a_losing_chooser, resolve_all_ready_access,
-    resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
+    apply, apply_interaction, apply_verified_ai_priority_pass, living_priority_seat,
+    pre_owned_pass_reads_differently, priority_window_holder, resolution_waits_on_a_losing_chooser,
+    resolve_all_ready_access, resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
     start_game_with_starting_player, ResolveAllReadyAccess,
 };
 use super::engine_priority::priority_recipient_after_departure;
@@ -458,6 +458,7 @@ impl ReplayPlayer {
             let answers_counted_number = answers_a_counted_number(&state, &recorded.action);
             let choice_in_surviving_work_before =
                 concedes_inside_surviving_work(&state, &recorded.action);
+            let conceded_miracle_window = conceded_miracle_window(&state, &recorded.action);
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -554,6 +555,12 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_spell_cost_recording(spells_before, &state, &applied.events, recorded.seq)?;
+            reject_pre_displaced_priority_concession(
+                self.log.format_version,
+                conceded_miracle_window,
+                &state,
+                recorded.seq,
+            )?;
             reject_pre_resolution_loss_timing_choice(
                 self.log.format_version,
                 &state,
@@ -1733,9 +1740,8 @@ fn reject_pre_face_only_coin_recording(
 /// CR 117.5 + CR 117.3b + CR 702.94a: before
 /// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` priority went to the player who answered a
 /// miracle prompt. An accepted or refused reveal now gives it to the player the prompt displaced,
-/// and a refused cast offer to the active player. So does the departure of a player with an open
-/// reveal. Those answers are refused where that is another player. An accepted cast offer is
-/// unchanged.
+/// and a refused cast offer to the active player. Those answers are refused where that is another
+/// player. An accepted cast offer is unchanged.
 fn reject_pre_displaced_priority_miracle_answer(
     format_version: Option<u32>,
     state: &GameState,
@@ -1756,7 +1762,35 @@ fn reject_pre_displaced_priority_miracle_answer(
             GameAction::CastSpellAsMiracle { .. }
             | GameAction::DecideOptionalEffect { accept: false },
         ) => priority_recipient_after_departure(state, Some(*displaced_player)) != *player,
-        // Priority passed to the next player, before any other open offer.
+        (
+            WaitingFor::CastOffer {
+                player,
+                kind: CastOfferKind::Miracle { .. },
+            },
+            GameAction::DecideOptionalEffect { accept: false },
+        ) => living_priority_seat(state) != *player,
+        _ => false,
+    };
+    if moved {
+        return Err(displaced_priority_refusal(recorded.seq));
+    }
+    Ok(())
+}
+
+fn displaced_priority_refusal(index: u32) -> ReplayError {
+    ReplayError::Desync {
+        index,
+        message: format!(
+            "recording predates replay format version \
+             {SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION}: priority after this miracle \
+             prompt went to another player than it does now (CR 117.5, CR 117.3b)"
+        ),
+    }
+}
+
+/// The conceding player and the player their open miracle reveal displaced, before the step.
+fn conceded_miracle_window(state: &GameState, action: &GameAction) -> Option<(PlayerId, PlayerId)> {
+    match (&state.waiting_for, action) {
         (
             WaitingFor::MiracleReveal {
                 player,
@@ -1764,30 +1798,36 @@ fn reject_pre_displaced_priority_miracle_answer(
                 ..
             },
             GameAction::Concede { player_id },
-        ) if player_id == player => {
-            !state.pending_miracle_offers.is_empty()
-                || (displaced_player != player
-                    && priority_recipient_after_departure(state, Some(*displaced_player))
-                        != players::next_player(state, *player))
-        }
-        (
-            WaitingFor::CastOffer {
-                player,
-                kind: CastOfferKind::Miracle { .. },
-            },
-            GameAction::DecideOptionalEffect { accept: false },
-        ) => state.active_player != *player,
-        _ => false,
+        ) if player_id == player => Some((*player, *displaced_player)),
+        _ => None,
+    }
+}
+
+/// CR 117.5 + CR 702.94a: when a player with an open miracle reveal conceded, formats before
+/// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` gave priority to the next seat, before any
+/// other offer. `state` is the game after the concession.
+fn reject_pre_displaced_priority_concession(
+    format_version: Option<u32>,
+    conceded: Option<(PlayerId, PlayerId)>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some((player, displaced_player)) = conceded else {
+        return Ok(());
     };
-    if moved {
-        return Err(ReplayError::Desync {
-            index: recorded.seq,
-            message: format!(
-                "recording predates replay format version \
-                 {SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION}: priority went to the player \
-                 who answered this miracle prompt, and now goes to another (CR 117.5, CR 117.3b)"
-            ),
-        });
+    let moved = match state.waiting_for {
+        WaitingFor::GameOver { .. } => false,
+        WaitingFor::MiracleReveal { .. } => true,
+        _ => {
+            priority_recipient_after_departure(state, Some(displaced_player))
+                != players::next_player(state, player)
+        }
+    };
+    if moved
+        && format_version
+            .is_some_and(|version| version < SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION)
+    {
+        return Err(displaced_priority_refusal(index));
     }
     Ok(())
 }
@@ -7527,6 +7567,68 @@ mod tests {
                 assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
             }
         }
+    }
+
+    /// CR 800.4j: Aeon Engine reversed the turn order, and P0 concedes at the offer for their own
+    /// draw. Priority passes to P2; an older recording gave it to P1, the next seat.
+    #[test]
+    fn a_format_20_concession_in_reversed_turn_order_is_refused() {
+        let drawer = PlayerId(0);
+        let mut start = at_miracle_reveal(3, "Reach Through Mists", REACH_THROUGH_MISTS, drawer);
+        start.turn_direction = crate::types::phase::TurnDirection::Reversed;
+        let concede = GameAction::Concede { player_id: drawer };
+        let (live, log) = record_steps(&start, &[(drawer, concede)]);
+        assert_eq!(
+            live.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
+        assert_refused(replay_at(&start, &log, 20), 0);
+    }
+
+    /// CR 800.4j: the active player has left, so priority goes where an older recording sent it.
+    #[test]
+    fn a_format_20_miracle_prompt_after_the_active_player_left_replays() {
+        let (active, drawer) = (PlayerId(0), PlayerId(1));
+        let concede = |player_id| (player_id, GameAction::Concede { player_id });
+        let start = at_miracle_reveal(4, "Vision Skeins", VISION_SKEINS, drawer);
+        let (live, log) = record_steps(&start, &[concede(active), concede(drawer)]);
+        assert_eq!(
+            live.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(2)
+            }
+        );
+        assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+
+        let mut offer = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
+        let reveal = miracle_cast(&offer);
+        apply(&mut offer, drawer, reveal).expect("reveal");
+        apply(
+            &mut offer,
+            active,
+            GameAction::Concede { player_id: active },
+        )
+        .expect("concede");
+        while let Some((actor, pass)) = next_priority_pass(&offer) {
+            apply(&mut offer, actor, pass).expect("a legal pass");
+        }
+        assert!(
+            matches!(
+                offer.waiting_for,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::Miracle { .. },
+                    ..
+                }
+            ),
+            "reach: {:?}",
+            offer.waiting_for
+        );
+        let (live, log) = record_steps(&offer, &[(drawer, REFUSE)]);
+        assert_eq!(live.waiting_for, WaitingFor::Priority { player: drawer });
+        assert_eq!(replay_at(&offer, &log, 20).expect("replays"), live);
     }
 
     /// The answerer is the player who would have had priority anyway, or the offer is taken.

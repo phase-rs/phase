@@ -665,9 +665,7 @@ pub fn is_authorized_submitter(state: &GameState, actor: PlayerId) -> bool {
 /// their own single decider and are not expanded here.
 pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
     if let WaitingFor::Priority { player } = &state.waiting_for {
-        if super::topology::side_takes_shared_turn(state, *player) {
-            return super::topology::team_members(state, *player);
-        }
+        return priority_window_owners(state, *player);
     }
     if let WaitingFor::DeclareAttackers { player, .. } = &state.waiting_for {
         if super::topology::side_takes_shared_turn(state, *player) {
@@ -675,6 +673,15 @@ pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
         }
     }
     state.waiting_for.acting_players()
+}
+
+/// CR 805.5a: who holds a priority window opened for `holder`.
+fn priority_window_owners(state: &GameState, holder: PlayerId) -> Vec<PlayerId> {
+    if super::topology::side_takes_shared_turn(state, holder) {
+        super::topology::team_members(state, holder)
+    } else {
+        vec![holder]
+    }
 }
 
 /// CR 723.5 + CR 805.8: one pending decision's semantic owner paired with the
@@ -739,19 +746,26 @@ fn resolve_all_frozen_actor(state: &GameState, semantic_owner: PlayerId) -> Opti
 /// all-owners fallback here (that stays the headless driver's documented
 /// policy) and no holder-collapse (that stays the derived view's).
 pub fn pending_decision_bindings(state: &GameState) -> Vec<DecisionBinding> {
-    let owners = decision_owners(state);
     // Only a Priority window records passes; every other window resolves to
     // the engine's acting players unchanged.
-    let unpassed: Vec<PlayerId> = if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-        owners
-            .into_iter()
-            .filter(|owner| !state.priority_passes.contains(owner))
-            .collect()
-    } else {
-        owners
-    };
-    unpassed
+    if let WaitingFor::Priority { player } = state.waiting_for {
+        return priority_window_bindings(state, player);
+    }
+    decision_owners(state)
         .into_iter()
+        .map(|owner| DecisionBinding::for_owner(state, owner))
+        .collect()
+}
+
+/// The [`pending_decision_bindings`] of a Priority window for `holder`, which need not be the
+/// open one: a viewer can be shown a window in place of a concealed prompt.
+pub(crate) fn priority_window_bindings(
+    state: &GameState,
+    holder: PlayerId,
+) -> Vec<DecisionBinding> {
+    priority_window_owners(state, holder)
+        .into_iter()
+        .filter(|owner| !state.priority_passes.contains(owner))
         .map(|owner| DecisionBinding::for_owner(state, owner))
         .collect()
 }

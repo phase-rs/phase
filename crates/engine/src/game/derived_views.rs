@@ -5290,14 +5290,18 @@ fn priority_window_view(
     state: &GameState,
     viewer: Option<PlayerId>,
 ) -> (Vec<DecisionBinding>, Option<PassDestination>) {
-    let WaitingFor::Priority { player: holder } = state.waiting_for else {
+    let shown = concealed_prompt_for_viewer(state, viewer);
+    let WaitingFor::Priority { player: holder } = *shown.as_ref().unwrap_or(&state.waiting_for)
+    else {
         return (Vec::new(), None);
     };
-    let mut bindings = crate::game::turn_control::pending_decision_bindings(state);
+    let mut bindings = crate::game::turn_control::priority_window_bindings(state, holder);
     // CR 117.4 + CR 723.5: the destination goes only to an actor with an
     // unpassed seat to answer for. A controller of several seats passes one
     // seat per snapshot; `pass_submission` targets the first passable slot.
+    // Nobody can pass a window that stands in for a concealed prompt.
     let destination = viewer
+        .filter(|_| shown.is_none())
         .filter(|actor| {
             bindings.iter().any(|binding| {
                 binding.authorized_actor == *actor

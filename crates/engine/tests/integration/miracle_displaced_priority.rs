@@ -10,6 +10,7 @@ use engine::game::turn_control::next_decision_actor;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastOfferKind, CastPaymentMode, GameState, PersistedGameState, WaitingFor,
 };
@@ -22,12 +23,14 @@ use engine::types::zones::Zone;
 use serde_json::{json, Value};
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 /// The server's spectator seat.
 const SPECTATOR: PlayerId = PlayerId(u8::MAX);
 
 const VISION_SKEINS: &str = "Each player draws two cards.";
 const THUNDEROUS_WRATH: &str = "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
 const TERMINUS: &str = "Put all creatures on the bottom of their owners' libraries.\nMiracle {W} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
+const TWILIGHT_DROVER: &str = "Whenever a creature token leaves the battlefield, put a +1/+1 counter on this creature.\n{2}{W}, Remove a +1/+1 counter from this creature: Create two 1/1 white Spirit creature tokens with flying.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 
 fn wrath(scenario: &mut GameScenario) -> ObjectId {
@@ -47,9 +50,16 @@ fn shock(scenario: &mut GameScenario) -> ObjectId {
 /// P0 casts Vision Skeins on their own turn and passes until it has resolved.
 /// Only P1 has a card of note on top of their library.
 fn after_vision_skeins(top: fn(&mut GameScenario) -> ObjectId) -> (GameRunner, ObjectId) {
-    let mut scenario = GameScenario::new();
+    after_vision_skeins_in(GameScenario::new(), &[P0, P1], top)
+}
+
+fn after_vision_skeins_in(
+    mut scenario: GameScenario,
+    seats: &[PlayerId],
+    top: fn(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
-    for seat in [P0, P1] {
+    for &seat in seats {
         scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
     }
     scenario.add_basic_land(P1, ManaColor::Red);
@@ -232,10 +242,43 @@ fn open_offer_shows_everyone_else_the_displaced_players_priority() {
     );
 }
 
+/// CR 805.5a: teammates hold a shared-turn window together, so the window that stands in for P1's
+/// offer names both, as the real one does.
+#[test]
+fn in_two_headed_giant_opponents_see_the_active_teams_priority() {
+    let seats = [P0, P1, P2, P3];
+    let game = |top| {
+        let scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        after_vision_skeins_in(scenario, &seats, top)
+    };
+    let (offered, drawn) = game(wrath);
+    let (plain, _) = game(shock);
+    assert_offered(offered.state(), P1, drawn);
+    for seat in [P2, P3, SPECTATOR] {
+        let shown = frame(plain.state(), seat);
+        assert_eq!(
+            shown["derived"]["priority_decision_bindings"]
+                .as_array()
+                .map(Vec::len),
+            Some(2),
+            "reach"
+        );
+        assert_eq!(frame(offered.state(), seat), shown);
+    }
+}
+
 /// P0 resolves Vision Skeins with two opponents, P1 with a miracle card on top and P2 with `second`.
 fn three_player_offer(second: fn(&mut GameScenario) -> ObjectId) -> (GameRunner, [ObjectId; 2]) {
+    three_player_offer_with(|_| {}, second)
+}
+
+fn three_player_offer_with(
+    setup: fn(&mut GameScenario),
+    second: fn(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, [ObjectId; 2]) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    setup(&mut scenario);
     for seat in [P0, P1, P2] {
         scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
     }
@@ -295,6 +338,45 @@ fn an_offered_player_who_concedes_leaves_the_displaced_player_priority() {
     concede(&mut runner);
     assert_offered(runner.state(), P2, second);
     decline(&mut runner);
+    assert_priority(runner.state(), P0);
+}
+
+/// CR 603.3b + CR 603.6c: P1's token leaves with them. Twilight Drover's ability is on the stack
+/// before P2 is asked, so P2's miracle ability goes above it.
+#[test]
+fn what_a_concession_triggers_goes_on_the_stack_before_the_next_offer() {
+    let (mut runner, [_, second]) = three_player_offer_with(
+        |scenario| {
+            scenario.add_creature_from_oracle(P0, "Twilight Drover", 1, 1, TWILIGHT_DROVER);
+            scenario.add_creature(P1, "Spirit", 1, 1);
+        },
+        terminus,
+    );
+    let find = |state: &GameState, name: &str| {
+        *state
+            .battlefield
+            .iter()
+            .find(|id| state.objects[id].name == name)
+            .expect("on the battlefield")
+    };
+    let drover = find(runner.state(), "Twilight Drover");
+    let spirit = find(runner.state(), "Spirit");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&spirit)
+        .unwrap()
+        .is_token = true;
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    let sources = |state: &GameState| -> Vec<ObjectId> {
+        state.stack.iter().map(|entry| entry.source_id).collect()
+    };
+    assert_offered(runner.state(), P2, second);
+    assert_eq!(sources(runner.state()), [drover]);
+    cast_as_miracle(&mut runner, second);
+    assert_eq!(sources(runner.state()), [drover, second]);
     assert_priority(runner.state(), P0);
 }
 

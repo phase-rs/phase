@@ -1973,6 +1973,7 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        let mut abandoned_miracle_offer = false;
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -2004,19 +2005,17 @@ pub(crate) fn eliminate_players(
                         super::combat_damage::resolve_combat_damage(state, events)
                     }
                     // CR 117.5 + CR 702.94a: the offer stood in another player's
-                    // priority window, which its holder never had. The next offer
-                    // comes before that window.
+                    // priority window, which its holder never had.
                     WaitingFor::MiracleReveal {
                         displaced_player, ..
                     } => {
-                        let player = super::engine_priority::priority_recipient_after_departure(
-                            state,
-                            Some(displaced_player),
-                        );
-                        Some(super::engine_priority::flush_pending_miracle_offer(
-                            state,
-                            WaitingFor::Priority { player },
-                        ))
+                        abandoned_miracle_offer = true;
+                        Some(WaitingFor::Priority {
+                            player: super::engine_priority::priority_recipient_after_departure(
+                                state,
+                                Some(displaced_player),
+                            ),
+                        })
                     }
                     _ => None,
                 };
@@ -2303,6 +2302,15 @@ pub(crate) fn eliminate_players(
             // back here (a live pause keeps it for its answer).
             if departure_triggers == DepartureTriggers::CollectedByDeparture {
                 super::triggers::finish_departed_settlement_seat(state);
+            }
+            // CR 603.3b + CR 702.94a: the next offer opens once the departure's
+            // abilities are on the stack, as it does after any other action.
+            if abandoned_miracle_offer {
+                let next = super::engine_priority::flush_pending_miracle_offer(
+                    state,
+                    state.waiting_for.clone(),
+                );
+                state.set_waiting_for(next);
             }
         }
     }

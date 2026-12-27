@@ -20275,8 +20275,8 @@ fn apply_non_priority_pass_action(
             },
             GameAction::DecideOptionalEffect { accept: false },
         ) => {
-            // CR 117.3b: the miracle ability has finished resolving.
-            let p = state.active_player;
+            // CR 117.3b + CR 800.4j: the miracle ability has finished resolving.
+            let p = living_priority_seat(state);
             state.set_waiting_for(WaitingFor::Priority { player: p });
             super::engine_priority::run_post_action_pipeline(
                 state,
