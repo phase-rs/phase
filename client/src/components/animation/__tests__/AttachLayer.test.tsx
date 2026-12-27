@@ -506,7 +506,7 @@ describe("AttachLayer", () => {
     uncover?.();
   });
 
-  it.each(["covered seat", "folded", "hidden", "outside fitted row", "clipped strip", "clipped full-card strip", "outside viewport"])(
+  it.each(["covered seat", "folded", "hidden", "outside fitted row", "clipped strip", "clipped full-card strip", "clipped by 1px", "outside viewport"])(
     "keeps the ordinary landing: %s", async (veto) => {
       if (veto === "clipped full-card strip") usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
       await board(casting(), veto === "folded" ? 0 : 1, { hidden: veto === "hidden" });
@@ -517,7 +517,8 @@ describe("AttachLayer", () => {
         row.dataset.battlefieldRow = "";
         row.style.overflowY = "auto";
         // Bears ends at x=220; its attachment alone extends to x=242.
-        row.title = veto.startsWith("clipped") ? "box:0,250,220,150" : "box:0,100,800,150";
+        const width = veto === "clipped by 1px" ? 241 : 220;
+        row.title = veto.startsWith("clipped") ? `box:0,250,${width},150` : "box:0,100,800,150";
         Object.defineProperties(row, {
           clientWidth: { value: row.offsetWidth }, clientHeight: { value: row.offsetHeight },
         });
@@ -560,16 +561,27 @@ describe("AttachLayer", () => {
     expectAtRest();
   });
 
-  it("ends a full-card flight when only its strip scrolls out of view", async () => {
+  it.each([220, 241])("ends a full-card flight when the row clips its strip at x=%i", async (width) => {
     usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" });
     await equip();
     expect(drawn()).toHaveLength(1);
     const row = tile(BEARS).parentElement!;
     row.dataset.boardScrollport = "";
-    row.title = "box:0,250,220,150";
-    Object.defineProperties(row, { clientWidth: { value: 220 }, clientHeight: { value: 150 } });
+    row.title = `box:0,250,${width},150`;
+    Object.defineProperties(row, { clientWidth: { value: width }, clientHeight: { value: 150 } });
     await pass(16);
     expectAtRest();
+  });
+
+  it("keeps the live Equipment visible until the first re-equip frame", async () => {
+    await board(equipped());
+    commit(equipped(GIANT), [unattached(BEARS), attached(GIANT)]);
+    expect(drawn()).toHaveLength(0);
+    expect(seen()).toBe(true);
+    await loadImages();
+    await pass(16);
+    expect(drawn()).toHaveLength(1);
+    expect(seen()).toBe(false);
   });
 
   it("keeps a re-equip while the tile is projected outside the new host's row", async () => {

@@ -179,11 +179,12 @@ function openMover(): Mover {
 }
 
 /** An attachment must show past its host, not just intersect the clip behind it. */
-function visibleTile(tile: HTMLElement | null): HTMLElement | null {
+function visibleTile(tile: HTMLElement | null, landing = false): HTMLElement | null {
   if (!tile || tile.classList.contains("invisible")) return null;
   const clip = scrollportClip(tile);
   const rect = tile.getBoundingClientRect();
-  if (!visibleCardFraction(rect, clip)) return null;
+  const visible = visibleCardFraction(rect, clip);
+  if (!visible || (landing && visible < 1)) return null;
   const host = tile.parentElement?.closest("[data-permanent-card]");
   if (!host) return tile;
   const face = host.getBoundingClientRect();
@@ -218,8 +219,8 @@ function endLayoutGlide(tile: HTMLElement): boolean {
 }
 
 /**
- * Plays an attach after the update commits: the real tile is in its place from
- * the start, unseen until the copy has shown itself and sunk behind the host.
+ * Plays an attach after the update commits. The copy hides the real tile
+ * from its first painted frame until it sinks behind the host.
  */
 export function AttachLayer() {
   const events = useGameStore((s) => s.events);
@@ -272,7 +273,7 @@ export function AttachLayer() {
 
     /**
      * Whether the move may go on: its cards still stand on the board, and the
-     * real tile is held and unseen, also when React has rebuilt it.
+     * real tile stays held even when React has rebuilt it.
      */
     const check = (move: Move): HTMLElement | null => {
       const hostTile = findTurnTile(move.host);
@@ -290,13 +291,13 @@ export function AttachLayer() {
       // already stands at the resting destination in both display modes.
       const peek = tile.closest<HTMLElement>("[data-attach-peek]") ?? tile;
       const projected = tile.style.transform.includes("translate") || tile.style.transform.includes("scale");
-      if (!visibleTile(projected ? peek : tile) || !ownTile(move, tile)) {
+      if (!visibleTile(projected ? peek : tile, true) || !ownTile(move, tile)) {
         release(move);
         return null;
       }
       if (peek !== move.peek) setArriving(move.peek, false);
       move.peek = peek;
-      setArriving(peek, true);
+      if (move.last !== undefined) setArriving(peek, true);
       return hostTile;
     };
     verify.current = () => {
@@ -408,6 +409,8 @@ export function AttachLayer() {
         motionFrame.postRender(() => { move.waitingForGlide = false; });
         return;
       }
+      // Projection can take a frame to finish. Until then neither copy paints.
+      if (move.last === undefined) setArriving(move.peek, true);
       const expired = now >= move.deadline;
       // A full card's attached tile is a line that never loads its picture.
       const painted = move.full || tilePaintsFace(tile, move.face);
