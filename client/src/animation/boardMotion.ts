@@ -19,12 +19,6 @@ export interface BoardFlightTiming {
   clockStartMs?: number;
   /** When a board flight actually started travelling, for a renderer taking over mid-flight. */
   startedAtMs?: number;
-  /** A shared board step or a copied spell lands without a grow picture. */
-  skipGrow?: boolean;
-  /** Absolute deadline shared with Classic if WebGL loses context while waiting. */
-  growWaitUntilMs?: number;
-  /** The profile chosen when a Grow picture takes off, for a renderer handover. */
-  landing?: LandingSpec;
 }
 
 /** Shift a counter clock to its launch so the wash is not already spent.
@@ -140,7 +134,6 @@ export function boardFlightFrame(
   const press = Math.max(0, down < peak ? down / peak : (1 - down) / (1 - peak));
   return {
     t,
-    progress,
     x: from.x + (to.x - from.x) * progress,
     y: from.y + (to.y - from.y) * progress - lift * swell,
     w: from.w + (to.w - from.w) * progress,

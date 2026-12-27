@@ -53,8 +53,6 @@ import type {
 } from "../cardVfxSpecs.ts";
 import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
-import * as growEligibility from "../../../../animation/growEligibility.ts";
-import * as growTile from "../growTile.ts";
 import * as damageStrike from "../damageStrike.ts";
 import { applyCardSlam, cancelCardSlams } from "../../CardSlamAnimation.tsx";
 import { COMBAT_STRIKE_BANDS } from "../../../../animation/combatStrike.ts";
@@ -1897,38 +1895,6 @@ describe("CardVfxLayer landing dust", () => {
     return { abort, classic, complete, to };
   }
 
-  it.each([false, true])("keeps weighted touchdown when Grow goes stale (split row: %s)", async (splitRow) => {
-    const { present } = await readyLayer();
-    const target = anchor({ "data-permanent-card": String(X) }, 300, 400);
-    if (splitRow) {
-      const split = document.createElement("div");
-      split.setAttribute("data-split-seats", "");
-      document.body.appendChild(split);
-      split.appendChild(target);
-    }
-    const paint = vi.fn<growTile.GrowTile["paint"]>(({ t }) => t >= 1 ? "stale" : "card");
-    const startTravel = vi.fn(() => true);
-    vi.spyOn(growEligibility, "canPrepareGrow").mockReturnValue(true);
-    vi.spyOn(growTile, "createGrowTile").mockReturnValue({
-      poll: () => "grow", startTravel, paint, preparePaint: (pose) => () => paint(pose),
-      finish: vi.fn(), dispose: vi.fn(),
-    });
-    const { complete, to } = await boardLanding(present, { name: "Colossal Dreadmaw", manaValue: 6 });
-    expect(startTravel).toHaveBeenCalledTimes(1);
-    await frames(TOUCHDOWN_FRAME - 1);
-    expect(noDustSeen()).toBe(true);
-    await frames(1);
-    expect(paint).toHaveReturnedWith("stale");
-    expect(dustSpecks()).toBe(splitRow ? undefined : 150);
-    const pressing = last(flightRenders())?.children?.find((child) => child.name === "card-flight");
-    const press = (TOUCHDOWN_FRAME * FRAME_MS - BOARD_LAND_MS) / 30;
-    expect(pressing?.object.scale.x).toBeCloseTo(to.w * (1 + press * 0.04), 2);
-    expect(pressing?.object.scale.y).toBeCloseTo(to.h * (1 - press * 0.07), 2);
-    await frames(RELEASE_FRAME - TOUCHDOWN_FRAME);
-    expect(complete).toHaveBeenCalledTimes(1);
-    expect(dustClouds()).toBe(splitRow ? 0 : 1);
-  });
-
   it("raises one dust cloud on the touchdown frame of a resolve-permanent flight, and none when aborted", async () => {
     const { present } = await readyLayer();
     const aborted = await boardLanding(present, { id: X, name: "Llanowar Elves", manaValue: 1 });
@@ -3004,6 +2970,33 @@ describe("CardVfxLayer damage strike", () => {
     await advance(HIT_S * 1000 + 2 * FRAME_MS);
     expect(veiled(X)).toBe(false);
     expect(classic).not.toHaveBeenCalled();
+  });
+
+  it("V10-21: a caught strike at a permanent lands once without rendering a damage hit", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-stack-entry": String(SPELL) }, 600, 300);
+    anchor({ "data-permanent-card": String(X) }, 300, 100);
+    const onImpact = vi.fn();
+    const create = vi.spyOn(damageStrike, "createDamageStrike");
+
+    const classic = present({ ...atPermanent(), amount: 2, caught: true }, vi.fn(), onImpact);
+    await frames(2);
+
+    expect(create.mock.calls.at(-1)?.[1]).toMatchObject({ caught: "permanent", hit: null });
+    expect(strikeRenders().length).toBeGreaterThan(0);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    await advance(DAMAGE_CAUSE_IMPACT_MS - 4 * FRAME_MS);
+    expect(onImpact).not.toHaveBeenCalled();
+    await advance(4 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    expect(classic).not.toHaveBeenCalled();
+
+    await advance(HIT_S * 1000 + 2 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
   });
 
   it("V10-9: no source, no target, or a target face that is not shown presents Classic and never lands", async () => {

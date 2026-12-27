@@ -5,6 +5,7 @@ import { springAtSpeed } from "../../animation/cardCarry.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { CardGestureBindings } from "../../hooks/useCardGesture.ts";
+import type { GameMode } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
 import type { FilterKey, SortKey } from "../modal/cardChoice/gridSelection.ts";
@@ -90,8 +91,16 @@ export const DRAWER_CARD_BOX_CLASS = "aspect-[5/7] w-full";
 export const DRAWER_REORDER_STRIP_CLASS = "mt-1 flex flex-wrap items-center justify-center gap-1";
 export const DRAWER_REORDER_BUTTON_BOX_CLASS = "min-h-11 min-w-11";
 
-export function drawerOrderIsEditable(sort: SortKey, filter: FilterKey, displayedCount: number): boolean {
-  return sort === "none" && filter === "none" && displayedCount > 1;
+/** The viewer's sort and filter organize their own hand. A watched hand shows every card, in its player's order. */
+export function handOrganization(
+  sort: SortKey, filter: FilterKey, gameMode: GameMode | null,
+): { sort: SortKey; filter: FilterKey } {
+  return gameMode === "spectate" ? { sort: "none", filter: "none" } : { sort, filter };
+}
+
+export function drawerOrderIsEditable(sort: SortKey, filter: FilterKey, displayedCount: number, gameMode: GameMode | null): boolean {
+  // A watcher moves nobody's cards.
+  return gameMode !== "spectate" && sort === "none" && filter === "none" && displayedCount > 1;
 }
 
 export interface HandFanVerticalMetrics {

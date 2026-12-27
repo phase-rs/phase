@@ -142,7 +142,7 @@ export const presentBoardFlight = (
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
-      else launch(() => surface.isConnected ? viewportCardPose(surface) : null);
+      else launch(() => viewportCardPose(surface));
     }, releaseVeil);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or

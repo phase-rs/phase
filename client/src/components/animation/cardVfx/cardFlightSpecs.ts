@@ -54,8 +54,8 @@ const FLIGHT_ZONE_CHANGES: { readonly [From in Zone]?: readonly FlightDestinatio
   // CR 121.1: a drawn card moves from the library to the hand; CR 701.17a: a
   // milled one to the graveyard. Effects also exile or put cards onto the battlefield.
   Library: ["Hand", "Graveyard", "Exile", "Battlefield"],
-  // From hand, playing a land (CR 305.1) or an effect can move a card to the
-  // battlefield; discarding moves it to the graveyard (CR 701.9a).
+  // CR 305.1: a played land (or a card an effect puts onto the battlefield)
+  // moves from the hand to the battlefield; CR 701.9a: a discarded card to the graveyard.
   Hand: ["Battlefield", "Graveyard", "Library", "Exile"],
   Graveyard: ["Hand", "Battlefield", "Library", "Exile"],
   Exile: ["Hand", "Battlefield", "Graveyard", "Library"],
@@ -214,6 +214,8 @@ export interface CardFlightSpecContext {
   draw?: DrawPresentation;
   quietRemoval?: QuietRemovalTiming | null;
   reportedBattlefieldExit?: Zone | null;
+  /** The amounts of the shields a hit shows (`StepEffect.prevented`). */
+  prevented?: readonly number[];
   quietRemovalPacing?: number;
   removalSignal?: AbortSignal;
   removalBounds?: PresentingBounds;

@@ -1,5 +1,5 @@
 import { act, cleanup, render, renderHook } from "@testing-library/react";
-import { useEffect, type RefObject } from "react";
+import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
@@ -19,13 +19,9 @@ import {
 import { takeCardLanding } from "../../../animation/cardLanding.ts";
 import { rememberReleaseFromElement } from "../../../animation/releaseOrigin.ts";
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
-import * as cardImage from "../../../hooks/useCardImage.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
-import { printingsShardKey } from "../../../services/printingsShard.ts";
-import { loadOraclePrintings, printingsShardUrl, residentOraclePrintings, type PrintingEntry } from "../../../services/scryfall.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
-import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -82,26 +78,6 @@ vi.mock("../QuietRemovalAnimation.tsx", async (importOriginal) => {
   const actual = await importOriginal<{ QuietRemovalAnimation: typeof QuietRemovalAnimation }>();
   return { QuietRemovalAnimation: vi.fn(actual.QuietRemovalAnimation) };
 });
-
-const warmers = vi.hoisted(() => ({
-  useWarmGrowPrintings: vi.fn(),
-  GrowArtWarmers: vi.fn<typeof import("../GrowArtWarmers.tsx").GrowArtWarmers>(() => null),
-}));
-vi.mock("../../../hooks/useWarmGrowPrintings.ts", () => ({ useWarmGrowPrintings: warmers.useWarmGrowPrintings }));
-vi.mock("../GrowArtWarmers.tsx", () => ({ GrowArtWarmers: warmers.GrowArtWarmers }));
-
-const growWarm = vi.hoisted(() => ({
-  warm: vi.fn<typeof import("../../../animation/growEligibility.ts").warmGrowPrintings>(async () => {}),
-}));
-vi.mock("../../../services/scryfall.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../services/scryfall.ts")>()),
-  resolveOracleIdSync: (name: string) => name.toLowerCase(),
-  residentCardLayoutSync: () => "normal",
-}));
-vi.mock("../../../animation/growEligibility.ts", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../../animation/growEligibility.ts")>()),
-  warmGrowPrintings: growWarm.warm,
-}));
 
 const motion = vi.hoisted(() => ({ reduced: false }));
 
@@ -315,130 +291,6 @@ describe("activation copy", () => {
 });
 
 describe("commit-owned cast and arrival", () => {
-  it("mounts both grow warmers", () => {
-    renderOverlay();
-    expect(warmers.useWarmGrowPrintings).toHaveBeenCalled();
-    expect(warmers.GrowArtWarmers).toHaveBeenCalled();
-  });
-
-  it("plays a card with a missing printing list in Work Offline without warming or waiting", async () => {
-    const [printings, art, grow] = await Promise.all([
-      vi.importActual<typeof import("../../../hooks/useWarmGrowPrintings.ts")>("../../../hooks/useWarmGrowPrintings.ts"),
-      vi.importActual<typeof import("../GrowArtWarmers.tsx")>("../GrowArtWarmers.tsx"),
-      vi.importActual<typeof import("../../../animation/growEligibility.ts")>("../../../animation/growEligibility.ts"),
-    ]);
-    warmers.useWarmGrowPrintings.mockImplementation(printings.useWarmGrowPrintings);
-    warmers.GrowArtWarmers.mockImplementation(art.GrowArtWarmers);
-    growWarm.warm.mockImplementation(grow.warmGrowPrintings);
-
-    const oracleId = "3aea784b-b850-4d4f-8a17-93dec9f99697";
-    const shardKey = printingsShardKey(oracleId)!;
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
-    vi.stubGlobal("fetch", fetchMock);
-    const image = vi.spyOn(cardImage, "useCardImage").mockReturnValue({
-      src: "https://cards.scryfall.io/normal/front/1/2/12345678-1234-4321-8765-123456789abc.jpg",
-      isLoading: false, isRotated: false, isFlip: false,
-    });
-    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
-    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
-    try {
-      vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
-      layer.supported = false;
-      classic.render = true;
-      usePreferencesStore.setState({ cardAnimationStyle: "classic" });
-      const forest = gameObjectFactory.withId(X).named("Forest").land()
-        .params({ printed_ref: { oracle_id: oracleId, face_name: "Forest" } });
-      const before = forest.inHand().params({ incarnation: 3 }).build();
-      const after = forest.onBattlefield().params({ incarnation: 4 }).build();
-      const event = { type: "ZoneChanged", data: {
-        object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 4 },
-      } } as const;
-      expect(residentOraclePrintings(oracleId)).toBeUndefined();
-      useGameStore.setState({ gameState: stateWith(before) });
-      const { container } = renderOverlay();
-      expect.soft(growWarm.warm, "hand printing warmer").not.toHaveBeenCalled();
-      growWarm.warm.mockClear();
-
-      const surface = landingSurface();
-      container.appendChild(surface);
-      act(() => seed(event, before, after));
-      commitPresentedState([event]);
-      const generation = useGameStore.getState().gameSessionGeneration;
-      act(() => takeCardLanding(X, 4, generation, 1, surface));
-      expect.soft(growWarm.warm, "overlay launch warmer").not.toHaveBeenCalled();
-      growWarm.warm.mockClear();
-
-      const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
-      const faces = shell.querySelectorAll<HTMLImageElement>('img[alt="Forest"]');
-      expect(faces.length).toBeGreaterThan(0);
-      for (const face of faces) {
-        Object.defineProperties(face, { complete: { value: true }, naturalWidth: { value: 100 } });
-      }
-      act(() => vi.advanceTimersToNextFrame());
-      const firstPaint = shell.style.transform;
-      expect(firstPaint).not.toBe("");
-      act(() => vi.advanceTimersToNextFrame());
-      expect.soft(shell.style.transform, "travel on the next frame").not.toBe(firstPaint);
-      expect.soft(growWarm.warm, "grow tile warmer at takeoff").not.toHaveBeenCalled();
-      await act(async () => {});
-      expect(fetchMock).not.toHaveBeenCalledWith(printingsShardUrl(shardKey));
-    } finally {
-      cleanup();
-      image.mockRestore();
-      warmers.useWarmGrowPrintings.mockReset();
-      warmers.GrowArtWarmers.mockReset();
-      growWarm.warm.mockReset();
-      useConnectivityStore.setState({ forcedOffline, browserOnline });
-    }
-  });
-
-  it("warms resident grow art online but starts no image when Work Offline turns on before the art effect", async () => {
-    const { GrowArtWarmers } = await vi.importActual<typeof import("../GrowArtWarmers.tsx")>("../GrowArtWarmers.tsx");
-    const oracleId = "edb4c9db-3036-43bf-b763-a10f75db424d";
-    const id = "12345678-1234-4321-8765-123456789abc";
-    const normal = `https://cards.scryfall.io/normal/front/1/2/${id}.jpg`;
-    const artCrop = `https://cards.scryfall.io/art_crop/front/1/2/${id}.jpg`;
-    const printing: PrintingEntry = {
-      id, set: "m19", set_name: "Core Set 2019", collector_number: "277", released_at: "2018-07-13",
-      border_color: "black", frame: "2015", frame_effects: [], full_art: false,
-      faces: [{ normal, art_crop: artCrop }],
-    };
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockResolvedValue(Response.json({ [oracleId]: [printing] })));
-    await loadOraclePrintings(oracleId);
-    expect(residentOraclePrintings(oracleId)).toEqual([printing]);
-
-    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
-    const { artChain, artOverrides, showOwnerPrintings } = usePreferencesStore.getState();
-    const imageSrc = vi.spyOn(HTMLImageElement.prototype, "src", "set").mockImplementation(() => {});
-    warmers.GrowArtWarmers.mockImplementation(GrowArtWarmers);
-    function GoOffline() {
-      useEffect(() => { useConnectivityStore.setState({ forcedOffline: true }); }, []);
-      return null;
-    }
-
-    try {
-      useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
-      usePreferencesStore.setState({ artChain: [{ type: "newest" }], artOverrides: {}, showOwnerPrintings: false });
-      const forest = gameObjectFactory.withId(X).named("Forest").land().inHand()
-        .params({ printed_ref: { oracle_id: oracleId, face_name: "Forest" } }).build();
-      useGameStore.setState({ gameState: stateWith(forest) });
-
-      renderOverlay().unmount();
-      expect(imageSrc).toHaveBeenCalledWith(artCrop);
-      imageSrc.mockClear();
-
-      // The warmer renders online, but this earlier effect takes it offline before it can start the image.
-      render(<><GoOffline /><AnimationOverlay containerRef={containerRef} /></>);
-      expect(imageSrc).not.toHaveBeenCalledWith(artCrop);
-    } finally {
-      cleanup();
-      imageSrc.mockRestore();
-      warmers.GrowArtWarmers.mockReset();
-      useConnectivityStore.setState({ forcedOffline, browserOnline });
-      usePreferencesStore.setState({ artChain, artOverrides, showOwnerPrintings });
-    }
-  });
-
   // Llanowar Elves — “{T}: Add {G}.”
   it.each(["classic", "webgl"] as const)("uses the applied stack commit, not the offered effect (%s)", (style) => {
     usePreferencesStore.setState({ cardAnimationStyle: style, animationSpeedMultiplier: 1.5 });
@@ -538,172 +390,10 @@ describe("commit-owned cast and arrival", () => {
     // The landing veil covers the card during the flight and is gone at landing.
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(true);
-    if (offer?.kind === "flight") {
-      expect(offer.board?.aim()?.x).toBe(270);
-      surface.remove();
-      const replacement = mountAnchor(container, "data-permanent-card", X, 420, 180);
-      expect(offer.board?.aim()).toBeNull();
-      expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
-      replacement.remove();
-      expect(offer.board?.aim()).toBeNull();
-    }
     if (offer?.kind === "flight") act(() => offer.board?.complete());
     expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
     expect(flightVeilCovers(useAnimationStore.getState(), X, from)).toBe(false);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
-  });
-
-  it.each(["classic", "webgl"] as const)(
-    "warms the landing object's printing list when a %s resolve-permanent flight launches",
-    (style) => {
-      layer.supported = style === "webgl";
-      usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: style });
-      const event = seedResolve(elves, 1);
-      const { container } = render(<div />);
-      mountAnchor(container, "data-stack-entry", X, 40, 270);
-      renderOverlay();
-      const surface = landingSurface();
-      container.appendChild(surface);
-      commitPresentedState([event]);
-      expect(growWarm.warm).not.toHaveBeenCalled();
-      const generation = useGameStore.getState().gameSessionGeneration;
-      act(() => takeCardLanding(X, 4, generation, 1, surface));
-      expect(growWarm.warm).toHaveBeenCalledWith(X);
-      const offer = layer.present.mock.calls[0]?.[0];
-      if (style === "webgl") {
-        expect(offer).toMatchObject({ board: { mode: "resolve-permanent" } });
-        if (offer?.kind === "flight") act(() => offer.board?.complete());
-      } else {
-        act(() => castArcs().at(-1)?.onComplete());
-      }
-    },
-  );
-
-  it("does not warm the landing list when the display cannot grow", () => {
-    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", cardAnimationStyle: "classic" });
-    const event = seedResolve(elves, 1);
-    const { container } = render(<div />);
-    mountAnchor(container, "data-stack-entry", X, 40, 270);
-    renderOverlay();
-    const surface = landingSurface();
-    container.appendChild(surface);
-    commitPresentedState([event]);
-    const generation = useGameStore.getState().gameSessionGeneration;
-    act(() => takeCardLanding(X, 4, generation, 1, surface));
-    expect(castArcs().at(-1)).toBeDefined();
-    expect(growWarm.warm).not.toHaveBeenCalled();
-    act(() => castArcs().at(-1)?.onComplete());
-  });
-
-  it.each(["offscreen", "unmounted", "rebuilt"])("releases a Classic full-card arrival at its last paint when the tile is %s", (loss) => {
-    vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
-    layer.supported = false;
-    classic.render = true;
-    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", cardAnimationStyle: "classic" });
-    const event = seedResolve(elves, 1);
-    const { container } = render(<div />);
-    mountAnchor(container, "data-stack-entry", X, 40, 270);
-    const surface = mountAnchor(container, "data-permanent-card", X, 420, 180);
-    renderOverlay();
-    commitPresentedState([event]);
-    const generation = useGameStore.getState().gameSessionGeneration;
-    act(() => takeCardLanding(X, 4, generation, 1, surface));
-    const shell = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]')!;
-    act(() => vi.advanceTimersToNextFrame());
-    const firstPaint = shell.style.transform;
-    act(() => vi.advanceTimersToNextFrame());
-    const lastTravel = shell.style.transform;
-    expect(firstPaint).not.toBe("");
-    expect(lastTravel).not.toBe(firstPaint);
-    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(true);
-
-    if (loss === "offscreen") surface.getBoundingClientRect = () => new DOMRect(window.innerWidth + 1, 180, 40, 56);
-    else surface.remove();
-    if (loss === "rebuilt") mountAnchor(container, "data-permanent-card", X, 460, 180);
-    act(() => vi.advanceTimersToNextFrame());
-    expect(shell.isConnected).toBe(false);
-    expect(shell.style.transform).toBe(lastTravel);
-    expect(flightVeilCovers(useAnimationStore.getState(), X, "Battlefield")).toBe(false);
-  });
-
-  it.each([2, 3, 4].flatMap((count) => [
-    { count, style: "webgl" as const },
-    { count, style: "classic" as const },
-  ]))("routes $count landings in $style mode", ({ count, style }) => {
-    layer.supported = true;
-    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: style });
-    const ids = Array.from({ length: count }, (_, index) => X + index);
-    const before = ids.map((id) => gameObjectFactory.withId(id).named("Forest").inHand()
-      .params({ incarnation: 3, display_visible_to_viewer: true }).build());
-    const after = before.map((card): GameObject => ({ ...card, zone: "Battlefield", incarnation: 4 }));
-    const events = ids.map((id): GameEvent => ({
-      type: "ZoneChanged",
-      data: { object_id: id, from: "Hand", to: "Battlefield", record: { entered_incarnation: 4 } },
-    }));
-    ids.forEach((id) => currentSnapshot.set(id, new DOMRect(40, 600, 63, 88)));
-    act(() => {
-      useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(...before) }) });
-      const animation = useAnimationStore.getState();
-      animation.setAnimationNewState(buildGameState({ objects: buildObjectMap(...after), battlefield: ids }));
-      animation.enqueueSteps([{ effects: events.map((event) => ({ event, duration: 0 })), duration: 0 }], 1);
-    });
-    const { container } = render(<div />);
-    renderOverlay();
-    commitPresentedState(events);
-    const generation = useGameStore.getState().gameSessionGeneration;
-    for (const id of ids) {
-      const surface = landingSurface();
-      container.appendChild(surface);
-      act(() => takeCardLanding(id, 4, generation, 1, surface));
-    }
-    expect(growWarm.warm).not.toHaveBeenCalled();
-    if (style === "classic") {
-      expect(overlayCanvas()).toBeNull();
-      for (const id of ids) {
-        const arc = castArcs().find(({ board }) => board.objectId === id);
-        expect(arc?.board.timing?.skipGrow).toBe(true);
-        act(() => arc?.onComplete());
-      }
-      expect(layer.present).not.toHaveBeenCalled();
-      expect(overlayCanvas()).toBeNull();
-      return;
-    }
-    const offers = layer.present.mock.calls;
-    expect(offers).toHaveLength(count);
-    for (const [offer, fallback] of offers) {
-      if (offer.kind !== "flight") throw new Error("expected a board flight");
-      const timing = offer.board?.timing;
-      expect(timing?.skipGrow).toBe(true);
-      act(fallback);
-      const arc = castArcs().find(({ board }) => board.objectId === offer.objectId);
-      expect(arc?.board.timing).toBe(timing);
-    }
-  });
-
-  it("does not warm a landing object the viewer cannot see", () => {
-    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", cardAnimationStyle: "classic" });
-    const event = { type: "ZoneChanged", data: {
-      object_id: X, from: "Stack", to: "Battlefield", record: { entered_incarnation: 4 },
-    } } as const;
-    const before = elves.params({ zone: "Stack", incarnation: 3 }).build();
-    const after = { ...elves.onBattlefield().params({ incarnation: 4 }).build(), display_visible_to_viewer: false };
-    currentSnapshot.set(X, new DOMRect(40, 600, 63, 88));
-    act(() => {
-      useGameStore.setState({ gameState: stateWith(before) });
-      useAnimationStore.getState().setAnimationNewState(buildGameState({ objects: buildObjectMap(after), battlefield: [X] }));
-      useAnimationStore.getState().enqueueSteps([{ effects: [{ event, duration: 500 }], duration: 500 }], 1);
-    });
-    const { container } = render(<div />);
-    mountAnchor(container, "data-stack-entry", X, 40, 270);
-    renderOverlay();
-    const surface = landingSurface();
-    container.appendChild(surface);
-    commitPresentedState([event]);
-    const generation = useGameStore.getState().gameSessionGeneration;
-    act(() => takeCardLanding(X, 4, generation, 1, surface));
-    expect(castArcs().at(-1)).toBeDefined();
-    expect(growWarm.warm).not.toHaveBeenCalled();
-    act(() => castArcs().at(-1)?.onComplete());
   });
 
   it("never raises WebGL landing dust for a Classic or reduced-motion arrival", () => {
