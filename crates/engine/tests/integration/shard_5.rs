@@ -154,6 +154,7 @@ mod self_copy_last_known_values;
 mod self_cycle_trigger_redirected_discard;
 mod self_destruct_target_power;
 mod self_exile_at_resolution_8721;
+mod self_grant_then_tap_anaphor;
 mod self_name_of_short_name_rules_words;
 mod self_possessive_clause_boundary;
 mod self_reveal_hand_activation_cost;
