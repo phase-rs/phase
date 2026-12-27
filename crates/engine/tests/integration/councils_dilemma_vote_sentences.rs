@@ -3,7 +3,7 @@
 //! of the Guard (2016-08-23) still offers both choices after leaving play.
 //! Both ballots happen during resolution, in turn order, without abstention.
 
-use engine::ai_support::legal_actions_full;
+use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::casting::can_cast_object_now;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -13,11 +13,15 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::ProposedEvent;
+use engine::types::resolution::{
+    ResolutionFrame, ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION,
+};
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
@@ -78,21 +82,15 @@ fn vote(runner: &mut GameRunner, labels: [&str; 2], ballots: [&str; 3]) -> Vec<G
             .count(),
         1
     );
-    finished(runner);
     events
 }
 
-fn tempest(
+fn cast_tempest(
+    mut scenario: GameScenario,
     top: [&str; 3],
-    ballots: [&str; 3],
-    milled: usize,
-    damage: u32,
-) -> (GameRunner, [ObjectId; 3], ObjectId) {
+) -> (GameRunner, ObjectId, [ObjectId; 3]) {
     let db = crate::support::shared_card_db().unwrap();
-    let mut scenario = table();
     let spell = scenario.add_real_card(P0, "Fateful Tempest", Zone::Hand, db);
-    let prior = scenario.add_real_card(P0, COURSER, Zone::Graveyard, db);
-    let unrelated = scenario.add_real_card(P0, BEARS, Zone::Exile, db);
     let cards = top.map(|name| scenario.add_real_card(P0, name, Zone::Library, db));
     for player in [P0, P1, P2] {
         for _ in 0..4 {
@@ -109,7 +107,22 @@ fn tempest(
     let mut runner = scenario.build();
     runner.cast(spell).resolve();
     assert_eq!(runner.state().players[0].library.front(), Some(&cards[0]));
+    (runner, spell, cards)
+}
+
+fn tempest(
+    top: [&str; 3],
+    ballots: [&str; 3],
+    milled: usize,
+    damage: u32,
+) -> (GameRunner, [ObjectId; 3], ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = table();
+    let prior = scenario.add_real_card(P0, COURSER, Zone::Graveyard, db);
+    let unrelated = scenario.add_real_card(P0, BEARS, Zone::Exile, db);
+    let (mut runner, spell, cards) = cast_tempest(scenario, top);
     let events = vote(&mut runner, ["past", "present"], ballots);
+    finished(&runner);
     let state = runner.state();
     // CR 608.2c + CR 701.17c: mill first, then exile from the new top.
     assert_eq!(state.players[0].library.len(), 4);
@@ -128,7 +141,19 @@ fn tempest(
             }
         );
     }
-    // CR 120.3a: one damage event for the aggregate, never one per ballot.
+    assert_tempest_damage(&runner, spell, events, damage);
+    assert!(!can_cast_object_now(state, P0, unrelated));
+    (runner, cards, unrelated)
+}
+
+fn assert_tempest_damage(
+    runner: &GameRunner,
+    spell: ObjectId,
+    events: Vec<GameEvent>,
+    damage: u32,
+) {
+    // CR 608.2c + CR 120.2b: Tempest's single damage instruction deals
+    // the aggregate to each opponent once, regardless of the ballot count.
     let mut hits = Vec::new();
     for event in events {
         if let GameEvent::DamageDealt {
@@ -154,12 +179,143 @@ fn tempest(
         vec![(P1, damage), (P2, damage)]
     };
     assert_eq!(hits, expected);
+    // CR 120.3a: each opponent loses life equal to the damage dealt.
+    let state = runner.state();
     assert_eq!(state.players[0].life, 20);
     for opponent in [1, 2] {
         assert_eq!(state.players[opponent].life, 20 - damage as i32);
     }
-    assert!(!can_cast_object_now(state, P0, unrelated));
-    (runner, cards, unrelated)
+}
+
+#[test]
+fn tempest_waits_for_mill_replacements_before_exiling_present() {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut scenario = table();
+    for name in ["Rest in Peace", "Leyline of the Void"] {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db);
+    }
+    let (mut runner, spell, [first, second, present]) =
+        cast_tempest(scenario, [BEARS, COURSER, BEARS]);
+    let mut events = vote(
+        &mut runner,
+        ["past", "present"],
+        ["past", "present", "past"],
+    );
+    // CR 101.4c: both milled cards need a decision. P0 chooses which
+    // decision to make first while all three cards are still in the library.
+    let WaitingFor::ReplacementDecisionOrder {
+        player: P0,
+        objects,
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a choice of milled card, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(objects.len(), 2);
+    assert!(objects.contains(&first) && objects.contains(&second));
+    for id in [first, second, present] {
+        assert_eq!(runner.state().objects[&id].zone, Zone::Library);
+    }
+    // The aggregate slot has no individual voter. Its parked tally must
+    // survive the save reader's checks for incomplete legacy ballots.
+    let saved = serde_json::to_value(runner.state()).unwrap();
+    let bare = serde_json::from_value::<GameState>(saved).unwrap();
+    let wire = serde_json::to_value(ResolutionStateWire::from_game_state(bare)).unwrap();
+    assert_eq!(
+        wire["resolution_state_version"],
+        RESOLUTION_STATE_WIRE_VERSION
+    );
+    let frame = wire["resolution_frames"]["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|frame| frame["type"] == "VoteBallot")
+        .expect("aggregate vote is paused");
+    assert_eq!(
+        frame["data"].get("current_voter"),
+        Some(&serde_json::Value::Null)
+    );
+    let restored = serde_json::from_value::<ResolutionStateWire>(wire)
+        .unwrap()
+        .into_game_state();
+    let ballot = restored
+        .resolution_stack
+        .iter()
+        .find_map(|frame| match frame {
+            ResolutionFrame::VoteBallot(ballot) => Some(ballot),
+            _ => None,
+        })
+        .expect("aggregate vote survives restore");
+    assert_eq!(ballot.current_voter, None);
+    assert_eq!(
+        ballot.ballots.iter().copied().collect::<Vec<_>>(),
+        [(P0, 0), (P1, 1), (P2, 0)]
+    );
+    assert_eq!(ballot.remaining_slots.len(), 1);
+    assert_eq!(ballot.remaining_slots[0].0, 1);
+    runner = GameRunner::from_state(restored);
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    events.extend(
+        runner
+            .act(GameAction::SelectCards { cards: vec![first] })
+            .unwrap()
+            .events,
+    );
+
+    // CR 616.1 + CR 608.2c: P0 must order the two replacements for each
+    // milled card before the damage and the separate present instruction.
+    for milled in [first, second] {
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        let pending = state
+            .pending_replacement
+            .as_ref()
+            .expect("mill replacement");
+        assert_eq!(pending.candidates.len(), 2);
+        assert!(matches!(&pending.proposed, ProposedEvent::ZoneChange {
+            object_id, from: Zone::Library, to: Zone::Graveyard, ..
+        } if *object_id == milled));
+        assert_eq!(state.objects[&present].zone, Zone::Library);
+        assert_eq!(state.objects[&milled].zone, Zone::Library);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap()
+                .events,
+        );
+    }
+    // The resolving spell's own trip to the graveyard can also be replaced.
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ) {
+        let pending = runner.state().pending_replacement.as_ref().unwrap();
+        assert_eq!(pending.proposed.affected_object_id(), Some(spell));
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap()
+                .events,
+        );
+    }
+    finished(&runner);
+    // CR 701.17c: the milled cards contribute 2 + 3 even in exile. Only
+    // the next card was exiled by the present instruction.
+    assert_tempest_damage(&runner, spell, events, 5);
+    for milled in [first, second] {
+        assert_eq!(runner.state().objects[&milled].zone, Zone::Exile);
+        assert!(!can_cast_object_now(runner.state(), P0, milled));
+    }
+    assert_eq!(runner.state().objects[&present].zone, Zone::Exile);
+    assert_paid_cast(&runner, present, 2);
 }
 
 #[test]
@@ -181,6 +337,39 @@ fn tempest_all_present_skips_mill_and_damage() {
     assert!(cards
         .iter()
         .all(|&id| can_cast_object_now(runner.state(), P0, id)));
+}
+
+#[test]
+fn tempest_exiled_lands_obey_main_phase_timing_and_land_limit() {
+    let (mut runner, [_, first, second], _) = tempest(
+        [BEARS, "Forest", "Forest"],
+        ["past", "present", "present"],
+        1,
+        2,
+    );
+    // CR 701.18b + CR 305.1: both exiled Forests have a land special
+    // action in our main phase. Check combat before spending the land play.
+    let play = |id| {
+        legal_actions(runner.state())
+            .into_iter()
+            .find(|a| matches!(a, GameAction::PlayLand { object_id, .. } if *object_id == id))
+            .expect("exiled Forest is playable")
+    };
+    let play_first = play(first);
+    let play_second = play(second);
+    let mut combat = GameRunner::from_state(runner.state().clone());
+    combat.advance_to_phase(Phase::BeginCombat);
+    assert_eq!(combat.state().phase, Phase::BeginCombat);
+    finished(&combat);
+    assert!(combat.act(play_first.clone()).is_err());
+    assert_eq!(combat.state().objects[&first].zone, Zone::Exile);
+
+    runner.act(play_first).unwrap();
+    finished(&runner);
+    assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
+    // CR 305.2 + CR 305.2b: the first play used this turn's allowance.
+    assert!(runner.act(play_second).is_err());
+    assert_eq!(runner.state().objects[&second].zone, Zone::Exile);
 }
 
 // CR 601.2h: cast each card independently from the same main phase. Spending
@@ -297,6 +486,7 @@ fn lieutenants(ballots: [&str; 3], response: Option<&str>, counters: u32, soldie
         runner.resolve_top();
     }
     vote(&mut runner, ["strength", "numbers"], ballots);
+    finished(&runner);
     let state = runner.state();
     // CR 113.7a + CR 400.7: the trigger survives, but the card in hand
     // is a new object and cannot receive the original creature's counters.

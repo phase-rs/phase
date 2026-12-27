@@ -7723,6 +7723,7 @@ mod tests {
     };
     use crate::parser::oracle_ir::diagnostic::ClauseGap; // `pub enum` in oracle_ir::diagnostic
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
+    use crate::parser::oracle_vote::FATEFUL_TEMPEST;
     use crate::types::ability::{
         AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, BlockPairDirection,
         CardPlayMode, CardSelectionMode, CastFromZoneDriver, CastManaObjectScope,
@@ -10063,14 +10064,9 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
     }
 
-    const VOTE_WITH_PLAY_PERMISSION: &str =
-        "Council's dilemma — Starting with you, each player votes for past or present. \
-         Draw a card for each past vote and exile the top card of your library for each \
-         present vote. Until the end of your next turn, you may play the exiled cards.";
-
     #[test]
     fn optional_you_may_accepts_play_permission_in_vote_slot_chain() {
-        let parsed = parse(VOTE_WITH_PLAY_PERMISSION, &["Sorcery"]);
+        let parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
         let Effect::Vote {
             per_choice_effect, ..
         } = &*parsed.abilities[0].effect
@@ -10094,7 +10090,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
     #[test]
     fn optional_you_may_warns_when_vote_slot_loses_play_permission() {
-        let mut parsed = parse(VOTE_WITH_PLAY_PERMISSION, &["Sorcery"]);
+        let mut parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
         let Effect::Vote {
             per_choice_effect, ..
         } = &mut *parsed.abilities[0].effect
@@ -10105,8 +10101,8 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         assert!(per_choice_effect[1].sub_ability.take().is_some());
         let mut diagnostics = Vec::new();
         super::detect_optional_you_may(
-            &VOTE_WITH_PLAY_PERMISSION.to_lowercase(),
-            VOTE_WITH_PLAY_PERMISSION,
+            &FATEFUL_TEMPEST.to_lowercase(),
+            FATEFUL_TEMPEST,
             &parsed,
             &mut diagnostics,
         );

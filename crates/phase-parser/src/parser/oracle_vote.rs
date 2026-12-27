@@ -1671,6 +1671,13 @@ fn split_choices(input: &str) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
+pub(super) const FATEFUL_TEMPEST: &str =
+    "Council's dilemma — Starting with you, each player votes for past or present. \
+     You mill a card for each past vote, then Fateful Tempest deals damage to each opponent \
+     equal to the total mana value of cards milled this way. Exile the top card of your library \
+     for each present vote. Until the end of your next turn, you may play the exiled cards.";
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::types::ability::{TargetFilter, TypedFilter};
@@ -1712,8 +1719,12 @@ mod tests {
     fn fateful_tempest_keeps_each_result_reader_in_its_slot() {
         use crate::types::ability::{AggregateFunction, CardPlayMode, ObjectProperty, PlayerScope};
         let parsed = crate::parser::oracle::parse_oracle_text(
-            "Council's dilemma — Starting with you, each player votes for past or present. You mill a card for each past vote, then Fateful Tempest deals damage to each opponent equal to the total mana value of cards milled this way. Exile the top card of your library for each present vote. Until the end of your next turn, you may play the exiled cards.",
-            "Fateful Tempest", &[], &["Sorcery".into()], &[]);
+            FATEFUL_TEMPEST,
+            "Fateful Tempest",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
         let [def] = parsed.abilities.as_slice() else {
             panic!("expected one spell ability: {:?}", parsed.abilities)
         };
@@ -1796,6 +1807,9 @@ mod tests {
 
     #[test]
     fn suffix_requires_a_dependent_tail_and_unit_imperatives() {
+        // Fateful Tempest prints only ", then " and a suffix-counted exile.
+        // Vary the connector and use a prefix-counted draw to check where the
+        // dependent damage stops and the next outcome begins.
         let opener = "Starting with you, each player votes for past or present.";
         for connector in [", then ", " then ", ", and then "] {
             let text = format!("{opener} You mill a card for each past vote{connector}~ deals damage to each opponent equal to the total mana value of cards milled this way. Then for each present vote, draw a card.");
@@ -1804,6 +1818,9 @@ mod tests {
             assert_eq!(chain(&per_choice(&def)[0]).len(), 2);
             assert!(matches!(*per_choice(&def)[1].effect, Effect::Draw { .. }));
         }
+        // Deliberately invalid variants of Fateful Tempest and Lieutenants
+        // of the Guard isolate unrelated tails, repeated labels, nonunit
+        // counts and explicit subjects that the printed lines never supply.
         for body in [
             "You mill a card for each past vote, then draw a card. Draw a card for each present vote.",
             "You mill a card for each past vote. Draw a card. Draw a card for each present vote.",
@@ -1819,6 +1836,10 @@ mod tests {
 
     #[test]
     fn conjoined_exile_owns_permission_but_not_unconditional_draw() {
+        // Fateful Tempest is the only printed top-card exile per vote. It has
+        // separate sentences and ends at the permission. Combine its exile
+        // with a Lieutenants of the Guard-style conjunction and append an
+        // independent draw to probe both boundaries of the permission.
         let def = parse_vote_block("Starting with you, each player votes for past or present. Draw a card for each past vote and exile the top card of your library for each present vote. Until the end of your next turn, you may play the exiled cards. Draw a card.", AbilityKind::Spell).unwrap();
         let slots = per_choice(&def);
         assert!(matches!(*slots[0].effect, Effect::Draw { .. }));
