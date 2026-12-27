@@ -543,7 +543,7 @@ fn niv_take_batched_reaches_the_performed_take() {
         "the dump is older than the count"
     );
 
-    // The ending of the accepted shortcut still delivers each last ping, without attribution.
+    // A loser's final blow is the one ping of the repetition that is played out, not the sum.
     let out: Vec<_> = game
         .departures
         .iter()
@@ -553,6 +553,7 @@ fn niv_take_batched_reaches_the_performed_take() {
     let hits = &performed.damage_dealt_this_turn;
     let new_hits = hits.len() - restored.damage_dealt_this_turn.len();
     for loser in out {
+        let blow = loser.final_blow.as_ref().expect("one ping kills");
         let last_ping = hits
             .iter()
             .rev()
@@ -560,7 +561,11 @@ fn niv_take_batched_reaches_the_performed_take() {
             .find(|hit| hit.target == TargetRef::Player(loser.player))
             .expect("the played-out take hit this player");
         assert_eq!((last_ping.source_controller, last_ping.amount), (P0, 1));
-        assert!(loser.final_blow.is_none(), "{:?}", loser.player);
+        assert_eq!(blow.card.name, last_ping.source_name, "{:?}", loser.player);
+        assert_eq!(
+            (blow.controller, blow.amount, blow.taken_by),
+            (P0, 1, Some(loser.player))
+        );
     }
     let played = performed
         .game_record

@@ -4182,6 +4182,14 @@ fn a_commander_hit_at_the_limit_behind_an_angel_names_nobody() {
         12,
         "reach guard: the first commander hit"
     );
+    // The Angel hits Colossapede before Ghalta's third hit is noted. Make that a
+    // repeat combat hit so it doesn't dirty layers and mask the at-limit veto.
+    next_turn_of(&mut runner, P1);
+    attack_player(&mut runner, &[angel], P0);
+    assert_eq!(
+        combat_hits_on(runner.state(), P0, angel),
+        [("Platinum Angel", P1, 4)]
+    );
     next_turn_of(&mut runner, P0);
     attack_player(&mut runner, &[ghalta], P1);
     let state = runner.state();
@@ -4473,7 +4481,12 @@ fn two_players_out_in_one_check_each_name_their_own_card() {
     let bears = on_board(&mut scenario, P0, "Grizzly Bears");
     let giant = on_board(&mut scenario, P0, "Hill Giant");
     let mut runner = scenario.build();
-    set_life(&mut runner, &[P1], 2);
+    // The Bears' first combat hit dirties layers. Deal it a turn earlier so the
+    // Giant's source can still be read after the Bears hit P1 in the lethal batch.
+    set_life(&mut runner, &[P1], 4);
+    attack_player(&mut runner, &[bears], P1);
+    assert_eq!(runner.life(P1), 2);
+    next_round(&mut runner);
     set_life(&mut runner, &[P2], 3);
     play_until(&mut runner, "the attack", |runner| {
         matches!(
@@ -5164,7 +5177,9 @@ fn a_copy_whose_hit_resumes_after_a_counter_order_is_not_named() {
         let ram_gang = on_board(&mut scenario, P0, "Boggart Ram-Gang");
         let bears = on_board(&mut scenario, P0, "Grizzly Bears");
         on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
-        let giant = on_board(&mut scenario, P1, "Hill Giant");
+        // A blocker with power would deal damage to Ram-Gang first and dirty
+        // layers before the opening Bears' life note.
+        let blocker = on_board(&mut scenario, P1, "Ornithopter");
         let constrictor = on_board(&mut scenario, P1, "Winding Constrictor");
         let colossapede = on_board(&mut scenario, P2, "Colossapede");
         let alteration = in_hand(&mut scenario, P2, "Metamorphic Alteration");
@@ -5195,7 +5210,7 @@ fn a_copy_whose_hit_resumes_after_a_counter_order_is_not_named() {
             )
         });
         runner
-            .declare_blockers(&[(giant, ram_gang)])
+            .declare_blockers(&[(blocker, ram_gang)])
             .expect("block Boggart Ram-Gang");
         play_until(&mut runner, "the counter order", |runner| {
             matches!(
@@ -5961,11 +5976,18 @@ fn commander_counter_order_keeps_recorded_name() {
     commander_in_command_zone(&mut scenario, P1, "Ghalta, Primal Hunger");
     commander_in_command_zone(&mut scenario, P2, "Kenrith, the Returned King");
     let growth = in_hand(&mut scenario, P0, "Giant Growth");
-    let doubler = on_board(&mut scenario, P0, "Vorinclex, Monstrous Raider");
+    let doubler = in_hand(&mut scenario, P0, "Vorinclex, Monstrous Raider");
     let halver = on_board(&mut scenario, P1, "Vorinclex, Monstrous Raider");
     let mut runner = scenario.build();
     cast_commander(&mut runner, skithiryx, &[BLACK; 5]);
     next_round(&mut runner);
+    // The damage record precedes the commander note. Deal the first combat
+    // hit (which dirties layers) to P2 before the two replacements compete.
+    attack_player(&mut runner, &[skithiryx], P2);
+    assert_eq!(commander_damage_on(runner.state(), P2, skithiryx), 4);
+    next_round(&mut runner);
+    ready(&mut runner, P0, &[GREEN; 6]);
+    runner.cast(doubler).resolve();
     cast_at(
         &mut runner,
         P0,

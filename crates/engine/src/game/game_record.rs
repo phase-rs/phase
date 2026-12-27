@@ -421,7 +421,7 @@ pub(super) fn forget_loss_notes(state: &mut GameState) {
 /// CR 400.7: a zone change gives the source a new incarnation. The display record
 /// needs a live source; gameplay can still use last known information (CR 608.2h).
 fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCard> {
-    if super::engine_casting::in_confirmed_take() || super::layers::needs_read_settlement(state) {
+    if super::layers::needs_read_settlement(state) {
         return None;
     }
     let source = dealer.source;
