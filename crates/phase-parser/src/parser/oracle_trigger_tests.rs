@@ -53362,8 +53362,9 @@ turn, and you may spend mana as though it were mana of any color to cast those s
     assert_eq!(grant.player_scope, None, "one grant, to the controller");
     assert!(!parsed.parse_warnings.iter().any(is_library_fallback));
 
-    // The same sentences with no head to introduce "those opponents" bind nobody:
-    // the exile keeps its reported fallback, and the grant clause still parses.
+    // No printed card has these sentences without such a head; Breeches, Brazen
+    // Plunderer is the nearest. With no head to introduce "those opponents" they bind
+    // nobody: the exile keeps its reported fallback, and the grant clause still parses.
     let headless = parse_oracle_text(BODY, "Headless", &[], &["Sorcery".into()], &[]);
     let [spell] = headless.abilities.as_slice() else {
         panic!("expected one spell ability, got {:?}", headless.abilities);

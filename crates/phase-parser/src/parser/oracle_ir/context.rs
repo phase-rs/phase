@@ -95,7 +95,8 @@ impl HeadWindowProbe {
     }
 }
 
-/// Event player admitted specifically for the “that opponent” spelling.
+/// Event players admitted for the “that opponent” spelling (`relative_opponent_scope`)
+/// and the “those opponents” spelling (`plural_opponent_antecedent`).
 /// Keep this binding compact because recursive parser branches copy the context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelativeOpponent {
