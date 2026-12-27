@@ -10996,6 +10996,38 @@ fn hinder_counter_spell_zone_redirect_unsupported_is_none() {
             countered_spell_zone.is_none(),
             "Hinder's 'your choice of top or bottom' must not match the recognizer, got {countered_spell_zone:?}"
         );
+    let gap = ability
+        .sub_ability
+        .as_deref()
+        .expect("unsupported redirect is explicit");
+    assert!(
+        matches!(
+            gap.effect.as_ref(),
+            Effect::Unimplemented { name, .. } if name == "put_destination_instead_of"
+        ),
+        "expected an unsupported redirect, got {:?}",
+        gap.effect
+    );
+    assert!(gap.sub_ability.is_none());
+}
+
+#[test]
+fn put_uses_the_destination_before_instead_of() {
+    let ability = parse_effect_chain(
+        "Put it on top of your library instead of into your graveyard.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            ability.effect.as_ref(),
+            Effect::PutAtLibraryPosition {
+                position: LibraryPosition::Top,
+                ..
+            }
+        ),
+        "expected library placement, got {:?}",
+        ability.effect
+    );
 }
 
 /// NEGATIVE: a plain "Counter target spell." has no redirect — the field

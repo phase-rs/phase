@@ -130,7 +130,13 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
 /// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
 /// them a copy later (Wildfire Devils).
-pub const REPLAY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+/// Version 22 applies stack-exit exile through replacement ordering and
+/// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
+/// earlier recordings when a new choice or a changed destination can affect play.
+pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
+
+/// First format version with the shared stack-exit exile replacement.
+pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 22;
 
 /// First format version in which "if target player has exactly N life" targets that player.
 pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;

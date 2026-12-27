@@ -696,12 +696,8 @@ fn mana_entry_counter_grant_is_only_if_marker(stripped: &str, evidence: &UnitEvi
 /// bottom") is deliberately not a carrier, and `Some(Exile)` is pinned out so a future
 /// parser change to that shape fails loudly instead of being silently accepted.
 ///
-/// Declined (the warning stays): Hinder (`Counter { None }` plus a sub-ability
-/// `ChangeZone`, "your choice of top or bottom"); the exile-it-instead ETB counter card
-/// and the artifact-or-creature-onto-the-battlefield-under-your-control counter card are
-/// declined by construction (no Library/Hand slot), not fixture-tested; and
-/// a second " instead" sentence after a populated redirect (e.g. "you gain 2 life
-/// instead", or a different "countered this way ... instead" clause).
+/// The exile and battlefield redirects have no Library/Hand slot. A second
+/// unmodeled " instead" clause after a populated redirect still warns.
 ///
 /// Deliberately NOT part of `effect_is_replacement_carrier`: that matcher also feeds
 /// the skip/enters-with/as-enters detector, where a Counter node proves nothing.
@@ -12140,8 +12136,8 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
     /// CR 701.6a + CR 614.1a + CR 608.2c: the typed countered-spell redirect IS the
     /// "instead" replacement (Memory Lapse, Spell Crumple, Remand) — but only when it is
-    /// the sole " instead" clause. Declines: Hinder (`Counter{None}`), a second
-    /// unmodelled " instead" sentence, or an unmodelled same-sentence tail. The exile-it-instead
+    /// the sole " instead" clause. Back for Seconds and additional unmodeled
+    /// " instead" clauses still warn. The exile-it-instead
     /// and onto-battlefield counter cards are declined by construction (no Library/Hand
     /// slot), not fixture-tested.
     #[test]
@@ -12202,20 +12198,18 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             );
         }
 
-        // Hostile: Hinder has no modeled destination -> still warns.
-        let hinder = parse_named(
-            "Counter target spell. If that spell is countered this way, put that card on \
-             your choice of the top or bottom of its owner's library instead of into that \
-             player's graveyard.",
-            "Hinder",
-            &["Instant"],
+        let back_for_seconds = parse_named(
+            "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\n\
+             Return up to two target creature cards from your graveyard to your hand. If this spell was bargained, \
+             you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
+            "Back for Seconds",
+            &["Sorcery"],
         );
-        assert!(no_unimplemented(&hinder));
-        assert!(
-            matches!(counter_zone(&hinder), Some(None)),
-            "Hinder: expected Counter with countered_spell_zone == None"
-        );
-        assert!(has_swallowed_detector(&hinder, "Replacement_Instead"));
+        assert!(no_unimplemented(&back_for_seconds));
+        assert!(has_swallowed_detector(
+            &back_for_seconds,
+            "Replacement_Instead"
+        ));
 
         // Hostile: a second, unmodelled " instead" sentence must keep the warning even
         // though the redirect slot is populated.

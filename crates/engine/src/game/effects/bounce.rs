@@ -95,9 +95,8 @@ fn untargeted_battlefield_pool(
 }
 
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
-/// on the battlefield or in a graveyard moves there; a spell on the stack moves to
-/// a hand, or to exile when it is exiled as it leaves the stack
-/// (`stack::destination_from_stack`). Anything else is skipped.
+/// on the battlefield or in a graveyard can be returned. A spell on the stack
+/// can be returned to hand. The replacement pipeline determines where each move ends.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
@@ -116,7 +115,8 @@ fn return_requests(
                 Some(destination)
             } else if current_zone == Some(Zone::Stack) && destination == Zone::Hand {
                 stack::stack_spell_casting_variant(state, obj_id)
-                    .map(|_| stack::destination_from_stack(state, obj_id, destination))
+                    .is_some()
+                    .then_some(destination)
             } else {
                 None
             };
@@ -1747,10 +1747,11 @@ mod tests {
             );
         }
 
-        // CR 702.34a: a spell cast with flashback is exiled instead of returned.
-        for (casting_variant, joins) in [
-            (CastingVariant::Normal, true),
-            (CastingVariant::Flashback, false),
+        // CR 702.34a: Both spells propose a return to hand. The replacement
+        // pipeline exiles the flashback spell during the joined move.
+        for (casting_variant, destination) in [
+            (CastingVariant::Normal, Zone::Hand),
+            (CastingVariant::Flashback, Zone::Exile),
         ] {
             let mut state = state.clone();
             let spell = create_object(
@@ -1772,9 +1773,16 @@ mod tests {
                 },
             });
             let head = list(AETHER_TRADEWINDS, source, spell);
+            let run =
+                prepare_joined_return_run(&state, &head).expect("both moves propose a return");
+            assert!(run.requests.iter().all(|request| request.to == Zone::Hand));
+            assert!(
+                resolve_joined_return_run(&mut state, &head, run.requests, &mut Vec::new())
+                    .is_some()
+            );
+            assert_eq!(state.objects[&source].zone, Zone::Hand);
             assert_eq!(
-                prepare_joined_return_run(&state, &head).is_some(),
-                joins,
+                state.objects[&spell].zone, destination,
                 "{casting_variant:?}"
             );
         }

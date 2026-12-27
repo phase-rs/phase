@@ -340,7 +340,7 @@ fn admit_counter(
     } = entry.kind
     {
         let identity = ObjectIncarnationRef::from_object(state.objects.get(&entry.id)?);
-        let (request, cause) = counter_destination(state, ability, entry.id, casting_variant);
+        let (request, cause) = counter_destination(state, ability, entry.id);
         Some(AdmittedSpell {
             identity,
             request,
@@ -481,10 +481,7 @@ fn counter_destination(
     state: &GameState,
     ability: &ResolvedAbility,
     obj_id: ObjectId,
-    casting_variant: CastingVariant,
 ) -> (ZoneMoveRequest, Option<crate::types::ability::ThisWayCause>) {
-    let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile()
-        || stack::spell_is_exiled_on_leaving_stack(state, obj_id, casting_variant);
     let countered_spell_zone = match &ability.effect {
         Effect::Counter {
             countered_spell_zone,
@@ -505,15 +502,11 @@ fn counter_destination(
     let rider_entry_counters = exile_rider
         .map(|sub| super::cast_from_zone::graveyard_exile_rider_entry_counters(state, sub, obj_id))
         .unwrap_or_default();
-    // CR 701.6a + CR 614.1a: choose the countered spell's
-    // destination. Exile precedence (alt-cost keyword exile-on-
-    // stack-exit, or the graveyard-exile sub-ability rider) wins
-    // over the library/hand redirect, which itself wins over the
-    // default graveyard rule. `library_position` carries the
-    // top/bottom placement so the pipeline routes through
-    // `move_to_library_at_index` (no auto-shuffle).
+    // CR 701.6a + CR 614.15: propose the counter's self-replacement
+    // destination, or the default graveyard. The replacement pipeline handles
+    // further redirects.
     let mut library_position = None;
-    let dest = if exiles_on_counter || exile_instead_of_graveyard_on_counter {
+    let dest = if exile_instead_of_graveyard_on_counter {
         Zone::Exile
     } else {
         match countered_spell_zone {
@@ -591,6 +584,8 @@ fn apply_source_static(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::casting_costs::stamp_cast_occurrence_on_stack_spell;
+    use crate::game::restrictions::record_spell_cast_from_zone;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         ContinuousModification, ControllerRef, Duration, Effect, FilterProp, KeywordAction,
@@ -601,6 +596,19 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::statics::StaticMode;
+
+    fn stamp_graveyard_cast(state: &mut GameState, object_id: ObjectId, variant: CastingVariant) {
+        let object = state.objects[&object_id].clone();
+        let occurrence = record_spell_cast_from_zone(
+            state,
+            object.controller,
+            &object,
+            Zone::Graveyard,
+            variant,
+        )
+        .expect("test spell has a cast occurrence");
+        stamp_cast_occurrence_on_stack_spell(state, object_id, occurrence, None).unwrap();
+    }
 
     /// CR 614.6: a graveyard→exile `Moved` redirect (Rest in Peace / Leyline of
     /// the Void class): "if a card would be put into a graveyard from anywhere,
@@ -809,6 +817,12 @@ mod tests {
             "Spell".to_string(),
             Zone::Stack,
         );
+        let casting_variant = CastingVariant::GraveyardPermission {
+            source: ObjectId(200),
+            frequency: crate::types::statics::CastFrequency::OncePerTurn,
+            slot_type: None,
+            graveyard_destination_replacement: Some(Zone::Exile),
+        };
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
@@ -816,15 +830,11 @@ mod tests {
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
-                casting_variant: CastingVariant::GraveyardPermission {
-                    source: ObjectId(200),
-                    frequency: crate::types::statics::CastFrequency::OncePerTurn,
-                    slot_type: None,
-                    graveyard_destination_replacement: Some(Zone::Exile),
-                },
+                casting_variant,
                 actual_mana_spent: 0,
             },
         });
+        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let ability = ResolvedAbility::new(
             Effect::Counter {
@@ -1478,6 +1488,7 @@ mod tests {
             "Flashback Spell".to_string(),
             Zone::Stack,
         );
+        let casting_variant = CastingVariant::Flashback;
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
@@ -1485,10 +1496,11 @@ mod tests {
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
-                casting_variant: CastingVariant::Flashback,
+                casting_variant,
                 actual_mana_spent: 0,
             },
         });
+        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let counter_ability = ResolvedAbility::new(
             Effect::Counter {
@@ -1522,6 +1534,7 @@ mod tests {
             "Jump-start Spell".to_string(),
             Zone::Stack,
         );
+        let casting_variant = CastingVariant::JumpStart;
         state.stack.push_back(StackEntry {
             id: obj_id,
             source_id: obj_id,
@@ -1529,10 +1542,11 @@ mod tests {
             kind: StackEntryKind::Spell {
                 card_id: CardId(1),
                 ability: None,
-                casting_variant: CastingVariant::JumpStart,
+                casting_variant,
                 actual_mana_spent: 0,
             },
         });
+        stamp_graveyard_cast(&mut state, obj_id, casting_variant);
 
         let counter_ability = ResolvedAbility::new(
             Effect::Counter {

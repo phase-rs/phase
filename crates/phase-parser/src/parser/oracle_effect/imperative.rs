@@ -12232,6 +12232,17 @@ pub(super) fn parse_put_ast(
         };
     }
 
+    // CR 614.1a: Keep an unsupported replacement destination from
+    // falling through to a move that applies the displaced instruction.
+    if nom_primitives::scan_at_word_boundaries(lower, tag::<_, _, OracleError<'_>>("instead of "))
+        .is_some()
+    {
+        return Some(PutImperativeAst::Unimplemented {
+            gap: "put_destination_instead_of",
+            fragment: text.to_string(),
+        });
+    }
+
     None
 }
 

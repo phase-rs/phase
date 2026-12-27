@@ -165,6 +165,7 @@ const GRANTED_DREDGE_INDEX: u64 = u64::MAX - 9;
 /// the latched rider in `GameObject::cast_permission_enter_tapped` until it
 /// leaves the stack.
 const CAST_PERMISSION_ENTER_TAPPED_INDEX: u64 = u64::MAX - 11;
+const STACK_EXIT_EXILE_INDEX: u64 = u64::MAX - 12;
 
 /// CR 109.4 + CR 108.4a: Cards outside the battlefield/stack have no
 /// controller; if an effect asks for a card's controller, use its owner
@@ -353,6 +354,27 @@ fn finality_counter_replacement_id(object_id: ObjectId) -> ReplacementId {
 
 fn is_finality_counter_replacement(rid: ReplacementId) -> bool {
     rid.index == FINALITY_COUNTER_INDEX
+}
+
+fn stack_exit_exile_replacement_id(object_id: ObjectId) -> ReplacementId {
+    ReplacementId {
+        source: object_id,
+        index: STACK_EXIT_EXILE_INDEX,
+    }
+}
+
+fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
+    rid.index == STACK_EXIT_EXILE_INDEX
+}
+
+pub(super) fn pending_has_stack_exit_exile(state: &GameState) -> bool {
+    state.pending_replacement.as_ref().is_some_and(|pending| {
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
+    })
 }
 
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
@@ -2490,7 +2512,7 @@ fn replacement_choice_label_for_rid(state: &GameState, rid: ReplacementId) -> St
             GrantedEtbKeyword::Bloodthirst => "Bloodthirst: enter with +1/+1 counters".to_string(),
         };
     }
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return "Exile it instead".to_string();
     }
     // CR 614.1d: the cast-this-way rider ("that artifact enters tapped").
@@ -5915,6 +5937,39 @@ fn apply_finality_counter_replacement(
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
+        {
+            *to = Zone::Exile;
+            *library_placement = None;
+            applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
+            events.push(GameEvent::ReplacementApplied {
+                source_id: rid.source,
+                event_type: ReplacementEvent::Moved.to_string(),
+            });
+        }
+    }
+    Ok(event)
+}
+
+/// CR 614.5 + CR 614.6: deliver the modified move once. CR 701.24c: a
+/// library shuffle still happens when the card moves elsewhere.
+#[allow(clippy::result_large_err)]
+fn apply_stack_exit_exile_replacement(
+    state: &GameState,
+    mut event: ProposedEvent,
+    rid: ReplacementId,
+    events: &mut Vec<GameEvent>,
+) -> Result<ProposedEvent, ApplyResult> {
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        library_placement,
+        applied,
+        ..
+    } = &mut event
+    {
+        if *object_id == rid.source
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
         {
             *to = Zone::Exile;
             *library_placement = None;
@@ -15756,6 +15811,21 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = event
+    {
+        let rid = stack_exit_exile_replacement_id(*object_id);
+        if !event.already_applied(&rid)
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        {
+            candidates.push(rid);
+        }
+    }
+
     // CR 614.1d + CR 607.1c + CR 616.1: a spell cast through a graveyard
     // permission with an enters-tapped rider (Edgar, Master Machinist) carries
     // that rider until it leaves the stack. As it resolves onto the battlefield,
@@ -18162,6 +18232,13 @@ fn rule_derived_candidate_executes(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
     }
+    if is_stack_exit_exile_replacement(rid) {
+        return Some(matches!(
+            proposed,
+            ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                if *object_id == rid.source && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        ));
+    }
     // CR 614.1d: a parked rider still executes while its spell is on the
     // stack carrying it (the spell hasn't moved; the event is only parked).
     if is_cast_permission_enter_tapped_replacement(rid) {
@@ -18300,6 +18377,10 @@ fn apply_replacement_with(
 
     if is_finality_counter_replacement(rid) {
         return apply_finality_counter_replacement(state, proposed, rid, events);
+    }
+
+    if is_stack_exit_exile_replacement(rid) {
+        return apply_stack_exit_exile_replacement(state, proposed, rid, events);
     }
 
     if is_umbra_armor_replacement(rid) {
@@ -21019,6 +21100,28 @@ fn token_batch_outcomes_equal(
     right.iter().all(|batch| batch.count == 0)
 }
 
+fn is_bare_exile_redirect(state: &GameState, rid: ReplacementId) -> bool {
+    replacement_definition_for_id(state, rid).is_some_and(|definition| {
+        definition.mode == ReplacementMode::Mandatory
+            && definition.runtime_execute.is_none()
+            && definition.shield_kind == ShieldKind::None
+            && definition.execute.as_deref().is_some_and(|execute| {
+                execute.sub_ability.is_none()
+                    && matches!(
+                        execute.effect.as_ref(),
+                        Effect::ChangeZone {
+                            destination: Zone::Exile,
+                            enter_with_counters,
+                            conditional_enter_with_counters,
+                            face_down_profile: None,
+                            ..
+                        } if enter_with_counters.is_empty() && conditional_enter_with_counters.is_empty()
+                    )
+            })
+            && !super::exile_links::source_is_linked_exile_consumer(state, rid.source)
+    })
+}
+
 pub(crate) fn replacement_ordering_is_material(
     state: &GameState,
     candidates: &[ReplacementId],
@@ -21036,6 +21139,19 @@ pub(crate) fn replacement_ordering_is_material(
             let owner = view.affected_player(state);
             token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
         });
+    }
+    // CR 616.1: with the stack-exit rule and only bare exile redirects, every
+    // order delivers the same exile move.
+    if candidates
+        .iter()
+        .copied()
+        .any(is_stack_exit_exile_replacement)
+        && candidates
+            .iter()
+            .copied()
+            .all(|rid| is_stack_exit_exile_replacement(rid) || is_bare_exile_redirect(state, rid))
+    {
+        return false;
     }
     let mut seen_writes: Vec<(EventField, CommuteClass)> = Vec::new();
     for rid in candidates {
@@ -21367,7 +21483,7 @@ fn candidate_materiality(
     // unconditional zone-redirect shape, exactly like the shield-counter destroy,
     // umbra armor, and stored ChangeZone (Rest in Peace) redirects. Two co-firing
     // zone redirects on one event force the CR 616.1e player ordering choice.
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return CandidateMateriality::Unconditional;
     }
 
@@ -34610,6 +34726,92 @@ mod tests {
             matches!(final_result, ReplacementResult::Execute(_)),
             "pipeline should finish after resolving the replacement choice, got {final_result:?}"
         );
+    }
+
+    #[test]
+    fn stack_exit_exile_redirects_only_cards_leaving_the_stack() {
+        let spell = ObjectId(10);
+        let cause = ObjectId(99);
+        let mut state = test_state_with_object(spell, Zone::Stack, vec![]);
+        state.stack.push_back(crate::types::game_state::StackEntry {
+            id: spell,
+            source_id: spell,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id: CardId(1),
+                ability: None,
+                casting_variant: CastingVariant::Flashback,
+                actual_mana_spent: 0,
+            },
+        });
+        let rid = stack_exit_exile_replacement_id(spell);
+        for destination in [Zone::Graveyard, Zone::Hand, Zone::Library, Zone::Exile] {
+            let mut proposal =
+                ProposedEvent::zone_change(spell, Zone::Stack, destination, Some(cause));
+            if let ProposedEvent::ZoneChange {
+                library_placement,
+                library_shuffle,
+                ..
+            } = &mut proposal
+            {
+                if destination == Zone::Library {
+                    *library_placement = Some(Box::new(LibraryPosition::Top));
+                    *library_shuffle = LibraryShuffleMode::TerminalShuffle;
+                }
+            }
+            let mut events = Vec::new();
+            let ReplacementResult::Execute(event) =
+                replace_event(&mut state, proposal, &mut events)
+            else {
+                panic!("a single mandatory redirect must run without a prompt");
+            };
+            assert!(
+                matches!(
+                    &event,
+                    ProposedEvent::ZoneChange {
+                        to: Zone::Exile,
+                        cause: Some(source),
+                        library_placement: None,
+                        library_shuffle,
+                        ..
+                    } if *source == cause
+                        && (destination != Zone::Library || *library_shuffle == LibraryShuffleMode::TerminalShuffle)
+                ),
+                "{event:?}"
+            );
+            assert_eq!(event.already_applied(&rid), destination != Zone::Exile);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(
+                        event, GameEvent::ReplacementApplied { source_id, event_type }
+                        if *source_id == spell && event_type == "Moved"
+                    ))
+                    .count(),
+                usize::from(destination != Zone::Exile)
+            );
+        }
+        for (zone, is_token) in [(Zone::Hand, false), (Zone::Stack, true)] {
+            let object = state.objects.get_mut(&spell).unwrap();
+            object.zone = zone;
+            object.is_token = is_token;
+            let mut events = Vec::new();
+            let proposed = ProposedEvent::zone_change(spell, zone, Zone::Graveyard, Some(cause));
+            let ReplacementResult::Execute(event) =
+                replace_event(&mut state, proposed, &mut events)
+            else {
+                panic!("objects outside the rule do not prompt");
+            };
+            assert!(matches!(
+                event,
+                ProposedEvent::ZoneChange {
+                    to: Zone::Graveyard,
+                    ..
+                }
+            ));
+            assert!(!event.already_applied(&rid));
+            assert!(events.is_empty());
+        }
     }
 
     #[test]
