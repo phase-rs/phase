@@ -123,20 +123,11 @@ pub(super) fn copy_of_card_outside_battlefield_and_stack(
 ///    with a different active/excluded split would need an explicit
 ///    `active_zones` check added here.
 ///
-/// 2. Layer-6 ability removal (Humility / Yixlid Jailer's "Cards in graveyards
-///    lose all abilities"): `evaluate_layers` (layers.rs) only applies layers to
-///    battlefield + hand objects, so a graveyard/exile object's
-///    `static_definitions` never has its abilities stripped. With Yixlid Jailer
-///    in play and Me/Skullbriar in a graveyard bearing counters, this helper
-///    still observes the persistence static and would INCORRECTLY persist the
-///    counters on a graveyard→exile move — CR 113.6b reads the ability from the
-///    from-zone state, where it is rules-meant to be removed. This is not a
-///    regression (graveyard ability-removal is unmodeled engine-wide), but it is
-///    a known-wrong interaction on this new path, called out here explicitly
-///    rather than left implicit.
-///    TODO: once `evaluate_layers` applies Layer-6 ability removal to non-
-///    battlefield zones, re-check persistence against the layer-resolved view
-///    here so Humility/Yixlid correctly suppress it.
+/// 2. Layer-6 ability removal now runs through the layer pass on tracked
+///    off-battlefield recipients (`layers.rs`), so this helper reads the
+///    post-pass live `static_definitions`. Retain limitation 1 (`active_zones`);
+///    any remaining stale-layer timing risk belongs beside that gate rather
+///    than a future Layer-6 prerequisite.
 fn counters_persist_on_move(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;

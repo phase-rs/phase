@@ -1036,6 +1036,13 @@ fn graveyard_ability_sticker_survives_underworld_breach_and_yixlid_jailer() {
         &pick_looting,
     );
     flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&prowler]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied"
+    );
     let assert_sticker_grants = |state: &GameState, context: &str| {
         let card = &state.objects[&prowler];
         assert_eq!(card.zone, Zone::Graveyard, "{context}");

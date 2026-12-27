@@ -42587,6 +42587,10 @@ mod declared_zone_self_static_tests {
             });
             crate::game::stickers::rebuild_public_zone_stickers(object);
         }
+        // CR 613.7 + CR 613.7k: the source's Layer-6 effect must be later than
+        // the stickers' timestamps, as when Yixlid Jailer arrives after a
+        // sticker was placed.
+        state.objects.get_mut(&source).unwrap().timestamp = state.next_timestamp();
         {
             let object = &state.objects[&stickered];
             assert!(object.has_keyword(&Keyword::Flying));
