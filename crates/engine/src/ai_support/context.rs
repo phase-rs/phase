@@ -15,17 +15,37 @@ use super::{
     FilterPipeline,
 };
 
-/// The state an AI seat decides on.
+/// The state `semantic_owner` decides on when an AI plays that seat.
 ///
 /// CR 805.10d: teammates' blocks are judged as one combined block. While a
 /// block split is staged, the live state doesn't hold the teammate's chosen
 /// block, so a declaration judged on it can be one the engine must reject.
-/// Decide on the staged state instead. Every other state is returned as is.
-pub fn ai_decision_state(state: &GameState) -> Cow<'_, GameState> {
+/// Decide on the staged state instead.
+///
+/// CR 805.5a: a player may act when their team has priority, but the window
+/// names one member of the team. A search simulates each action as the member
+/// the window names, so a teammate deciding on the live state would have all
+/// its own casts and activations rejected. The window it decides on names it.
+///
+/// Every other state is returned as is.
+pub fn ai_decision_state(state: &GameState, semantic_owner: PlayerId) -> Cow<'_, GameState> {
     if crate::game::payment_transaction::is_block_split_staged(state) {
-        Cow::Owned(crate::game::payment_transaction::project(state))
-    } else {
-        Cow::Borrowed(state)
+        return Cow::Owned(crate::game::payment_transaction::project(state));
+    }
+    match state.waiting_for {
+        WaitingFor::Priority { player }
+            if player != semantic_owner
+                && turn_control::decision_owners(state).contains(&semantic_owner) =>
+        {
+            let mut seated = state.clone();
+            seated.waiting_for = WaitingFor::Priority {
+                player: semantic_owner,
+            };
+            seated.priority_player =
+                turn_control::authorized_submitter_for_player(state, semantic_owner);
+            Cow::Owned(seated)
+        }
+        _ => Cow::Borrowed(state),
     }
 }
 
@@ -115,7 +135,7 @@ impl AiDecisionContract {
             // before issue. Submission still performs the public action-boundary
             // apply after exact-membership and owner checks.
             candidates: crate::game::casting::with_untap_witness_search_scope(|| {
-                let state = ai_decision_state(state);
+                let state = ai_decision_state(state, semantic_owner);
                 let mut candidates =
                     candidate_actions_for_semantic_owner_with_probe(&state, semantic_owner, None);
                 if decision_contract_requires_reducer_validation(&state) {
@@ -229,7 +249,7 @@ impl AiDecisionContract {
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
                 crate::game::combat::validate_block_declaration_for_apply(
-                    &ai_decision_state(state),
+                    &ai_decision_state(state, self.semantic_owner),
                     *player,
                     assignments,
                 )
