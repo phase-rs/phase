@@ -6116,21 +6116,14 @@ struct NewSubjectSplit {
     tail_duration: Option<Duration>,
 }
 
-/// A subject phrase that refers back to an object already named: a bare object pronoun,
-/// with or without a following adverb ("it", "it also", "they each"), or a demonstrative
-/// ("that creature", "those creatures").
-fn parse_anaphoric_subject(input: &str) -> OracleResult<'_, ()> {
-    alt((
-        value(
-            (),
-            terminated(
-                alt((tag("it"), tag("they"), tag("he"), tag("she"))),
-                peek(alt((eof, tag(" ")))),
-            ),
-        ),
-        value((), alt((tag("that "), tag("those ")))),
-    ))
-    .parse(input)
+/// CR 608.2c: whether a clause is led by a subject that refers back to an object already
+/// named. "He" and "she" are matched here because the shared readers do not take them.
+fn starts_with_subject_anaphor(lower: &str) -> bool {
+    super::starts_with_plural_subject_anaphor(lower)
+        || super::starts_with_singular_subject_anaphor(lower)
+        || alt((tag::<_, _, OracleError<'_>>("he "), tag("she ")))
+            .parse(lower.trim_start())
+            .is_ok()
 }
 
 /// CR 608.2c: find where a one-shot continuous predicate turns to a second subject
@@ -6188,10 +6181,10 @@ fn new_subject_split_at(head: &str, tail: &str, ctx: &ParseContext) -> Option<Ne
     alt((tag::<_, _, OracleError<'_>>("get "), tag("gain ")))
         .parse(tail_lower.as_str())
         .ok()?;
-    let subject = tail[..verb_start].trim();
-    if parse_anaphoric_subject(&subject.to_lowercase()).is_ok() {
+    if starts_with_subject_anaphor(&tail.to_lowercase()) {
         return None;
     }
+    let subject = tail[..verb_start].trim();
     let tail_application =
         parse_subject_application_for(subject, &mut ctx.clone(), AnaphorConsumer::AffectedObject)?;
     if tail_application.target.is_some()
@@ -17205,7 +17198,12 @@ mod tests {
     }
 
     /// The reader's decision alone, on predicate fragments. Each declined fragment differs from
-    /// an accepted one in the respect its label names.
+    /// an accepted one in the respect its label names. Apart from Zealous Persecution's predicate,
+    /// the fragments are not printed text. The two tests above read printed cards.
+    /// Nearest printed cards: Moku, Meandering Drummer (untargeted second subject), Optimus Prime,
+    /// Inspiring Leader ("becomes" head), Drana, Kalastria Bloodchief (`~` tail, head duration),
+    /// Captain Rex Nebula (pronoun), Leonin Vanguard (player subject), Rookie Mistake (targeted
+    /// tail), Absorbing Man ("except" body), Monoist Circuit-Feeder (shared "where X").
     #[test]
     fn split_new_subject_conjunct_decisions() {
         let ctx = ParseContext::default();

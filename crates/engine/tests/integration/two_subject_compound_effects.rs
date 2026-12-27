@@ -5,8 +5,10 @@
 //!
 //! Every card here is a printed card with verbatim Oracle text. Before the parser split the
 //! compound at its second subject, Moku, Wargling and Optimus Prime put the second predicate on
-//! themselves, and Sigil Blessing, Zealous Persecution and Agrus Kos dropped it; the
-//! second-subject assertion of each row is the one that fails on a revert.
+//! themselves, and Sigil Blessing, Zealous Persecution and Agrus Kos dropped it. The
+//! second-subject assertion fails on a revert in each row where the effect resolves; the rows
+//! where it does not trigger, is declined or does not resolve are negative controls and pass
+//! either way.
 //!
 //! Irontread Crusher, never crewed, is the noncreature permanent. CR 208.3 gives it no power or
 //! toughness; the rows check that the printed 6/6 the engine stores on it is unmodified, which
