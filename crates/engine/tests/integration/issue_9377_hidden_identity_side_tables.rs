@@ -974,9 +974,8 @@ fn paths_naming(value: &serde_json::Value, needle: &str) -> Vec<String> {
     out
 }
 
-/// The four forms an opponent or a spectator receives: both projections and
-/// both client wires (`state` of the wire envelope, so its paths equal the raw
-/// state's).
+/// The four forms an opponent or a spectator receives: both projections as kept in memory and
+/// both client wires (`state` of the wire envelope, so its paths equal the raw state's).
 fn hidden_viewer_forms(raw: &GameState) -> [(&'static str, serde_json::Value); 4] {
     let wire = |viewer: Option<PlayerId>| {
         serde_json::to_value(ClientGameStateRef::wrap(raw, viewer)).expect("client wire serializes")
@@ -984,16 +983,32 @@ fn hidden_viewer_forms(raw: &GameState) -> [(&'static str, serde_json::Value); 4
     [
         (
             "P1",
-            serde_json::to_value(filter_state_for_viewer(raw, P1)).expect("P1 serializes"),
+            filter_state_for_viewer(raw, P1)
+                .to_value_with_client_unread_journals()
+                .expect("P1 serializes"),
         ),
         (
             "spectator",
-            serde_json::to_value(filter_state_for_unseated_viewer(raw))
+            filter_state_for_unseated_viewer(raw)
+                .to_value_with_client_unread_journals()
                 .expect("spectator serializes"),
         ),
         ("client wire P1", wire(Some(P1))),
         ("client wire spectator", wire(None)),
     ]
+}
+
+/// The client-unread journals this file's required paths root at, which a client wire omits.
+const WIRE_OMITTED_ROOTS: &[&str] = &["zone_changes_this_turn", "departed_stack_spells"];
+
+/// Whether a client wire form must lack the raw `path`.
+fn wire_omits(view_label: &str, path: &str) -> bool {
+    view_label.starts_with("client wire")
+        && WIRE_OMITTED_ROOTS.iter().any(|root| {
+            path.strip_prefix('/')
+                .and_then(|rest| rest.strip_prefix(root))
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 /// The state part of a viewer form (a client wire is `{ state, derived }`).
@@ -1115,10 +1130,18 @@ fn assert_linked_exile_census(
         }
         for (raw_path, _) in &raw_paths {
             if required.iter().any(|(_, matches)| matches(raw_path)) {
-                assert!(
-                    paths.iter().any(|(path, _)| path == raw_path),
-                    "{label}/{view_label}: in-scope path `{raw_path}` is missing; paths: {list:#?}"
-                );
+                let present = paths.iter().any(|(path, _)| path == raw_path);
+                if wire_omits(view_label, raw_path) {
+                    assert!(
+                        !present,
+                        "{label}/{view_label}: the wire carries client-unread `{raw_path}`"
+                    );
+                } else {
+                    assert!(
+                        present,
+                        "{label}/{view_label}: in-scope path `{raw_path}` is missing; paths: {list:#?}"
+                    );
+                }
             }
         }
     }
@@ -1126,7 +1149,9 @@ fn assert_linked_exile_census(
     // The authorized looker keeps every array exactly.
     let mut owner_paths = Vec::new();
     walk_key_arrays(
-        &serde_json::to_value(filter_state_for_viewer(raw, P0)).expect("P0 serializes"),
+        &filter_state_for_viewer(raw, P0)
+            .to_value_with_client_unread_journals()
+            .expect("P0 serializes"),
         "linked_exile_snapshot",
         "",
         &mut owner_paths,
@@ -2337,11 +2362,14 @@ fn assert_payment_census(
     let views = [
         (
             "P1",
-            serde_json::to_value(filter_state_for_viewer(raw, P1)).expect("P1 serializes"),
+            filter_state_for_viewer(raw, P1)
+                .to_value_with_client_unread_journals()
+                .expect("P1 serializes"),
         ),
         (
             "spectator",
-            serde_json::to_value(filter_state_for_unseated_viewer(raw))
+            filter_state_for_unseated_viewer(raw)
+                .to_value_with_client_unread_journals()
                 .expect("spectator serializes"),
         ),
         (
@@ -2371,10 +2399,17 @@ fn assert_payment_census(
             if raw_island + raw_visible == 0 {
                 continue;
             }
-            let Some((_, items)) = paths
+            let found = paths
                 .iter()
-                .find(|(path, _)| path.ends_with(raw_path.as_str()))
-            else {
+                .find(|(path, _)| path.ends_with(raw_path.as_str()));
+            if wire_omits(view_label, raw_path) {
+                assert!(
+                    found.is_none(),
+                    "{label}/{view_label}: the wire carries client-unread `{raw_path}`"
+                );
+                continue;
+            }
+            let Some((_, items)) = found else {
                 // A carrier the projection drops wholesale (e.g. the
                 // `resolved_rules_journal` reset) cannot leak; an in-scope
                 // carrier must survive with its slots.

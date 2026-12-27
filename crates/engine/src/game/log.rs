@@ -2090,6 +2090,7 @@ fn format_segments_inner(
         }
 
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target,
             amount,
@@ -3303,6 +3304,7 @@ mod tests {
             countered_by_controller: PlayerId(1),
         };
         let prevented = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -3693,6 +3695,7 @@ mod tests {
     #[test]
     fn damage_dealt_non_combat_is_life_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3707,6 +3710,7 @@ mod tests {
     #[test]
     fn damage_dealt_combat_is_combat_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -4016,6 +4020,7 @@ mod tests {
                     delta: 1,
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4057,6 +4062,7 @@ mod tests {
     fn an_earlier_identical_damage_row_does_not_hide_an_incomplete_later_summary() {
         let events = [
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(7),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,
@@ -4133,6 +4139,7 @@ mod tests {
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4386,6 +4393,7 @@ mod tests {
             ),
             (
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(1),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -5989,6 +5997,7 @@ mod counter_count_log_tests {
         let mut state = GameState::new_two_player(7);
         let source = relic(&mut state);
         let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target,
             amount,
@@ -5998,6 +6007,7 @@ mod counter_count_log_tests {
             target_incarnation: None,
         };
         let prevented = |amount: u32| GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -6117,6 +6127,7 @@ mod counter_count_log_tests {
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: amount.unsigned_abs(),

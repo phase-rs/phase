@@ -442,6 +442,7 @@ mod tests {
             mass_library_order: None,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
 
         let filtered = filter_state_for_viewer(&state, PlayerId(1));
@@ -511,6 +512,7 @@ mod tests {
             mass_library_order: None,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         // CR 402.3: a Hand-scoped prompt clears its candidate list even when a
         // single eligible card exists, so the opponent's envelope is empty
@@ -606,6 +608,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         state.pending_mass_library_order_choice = Some(Box::new(PendingMassLibraryOrderChoice {
             source_id: ObjectId(100),

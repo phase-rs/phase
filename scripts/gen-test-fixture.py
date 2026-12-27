@@ -105,6 +105,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "spoils of the vault",
     "storm of memories",
     "the dawning archaic",
+    "tracker's instincts",
     "victor timely, wily tycoon",
     "voltaic visionary",
     "witherbloom apprentice",

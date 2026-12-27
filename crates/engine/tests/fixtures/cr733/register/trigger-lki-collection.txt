@@ -713,6 +713,18 @@ stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/stack.rs:284
 stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/stack.rs:299:resolve_top:mut_method:remove
 stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/triggers.rs:5930:push_pending_trigger_to_stack_with_event_batch:mut_method:insert
 stack_trigger_event_batches	reroute_site_ids	crates/engine/src/game/triggers.rs:6017:abandon_ceased_pending_trigger:mut_method:remove
+trigger_placements	authority_status	proposed_p2_seam
+trigger_placements	classification	proposed_authority
+trigger_placements	command_family	Trigger/LKI collection
+trigger_placements	command_scopes	Trigger/LKI collection	exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack.
+trigger_placements	command_scopes	Turn/combat/game outcome	batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core).
+trigger_placements	composition_policy	Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack.
+trigger_placements	final_authority	crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)
+trigger_placements	note	CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
+trigger_placements	owning_module	crates/engine/src/game/triggers.rs
+trigger_placements	pause	no
+trigger_placements	phase	16d
+trigger_placements	reason	The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.
 unsettled_entry_batch_events	authority_note	Battlefield-entry occurrences of an entering instruction that had not completed when its action stopped while another entry was still being made. The entry gate holds them unmatched and releases them to the first observer scan that runs once no entry is in progress, their instruction has completed, or the action has settled.
 unsettled_entry_batch_events	authority_status	proposed_p2_seam
 unsettled_entry_batch_events	census_site_count	6

@@ -11,8 +11,8 @@
 5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = resolve_gain	1
 5b	crates/engine/src/game/boss.rs	apply_one_hero_event_step	let _ = resolve_lose	1
 5b	crates/engine/src/game/boss.rs	gain_boss_life	let _ = resolve_gain	1
+5b	crates/engine/src/game/effects/change_zone.rs	battlefield_pick_gate	resolve_enters_under_player.ok	1
 5b	crates/engine/src/game/effects/change_zone.rs	from_change_zone	match resolve_enters_under_player Err(_)	1
-5b	crates/engine/src/game/effects/change_zone.rs	new	resolve_enters_under_player.ok	1
 5b	crates/engine/src/game/effects/choose_and_sacrifice_rest.rs	continue_player_scope_sacrifice	match derive_and_perform_player_scope_sacrifice Err(_)	1
 5b	crates/engine/src/game/effects/choose_from_zone.rs	complete_per_category_exile	let _ = prompt_next_category_member	1
 5b	crates/engine/src/game/effects/choose_from_zone.rs	drain_active_per_category_zone_choice	let _ = prompt_next_category_member	1
