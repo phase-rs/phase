@@ -4082,6 +4082,28 @@ fn reset_remote_layer_recipients(
     apply_prototype_characteristics(state, reset_ids);
 }
 
+/// CR 400.7 + CR 613.1f: Restore a remote Layer-6 recipient's live ability
+/// baseline before from-zone consumers read it (LKI capture, counter
+/// persistence at `reset_departing_object`). The cache entry deliberately
+/// survives until [`restore_remote_ability_recipient_on_zone_exit`] after face
+/// restoration, where retained ability stickers are re-applied.
+pub(crate) fn restore_remote_ability_recipient_baseline_on_zone_exit(
+    state: &mut GameState,
+    object_id: ObjectId,
+    to: Zone,
+) {
+    if !state.remote_ability_layer_recipients.contains(&object_id) {
+        return;
+    }
+    let Some(object) = state.objects.get_mut(&object_id) else {
+        return;
+    };
+    if !remote_ability_layer_tracks_zone(object.zone) {
+        return;
+    }
+    reset_remote_ability_recipient_to_base(object, to);
+}
+
 /// CR 400.7 + CR 123.5 + CR 613.1f: An object in a tracked zone whose live
 /// Layer-6 ability characteristics were installed by a remote continuous effect
 /// becomes a new object when it changes zones. Restore its printed ability
@@ -4106,16 +4128,23 @@ pub(crate) fn restore_remote_ability_recipient_on_zone_exit(
     if !remote_ability_layer_tracks_zone(object.zone) {
         return;
     }
-    let cast_prohibition = (to == Zone::Stack)
-        .then(|| crate::game::zones::cast_counterprohibition(object))
-        .flatten();
-    reset_ability_characteristics_to_base(object);
-    restore_cast_counterprohibition(object, cast_prohibition);
+    reset_remote_ability_recipient_to_base(object, to);
     if crate::game::stickers::zone_retains_stickers(to) {
         // CR 123.5 + CR 123.7: retained stickers continue to apply to the new
         // object in a public destination; name stickers were not reset here.
         crate::game::stickers::apply_ability_stickers(object);
     }
+}
+
+fn reset_remote_ability_recipient_to_base(
+    object: &mut crate::game::game_object::GameObject,
+    to: Zone,
+) {
+    let cast_prohibition = (to == Zone::Stack)
+        .then(|| crate::game::zones::cast_counterprohibition(object))
+        .flatten();
+    reset_ability_characteristics_to_base(object);
+    restore_cast_counterprohibition(object, cast_prohibition);
 }
 
 /// CR 101.2 + CR 112.1 + CR 400.7: A cast-bound "can't be countered" rules

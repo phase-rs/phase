@@ -2002,6 +2002,85 @@ fn legacy_cast_bound_prohibition_normalizes_under_yixlid_layer_pass() {
     }
 }
 
+/// CR 122.2 + CR 113.6b + CR 400.7 + CR 613.1f: when Yixlid Jailer leaves and
+/// a stripped Skullbriar moves out of the graveyard in the same resolution,
+/// the remote ability baseline is restored before counter persistence and exit
+/// LKI reads it.
+#[test]
+fn yixlid_jailer_leaving_and_stripped_skullbriar_move_keep_counters_and_lki() {
+    let db = shared_card_db().expect("Skullbriar witness requires the CardDB");
+    let mut scenario = main_phase();
+    let skullbriar =
+        scenario.add_real_card(P0, "Skullbriar, the Walking Grave", Zone::Graveyard, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&skullbriar)
+        .unwrap()
+        .counters_mut(Reader::Bookkeeping)
+        .insert(CounterType::Plus1Plus1, 1);
+    flush_layers_full(&mut runner);
+    let pre_incarnation = runner.state().objects[&skullbriar].incarnation;
+    {
+        let object = &runner.state().objects[&skullbriar];
+        assert!(
+            !object
+                .static_definitions
+                .iter_all()
+                .any(|definition| matches!(
+                    definition.mode,
+                    StaticMode::CountersPersistAcrossZones { .. }
+                )),
+            "reach guard: Yixlid Jailer stripped Skullbriar's persistence static"
+        );
+        assert!(!object.has_keyword(&Keyword::Haste));
+        assert_eq!(
+            object
+                .counters(Reader::Bookkeeping)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+    }
+
+    runner.cast(farewell).modes(&[1, 3]).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
+    let exiled = &runner.state().objects[&skullbriar];
+    assert_eq!(
+        exiled
+            .counters(Reader::Bookkeeping)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1),
+        "CR 113.6b + CR 122.2: the restored CountersPersistAcrossZones static preserves the counter in exile"
+    );
+    let lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&skullbriar)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("graveyard exit captures Skullbriar's look-back snapshot");
+    assert!(
+        lki.keywords.contains(&Keyword::Haste),
+        "CR 608.2h: LKI must capture the restored printed keyword after Jailer leaves"
+    );
+}
+
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the
 /// battlefield satisfies its graveyard-cast permission; {U}{C}{C} pays for it),
 /// carrying one sticker of each `kinds` entry from the "Ancestral Hot Dog
