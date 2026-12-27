@@ -120,6 +120,10 @@
             "context": {
               "additional_cost_paid": false,
               "alternative_mana_cost_paid": false,
+              "cast_active_player": 0,
+              "cast_controller": 0,
+              "cast_from_zone": "Exile",
+              "cast_phase": "PreCombatMain",
               "optional_effect_performed": false
             },
             "controller": 0,
