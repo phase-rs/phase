@@ -25,6 +25,14 @@ function candidateOracleId(obj: GameObject | undefined): string | undefined {
   return oracleId && !usePreferencesStore.getState().artOverrides[oracleId] ? oracleId : undefined;
 }
 
+function warmArrivalPrinting(oracleId: string, obj: GameObject | undefined, allowed: () => boolean) {
+  const { showOwnerPrintings, language } = usePreferencesStore.getState();
+  const printing = showOwnerPrintings && obj?.printed_ref ? obj.printing : null;
+  return printing
+    ? warmCardPrintingMetadata(oracleId, allowed, { printing, language })
+    : warmCardPrintingMetadata(oracleId, allowed);
+}
+
 /** Speculative text only, and only for faces already exposed by the adapter. */
 export function startArrivalArtWarmup(): () => void {
   let active = true;
@@ -33,7 +41,7 @@ export function startArrivalArtWarmup(): () => void {
   const warmCard = (obj: GameObject | undefined) => {
     const oracleId = candidateOracleId(obj);
     if (!oracleId || asked.has(oracleId)) return;
-    const read = warmCardPrintingMetadata(oracleId, allowed);
+    const read = warmArrivalPrinting(oracleId, obj, allowed);
     if (!read) return;
     asked.add(oracleId);
     void read.then((outcome) => {
@@ -64,7 +72,7 @@ export function arrivalArtAim(surface: HTMLElement, obj: GameObject | undefined,
   if (!canCropArrival()) return;
   const oracleId = candidateOracleId(obj);
   if (!oracleId) return;
-  void warmCardPrintingMetadata(oracleId, () => !signal?.aborted && surface.isConnected && canCropArrival());
+  void warmArrivalPrinting(oracleId, obj, () => !signal?.aborted && surface.isConnected && canCropArrival());
   let matched: { normal: string; art: string; image: HTMLImageElement } | null | undefined;
   return (front) => {
     if (matched === null || !canCropArrival() || !surface.isConnected

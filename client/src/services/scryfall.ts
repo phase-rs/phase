@@ -1,4 +1,4 @@
-import type { GameFormat, TokenImageRef } from "../adapter/types";
+import type { CardPrinting, GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
 import { localeArtShardPrefixWidth, oracleShardKey, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
@@ -914,9 +914,28 @@ function residentNormalLayout(oracleId: string): boolean | undefined {
 type PrintingWarmOutcome = "attempted" | "skipped";
 
 /** Recheck the shown front before each fetch. A failed fetch still counts as an attempt. */
-export function warmCardPrintingMetadata(oracleId: string, canStart: () => boolean): Promise<PrintingWarmOutcome> | undefined {
+export function warmCardPrintingMetadata(
+  oracleId: string,
+  canStart: () => boolean,
+  owner?: { printing: CardPrinting; language: string },
+): Promise<PrintingWarmOutcome> | undefined {
   const allowed = () => {
     if (!canStart() || residentNormalLayout(oracleId) === false) return false;
+    // Owner art can be showing from private snapshots before the ordinary shard is resident.
+    if (owner?.printing.set_code && owner.printing.collector_number) {
+      const set = owner.printing.set_code.toLowerCase();
+      const matches = (row: PrintingEntry) => row.set === set && row.collector_number === owner.printing.collector_number;
+      const rows = ownerOraclePrintings(oracleId);
+      let printing = rows && selectablePrintings(rows).find(matches);
+      if (!printing && owner.printing.finish !== undefined) {
+        const singleton = singletonPrinting(singletonPrintingsResolved ?? ownerSingletons.snapshot, oracleId);
+        if (singleton && matches(singleton)) printing = singleton;
+      }
+      if (printing) {
+        const normal = printing.faces[0]?.normal;
+        return !normal || localizeImageUrl(normal, ownerOracleLocaleArt(owner.language, oracleId)) === normal;
+      }
+    }
     const normal = scryfallDataResolved?.[oracleId]?.faces[0]?.normal;
     return !normal || localizeImageUrl(normal, canonicalLocaleArt(oracleId)) === normal;
   };
