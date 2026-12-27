@@ -14,6 +14,7 @@ use super::oracle_effect::conditions::{
     parse_phase_name_set, source_saddled_filter, split_leading_conditional,
 };
 use super::oracle_effect::gap_diagnosis::clause_gap_unimplemented;
+use super::oracle_effect::imperative::parse_counted_group_anaphor;
 #[cfg(test)]
 use super::oracle_effect::parse_effect_chain_ir;
 use super::oracle_effect::{
@@ -46,7 +47,9 @@ use super::oracle_nom::condition::{
     parse_inner_condition, parse_spell_history_filter, parse_there_are_battlefield_count_clause,
     source_attacked_or_blocked_this_turn_filter,
 };
-use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has_counters};
+use super::oracle_nom::condition::{
+    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+};
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
@@ -107,9 +110,10 @@ use crate::types::ability::{
     PlayerRelation, PlayerScope, ProhibitedActivity, PropertyAggregate, PtStat, PtValueScope,
     QuantityExpr, QuantityRef, RenownSubject, RestrictionExpiry, RestrictionPlayerScope,
     SacrificeAggregateStat, SacrificeCost, SacrificeRequirement, SharedQuality, SourceExclusion,
-    SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetFilter,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend, TypeFilter,
-    TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneRef,
+    SpentColor, StaticCondition, TapCreaturesRequirement, TapStateChange, TargetChoiceTiming,
+    TargetFilter, TriggerCondition, TriggerConstraint, TriggerDefinition, TriggerLimitSpend,
+    TypeFilter, TypedFilter, UnlessPayModifier, ZoneChangeClause, ZoneChoiceCandidateSource,
+    ZoneRef,
 };
 use crate::types::card_type::{is_land_subtype, CoreType};
 use crate::types::counter::CounterType;
@@ -4280,6 +4284,12 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         }
     }
 
+    if let Some(zone) = event_batch_zone(&def) {
+        if let Some(execute) = def.execute.as_deref_mut() {
+            lift_event_batch_pick(execute, zone, &modifiers.effect_lower);
+        }
+    }
+
     let history = match (transport, def.execute.take()) {
         (Some(transport), Some(execute)) => {
             let lowered = transport.finish(*execute);
@@ -4295,6 +4305,99 @@ pub(crate) fn lower_trigger_ir_with_provenance(
         value: def,
         history,
     }
+}
+
+/// CR 603.2c + CR 603.6 + CR 509.3a: where a batched ("one or more") trigger's
+/// event leaves the objects it names, for the events whose whole batch the
+/// engine can bind. `None` for every other trigger.
+fn event_batch_zone(def: &TriggerDefinition) -> Option<Zone> {
+    if !def.batched {
+        return None;
+    }
+    match def.mode {
+        TriggerMode::BlocksOrBecomesBlocked
+            if def.valid_target.is_none()
+                && matches!(
+                    def.valid_card,
+                    None | Some(TargetFilter::SelfRef | TargetFilter::AttachedTo)
+                ) =>
+        {
+            Some(Zone::Battlefield)
+        }
+        TriggerMode::ChangesZoneAll => def
+            .destination
+            .filter(|zone| matches!(zone, Zone::Graveyard | Zone::Battlefield)),
+        TriggerMode::DamageDoneOnceByController => Some(Zone::Battlefield),
+        TriggerMode::DiscardedAll => Some(Zone::Graveyard),
+        _ => None,
+    }
+}
+
+/// CR 608.2c + CR 608.2d: "[you may] exile/return/put one of them/those [noun]"
+/// at the head of a trigger body. A pick made at random is a different
+/// instruction and is refused.
+fn event_batch_pick_head(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = opt(tag("you may ")).parse(input)?;
+    let (rest, _) = alt((tag("exile "), tag("return "), tag("put "))).parse(rest)?;
+    let (rest, _) = verify(parse_counted_group_anaphor, |count: &u32| *count == 1).parse(rest)?;
+    let (rest, _) = peek(alt((eof, tag(" "), tag(".")))).parse(rest)?;
+    let (rest, _) = verify(take_till(|c| c == '.'), |sentence: &str| {
+        !scan_contains(sentence, "at random")
+    })
+    .parse(rest)?;
+    Ok((rest, ()))
+}
+
+/// CR 608.2c + CR 608.2d + CR 115.10a: a batched trigger that moves "one of
+/// them" makes its controller choose that object as the ability resolves; it is
+/// not a target. The choice becomes the root and the move becomes its
+/// continuation, followed by the printed riders.
+fn lift_event_batch_pick(execute: &mut AbilityDefinition, zone: Zone, effect_lower: &str) {
+    if event_batch_pick_head(effect_lower).is_err() {
+        return;
+    }
+    match execute.effect.as_mut() {
+        Effect::ChangeZone { origin, target, .. }
+            if matches!(
+                target,
+                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+            ) =>
+        {
+            *target = TargetFilter::ParentTarget;
+            origin.get_or_insert(zone);
+        }
+        Effect::Bounce { target, .. }
+            if matches!(
+                target,
+                TargetFilter::ParentTarget | TargetFilter::TriggeringSource
+            ) =>
+        {
+            *target = TargetFilter::ParentTarget;
+        }
+        _ => return,
+    }
+    let choice = Effect::ChooseFromZone {
+        count: 1,
+        zone,
+        additional_zones: Vec::new(),
+        zone_owner: Default::default(),
+        filter: None,
+        chooser: Default::default(),
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: Default::default(),
+        constraint: None,
+    };
+    let mut moved = AbilityDefinition::new(execute.kind, Effect::NoOp);
+    // The move keeps its own allocation: `HistoryTransport` finds it by address.
+    moved.effect = std::mem::replace(&mut execute.effect, Box::new(choice));
+    moved.sub_ability = execute.sub_ability.take();
+    moved.duration = execute.duration.take();
+    moved.forward_result = std::mem::take(&mut execute.forward_result);
+    execute.target_choice_timing = TargetChoiceTiming::default();
+    execute.sub_ability = Some(Box::new(moved));
 }
 
 /// CR 608.2c: the targeter rebind's stop rule BEFORE a link: a delayed trigger
@@ -9203,6 +9306,27 @@ fn parse_first_time_tapped_intervening_if(input: &str) -> OracleResult<'_, Trigg
     Ok((rest, TriggerCondition::FirstTimeObjectTappedThisTurn))
 }
 
+/// CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker". "It" is the
+/// permanent the `PermanentTapped` event names.
+fn parse_declared_as_attacker_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (_, negated, _, _)) = (
+        tag("if it"),
+        parse_it_copula,
+        tag("being declared as an attacker"),
+        nom_primitives::peek_clause_terminator,
+    )
+        .parse(input)?;
+    let declared = TriggerCondition::TappedByAttackDeclaration;
+    let condition = if negated {
+        TriggerCondition::Not {
+            condition: Box::new(declared),
+        }
+    } else {
+        declared
+    };
+    Ok((rest, condition))
+}
+
 /// CR 122.1 + CR 603.4: "if it's the first time counters have been put on that
 /// creature/permanent this turn" — intervening-if gating a counter trigger on the
 /// triggering object's first counter placement of the turn (Stalwart Successor).
@@ -9809,8 +9933,8 @@ fn extract_if_condition_with_card_name(
         );
     }
 
-    // CR 603.4 + CR 702.33d-f + CR 702.166a: an ETB "if it was kicked
-    // [twice]" or "if it was bargained" clause is an
+    // CR 603.4 + CR 702.33d-f + CR 702.166a: an enters or cast trigger's "if
+    // it / that spell was kicked [twice]" or "bargained" clause is an
     // intervening-if, so an unpaid trigger must never be put on the stack or
     // ask for targets. The effect parser's resolution-time condition is too
     // late for this shape.
@@ -9954,6 +10078,17 @@ fn extract_if_condition_with_card_name(
     // triggering-object-referential, so it cannot lower through a StaticCondition.
     if let Some((before, condition, rest)) =
         scan_preceded(&lower, parse_first_time_tapped_intervening_if)
+    {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
+    }
+
+    // CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker" (Verity
+    // Circle, Rhoda). Event-referential: it reads why the triggering tap happened,
+    // so it cannot lower through a StaticCondition.
+    if let Some((before, condition, rest)) =
+        scan_preceded(&lower, parse_declared_as_attacker_intervening_if)
     {
         let pos = before.len();
         let clause_len = lower.len() - before.len() - rest.len();
@@ -12837,48 +12972,63 @@ fn parse_additional_cost_intervening_if(
 ) -> OracleResult<'_, TriggerCondition> {
     use nom::bytes::complete::tag_no_case;
 
-    let (input, _) = preceded(
+    // CR 603.4 + CR 608.2k: "that spell" is the cast spell the trigger
+    // condition names, so the payment asked about is that spell's.
+    let (input, names_cast_spell) = preceded(
         tag_no_case("if "),
         alt((
-            tag_no_case("it was "),
-            tag_no_case("~ was "),
-            verify(
-                alt((
-                    tag_no_case("he was "),
-                    tag_no_case("she was "),
-                    tag_no_case("they were "),
-                )),
-                |_: &str| self_entry,
+            value(false, tag_no_case("it was ")),
+            value(false, tag_no_case("~ was ")),
+            value(
+                false,
+                verify(
+                    alt((
+                        tag_no_case("he was "),
+                        tag_no_case("she was "),
+                        tag_no_case("they were "),
+                    )),
+                    |_: &str| self_entry,
+                ),
             ),
+            value(true, tag_no_case("that spell was ")),
         )),
     )
     .parse(input)?;
-    let (input, (source, min_count, kicker_cost)) = terminated(
-        alt((
-            map(
-                preceded(
-                    tag_no_case("kicked"),
-                    alt((
-                        map(
-                            delimited(
-                                tag_no_case(" with its "),
-                                nom_primitives::parse_mana_cost,
-                                tag_no_case(" kicker"),
+    let (input, (source, min_count, kicker_cost)) = verify(
+        terminated(
+            alt((
+                map(
+                    preceded(
+                        tag_no_case("kicked"),
+                        alt((
+                            map(
+                                delimited(
+                                    tag_no_case(" with its "),
+                                    nom_primitives::parse_mana_cost,
+                                    tag_no_case(" kicker"),
+                                ),
+                                |cost| (1, Some(cost)),
                             ),
-                            |cost| (1, Some(cost)),
-                        ),
-                        value((2, None), tag_no_case(" twice")),
-                        value((1, None), peek(tag(","))),
-                    )),
+                            value((2, None), tag_no_case(" twice")),
+                            value((1, None), peek(tag(","))),
+                        )),
+                    ),
+                    |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
                 ),
-                |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
-            ),
-            value(
-                (AdditionalCostPaymentSource::NonKicker, 1, None),
-                tag_no_case("bargained"),
-            ),
-        )),
-        peek(tag(",")),
+                value(
+                    (AdditionalCostPaymentSource::NonKicker, 1, None),
+                    tag_no_case("bargained"),
+                ),
+            )),
+            peek(tag(",")),
+        ),
+        // CR 702.33f: "kicked with its [A] kicker" is linked to the object's
+        // own kicker ability, so it is not accepted for another spell.
+        |(_, _, kicker_cost): &(
+            AdditionalCostPaymentSource,
+            u32,
+            Option<crate::types::mana::ManaCost>,
+        )| { !names_cast_spell || kicker_cost.is_none() },
     )
     .parse(input)?;
     Ok((
