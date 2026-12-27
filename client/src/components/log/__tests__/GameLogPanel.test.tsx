@@ -166,7 +166,12 @@ describe("GameLogPanel", () => {
     expect(requestFrame).toHaveBeenCalledTimes(3);
   });
 
-  it("cancels a queued follow when the reader changes the search", () => {
+  it.each([
+    ["search", 260, false],
+    ["pointer down", 260, true],
+    ["wheel", 260, true],
+    ["pointer down with the latest row already visible", 200, false],
+  ] as const)("cancels a queued follow on %s", (interrupt, scrollHeight, unread) => {
     const frames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
@@ -175,20 +180,34 @@ describe("GameLogPanel", () => {
     });
     vi.stubGlobal("cancelAnimationFrame", (id: number) => { frames.delete(id); });
     render(<GameLogPanel />);
-    fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
+    if (interrupt === "search") {
+      fireEvent.click(screen.getByRole("button", { name: "Search game log" }));
+    }
     const log = entriesRegion();
     setScrollMetrics(log, { clientHeight: 100, scrollHeight: 200, scrollTop: 100 });
     fireEvent.scroll(log);
-    setScrollMetrics(log, { clientHeight: 100, scrollHeight: 260, scrollTop: 100 });
+    setScrollMetrics(log, { clientHeight: 100, scrollHeight, scrollTop: 100 });
     act(() => useGameStore.setState({ logHistory: [entry(0, "Initial event"), entry(1, "Another event")] }));
 
-    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Initial" } });
+    if (interrupt === "search") {
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Initial" } });
+    } else if (interrupt === "wheel") {
+      fireEvent.wheel(log, { deltaY: -60 });
+    } else {
+      fireEvent.pointerDown(log);
+    }
     act(() => {
       const queued = [...frames.values()];
       frames.clear();
       for (const callback of queued) callback(0);
     });
+
     expect(log.scrollTop).toBe(100);
+    if (unread) {
+      expect(screen.getByRole("button", { name: "Jump to latest (1)" })).toBeInTheDocument();
+    } else {
+      expect(screen.queryByRole("button", { name: /jump to latest/i })).not.toBeInTheDocument();
+    }
   });
 
   it("keeps the unread shortcut until both scrollports reveal the latest event", () => {
@@ -314,7 +333,7 @@ describe("GameLogPanel", () => {
     expect(screen.queryByText("No matching events")).not.toBeInTheDocument();
   });
 
-  it("keeps the active seat and uses its board name in a coalesced timeline divider", () => {
+  it("keeps the active seat's engine label in a coalesced timeline divider without a board override", () => {
     useGameStore.setState({
       logHistory: [
         entry(0, "", {
@@ -340,7 +359,7 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
-    const heading = screen.getByRole("heading", { name: "Opp 2 Turn 2" });
+    const heading = screen.getByRole("heading", { name: "Chandra Turn 2" });
     expect(heading.closest("[data-boundary]")).toHaveAttribute("data-boundary", "Turn");
   });
 
@@ -861,15 +880,17 @@ describe("GameLogPanel", () => {
   });
 
   it.each([
-    [`${"W".repeat(63)}\u202e\u202cHidden`, `${"W".repeat(63)}…`, "Hidden"],
-    ["\u200b\u202e\u202c", "Opp 2", "Engine name"],
-  ])("uses the board display name in rows, headings, search and copy", async (raw, shown, hidden) => {
+    ["no board override", undefined, "Engine name", "Opp 2"],
+    ["valid board override", "Chandra", "Chandra", "Engine name"],
+    ["long board override", `${"W".repeat(63)}\u202e\u202cHidden`, `${"W".repeat(63)}…`, "Hidden"],
+    ["invisible board override", "\u200b\u202e\u202c", "Opp 2", "Engine name"],
+  ] as const)("uses one name in rows, headings, search and copy with %s", async (_case, raw, shown, hidden) => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const names = useMultiplayerStore.getState().playerNames;
     const actor = { type: "PlayerName", value: { player_id: 1, name: "Engine name" } } as const;
-    useMultiplayerStore.setState({ playerNames: new Map([[1, raw]]) });
-    useGameStore.setState({ gameMode: "online", logHistory: [
+    useMultiplayerStore.setState({ playerNames: raw === undefined ? new Map() : new Map([[1, raw]]) });
+    useGameStore.setState({ gameMode: raw === undefined ? "local" : "online", logHistory: [
       entry(0, "", {
         phase: "Untap", category: "Turn", segments: [actor],
         presentation: { importance: "Context", tone: "Neutral", boundary: "Turn", visibility: "Public" },

@@ -41,6 +41,6 @@ export function shownPlayerName(
   names: ReadonlyMap<number, string>,
   player: { player_id: number; name: string },
 ): string {
-  if (syntheticViewerSeats.get(names) === player.player_id) return player.name;
+  if (!names.has(player.player_id) || syntheticViewerSeats.get(names) === player.player_id) return player.name;
   return playerDisplayName(names, player.player_id);
 }

@@ -31,16 +31,18 @@ import { copyText } from "../../services/copyText";
 import { PEEK_LOG_ROW_SLOT } from "../modal/peekTabGeometry.ts";
 
 const EMPTY_LOG: GameLogEntry[] = [];
+function distanceFromBottom(element: HTMLElement): number {
+  return element.scrollHeight - element.scrollTop - element.clientHeight;
+}
+
 function isNearBottom(element: HTMLDivElement): boolean {
-  return element.scrollHeight - element.scrollTop - element.clientHeight < 32;
+  return distanceFromBottom(element) < 32;
 }
 
 // On short screens the header rows can push even a bottom-scrolled list out of
 // view. Keep the list's follow tolerance separate from the outer viewport's rounding.
 function listEndVisible(body: HTMLDivElement | null, panel: HTMLElement | null): boolean {
-  return !!body && !!panel && [body, panel].every(
-    (port) => port.scrollHeight - port.scrollTop - port.clientHeight <= 1,
-  );
+  return !!body && !!panel && distanceFromBottom(body) <= 1 && distanceFromBottom(panel) <= 1;
 }
 
 export function GameLogPanel() {
@@ -74,19 +76,36 @@ export function GameLogPanel() {
   const copyResetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const nearBottomRef = useRef(true);
   const scrollFrameRef = useRef<number | null>(null);
+  // The cursor already advanced; keep these entries until the follow reveals them.
+  const pendingFollowCount = useRef(0);
   const stopScrolling = useCallback(() => {
     if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
     scrollFrameRef.current = null;
+    pendingFollowCount.current = 0;
   }, []);
-  const moveScroll = useCallback((element: HTMLDivElement, frames: number) => {
+  const interruptScroll = useCallback(() => {
+    const pending = pendingFollowCount.current;
     stopScrolling();
+    const element = scrollRef.current;
+    if (pending > 0 && element) {
+      nearBottomRef.current = isNearBottom(element);
+      if (distanceFromBottom(element) > 1 || !listEndVisible(bodyRef.current, panelRef.current)) {
+        setUnreadCount((count) => count + pending);
+      }
+    }
+  }, [stopScrolling]);
+  const moveScroll = useCallback((element: HTMLDivElement, frames: number) => {
     const move = () => {
       element.scrollTop = element.scrollHeight;
-      if (listEndVisible(bodyRef.current, panelRef.current)) setUnreadCount(0);
+      if (distanceFromBottom(element) <= 1 && listEndVisible(bodyRef.current, panelRef.current)) {
+        pendingFollowCount.current = 0;
+        setUnreadCount(0);
+      }
       scrollFrameRef.current = --frames > 0 ? requestAnimationFrame(move) : null;
+      if (scrollFrameRef.current === null && pendingFollowCount.current > 0) interruptScroll();
     };
     move();
-  }, [stopScrolling]);
+  }, [interruptScroll]);
 
   const presentationFiltered = useMemo(
     () => filterLogByView(logHistory, view, categoryFilter.size > 0 ? categoryFilter : null, showHiddenInformation),
@@ -201,6 +220,7 @@ export function GameLogPanel() {
       return;
     }
     if (nextLogSeq == null || (previousLogSeq != null && nextLogSeq < previousLogSeq)) {
+      stopScrolling();
       setUnreadCount(0);
       return;
     }
@@ -209,13 +229,15 @@ export function GameLogPanel() {
       (row) => row.type === "entry" && (previousLogSeq == null || timelineRowSeq(row) > previousLogSeq),
     ).length;
     if (newEntries === 0) return;
+    const pending = pendingFollowCount.current + newEntries;
+    stopScrolling();
     const element = scrollRef.current;
     if (element && nearBottomRef.current && listEndVisible(bodyRef.current, panelRef.current)) {
-      stopScrolling();
+      pendingFollowCount.current = pending;
       scrollFrameRef.current = requestAnimationFrame(() => moveScroll(element, 2));
       return;
     }
-    setUnreadCount((count) => count + newEntries);
+    setUnreadCount((count) => count + pending);
   }, [filterSignature, gameSessionGeneration, moveScroll, rows, stopScrolling]);
 
   useEffect(() => () => {
@@ -223,6 +245,7 @@ export function GameLogPanel() {
   }, []);
 
   const jumpToLatest = useCallback(() => {
+    stopScrolling();
     const element = scrollRef.current;
     if (element) {
       moveScroll(element, 2);
@@ -240,13 +263,13 @@ export function GameLogPanel() {
     }
     nearBottomRef.current = true;
     setUnreadCount(0);
-  }, [moveScroll]);
+  }, [moveScroll, stopScrolling]);
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
     if (!element || scrollFrameRef.current !== null) return;
     nearBottomRef.current = isNearBottom(element);
-    if (nearBottomRef.current && listEndVisible(bodyRef.current, panelRef.current)) setUnreadCount(0);
+    if (distanceFromBottom(element) <= 1 && listEndVisible(bodyRef.current, panelRef.current)) setUnreadCount(0);
   }, []);
 
   const toggleCategory = (category: LogCategory) => {
@@ -378,8 +401,8 @@ export function GameLogPanel() {
           onScroll={handleScroll}
           role="region"
           aria-label={t("log.panelLabel")}
-          onPointerDown={stopScrolling}
-          onWheel={stopScrolling}
+          onPointerDown={interruptScroll}
+          onWheel={interruptScroll}
           // Above the board at all times: a carried card passes behind the log, and nothing that
           // overhangs the board can take its pointer.
           style={{ zIndex: GAME_Z.gameLog }}
