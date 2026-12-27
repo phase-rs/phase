@@ -1,0 +1,126 @@
+Frozen unedited v0.150.0 save for PR #12602: Rothga's boon on Grizzly Bears, with
+Baird on the battlefield. Rothga, Bonded Engulfer: "When you cast a creature spell,
+it perpetually gets +X/+X, where X is its power." The released writer baked the +2/+2
+into the base (4/4), listed it in `perpetual_mods`, and recorded no base without it.
+
+frozen; exported by released v0.150.0; never regenerate with newer engine.
+
+Generating commit: 74ba1c66edf33d975aad24e407629c20f863360a (workspace version 0.150.0)
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18) (the release's rust-toolchain, nightly-2026-11-19)
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_150_0/boosted_bears.json.gz
+  gzip size: 17829 bytes
+  gzip SHA-256: fb81aaba41041c8741b17df7e0cf176f1e97997d3404ee8f9ab7d1535843267a
+  uncompressed JSON: 359654 bytes, SHA-256
+    7de37a4ad2eeb457dc7dff0930f7ac2fede754ca2411744247b461b1ce48bf79
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
+
+Two generator runs wrote byte-identical JSON.
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with `serde_json::to_string`.
+
+Board and sequence (GameScenario, public actions only, no state mutation after
+build except card-data rehydration):
+  - Historic format, seed 7, PreCombatMain on P0's turn, 8 Forests in each library.
+  - P0: 6 Forests on the battlefield; Rothga, Grizzly Bears and Baird in hand.
+  - Every card is the release's integration fixture card, except Baird, which that
+    fixture lacks: it is built from its Oracle text.
+  - P0 casts Rothga, Grizzly Bears and Baird; each resolves with its triggers.
+
+Commands (bash, macOS arm64):
+
+  git -C <phase repo> archive 74ba1c66ed | tar -x -C <scratch>/v0150
+  # add the generator below as
+  # crates/engine/tests/integration/zz_boosted_bears_v0150_fixture_gen.rs; in
+  # crates/engine/tests/integration/shard_5.rs keep only the crate attributes and
+  # `pub mod support;`, and add `mod zz_boosted_bears_v0150_fixture_gen;`
+  cd <scratch>/v0150
+  FIXTURE_DIR=<scratch>/out1 cargo test --locked -p phase-engine --test integration_5 \
+    generate_boosted_bears -- --nocapture
+
+Observed on both runs (scratch output path shown as <scratch>):
+
+  GEN bears: base=Some(4)/Some(4) live=Some(4)/Some(4) mods=[ModifyPowerToughness { power: Fixed { value: 2 }, toughness: Fixed { value: 2 }, keywords: [] }]
+  GEN ids: rothga=ObjectId(23) bears=ObjectId(24) baird=ObjectId(25)
+  GEN FIXTURE written to <scratch>/out1/boosted_bears.json (359654 bytes)
+
+Generator source:
+
+//! Scratch generator for the frozen v0.150.0 save of Rothga's boosted Grizzly Bears.
+
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
+
+const BAIRD: &str = "At the beginning of your end step, if you control a creature with power greater than its base power, create a 1/1 white Soldier creature token.";
+
+fn settle(runner: &mut GameRunner) {
+    while !runner.state().stack.is_empty() {
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        runner.pass_both_players();
+    }
+}
+
+#[test]
+fn generate_boosted_bears_v0150_fixture() {
+    let Ok(dir) = std::env::var("FIXTURE_DIR") else {
+        return;
+    };
+    let db = shared_card_db().expect("integration card database");
+    let mut game = GameScenario::new_with_format(FormatConfig::historic(), 2, 7);
+    game.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..8 {
+            game.add_real_card(player, "Forest", Zone::Library, db);
+        }
+    }
+    for _ in 0..6 {
+        game.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    }
+    let rothga = game.add_real_card(P0, "Rothga, Bonded Engulfer", Zone::Hand, db);
+    let bears = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    let baird = game
+        .add_creature_to_hand_from_oracle(P0, "Baird, Argivian Recruiter", 2, 2, BAIRD)
+        .as_legendary()
+        .id();
+    let mut runner = game.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    for card in [rothga, bears, baird] {
+        runner.cast(card).resolve();
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
+    }
+
+    let state = runner.state_mut();
+    assert_eq!(state.phase, Phase::PreCombatMain);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let object = &state.objects[&bears];
+    println!(
+        "GEN bears: base={:?}/{:?} live={:?}/{:?} mods={:?}",
+        object.effective_base_power(Reader::Outside),
+        object.effective_base_toughness(Reader::Outside),
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+        object.perpetual_mods
+    );
+    println!("GEN ids: rothga={rothga:?} bears={bears:?} baird={baird:?}");
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let path = format!("{dir}/boosted_bears.json");
+    std::fs::write(&path, &json).unwrap();
+    println!("GEN FIXTURE written to {path} ({} bytes)", json.len());
+}

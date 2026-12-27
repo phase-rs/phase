@@ -54,6 +54,46 @@ use crate::types::mana::ManaCost;
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
+/// CR 400.11b + CR 608.2d: Parse "an opponent chooses <N> of them/those [cards]"
+/// or "[you] choose <N> of them/those [cards]" following an outside-game reveal.
+fn parse_outside_game_subset_choice_clause(input: &str) -> OracleResult<'_, (u32, Chooser)> {
+    let (rest, chooser) = alt((
+        value(Chooser::Opponent, tag("an opponent chooses ")),
+        value(
+            Chooser::Controller,
+            alt((tag("you choose "), tag("choose "))),
+        ),
+    ))
+    .parse(input)?;
+    let (rest, count) = nom_primitives::parse_number(rest)?;
+    let (rest, _) = alt((tag(" of those cards"), tag(" of those"), tag(" of them"))).parse(rest)?;
+    let (rest, _) = opt(tag(".")).parse(rest)?;
+    let (rest, _) = eof.parse(rest)?;
+    Ok((rest, (count, chooser)))
+}
+
+/// CR 400.11b + CR 608.2c: Parse the hand-destination restatement following an
+/// outside-game subset choice ("You put that card into your hand." / "Put the
+/// chosen cards into your hand."). Only invoked when `opponent_choice: Some(_)`,
+/// preserving the singular legacy contract when `opponent_choice: None`.
+fn parse_outside_game_chosen_to_hand(input: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = opt(tag("you ")).parse(input)?;
+    let (rest, _) = tag("put ").parse(rest)?;
+    let (rest, _) = alt((
+        tag("the chosen cards"),
+        tag("the chosen card"),
+        tag("those cards"),
+        tag("that card"),
+        tag("them"),
+        tag("it"),
+    ))
+    .parse(rest)?;
+    let (rest, _) = tag(" into your hand").parse(rest)?;
+    let (rest, _) = opt(tag(".")).parse(rest)?;
+    let (rest, _) = eof.parse(rest)?;
+    Ok((rest, ()))
+}
+
 /// CR 303.4f: Parse the host of "put it onto the battlefield attached to X"
 /// inside a library-search compound.
 fn parse_search_attach_host_ref(input: &str) -> OracleResult<'_, TargetFilter> {
@@ -1118,7 +1158,7 @@ fn parse_revealed_not_put_remainder(input: &str) -> OracleResult<'_, RevealedNot
     ))
 }
 
-/// Whole-line dig continuation "put the rest on the bottom of <owner's> library
+/// Whole-line dig continuation "put the rest on the bottom [of <owner's> library]
 /// [in a random order | in any order]" following a `Dig` or `ChooseFromZone`.
 ///
 /// CR 400.5 + CR 608.2c: "in a random order" is an instruction distinct from
@@ -1141,10 +1181,13 @@ fn parse_put_rest_on_bottom_line(input: &str) -> OracleResult<'_, DigRestOrder> 
             tag(" cards"),
             opt(tag(" revealed this way")),
         )),
-        tag(" on the bottom of "),
-        alt((
-            value((), tag("that library")),
-            value((), (parse_partition_owner_possessive, tag("library"))),
+        tag(" on the bottom"),
+        opt((
+            tag(" of "),
+            alt((
+                value((), tag("that library")),
+                value((), (parse_partition_owner_possessive, tag("library"))),
+            )),
         )),
     )
         .parse(input)?;
@@ -3198,6 +3241,17 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return None;
         }
+        // CR 601.2c + CR 115.3: "choose T, then choose another T for each time
+        // ~ was kicked" is one target declaration. The clause parser's own
+        // combinator decides.
+        let sentence = take_until::<_, _, OracleError<'_>>(".")
+            .parse(trimmed_lower.as_str())
+            .map_or(trimmed_lower.as_str(), |(_, sentence)| sentence);
+        if super::lower::parse_choose_then_another_per_kick(&format!("{current_lower}, {sentence}"))
+            .is_ok()
+        {
+            return None;
+        }
         if starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
@@ -3526,6 +3580,8 @@ fn starts_prefix_clause(current_lower: &str) -> bool {
         tag("when "),
         tag("whenever "),
         tag("for each "),
+        // CR 608.2c: the head's comma belongs to the instruction it opens.
+        tag("for any number of opponents"),
         tag("otherwise"),
         tag("if not"),
         tag("the next time "),
@@ -7447,6 +7503,14 @@ pub(super) fn apply_clause_continuation(
                 // `resolve_all` would default to scanning the battlefield and move
                 // nothing.
                 let mill_destination = *mill_destination;
+                // Known gap: the mill form has no carrier for card slots, so it
+                // still picks a single card.
+                let (quantity, budget) = match budget {
+                    Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
+                        (PutCount::up(1), None)
+                    }
+                    other => (quantity, other),
+                };
                 // CR 608.2d: the milled-set selection has no budget carrier.
                 if budget.is_some() {
                     defs.push(AbilityDefinition::new(
@@ -7653,6 +7717,18 @@ pub(super) fn apply_clause_continuation(
                     constraint: None,
                 },
             ));
+        }
+        ContinuationAst::OutsideGameSubsetChoice { count, chooser } => {
+            let Some(previous) = defs.last_mut() else {
+                return;
+            };
+            if let Effect::SearchOutsideGame {
+                opponent_choice, ..
+            } = &mut *previous.effect
+            {
+                *opponent_choice =
+                    Some(crate::types::ability::OutsideGameOpponentChoice { chooser, count });
+            }
         }
         ContinuationAst::SearchRevealResult => {
             let Some(previous) = defs.last_mut() else {
@@ -8766,7 +8842,10 @@ pub(super) fn unsupported_budgeted_keep(
         ChooseFromZoneConstraint::TotalManaValue {
             comparator: Comparator::LE,
             ..
-        } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
+        }
+        | ChooseFromZoneConstraint::MatchEachFilter { .. } => {
+            !(up_to && keep_count.is_some_and(|keep| keep > 0))
+        }
         ChooseFromZoneConstraint::TotalManaValue { .. }
         | ChooseFromZoneConstraint::DistinctCardTypes { .. }
         | ChooseFromZoneConstraint::SharesQualities { .. } => true,
@@ -8779,7 +8858,7 @@ pub(super) fn unsupported_budgeted_keep(
 pub(super) fn unsupported_budgeted_keep_effect() -> Effect {
     Effect::unimplemented(
         BUDGETED_KEEP_UNSUPPORTED_SHAPE,
-        "a total mana value budget on a keep this dig cannot enforce",
+        "a whole-set constraint on a keep this dig cannot enforce",
     )
 }
 
@@ -9010,6 +9089,7 @@ pub(super) fn continuation_absorbs_current(
         // complement move as its own instruction.
         ContinuationAst::RevealedRemainder { .. } => true,
         ContinuationAst::ChooseFromExile { .. } => true,
+        ContinuationAst::OutsideGameSubsetChoice { .. } => true,
         ContinuationAst::SearchRevealResult => true,
         ContinuationAst::SearchResultClauseHandled => true,
         ContinuationAst::ExileSearchResultFaceDown => true,
@@ -9329,25 +9409,20 @@ pub(super) fn parse_dig_from_among(
         let before_milled = before_milled.trim();
         // CR 701.20a vs 701.20e: capture whether the stripped verb is "reveal"
         // (public) so the patch arm promotes the Dig to `reveal: true`.
-        let (after_put, prefix_optional, reveal_verb) = if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("you may put ")),
-            value(true, tag("you may reveal ")),
-            value(false, tag("you may return ")),
+        let (after_put, verb, prefix_optional) = alt((
+            parse_dig_keep_lead,
+            value((None, DigKeepVerb::Put), tag("puts ")),
         ))
         .parse(before_milled)
-        {
-            (rest, true, is_reveal)
-        } else if let Ok((rest, is_reveal)) = alt((
-            value(false, tag::<_, _, OracleError<'_>>("put ")),
-            value(false, tag("puts ")),
-            value(true, tag("reveal ")),
-            value(false, tag("return ")),
-        ))
-        .parse(before_milled)
-        {
-            (rest, false, is_reveal)
+        .map_or((before_milled, None, false), |(rest, (you_may, verb))| {
+            (rest, Some(verb), you_may.is_some())
+        });
+        let reveal_verb = verb == Some(DigKeepVerb::Reveal);
+        // CR 701.13a: "exile <n> ... milled this way" sends the pick to exile.
+        let destination = if verb == Some(DigKeepVerb::Exile) {
+            Some(Zone::Exile)
         } else {
-            (before_milled, false, false)
+            destination
         };
 
         // CR 701.17c: A mass quantifier ("put all/each creature cards milled this
@@ -9523,6 +9598,13 @@ pub(super) fn parse_dig_from_among(
             (PutCount::up(1), after_put)
         };
 
+        // CR 608.2d: "a X card and/or a Y card" is one optional pick per
+        // description.
+        let slot_texts = nom_primitives::parse_article
+            .parse(after_put)
+            .ok()
+            .and_then(|(list, _)| super::search::split_and_or_card_slots(list));
+
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
         let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
         // CR 608.2d + CR 202.3: a whole-set budget on the kept cards follows
@@ -9551,6 +9633,31 @@ pub(super) fn parse_dig_from_among(
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         let filter =
             apply_where_x_to_filter(filter, WhereXBinding::bare(where_x_expression.as_deref()))?;
+        // The pool filter stays the whole-list parse above; the slots only
+        // bound how the chosen cards may be combined.
+        let (quantity, constraint) = match slot_texts {
+            None => (quantity, constraint),
+            Some(texts) => {
+                let mut slots = Vec::with_capacity(texts.len());
+                for text in texts {
+                    let (slot, rest) = parse_dig_from_among_filter(text, ctx);
+                    if !rest.trim().is_empty() || matches!(slot, TargetFilter::Any) {
+                        return Some(ContinuationAst::SelectionFilterUnreadable {
+                            gap: UNREADABLE_DIG_FILTER,
+                            fragment: original.to_owned(),
+                        });
+                    }
+                    slots.push(apply_where_x_to_filter(
+                        slot,
+                        WhereXBinding::bare(where_x_expression.as_deref()),
+                    )?);
+                }
+                (
+                    PutCount::up(slots.len() as u32),
+                    Some(ChooseFromZoneConstraint::MatchEachFilter { filters: slots }),
+                )
+            }
+        };
 
         // CR 110.2a + CR 708.2a/708.3: detect "under your control" / "face down" on
         // the full clause for the from-among put-step.
@@ -9751,6 +9858,20 @@ pub(super) fn parse_exile_from_among_keep_clause(input: &str) -> OracleResult<'_
     let (input, _) = many_till(anychar, peek(parse_from_among_anaphor)).parse(input)?;
     let (input, _) = parse_from_among_anaphor(input)?;
     let (input, _) = opt(preceded(tag(" "), (parse_rest_anaphor, rest))).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    let (input, _) = eof(input)?;
+    Ok((input, ()))
+}
+
+/// CR 701.13a + CR 701.17c: "[you may] exile <count> <filter> ... milled this
+/// way" as a whole clause. All-consuming, so a tail or a clause that only
+/// mentions the milled cards ("when ... are milled this way, exile ...") is
+/// not read as the mill's own pick.
+fn parse_exile_milled_keep_clause(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) =
+        verify(parse_dig_keep_lead, |(_, verb)| *verb == DigKeepVerb::Exile).parse(input)?;
+    let (input, _) = take_until("milled this way").parse(input)?;
+    let (input, _) = tag("milled this way").parse(input)?;
     let (input, _) = opt(tag(".")).parse(input)?;
     let (input, _) = eof(input)?;
     Ok((input, ()))
@@ -11388,6 +11509,10 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
         Effect::Dig { .. } if parse_exile_from_among_keep_clause(lower.trim()).is_ok() => {
             parse_dig_from_among(&lower, text, ctx)
         }
+        // CR 701.17c + CR 608.2c: the same pick from the cards a `Mill` milled.
+        Effect::Mill { .. } if parse_exile_milled_keep_clause(lower.trim()).is_ok() => {
+            parse_dig_from_among(&lower, text, ctx)
+        }
         // "put the rest on the bottom" / "put them back" after Dig — sets
         // rest_destination on the preceding Dig effect. "put those cards" is
         // deliberately EXCLUDED: after a look-only Dig, "put those cards into
@@ -11763,7 +11888,23 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             Some(ContinuationAst::SearchResultClauseHandled)
         }
         Effect::SearchOutsideGame {
+            opponent_choice: None,
+            ..
+        } if parse_outside_game_subset_choice_clause(lower.trim()).is_ok() => {
+            let (_, (count, chooser)) = parse_outside_game_subset_choice_clause(lower.trim())
+                .expect("checked is_ok");
+            Some(ContinuationAst::OutsideGameSubsetChoice { count, chooser })
+        }
+        Effect::SearchOutsideGame {
             destination: Zone::Hand,
+            opponent_choice: Some(_),
+            ..
+        } if parse_outside_game_chosen_to_hand(lower.trim()).is_ok() => {
+            Some(ContinuationAst::SearchResultClauseHandled)
+        }
+        Effect::SearchOutsideGame {
+            destination: Zone::Hand,
+            opponent_choice: None,
             ..
         } if matches!(
             lower.trim(),
@@ -16091,6 +16232,9 @@ mod tests {
             comparator,
             value: 4,
         };
+        let slots = || ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Any, TargetFilter::Any],
+        };
 
         for (label, constraint, up_to, keep) in [
             ("no budget", None, true, Some(2)),
@@ -16101,6 +16245,7 @@ mod tests {
                 true,
                 Some(u32::MAX),
             ),
+            ("card slots up to two", Some(slots()), true, Some(2)),
         ] {
             assert!(
                 !unsupported_budgeted_keep(constraint.as_ref(), up_to, keep),
@@ -16113,6 +16258,9 @@ mod tests {
             ("GE up to two", total(Comparator::GE), true, Some(2)),
             ("LE exactly two", total(Comparator::LE), false, Some(2)),
             ("LE dynamic count", total(Comparator::LE), true, None),
+            ("card slots up to zero", slots(), true, Some(0)),
+            ("card slots exactly two", slots(), false, Some(2)),
+            ("card slots dynamic count", slots(), true, None),
             (
                 "distinct card types",
                 ChooseFromZoneConstraint::DistinctCardTypes {
@@ -18212,6 +18360,38 @@ mod tests {
                 assert_eq!(**filter, TargetFilter::Any);
             }
             other => panic!("expected TrackedSetFiltered target, got {other:?}"),
+        }
+    }
+
+    /// SHAPE. CR 701.13a + CR 701.17c: "[you may] exile <a card> from among the
+    /// cards milled this way" after a mill is a pick into exile, optional only
+    /// with "you may".
+    #[test]
+    fn exile_from_among_the_milled_cards_after_a_mill() {
+        for (lead, optional) in [("Exile", false), ("You may exile", true)] {
+            let def = parse_effect_chain(
+                &format!(
+                    "Mill three cards. {lead} a creature card from among the cards milled this way."
+                ),
+                AbilityKind::Spell,
+            );
+            assert!(matches!(&*def.effect, Effect::Mill { .. }), "{def:?}");
+            let pick = def.sub_ability.as_deref().expect("a pick follows the mill");
+            let Effect::ChangeZone {
+                destination,
+                up_to,
+                target,
+                ..
+            } = &*pick.effect
+            else {
+                panic!("expected a ChangeZone pick, got {:?}", pick.effect);
+            };
+            assert_eq!(*destination, Zone::Exile, "{lead}");
+            assert_eq!(*up_to, optional, "{lead}");
+            assert!(
+                matches!(target, TargetFilter::TrackedSetFiltered { .. }),
+                "{lead}: {target:?}"
+            );
         }
     }
 
@@ -21293,6 +21473,26 @@ mod tests {
                 .map(|(_, order)| order),
             Some(DigRestOrder::Preserve)
         );
+        // The library phrase may be left out ("on the bottom in a random order").
+        for (text, expected) in [
+            (
+                "put the rest on the bottom in a random order.",
+                DigRestOrder::Random,
+            ),
+            (
+                "put the rest on the bottom in any order",
+                DigRestOrder::PlayerChoice,
+            ),
+            ("put the rest on the bottom.", DigRestOrder::Preserve),
+        ] {
+            assert_eq!(
+                parse_put_rest_on_bottom_line(text)
+                    .ok()
+                    .map(|(_, order)| order),
+                Some(expected),
+                "{text}"
+            );
+        }
         // "of the revealed cards" names another pile; the same line without the
         // qualifier parses.
         assert!(parse_put_rest_on_bottom_line(

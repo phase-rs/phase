@@ -17,12 +17,13 @@ export interface DraftSpectatorSession {
 export async function connectDraftSpectator(
   serverUrl: string,
   draftCode: string,
+  signal?: AbortSignal,
 ): Promise<DraftSpectatorSession> {
   if (!isValidWebSocketUrl(serverUrl)) {
     throw new Error("Invalid WebSocket URL");
   }
 
-  const socket = await openPhaseSocket(serverUrl);
+  const socket = await openPhaseSocket(serverUrl, { signal });
   const listeners: Array<(event: DraftSpectatorEvent) => void> = [];
 
   const emit = (event: DraftSpectatorEvent) => {
@@ -62,14 +63,12 @@ export async function connectDraftSpectator(
 
   socket.ws.addEventListener("message", onMessage);
   socket.ws.addEventListener("close", stopKeepalive, { once: true });
-  socket.ws.addEventListener("close", () => emit({ type: "disconnected" }));
-  socket.ws.send(
-    JSON.stringify({ type: "SpectateDraft", data: { draft_code: draftCode } }),
-  );
-
-  return {
+  const onClose = () => emit({ type: "disconnected" });
+  socket.ws.addEventListener("close", onClose);
+  const session: DraftSpectatorSession = {
     close: () => {
       stopKeepalive();
+      socket.ws.removeEventListener("close", onClose);
       socket.ws.removeEventListener("message", onMessage);
       socket.close();
     },
@@ -81,4 +80,74 @@ export async function connectDraftSpectator(
       };
     },
   };
+
+  // Keep the bootstrap if it arrives before the caller subscribes.
+  let firstEvent: DraftSpectatorEvent | undefined;
+  const stopRecording = session.onEvent((event) => {
+    if (event.type !== "connected") firstEvent = event;
+  });
+  try {
+    if (signal?.aborted) throw signal.reason;
+    socket.ws.send(JSON.stringify({ type: "SpectateDraft", data: { draft_code: draftCode } }));
+  } catch (error) {
+    session.close();
+    throw error;
+  }
+  return {
+    close: session.close,
+    onEvent: (listener) => {
+      stopRecording();
+      const unsubscribe = session.onEvent(listener);
+      if (firstEvent) {
+        const event = firstEvent;
+        firstEvent = undefined;
+        listener(event);
+      }
+      return unsubscribe;
+    },
+  };
+}
+
+export async function probeDraftSpectator(
+  serverUrl: string,
+  draftCode: string,
+  signal: AbortSignal,
+): Promise<
+  | { status: "found"; session: DraftSpectatorSession; view: SpectatorDraftView }
+  | { status: "not_found" }
+  | { status: "failed"; message?: string }
+> {
+  const session = await connectDraftSpectator(serverUrl, draftCode, signal);
+  let unsubscribe = () => {};
+  let keepSession = false;
+  try {
+    const reply = await new Promise<DraftSpectatorEvent>((resolve) => {
+      const onAbort = () => resolve({ type: "disconnected" });
+      const timeout = setTimeout(onAbort, 5_000);
+      signal.addEventListener("abort", onAbort, { once: true });
+      const detach = session.onEvent((event) => {
+        if (event.type !== "connected") resolve(event);
+      });
+      unsubscribe = () => {
+        clearTimeout(timeout);
+        signal.removeEventListener("abort", onAbort);
+        detach();
+      };
+      if (signal.aborted) onAbort();
+    });
+    if (signal.aborted) return { status: "failed" };
+    if (reply.type === "view") {
+      keepSession = true;
+      return { status: "found", session, view: reply.view };
+    }
+    if (reply.type === "error") {
+      // SpectateDraft's missing-session reply has no protocol error code.
+      if (reply.message === "Draft not found") return { status: "not_found" };
+      return { status: "failed", message: reply.message };
+    }
+    return { status: "failed" };
+  } finally {
+    unsubscribe();
+    if (!keepSession) session.close();
+  }
 }
