@@ -3429,6 +3429,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::Single,
             target,
         }
+        | Effect::RemoveFromCombat {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3497,6 +3501,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -4975,9 +4983,6 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         } => {
             d.push(("target".into(), fmt_target(target)));
             d.push(("to".into(), fmt_target(recipient)));
-        }
-        Effect::RemoveFromCombat { target } => {
-            d.push(("target".into(), fmt_target(target)));
         }
         Effect::CopyTokenOf {
             target,
@@ -16952,6 +16957,24 @@ mod tests {
                     metric,
                 }),
                 format!("mana spent to cast (SelfObject, {name} mana)")
+            );
+        }
+    }
+
+    #[test]
+    fn remove_from_combat_details_distinguish_filter_from_target() {
+        let target = TargetFilter::Typed(TypedFilter::creature());
+        for (scope, label) in [
+            (EffectScope::Single, "target"),
+            (EffectScope::All, "filter"),
+        ] {
+            let effect = Effect::RemoveFromCombat {
+                target: target.clone(),
+                scope,
+            };
+            assert_eq!(
+                effect_details(&effect),
+                [(label.to_owned(), fmt_target(&target))]
             );
         }
     }

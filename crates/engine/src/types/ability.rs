@@ -1011,6 +1011,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             scope: EffectScope::All,
             target,
         }
+        | Effect::RemoveFromCombat {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
     }
