@@ -3091,8 +3091,8 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     use crate::parser::oracle_nom::error::OracleError;
     use crate::types::ability::UnlessPayScaling;
 
-    // Subject: "[color] creatures " (opponents' creatures — the prison family,
-    // optionally narrowed by a color predicate), "enchanted creature " (aura
+    // Subject: "[color] creatures " (opponents' creatures when the tax protects
+    // "you", else every creature; optionally narrowed by a color predicate), "enchanted creature " (aura
     // form — Brainwash), "each creature with one or more counters on it "
     // (counter-gated form — Nils, Discipline Enforcer), or "~ " (self-referential
     // tax — Myr Prototype, Phyrexian Marauder). Each subject type drives the

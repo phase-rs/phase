@@ -1957,7 +1957,15 @@ pub(crate) fn select_next_turn_after_completion(
 
 /// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
 /// turn they would have taken would have begun. Their last-turn attack record
-/// and the effects lasting until that turn expire then. `turn_order_from` is
+/// and their transient continuous effects lasting until that turn, or until its
+/// end, expire then. Goad and detain marks, stored restrictions and
+/// replacements, delayed triggers and casting permissions are not covered.
+///
+/// CR 805.4: on shared team turns a departed member's turn is their team's, so
+/// these expire when that team's next turn begins: not as the walk leaves the
+/// team that just finished, and also when that team takes an extra turn.
+///
+/// `turn_order_from` is
 /// the seat turn order continues from (CR 500.7: after extra turns, the turn
 /// they were added after), not necessarily the player who took the last turn.
 fn expire_departed_players_turn_durations(
@@ -1966,32 +1974,42 @@ fn expire_departed_players_turn_durations(
     next_active: PlayerId,
     is_extra_turn: bool,
 ) {
-    if is_extra_turn || state.seat_order.is_empty() {
-        return;
-    }
+    // Departed members of the team whose turn is beginning. An individual side
+    // is `next_active` alone, who is in the game.
+    let mut expiring = super::topology::team_members_admitting(
+        state,
+        next_active,
+        super::topology::SeatAdmission::IncludingDeparted,
+    );
+    expiring.retain(|&player| !super::players::is_alive(state, player));
 
-    let seat_order = &state.seat_order;
-    let current_idx = seat_order
-        .iter()
-        .position(|&player| player == turn_order_from)
-        .unwrap_or(0);
-    let mut passed_departed = Vec::new();
-    for offset in 1..=seat_order.len() {
-        let idx = super::players::turn_order_index(
-            current_idx,
-            offset,
-            seat_order.len(),
-            state.turn_direction,
-        );
-        let candidate = seat_order[idx];
-        if !super::players::is_alive(state, candidate) {
-            passed_departed.push(candidate);
-        }
-        if candidate == next_active {
-            break;
+    if !is_extra_turn {
+        let finishing_team = super::topology::side_takes_shared_turn(state, turn_order_from)
+            .then(|| super::topology::team_id(state, turn_order_from));
+        let seat_order = &state.seat_order;
+        let current_idx = seat_order
+            .iter()
+            .position(|&player| player == turn_order_from)
+            .unwrap_or(0);
+        for offset in 1..=seat_order.len() {
+            let idx = super::players::turn_order_index(
+                current_idx,
+                offset,
+                seat_order.len(),
+                state.turn_direction,
+            );
+            let candidate = seat_order[idx];
+            if !super::players::is_alive(state, candidate)
+                && finishing_team != Some(super::topology::team_id(state, candidate))
+            {
+                expiring.push(candidate);
+            }
+            if candidate == next_active {
+                break;
+            }
         }
     }
-    for departed in passed_departed {
+    for departed in expiring {
         state.attacked_defenders_last_turn.remove(&departed);
         super::layers::prune_departed_player_turn_durations(state, departed);
     }

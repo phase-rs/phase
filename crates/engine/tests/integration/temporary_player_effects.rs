@@ -4,13 +4,15 @@
 //! CR 601.2f: a cost change applies only to the spells the card names.
 //! CR 611.2a + CR 611.2c + CR 113.7a: the effect modifies the rules, not an
 //! object, so the player who controlled the ability keeps it for the turn
-//! whatever happens to its source. CR 800.4m: an effect lasting until a
-//! departed player's next turn ends when that turn would have begun.
+//! whatever happens to its source. CR 800.4m: a transient continuous
+//! effect lasting until a departed player's next turn ends when that turn would
+//! have begun.
 //!
 //! Prices are read as mana spent from a pool on a copy of the game, so asking
 //! for a price changes nothing in the game under test.
 
-use engine::game::combat::AttackTarget;
+use engine::game::combat::{validate_attack_declaration, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::static_kind_in_force;
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
@@ -20,8 +22,10 @@ use engine::types::ability::{
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -190,6 +194,12 @@ fn advance_until(runner: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
             WaitingFor::DeclareBlockers { .. } => {
                 runner.declare_blockers(&[]).unwrap();
             }
+            // CR 805.6a: a team orders its own draws.
+            WaitingFor::ChooseDrawStepOrder { player, .. } => {
+                runner
+                    .act(GameAction::ChooseDrawStepPlayer { player })
+                    .unwrap();
+            }
             ref other => panic!("unexpected prompt while advancing: {other:?}"),
         }
     }
@@ -234,7 +244,7 @@ fn resolve_next_chapter(
     advance_until(&mut runner, |runner| {
         in_main_of(runner, P0, Phase::PreCombatMain)
             && runner.state().objects[&saga]
-                .counters(engine::game::object_reads::Reader::Outside)
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .is_none_or(|count| *count > lore)
     });
@@ -1077,4 +1087,154 @@ fn departed_players_effects_end_when_their_turn_would_begin() {
 #[test]
 fn departed_players_effects_survive_an_extra_turn() {
     departed_players_effects_last_until_their_turn(true);
+}
+
+// ---------------------------------------------------------------------------
+// Shared team turns (#12863)
+// ---------------------------------------------------------------------------
+
+const FEAR_OF_FALLING: &str = "Flying\nWhenever this creature attacks, target creature defending player controls gets -2/-0 and loses flying until your next turn.";
+
+/// A board for `players` players in `format`, in P0's precombat main phase.
+fn team_board(format: FormatConfig, players: u8) -> GameScenario {
+    let mut scenario = GameScenario::new_with_format(format, players, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in 0..players {
+        scenario.with_library_top(PlayerId(player), &["Island"; 12]);
+    }
+    scenario
+}
+
+/// CR 805.4: the team's next turn is each member's next turn, so a tax made by
+/// the second teammate ends when that turn begins.
+#[test]
+fn a_teammates_tax_ends_when_the_team_turn_begins() {
+    let mut scenario = team_board(FormatConfig::two_headed_giant(), 4);
+    let spirit = scenario
+        .add_creature_to_hand_from_oracle(P1, "Forbidding Spirit", 3, 3, FORBIDDING_SPIRIT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W}{W}"))
+        .id();
+    let removal = murder(&mut scenario, P1);
+    let attacker = scenario.add_vanilla(P2, 2, 2);
+    let mut runner = scenario.build();
+    play(&mut runner, P1, spirit, None);
+    play(&mut runner, P1, removal, Some(spirit));
+    assert_eq!(runner.state().objects[&spirit].zone, Zone::Graveyard);
+
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(
+        attack_tax(&runner, &[(attacker, at(P1))]),
+        Some((2, vec![attacker]))
+    );
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P0, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P2);
+    assert_eq!(attack_tax(&runner, &[(attacker, at(P1))]), None);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum HeroLeaves {
+    Never,
+    OnTheHeroesTurn,
+    OnTheArchenemysTurn,
+}
+
+/// CR 805.4 + CR 800.4m: the archenemy P0 against heroes P1 and P2. P2 is not
+/// the team's first member, and makes a Fear of Falling change ("until your
+/// next turn") and a Silver Surfer requirement on P1's creature ("until the end
+/// of your next turn"). The heroes' next turn is P2's next turn: the first
+/// ends as it begins, and so does the second once P2 has left.
+fn a_heros_effects_end_with_the_heroes_next_turn(leaves: HeroLeaves) {
+    let mut scenario = team_board(FormatConfig::archenemy(), 3);
+    let victim = scenario
+        .add_creature(P0, "Wind Drake", 2, 2)
+        .from_oracle_text_with_keywords(&["flying"], "Flying")
+        .id();
+    let fear = scenario
+        .add_creature(P2, "Fear of Falling", 4, 4)
+        .from_oracle_text_with_keywords(&["flying"], FEAR_OF_FALLING)
+        .id();
+    let surfer = scenario
+        .add_creature(P2, "Silver Surfer, Galactus's Herald", 4, 5)
+        .from_oracle_text_with_keywords(&["flying"], SILVER_SURFER)
+        .id();
+    let forced = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+
+    declaring_attackers(&mut runner, P1);
+    runner
+        .declare_attackers(&[(fear, at(P0)), (surfer, at(P0))])
+        .unwrap();
+    // Fear of Falling's only legal target is P0's creature, so only Silver
+    // Surfer's damage trigger asks.
+    advance_until(&mut runner, |runner| {
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        )
+    });
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(forced)),
+        })
+        .unwrap();
+    runner.advance_until_stack_empty();
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PostCombatMain)
+    });
+    let shrunk = |runner: &GameRunner| {
+        let victim = &runner.state().objects[&victim];
+        (
+            victim.power(Reader::Outside),
+            victim.has_keyword(&Keyword::Flying),
+        )
+    };
+    // CR 805.10a: the whole team's declaration is judged, so ask the validator
+    // rather than submit one hero's share.
+    let must_attack =
+        |runner: &GameRunner| validate_attack_declaration(runner.state(), &[], &[]).is_err();
+    assert_eq!(shrunk(&runner), (Some(0), false));
+    let concede = GameAction::Concede { player_id: P2 };
+    if leaves == HeroLeaves::OnTheHeroesTurn {
+        runner.act(concede.clone()).unwrap();
+    }
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P0, Phase::PreCombatMain)
+    });
+    assert_eq!(shrunk(&runner), (Some(0), false));
+    if leaves == HeroLeaves::OnTheArchenemysTurn {
+        runner.act(concede).unwrap();
+    }
+    assert_eq!(
+        runner.state().players[2].is_eliminated,
+        leaves != HeroLeaves::Never
+    );
+
+    declaring_attackers(&mut runner, P1);
+    assert_eq!(shrunk(&runner), (Some(2), true));
+    assert_eq!(must_attack(&runner), leaves == HeroLeaves::Never);
+
+    runner.declare_attackers(&[(forced, at(P0))]).unwrap();
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P0, Phase::PreCombatMain)
+    });
+    declaring_attackers(&mut runner, P1);
+    assert!(!must_attack(&runner));
+}
+
+#[test]
+fn a_living_heros_effects_end_with_the_heroes_next_turn() {
+    a_heros_effects_end_with_the_heroes_next_turn(HeroLeaves::Never);
+}
+
+#[test]
+fn a_hero_leaving_in_the_heroes_turn_keeps_effects_until_their_next_one() {
+    a_heros_effects_end_with_the_heroes_next_turn(HeroLeaves::OnTheHeroesTurn);
+}
+
+#[test]
+fn a_hero_leaving_in_the_archenemys_turn_loses_effects_with_the_heroes_turn() {
+    a_heros_effects_end_with_the_heroes_next_turn(HeroLeaves::OnTheArchenemysTurn);
 }
