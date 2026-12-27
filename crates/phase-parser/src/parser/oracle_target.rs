@@ -33,8 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ParseContext, PlayerAntecedents,
-    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -977,6 +977,28 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
     (restricted, after)
 }
 
+/// CR 115.1 + CR 303.4b: "target Aura attached to a creature" (Devout Harpist,
+/// Seedling Charm) describes the target by the object it is on, so the host is
+/// part of the target's own filter. "Attached to it" and "attached to that
+/// creature" name one particular object and stay in the remainder for the
+/// effect layer.
+fn parse_target_attachment_host_suffix<'a>(
+    mut filter: TargetFilter,
+    rest: &'a str,
+    ctx: &ParseContext,
+) -> (TargetFilter, &'a str) {
+    let lower = rest.to_lowercase();
+    if let TargetFilter::Typed(typed) = &mut filter {
+        if let Some((prop, after)) = nom_on_lower(rest, &lower, |input| {
+            preceded(space1, |i| parse_descriptive_attachment_tail(i, ctx)).parse(input)
+        }) {
+            typed.properties.push(prop);
+            return (filter, after);
+        }
+    }
+    (filter, rest)
+}
+
 /// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
 /// compound card class. A basic land has both the Land type and the Basic supertype.
 /// The noun phrase is read by the shared strict type-phrase reader
@@ -1478,8 +1500,7 @@ fn parse_target_with_referent<'a>(
             if let Some(pinned) = ctx
                 .demonstrative_object_ref
                 .as_deref()
-                .and_then(DemonstrativeObjectPin::object_filter)
-                .cloned()
+                .and_then(|pin| pin.object_named_by(&filter))
             {
                 return (pinned, rem, syntax);
             }
@@ -1847,6 +1868,7 @@ fn parse_target_with_referent<'a>(
             fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        let (filter, rest) = parse_target_attachment_host_suffix(filter, rest, ctx);
         let (filter, rest) = fold_graveyard_target_card_class_exclusion(filter, rest);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
         // object-headed coordinated list whose later leg is a player
@@ -1889,6 +1911,17 @@ fn parse_target_with_referent<'a>(
         ))
         .parse(input)
     }) {
+        // CR 608.2k + CR 120.1: in an active-voice damage condition the subject
+        // is the dealer, so "the other" is the damaged object.
+        let filter = if ctx.object_pronoun_role == ObjectPronounRole::ObjectOnly
+            && matches!(
+                ctx.demonstrative_object_ref.as_deref(),
+                Some(DemonstrativeObjectPin::Object(TargetFilter::EventTarget))
+            ) {
+            TargetFilter::EventTarget
+        } else {
+            filter
+        };
         return (filter, rest, syntax);
     }
 
@@ -3118,7 +3151,7 @@ fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> boo
 /// battlefield zone class was already checked, while spell/card-only type
 /// leaves and a bare `Kindred` card (which may not have another permanent type)
 /// do not. A `AnyOf` disjunction qualifies only when every branch does.
-fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Artifact
         | TypeFilter::Battle
@@ -11847,6 +11880,27 @@ pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 303.4b + CR 701.3a: "attached to a <kind>" names the kind of object an
+/// attachment is on. Shared by the relative clause ("that's attached to a
+/// permanent", Aura Graft) and the bare target qualifier ("target Aura
+/// attached to a creature", Devout Harpist).
+fn parse_descriptive_attachment_tail<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, FilterProp> {
+    let (host, _) = tag("attached to ").parse(input)?;
+    let (filter, rest) =
+        parse_descriptive_attachment_host(host, ctx).ok_or_else(|| oracle_err(input))?;
+    Ok((
+        rest,
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(filter),
+            },
+        },
+    ))
+}
+
 /// CR 303.4b + CR 701.3a: an indefinite type phrase describes a class of
 /// attached-to objects. Contextual and player referents use their own grammar.
 fn parse_descriptive_attachment_host<'a>(
@@ -11912,22 +11966,12 @@ pub(crate) fn parse_that_clause_suffix<'a>(
 
     // CR 303.4b + CR 701.3a: "that's attached to a creature" tests the
     // object the attachment is on, independently of the attachment's type.
-    if let Some(((filter, rest), negated)) =
+    if let Some((rest, prop, negated)) =
         parse_relative_clause_intro(trimmed).and_then(|(after_intro, _, negated)| {
-            let (after_relation, _) = tag::<_, _, OracleError<'_>>("attached to ")
-                .parse(after_intro)
-                .ok()?;
-            Some((
-                parse_descriptive_attachment_host(after_relation, ctx)?,
-                negated,
-            ))
+            let (rest, prop) = parse_descriptive_attachment_tail(after_intro, ctx).ok()?;
+            Some((rest, prop, negated))
         })
     {
-        let prop = FilterProp::AttachedTo {
-            to: AttachmentReferent::Host {
-                filter: Box::new(filter),
-            },
-        };
         let prop = if negated {
             FilterProp::Not {
                 prop: Box::new(prop),
@@ -14039,11 +14083,11 @@ fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<Filt
 /// words they accept — the continuation used to carry its own copy of the
 /// grammar and its own copy of the `on`-check. It is not the repo's only zone
 /// phrase grammar: `oracle_nom::condition::parse_zone_phrase` keeps its own
-/// preposition/qualifier table, `oracle_nom::quantity::parse_commander_zone_disjunction`
-/// is a verbatim tag for one phrase, and `oracle_effect::mod`'s
-/// `put_hand_graveyard_origin_zones` is a verbatim table for the
-/// prepositionless list. Consolidating those onto this entry is a separate
-/// change.
+/// preposition/qualifier table, and
+/// `oracle_nom::quantity::parse_commander_zone_disjunction` is a verbatim tag for
+/// one phrase. Consolidating those onto this entry is a separate change. The
+/// prepositionless hand/graveyard list the put and exile verbs read
+/// ([`parse_your_hand_or_graveyard_origin`]) is composed from this entry.
 ///
 /// Oracle text writes the battlefield with "on" and every other zone with "in"
 /// or "from" — CR 110.1 is why ("a permanent is a card or token ON the
@@ -14162,15 +14206,16 @@ fn parse_zone_suffix_nom(
     //   became a `many0` — so "from your hand or graveyard" (34 printed cards
     //   whose second zone omits its preposition) keeps declining HERE instead of
     //   half-reading the hand alone. Only part of that sub-class is covered
-    //   elsewhere: `oracle_effect::mod`'s `put_hand_graveyard_origin_zones` is a
-    //   verbatim-phrase table reaching just the hand/graveyard spellings, 17 of
-    //   the 34 are outside it, and 11 of the 34 are `supported: false` — e.g.
-    //   Soulless Jailer ("Players can't cast noncreature spells from graveyards
-    //   or exile"), whose single coverage gap IS that line. Generalizing the
-    //   continuation's preposition to `opt` would retire that table and cover
-    //   the whole sub-class; that is a separate change with its own 34-card
-    //   measurement, deliberately not folded in here. Declining is still the
-    //   right behavior for THIS grammar — an honest gap beats half a zone list.
+    //   elsewhere: `parse_your_hand_or_graveyard_origin`, composed from this
+    //   entry for the put and exile verbs, reads just the hand/graveyard
+    //   spellings, 17 of the 34 are outside them, and some of the 34 are
+    //   `supported: false` — e.g. Soulless Jailer ("Players can't cast
+    //   noncreature spells from graveyards or exile"), whose single coverage gap
+    //   IS that line. Generalizing the continuation's preposition to `opt` would
+    //   let this grammar cover the whole sub-class; that is a separate change
+    //   with its own 34-card measurement, deliberately not folded in here.
+    //   Declining is still the right behavior for THIS grammar — an honest gap
+    //   beats half a zone list.
     // * "and" does not commit. After a zone phrase it far more often joins the
     //   next instruction ("exile target card from a graveyard and put an oil
     //   counter on this creature") than another zone phrase. Measured over every
@@ -14277,6 +14322,44 @@ fn parse_single_zone_entry(i: &str) -> OracleResult<'_, (Vec<FilterProp>, Option
     )
     .parse(i)?;
     Ok((i, lower_zone_qual(FilterProp::InZone { zone }, &qual)))
+}
+
+/// CR 400.1 + CR 109.5: "from your hand or graveyard" (either order, "or" /
+/// "and/or"): one possessive over two of the controller's own zones, in printed
+/// order. Composes the shared zone entry, zone words and qualifier lowering.
+pub(crate) fn parse_your_hand_or_graveyard_origin(
+    i: &str,
+) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>)> {
+    let (i, (qual, zones)) = verify(
+        map(
+            (
+                preceded(peek(tag("from ")), parse_zone_phrase_entry),
+                delimited(
+                    alt((tag(" and/or "), tag(" or "))),
+                    parse_zone_word,
+                    peek_zone_boundary,
+                ),
+            ),
+            |((qual, first), second)| (qual, [first, second]),
+        ),
+        |(qual, zones): &(ZoneQual, [Zone; 2])| {
+            *qual == ZoneQual::You
+                && matches!(
+                    zones,
+                    [Zone::Hand, Zone::Graveyard] | [Zone::Graveyard, Zone::Hand]
+                )
+        },
+    )
+    .parse(i)?;
+    Ok((
+        i,
+        lower_zone_qual(
+            FilterProp::InAnyZone {
+                zones: zones.to_vec(),
+            },
+            &qual,
+        ),
+    ))
 }
 
 /// CR 109.2 + CR 110.1: a zone-less leg is a battlefield permanent. A union of
@@ -14958,6 +15041,91 @@ mod tests {
                 filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
             },
         }));
+    }
+
+    #[test]
+    fn target_aura_attached_to_a_kind_keeps_its_host() {
+        let creature = TypedFilter::creature();
+        let own_creature = TypedFilter::creature().controller(ControllerRef::You);
+        let land = TypedFilter::land();
+        for (name, core_type, text, host) in [
+            (
+                "Devout Harpist",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature.",
+                &creature,
+            ),
+            (
+                "Miracle Worker",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature you control.",
+                &own_creature,
+            ),
+            (
+                "Savaen Elves",
+                "Creature",
+                "{G}{G}, {T}: Destroy target Aura attached to a land.",
+                &land,
+            ),
+            (
+                "Piety Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Destroy target Aura attached to a creature.\n\
+                 • Target Soldier creature gets +2/+2 until end of turn.\n\
+                 • Creatures you control gain vigilance until end of turn.",
+                &creature,
+            ),
+            (
+                "Seedling Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Return target Aura attached to a creature to its owner's hand.\n\
+                 • Regenerate target green creature.\n\
+                 • Target creature gains trample until end of turn.",
+                &creature,
+            ),
+            (
+                "Pyramids",
+                "Artifact",
+                "{2}: Choose one —\n\
+                 • Destroy target Aura attached to a land.\n\
+                 • The next time target land would be destroyed this turn, \
+                 remove all damage marked on it instead.",
+                &land,
+            ),
+        ] {
+            let parsed = super::super::oracle::parse_oracle_text(
+                text,
+                name,
+                &[],
+                &[core_type.to_owned()],
+                &[],
+            );
+            let first = &parsed.abilities[0];
+            let ability = first.mode_abilities.first().unwrap_or(first);
+            let (Effect::Destroy { target, .. } | Effect::Bounce { target, .. }) =
+                ability.effect.as_ref()
+            else {
+                panic!(
+                    "{name}: expected the printed verb, got {:?}",
+                    ability.effect
+                );
+            };
+            assert_eq!(
+                target,
+                &TargetFilter::Typed(
+                    TypedFilter::default()
+                        .subtype("Aura".to_string())
+                        .properties(vec![FilterProp::AttachedTo {
+                            to: AttachmentReferent::Host {
+                                filter: Box::new(TargetFilter::Typed(host.clone()))
+                            },
+                        }])
+                ),
+                "{name}"
+            );
+        }
     }
 
     const CHAIN_STATES: [ChainPriorPublishers; 3] = [

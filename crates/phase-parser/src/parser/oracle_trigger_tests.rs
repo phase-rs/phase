@@ -6451,11 +6451,34 @@ fn event_source_tap_lift_preserves_reflexive_and_untap_referents() {
         "When Snaremaster Sprite enters, you may pay {2}. When you do, tap target creature an opponent controls and put a stun counter on it.",
         "Snaremaster Sprite",
     );
+    let snare_tap = trigger_chain_abilities(&snare)
+        .into_iter()
+        .find(|def| matches!(def.effect.as_ref(), Effect::SetTapState { .. }))
+        .expect("the reflexive taps");
+    // CR 603.3d: the reflexive announces its own target, so its tap names neither the
+    // entering object nor the parent's referent (issue #9124).
+    assert!(
+        matches!(
+            snare_tap.effect.as_ref(),
+            Effect::SetTapState {
+                target: TargetFilter::Typed(filter),
+                state: TapStateChange::Tap,
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "got {:?}",
+        snare_tap.effect
+    );
+    // CR 608.2c: "it" names that target.
     assert!(matches!(
-        snare.execute.as_deref().and_then(first_tap),
-        Some(Effect::SetTapState {
+        snare_tap
+            .sub_ability
+            .as_deref()
+            .map(|def| def.effect.as_ref()),
+        Some(Effect::PutCounter {
+            counter_type: CounterType::Stun,
             target: TargetFilter::ParentTarget,
-            state: TapStateChange::Tap,
             ..
         })
     ));
@@ -29769,7 +29792,7 @@ fn crawling_infestation_keeps_the_turn_window_and_trigger_limit() {
         def.constraint,
         Some(TriggerConstraint::MaxTimesPerTurn { max: 1 })
     );
-    assert_eq!(def.zone_change_occurrence, None);
+    assert_eq!(def.event_occurrence, None);
     let execute = def.execute.expect("token effect");
     assert!(matches!(execute.effect.as_ref(), Effect::Token { .. }));
 }
@@ -29786,7 +29809,7 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
         assert_eq!(triggers.len(), 1);
         assert_eq!(triggers[0].mode, TriggerMode::ChangesZoneAll);
         assert_eq!(triggers[0].condition, None);
-        assert_eq!(triggers[0].zone_change_occurrence, None);
+        assert_eq!(triggers[0].event_occurrence, None);
         assert_eq!(triggers[0].constraint, Some(TriggerConstraint::MaxTimesPerTurn { max: 1 }));
         let effect = triggers[0].execute.as_ref().unwrap().effect.as_ref();
         assert!(matches!((name, effect),
@@ -29814,8 +29837,8 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
     let stripped: TriggerDefinition = serde_json::from_value(wire).unwrap();
     assert_eq!(stripped.description, None);
     assert_eq!(
-        stripped.zone_change_occurrence,
-        Some(ZoneChangeOccurrence::FirstEachTurn)
+        stripped.event_occurrence,
+        Some(EventOccurrence::FirstEachTurn)
     );
     assert_eq!(stripped.constraint, None);
 
@@ -29827,10 +29850,7 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
     );
     assert_eq!(combined.mode, TriggerMode::ChangesZoneAll);
     assert_eq!(combined.valid_card, sensation[0].valid_card);
-    assert_eq!(
-        combined.zone_change_occurrence,
-        stripped.zone_change_occurrence
-    );
+    assert_eq!(combined.event_occurrence, stripped.event_occurrence);
     assert_eq!(
         combined.condition,
         Some(event_time(TriggerCondition::DuringPlayersTurn {
@@ -29851,7 +29871,7 @@ fn grouped_graveyard_arrivals_keep_explicit_limits_separate_from_event_qualifier
         "Test",
     );
     assert!(matches!(named.mode, TriggerMode::Unknown(_)));
-    assert_eq!(named.zone_change_occurrence, None);
+    assert_eq!(named.event_occurrence, None);
 
     let moonshadow = parse_trigger_lines("Whenever one or more permanent cards are put into your graveyard from anywhere while this creature has a -1/-1 counter on it, remove a -1/-1 counter from this creature.", "Moonshadow");
     assert_eq!(moonshadow[0].mode, TriggerMode::ChangesZoneAll);
@@ -37383,21 +37403,6 @@ fn first_attack_each_turn_sets_declaration_ordinal() {
     assert_eq!(def.constraint, None);
 }
 
-#[test]
-fn first_time_during_each_opponent_turn_sets_per_opponent_constraint() {
-    // CR 603.2: the "first time during each of their turns" text is part
-    // of the trigger event, not a generic once-per-turn limit.
-    let def = parse_trigger_line(
-            "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on ~.",
-            "Valgavoth, Harrower of Souls",
-        );
-    assert_eq!(def.mode, TriggerMode::LifeLost);
-    assert_eq!(
-        def.constraint,
-        Some(TriggerConstraint::OncePerOpponentPerTurn)
-    );
-}
-
 /// CR 603.2 + CR 109.5 + CR 603.4: Tale of Katara and Toph's granted trigger keeps its
 /// "for the first time during each of your turns" qualifier: an own-turn gate in the
 /// constraint slot plus the tapped object's first-tap history as an event-time
@@ -37440,72 +37445,64 @@ fn tale_of_katara_and_toph_granted_first_tap_each_own_turn() {
     );
 }
 
-/// The own-turn qualifier leaves its siblings alone: "for the first time each turn"
-/// (Attended Healer) keeps its firing limit, and "during each of their turns"
-/// (Valgavoth) keeps its per-opponent limit, neither gaining a condition.
+/// First events and printed firing limits use different gates.
 #[test]
-fn first_time_own_turn_leaves_each_turn_and_their_turns_unchanged() {
-    let healer = parse_trigger_line(
-        "Whenever you gain life for the first time each turn, create a 1/1 white Cat creature token.",
-        "Attended Healer",
-    );
-    assert_eq!(healer.mode, TriggerMode::LifeGained);
-    assert_eq!(
-        healer.constraint,
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering
-        })
-    );
-    assert_eq!(healer.condition, None);
-
-    let valgavoth = parse_trigger_line(
-        "Whenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.",
-        "Valgavoth, Harrower of Souls",
-    );
-    assert_eq!(valgavoth.mode, TriggerMode::LifeLost);
-    assert_eq!(
-        valgavoth.constraint,
-        Some(TriggerConstraint::OncePerOpponentPerTurn)
-    );
-    assert_eq!(valgavoth.condition, None);
-    // Reach guard: the printed short name "Valgavoth" is a self-reference.
-    let execute = valgavoth.execute.as_deref().expect("Valgavoth's effect");
-    assert!(
-        matches!(
-            &*execute.effect,
-            Effect::PutCounter {
-                target: TargetFilter::SelfRef,
-                ..
+fn life_trigger_occurrences_and_limits() {
+    for (name, text, kind, subtypes, mode, levels) in [
+        ("Attended Healer", "Whenever you gain life for the first time each turn, create a 1/1 white Cat creature token.\n{2}{W}: Another target Cleric gains lifelink until end of turn.", "Creature", &["Kor", "Cleric"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Cat Collector", "When this creature enters, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nWhenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.", "Creature", &["Human", "Citizen"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Cleric of Life's Bond", "Whenever another Cleric you control enters, you gain 1 life.\nWhenever you gain life for the first time each turn, put a +1/+1 counter on this creature.", "Creature", &["Vampire", "Cleric"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Deathless Knight", "Haste\nWhen you gain life for the first time each turn, return this card from your graveyard to your hand.", "Creature", &["Skeleton", "Knight"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Gonti's Machinations", "Whenever you lose life for the first time each turn, you get {E}. (You get an energy counter. Damage causes loss of life.)\nPay {E}{E}, Sacrifice this enchantment: Each opponent loses 3 life. You gain life equal to the life lost this way.", "Enchantment", &[][..], TriggerMode::LifeLost, &[0][..]),
+        ("Gourmand's Talent", "(Gain the next level as a sorcery to add its ability.)\nDuring your turn, artifacts you control are Foods in addition to their other types and have \"{2}, {T}, Sacrifice this artifact: You gain 3 life.\"\n{2}{G}: Level 2\nWhenever you gain life for the first time each turn, create a 3/3 green Raccoon creature token.\n{3}{G}: Level 3\nWhenever you gain life for the first time each turn, put a +1/+1 counter on each creature you control.", "Enchantment", &["Class"][..], TriggerMode::LifeGained, &[2, 3][..]),
+        ("Intermediate Chirography", "(Gain the next level as a sorcery to add its ability.)\nWhen this Class enters, create a 2/1 white and black Inkling creature token with flying.\n{1}{B}: Level 2\nWhenever you lose life for the first time each turn, put a +1/+1 counter on target creature you control.\n{2}{B}: Level 3\nAt the beginning of each end step, if a modified creature died under your control this turn, create a 2/1 white and black Inkling creature token with flying. (Equipment, Auras you control, and counters are modifications.)", "Enchantment", &["Class"][..], TriggerMode::LifeLost, &[2][..]),
+        ("Leech Collector", "Whenever you gain life for the first time each turn, this creature becomes prepared. (While it's prepared, you may cast a copy of its spell. Doing so unprepares it.)", "Creature", &["Human", "Warlock"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Valgavoth, Harrower of Souls", "Flying\nWard—Pay 2 life.\nWhenever an opponent loses life for the first time during each of their turns, put a +1/+1 counter on Valgavoth and draw a card.", "Creature", &["Elder", "Demon"][..], TriggerMode::LifeLost, &[0][..]),
+        ("Vanguard Seraph", "Flying\nWhenever you gain life for the first time each turn, surveil 1. (Look at the top card of your library. You may put it into your graveyard.)", "Creature", &["Angel", "Warrior"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Vengeful Warchief", "Whenever you lose life for the first time each turn, put a +1/+1 counter on this creature. (Damage causes loss of life.)", "Creature", &["Orc", "Warrior"][..], TriggerMode::LifeLost, &[0][..]),
+        ("Bloombrute", "Whenever you gain life, draw a card. This ability triggers only once each turn.\n{4}{G}{W}: Target creature gains trample and lifelink until end of turn.", "Creature", &["Plant", "Elemental"][..], TriggerMode::LifeGained, &[0][..]),
+        ("Kwia Vigorbloom", "Flying, vigilance, lifelink, ward {2}\nWhenever you gain life, create a colorless artifact token named Lotus with \"{T}, Sacrifice this token: Add three mana of any one color.\" This ability triggers only once each turn.", "Creature", &["Elder", "Sphinx"][..], TriggerMode::LifeGained, &[0][..]),
+    ] {
+        let subtypes: Vec<String> = subtypes.iter().copied().map(String::from).collect();
+        let parsed = parse_oracle_text(text, name, &[], &[kind.into()], &subtypes);
+        let triggers: Vec<_> = parsed.triggers.iter().filter(|t| t.mode == mode).collect();
+        assert_eq!(triggers.len(), levels.len(), "{name}");
+        for (t, &level) in triggers.into_iter().zip(levels) {
+            assert_no_unimplemented(t.execute.as_deref().unwrap());
+            assert!(!t.optional);
+            if name == "Valgavoth, Harrower of Souls" {
+                assert!(matches!(&t.valid_target, Some(TargetFilter::Typed(TypedFilter { controller: Some(ControllerRef::Opponent), .. }))));
+            } else {
+                assert_eq!(t.valid_target, Some(TargetFilter::Controller), "{name}");
             }
-        ),
-        "the counter goes on Valgavoth itself, got {:?}",
-        execute.effect
-    );
+            if matches!(name, "Bloombrute" | "Kwia Vigorbloom") {
+                assert_eq!(t.event_occurrence, None);
+                assert_eq!(t.constraint, Some(TriggerConstraint::OncePerTurn { spent_by: TriggerLimitSpend::Triggering }));
+                continue;
+            }
+            assert_eq!(t.event_occurrence, Some(EventOccurrence::FirstEachTurn), "{name}");
+            assert_eq!(t.constraint, (name == "Cat Collector").then_some(TriggerConstraint::OnlyDuringYourTurn));
+            let condition = match name {
+                "Valgavoth, Harrower of Souls" => Some(TriggerCondition::EventTime {
+                    condition: Box::new(TriggerCondition::DuringPlayersTurn { player: PlayerFilter::TriggeringPlayer }),
+                }),
+                _ if level > 0 => Some(TriggerCondition::ClassLevelGE { level }),
+                _ => None,
+            };
+            assert_eq!(t.condition, condition, "{name}");
+        }
+    }
 }
 
-/// Coverage honesty: no first-life-gain history exists, so Cat Collector's
-/// "for the first time during each of your turns" is a strict failure instead of a
-/// trigger that drops the qualifier and fires on every life gain. Ajani's
-/// Pridemate's printed "Whenever you gain life" is the positive control.
+/// An ordinary life gain has no occurrence restriction.
 #[test]
-fn first_time_own_turn_without_history_is_strict_failure() {
-    let fenced = parse_trigger_line(
-        "Whenever you gain life for the first time during each of your turns, create a 1/1 white Cat creature token.",
-        "Cat Collector",
-    );
-    assert!(
-        matches!(fenced.mode, TriggerMode::Unknown(_)),
-        "an unsupported own-turn first-time event must not parse as a live trigger, got {:?}",
-        fenced.mode
-    );
-    // Reach guard: a printed unqualified life-gain head (Ajani's Pridemate) is a
-    // live life-gain trigger, so the strict failure comes from the qualifier's
-    // lowering, not from the head.
+fn life_gain_without_a_limit() {
     let unqualified = parse_trigger_line(
         "Whenever you gain life, put a +1/+1 counter on this creature.",
         "Ajani's Pridemate",
     );
     assert_eq!(unqualified.mode, TriggerMode::LifeGained);
+    assert_eq!(unqualified.event_occurrence, None);
     let execute = unqualified.execute.as_deref().expect("Pridemate's effect");
     assert_eq!(
         *execute.effect,
@@ -37622,34 +37619,6 @@ fn mighty_servant_becomes_crewed_parses_with_once_per_turn() {
     assert_eq!(def.mode, TriggerMode::BecomesCrewed);
     assert_eq!(
         def.constraint,
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering
-        })
-    );
-}
-
-#[test]
-fn gourmand_talent_two_triggers_both_constrained() {
-    // D5 #4: Gourmand's Talent has two separate life-gain triggers. Each must
-    // carry OncePerTurn independently; runtime trig_idx (ordinal in the trigger
-    // list) keys the OncePerTurn state distinctly, so independent parse →
-    // independent runtime tracking.
-    let first = parse_trigger_line(
-        "Whenever you gain life for the first time each turn, draw a card.",
-        "Gourmand's Talent",
-    );
-    let second = parse_trigger_line(
-        "Whenever you gain life for the first time each turn, create a Food token.",
-        "Gourmand's Talent",
-    );
-    assert_eq!(
-        first.constraint,
-        Some(TriggerConstraint::OncePerTurn {
-            spent_by: TriggerLimitSpend::Triggering
-        })
-    );
-    assert_eq!(
-        second.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::Triggering
         })
@@ -45212,28 +45181,68 @@ fn card_parking_hand_reveal_is_a_chosen_object_boundary_for_the_event_source_lif
     ));
 
     // (iii) Sibling pin where the new stop fires with no liftable consumer after
-    // it: Armored Kincaller lowers exactly as before.
+    // it: Kitesail Freebooter's pick keeps its own referent.
+    let freebooter = parse_trigger_line(
+        "When this creature enters, target opponent reveals their hand. You choose a noncreature, nonland card from it. Exile that card until this creature leaves the battlefield.",
+        "Kitesail Freebooter",
+    );
+    let freebooter_exec = freebooter.execute.as_deref().expect("execute");
+    assert!(effect_parks_reveal_card_choice(&freebooter_exec.effect));
+    let exile = freebooter_exec.sub_ability.as_deref().expect("the exile");
+    assert!(
+        matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{:?}",
+        exile.effect
+    );
+
+    // CR 701.20a: Armored Kincaller picks one Dinosaur card and reveals it.
     let kincaller = parse_trigger_line(
         "When this creature enters, you may reveal a Dinosaur card from your hand. If you do or if you control another Dinosaur, you gain 3 life.",
         "Armored Kincaller",
     );
-    let kincaller_exec = kincaller.execute.as_deref().expect("execute");
-    assert!(effect_parks_reveal_card_choice(&kincaller_exec.effect));
-    assert!(matches!(
-        &*kincaller_exec.effect,
-        Effect::RevealHand {
-            target: TargetFilter::Controller,
-            ..
-        }
-    ));
-    let base_kincaller: serde_json::Value = serde_json::from_str(
-        r#"{"kind":"Spell","effect":{"type":"RevealHand","target":{"type":"Controller"},"card_filter":{"type":"Typed","type_filters":[{"Subtype":"Dinosaur"}],"controller":null,"properties":[]},"count":null,"reveal":true},"cost":null,"sub_ability":{"kind":"Spell","effect":{"type":"GainLife","amount":{"type":"Fixed","value":3}},"cost":null,"sub_ability":null,"duration":null,"description":null,"target_prompt":null,"condition":{"type":"Or","conditions":[{"type":"EffectOutcome","signal":"OptionalEffectPerformed"},{"type":"QuantityCheck","lhs":{"type":"Ref","qty":{"type":"ObjectCount","filter":{"type":"Typed","type_filters":[{"Subtype":"Dinosaur"}],"controller":"You","properties":[{"type":"Another"},{"type":"InZone","zone":"Battlefield"}]}}},"comparator":"GE","rhs":{"type":"Fixed","value":1}}]},"optional_targeting":false,"optional":false,"forward_result":false,"sub_link":"SequentialSibling"},"duration":null,"description":null,"target_prompt":null,"condition":null,"optional_targeting":false,"optional":true,"forward_result":false}"#,
-    )
-    .expect("base Kincaller JSON");
-    assert_eq!(
-        serde_json::to_value(kincaller_exec).expect("serialize"),
-        base_kincaller,
-        "Armored Kincaller's lowered trigger is unchanged"
+    let pick = kincaller.execute.as_deref().expect("execute");
+    assert!(pick.optional);
+    assert!(
+        matches!(
+            &*pick.effect,
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Hand,
+                filter: Some(TargetFilter::Typed(typed)),
+                ..
+            } if typed.type_filters == [TypeFilter::Subtype("Dinosaur".to_string())]
+        ),
+        "{:?}",
+        pick.effect
+    );
+    let reveal = pick.sub_ability.as_deref().expect("the reveal");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{:?}",
+        reveal.effect
+    );
+    let gain = reveal.sub_ability.as_deref().expect("the life gain");
+    assert!(
+        matches!(&*gain.effect, Effect::GainLife { .. }),
+        "{:?}",
+        gain.effect
+    );
+    assert!(
+        matches!(&gain.condition, Some(AbilityCondition::Or { conditions }) if conditions.len() == 2),
+        "{:?}",
+        gain.condition
     );
 
     // (iv) Predicate units: the new arm keys on card-parking, not on "is a

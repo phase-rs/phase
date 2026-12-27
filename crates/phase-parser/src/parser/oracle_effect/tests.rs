@@ -27372,6 +27372,7 @@ fn optional_target_fixup_declines_a_context_reference_target() {
     // quantifier cannot govern a target phrase here.
     let mut context_ref = parsed_clause(Effect::Regenerate {
         target: TargetFilter::SelfRef,
+        scope: crate::types::ability::EffectScope::Single,
     });
     apply_optional_target_fixup(&mut context_ref, "Up to one target creature gets +1/+1.");
     assert!(context_ref.multi_target.is_none());
@@ -30610,18 +30611,27 @@ fn kaalia_zenith_seeker_reveal_list_keeps_every_listed_type() {
         destination,
         rest_destination,
         rest_order,
+        constraint,
         ..
     } = &*def.effect
     else {
         panic!("expected Effect::Dig, got {:?}", def.effect);
     };
     assert_eq!(*count, QuantityExpr::Fixed { value: 6 });
-    assert_eq!(*keep_count, Some(1));
-    assert!(*up_to, "\"you may reveal\" is an optional (up to one) pick");
+    assert_eq!(*keep_count, Some(3));
+    assert!(*up_to, "\"you may reveal\" is optional");
     assert!(*reveal, "the instruction reveals the cards publicly");
     assert_eq!(*destination, Some(Zone::Hand));
     assert_eq!(*rest_destination, Some(Zone::Library));
     assert_eq!(*rest_order, DigRestOrder::Random);
+    assert!(
+        matches!(
+            constraint,
+            Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter { filters })
+                if filters.len() == 3
+        ),
+        "one slot per listed type, got {constraint:?}"
+    );
 
     let TargetFilter::Or { filters } = filter else {
         panic!("the reveal list must fold into one union filter (issue #8068), got {filter:?}");
@@ -39742,24 +39752,47 @@ fn parse_optional_exile_from_revealed_hand_preserves_nonland_filter() {
     assert!(!exile.optional);
 }
 
-#[test]
-fn parse_reveal_a_card_from_your_hand_sets_any_card_filter() {
-    let def = parse_effect_chain("Reveal a card from your hand.", AbilityKind::Spell);
-
-    let Effect::RevealHand {
-        target,
-        card_filter,
+/// The card filter of a one-card own-hand reveal (`None` is any card): a
+/// mandatory direct pick from the controller's hand, then a reveal of the picked
+/// card only.
+#[track_caller]
+fn own_hand_pick_filter(def: &AbilityDefinition) -> Option<TargetFilter> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        zone: Zone::Hand,
+        zone_owner: ZoneOwner::Controller,
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        filter,
         ..
     } = &*def.effect
     else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
+        panic!("expected a hand pick, got {:?}", def.effect);
     };
-    assert_eq!(*target, TargetFilter::Controller);
-    assert_eq!(
-        *card_filter,
-        TargetFilter::Any,
-        "singular hand reveal must let the player choose any hand card"
+    let reveal = def.sub_ability.as_deref().expect("the pick is revealed");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{:?}",
+        reveal.effect
     );
+    filter.clone()
+}
+
+#[test]
+fn parse_reveal_a_card_from_your_hand_sets_any_card_filter() {
+    for text in [
+        "Reveal a card from your hand.",
+        "Reveal a card in your hand.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(own_hand_pick_filter(&def), None, "{text}");
+    }
 }
 
 #[test]
@@ -39786,43 +39819,62 @@ fn parse_reveal_a_card_from_target_opponents_hand_preserves_hand_owner() {
 }
 
 #[test]
-fn parse_eladamri_hand_mode_reveal_sets_any_card_filter() {
-    let def = parse_effect_chain(
-            "Reveal a card from your hand. If it's a creature card, you may put it onto the battlefield.",
-            AbilityKind::Activated,
-        );
-
-    let Effect::RevealHand {
-        target,
-        card_filter,
-        ..
-    } = &*def.effect
-    else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
-    };
-    assert_eq!(*target, TargetFilter::Controller);
-    assert_eq!(*card_filter, TargetFilter::Any);
-}
-
-#[test]
 fn parse_reveal_creature_card_from_your_hand_sets_creature_filter() {
     let def = parse_effect_chain("Reveal a creature card from your hand.", AbilityKind::Spell);
 
-    let Effect::RevealHand {
-        target,
-        card_filter,
-        ..
-    } = &*def.effect
-    else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
-    };
-    assert_eq!(*target, TargetFilter::Controller);
+    let card_filter = own_hand_pick_filter(&def);
     assert!(
         matches!(
-            card_filter,
-            TargetFilter::Typed(tf) if tf.type_filters.contains(&TypeFilter::Creature)
+            &card_filter,
+            Some(TargetFilter::Typed(tf)) if tf.type_filters.contains(&TypeFilter::Creature)
         ),
         "typed singular hand reveal must preserve the card filter, got {card_filter:?}"
+    );
+}
+
+/// CR 701.20a: "at random" is one random card; a tail the parser can't read is
+/// a gap, never a whole-hand reveal; another player's hand keeps its route.
+#[test]
+fn own_hand_single_reveal_boundaries() {
+    let random = parse_effect_chain(
+        "Reveal a card from your hand at random.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            &*random.effect,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                count: Some(QuantityExpr::Fixed { value: 1 }),
+                selection: CardSelectionMode::Random,
+                ..
+            }
+        ),
+        "{:?}",
+        random.effect
+    );
+
+    let unread = count_slot_effects("Reveal a card in your hand, covering the artist credit.");
+    assert!(unread.iter().any(is_gap), "{unread:?}");
+    assert!(
+        !unread
+            .iter()
+            .any(|e| matches!(e, Effect::RevealHand { .. } | Effect::ChooseFromZone { .. })),
+        "{unread:?}"
+    );
+
+    let theirs = count_slot_effects("Target player reveals a card from their hand.");
+    assert!(
+        matches!(&theirs[0], Effect::RevealHand { .. }),
+        "{theirs:?}"
+    );
+
+    let either_type = count_slot_effects("Reveal an Island or Swamp card from your hand.");
+    assert!(
+        !either_type
+            .iter()
+            .any(|e| matches!(e, Effect::ChooseOneOf { .. })),
+        "one reveal of either type is not a branch choice: {either_type:?}"
     );
 }
 
@@ -43207,7 +43259,7 @@ fn seek_land_and_nonland_cards_lowers_to_chain() {
 fn choose_from_sentence_bare_card_from_it_is_any_card() {
     let mut ctx = ParseContext::default();
     let filter = parse_choose_filter_from_sentence("that player exiles a card from it", &mut ctx);
-    assert_eq!(filter, TargetFilter::Any);
+    assert_eq!(filter, Some(TargetFilter::Any));
     assert!(
         ctx.diagnostics.is_empty(),
         "bare card choice should not emit target fallback diagnostics: {:?}",
@@ -43284,7 +43336,7 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
     assert!(
         matches!(
             &filter,
-            TargetFilter::Typed(tf)
+            Some(TargetFilter::Typed(tf))
                 if tf.type_filters.iter().any(|t| matches!(t, TypeFilter::Non(inner) if **inner == TypeFilter::Land))
                 && tf.properties.iter().any(|p| matches!(
                     p,
@@ -43296,6 +43348,240 @@ fn parse_choose_filter_merges_trailing_cmc_suffix() {
         ),
         "expected nonland + CMC<=2, got {filter:?}"
     );
+}
+
+/// CR 202.3 + CR 608.2d: with only an article before "card from it", a trailing restriction
+/// qualifies the noun "card"; with no restriction every card in the pool is a legal choice.
+#[test]
+fn parse_choose_filter_bare_article_restriction_qualifies_card() {
+    let card_with_mana_value_at_least = |value| {
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: QuantityExpr::Fixed { value },
+        }]))
+    };
+    for (lower, expected) in [
+        // Appetite for Brains
+        (
+            "you choose a card from it with mana value 4 or greater and exile that card",
+            card_with_mana_value_at_least(4),
+        ),
+        // Pelakka Predation
+        (
+            "you choose a card from it with mana value 3 or greater",
+            card_with_mana_value_at_least(3),
+        ),
+        // Coercion
+        ("you choose a card from it", TargetFilter::Any),
+        // Break Expectations: digital only, and no printed card has this wording. The nearest
+        // printed card is Coercion, above.
+        (
+            "you choose a card from among those cards",
+            TargetFilter::Typed(TypedFilter::card()),
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        assert_eq!(
+            parse_choose_filter(lower, &mut ctx),
+            Some(expected),
+            "{lower:?}"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{lower:?} must parse without diagnostics: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2d: a restriction this parser can't read has no filter, so no card may be offered by it.
+#[test]
+fn parse_choose_filter_refuses_an_unread_restriction() {
+    for (lower, unread) in [
+        // Sly Spy
+        (
+            "you choose a card from it with the longest name",
+            "with the longest name",
+        ),
+        // Lobotomy
+        (
+            "you choose a card other than a basic land card from it",
+            "other than a basic land",
+        ),
+    ] {
+        let mut ctx = ParseContext::default();
+        // The second pass guards against `push_diagnostic` dropping the repeated diagnostic.
+        for pass in 0..2 {
+            assert_eq!(
+                parse_choose_filter(lower, &mut ctx),
+                None,
+                "{lower:?} {pass}"
+            );
+        }
+        assert!(
+            ctx.diagnostics.iter().any(|diagnostic| matches!(
+                diagnostic,
+                OracleDiagnostic::TargetFallback { text, .. } if text == unread
+            )),
+            "{lower:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// Every printed descriptor before "card from it" except "a card other than a basic land"
+/// (Lobotomy, Double Cross) is read in full, so none of these cards is refused.
+#[test]
+fn parse_choose_filter_reads_every_printed_hand_descriptor() {
+    for descriptor in [
+        "a nonland",                                // Thoughtseize
+        "a nonland permanent",                      // Auntie's Sentence
+        "an instant or sorcery",                    // Collective Brutality
+        "a noncreature, nonland",                   // Duress
+        "a creature or planeswalker",               // Despise
+        "a green or white creature",                // Lifebane Zombie
+        "a spirit or arcane",                       // Psychic Spear
+        "an artifact, instant, or sorcery",         // Nimble Larcenist
+        "a creature, enchantment, or planeswalker", // Extract the Truth
+        "a creature or battle",                     // Traumatic Revelation
+        "a nonbasic land",                          // Encroach
+        "a nonlegendary, nonland",                  // Lay Bare the Heart
+        "an artifact or creature",                  // Divest
+        "a noncreature",                            // Entomber Exarch
+        "an artifact",                              // Shattered Dreams
+        "a creature",                               // Ostracize
+    ] {
+        let mut ctx = ParseContext::default();
+        let filter =
+            parse_choose_filter(&format!("you choose {descriptor} card from it"), &mut ctx);
+        assert!(
+            filter.is_some_and(|filter| !is_unrestricted_card_filter(&filter)),
+            "{descriptor:?} must be read"
+        );
+        assert!(
+            ctx.diagnostics.is_empty(),
+            "{descriptor:?}: {:?}",
+            ctx.diagnostics
+        );
+    }
+}
+
+/// CR 608.2c + CR 608.2d: an unread restriction makes the reveal choice, and every clause that
+/// reads the chosen card, an explicit gap. The reveal and independent instructions stay.
+#[test]
+fn unread_reveal_choice_gaps_the_choice_and_its_consumers() {
+    let gap = |node: &AbilityDefinition| {
+        unimplemented_name(node).map(|name| {
+            (
+                name.to_string(),
+                node.effect.unimplemented_description().unwrap().to_string(),
+            )
+        })
+    };
+    let owned = |name: &str, text: &str| Some((name.to_string(), text.to_string()));
+
+    let sly_spy = parse_named_face(
+        "Whenever this creature deals combat damage to a player, that player reveals their hand. You choose a card from it with the longest name. That player discards that card.",
+        "Sly Spy",
+        &["Creature"],
+    );
+    let root = sly_spy.triggers[0].execute.as_deref().expect("execute");
+    let nodes = chain_nodes(root);
+    assert_eq!(nodes.len(), 3, "{root:#?}");
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            target: TargetFilter::TriggeringPlayer,
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| !parks_reveal_choice(node)));
+    assert_eq!(
+        gap(nodes[1]),
+        owned(
+            "reveal_choice_card_filter",
+            "You choose a card from it with the longest name"
+        )
+    );
+    assert_eq!(
+        gap(nodes[2]),
+        owned("unbound_reveal_choice", "That player discards that card")
+    );
+
+    let lobotomy = parse_named_face(
+        "Target player reveals their hand, then you choose a card other than a basic land card from it. Search that player's graveyard, hand, and library for all cards with the same name as the chosen card and exile them. Then that player shuffles.",
+        "Lobotomy",
+        &["Sorcery"],
+    );
+    let root = &lobotomy.abilities[0];
+    let nodes = chain_nodes(root);
+    assert!(matches!(
+        &*nodes[0].effect,
+        Effect::RevealHand {
+            card_filter: TargetFilter::None,
+            reveal: true,
+            ..
+        }
+    ));
+    assert!(nodes.iter().all(|node| {
+        !parks_reveal_choice(node) && !matches!(&*node.effect, Effect::ChangeZone { .. })
+    }));
+    let names: Vec<_> = nodes
+        .iter()
+        .filter_map(|node| unimplemented_name(node))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "reveal_choice_card_filter",
+            "unparsed_verb_arguments",
+            "unbound_reveal_choice"
+        ],
+        "{root:#?}"
+    );
+    // The shuffle doesn't read the chosen card.
+    assert!(matches!(
+        &*nodes.last().unwrap().effect,
+        Effect::Shuffle { .. }
+    ));
+
+    // No printed card has an unread restriction in the fused form (nearest: Biting-Palm Ninja)
+    // or in a choose clause away from its reveal (nearest: Thought Prison); both callers refuse
+    // through the same gap.
+    let fused = parse_effect_chain(
+        "That player reveals their hand and you choose a card from it with the longest name. Exile that card.",
+        AbilityKind::Spell,
+    );
+    let names: Vec<_> = chain_nodes(&fused)
+        .into_iter()
+        .filter_map(unimplemented_name)
+        .collect();
+    assert_eq!(
+        names,
+        ["reveal_choice_card_filter", "unbound_reveal_choice"],
+        "{fused:#?}"
+    );
+    assert!(matches!(
+        parse_effect("choose a card from it with the longest name"),
+        Effect::Unimplemented { ref name, .. } if name == "reveal_choice_card_filter"
+    ));
+
+    // Controls: the same shapes with a readable restriction, or none, keep an executable choice
+    // and consumer.
+    for (name, text) in [
+        ("Appetite for Brains", "Target opponent reveals their hand. You choose a card from it with mana value 4 or greater and exile that card."),
+        ("Inquisition of Kozilek", "Target player reveals their hand. You choose a nonland card from it with mana value 3 or less. That player discards that card."),
+        ("Coercion", "Target opponent reveals their hand. You choose a card from it. That player discards that card."),
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        let nodes = chain_nodes(&def);
+        assert_eq!(nodes.len(), 2, "{name}: {def:#?}");
+        assert!(parks_reveal_choice(nodes[0]), "{name}");
+        assert!(nodes.iter().all(|node| unimplemented_name(node).is_none()), "{name}");
+        assert_eq!(nodes[1].effect.target_filter(), Some(&TargetFilter::ParentTarget), "{name}");
+    }
 }
 
 #[test]
@@ -57232,6 +57518,217 @@ fn effect_for_each_opponent_exile_up_to_one_preserves_optional_fanout_slots() {
         }
         other => panic!("expected ChangeZone TargetPlayer permanent, got {other:?}"),
     }
+}
+
+const WINDGRACES_JUDGMENT: &str =
+    "For any number of opponents, destroy target nonland permanent that player controls.";
+
+/// CR 107.1c + CR 601.2c: "any number of opponents" announces zero or one
+/// target for each opponent.
+fn assert_any_number_of_opponents_target_fanout(def: &AbilityDefinition) {
+    let Effect::Destroy {
+        target: TargetFilter::Typed(target),
+        ..
+    } = &*def.effect
+    else {
+        panic!("expected a destroy instruction, got {:?}", def.effect);
+    };
+    assert_eq!(
+        target.type_filters,
+        [
+            TypeFilter::Permanent,
+            TypeFilter::Non(Box::new(TypeFilter::Land))
+        ]
+    );
+    assert_eq!(target.controller, Some(ControllerRef::TargetPlayer));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::bounded(
+            0,
+            QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            },
+        ))
+    );
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.player_scope, None);
+    assert_eq!(def.sub_ability, None);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_parser_shape() {
+    let parsed = parse_oracle_text(
+        WINDGRACES_JUDGMENT,
+        "Windgrace's Judgment",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one spell ability: {parsed:#?}");
+    };
+    assert_any_number_of_opponents_target_fanout(ability);
+    assert_eq!(parsed.parse_warnings, []);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_stays_one_clause() {
+    assert_eq!(
+        super::sequence::split_clause_sequence(WINDGRACES_JUDGMENT).len(),
+        1
+    );
+}
+
+/// SYNTHETIC: no printed card gives this head a counted or further-restricted
+/// target. The nearest are Windgrace's Judgment, whose text is the reach guard,
+/// and, for "without reminder text", The Gaming Explainer's "For each player"
+/// ability.
+#[test]
+fn any_number_of_opponents_target_fanout_rejects_unsupported_bodies() {
+    assert_any_number_of_opponents_target_fanout(&parse_effect_chain(
+        WINDGRACES_JUDGMENT,
+        AbilityKind::Spell,
+    ));
+    for body in [
+        "destroy two target nonland permanents that player controls.",
+        "destroy up to one target nonland permanent that player controls.",
+        "destroy target nonland permanent that player controls without reminder text.",
+    ] {
+        let def = parse_effect_chain(
+            &format!("For any number of opponents, {body}"),
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::Unimplemented { name, .. } if name == "each_player_target_fanout"
+            ),
+            "{body}: {def:#?}"
+        );
+        assert_eq!(def.multi_target, None, "{body}");
+        assert_eq!(def.repeat_for, None, "{body}");
+        assert_eq!(def.sub_ability, None, "{body}");
+    }
+}
+
+/// The `copier` of every spell copy `text` creates.
+fn copy_spell_copiers(name: &str, core_type: &str, text: &str) -> Vec<Option<ControllerRef>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let mut copiers = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(ability) = node {
+            if let Effect::CopySpell { copier, .. } = &*ability.effect {
+                copiers.push(copier.clone());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    copiers
+}
+
+/// CR 707.10: "that player copies it" puts the copy on the stack under the
+/// player whose spell triggered the ability.
+#[test]
+fn that_player_copies_names_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Precursor Golem",
+            "Creature",
+            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+        ),
+        (
+            "Bonus Round",
+            "Sorcery",
+            "Until end of turn, whenever a player casts an instant or sorcery spell, that player copies it and may choose new targets for the copy.",
+        ),
+        (
+            "Mirrorwing Dragon",
+            "Creature",
+            "Flying\nWhenever a player casts an instant or sorcery spell that targets only this creature, that player copies that spell for each other creature they control that the spell could target. Each copy targets a different one of those creatures.",
+        ),
+        (
+            "Glimmervoid Basin",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell with a single target, that player copies that spell for each other spell, permanent, card not on the battlefield, and/or player the spell could target. Each copy targets a different one of them.\nWhenever chaos ensues, choose target creature. Each player except that creature's controller creates a token that's a copy of that creature.",
+        ),
+        (
+            "Izzet Steam Maze",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
+        ),
+    ] {
+        assert_eq!(
+            copy_spell_copiers(name, core_type, text),
+            [Some(ControllerRef::TriggeringPlayer)],
+            "{name}"
+        );
+    }
+}
+
+/// A copy whose printed copier is not the triggering player keeps no copier:
+/// Chain of Smog's is its target player, and Hive Mind's is each other player.
+#[test]
+fn other_copy_subjects_do_not_name_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Chain of Smog",
+            "Sorcery",
+            "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.",
+        ),
+        (
+            "Hive Mind",
+            "Enchantment",
+            "Whenever a player casts an instant or sorcery spell, each other player copies that spell. Each of those players may choose new targets for their copy.",
+        ),
+    ] {
+        assert_eq!(copy_spell_copiers(name, core_type, text), [None], "{name}");
+    }
+}
+
+/// CR 707.10 + CR 707.12: Eye of the Storm's "that player copies" follows its
+/// exile instruction, and its cast rider stays unsupported.
+#[test]
+fn eye_of_the_storm_copy_after_the_exile_names_the_triggering_player() {
+    let parsed = parse_oracle_text(
+        "Whenever a player casts an instant or sorcery card, exile it. Then that player copies each instant or sorcery card exiled with this enchantment. For each copy, the player may cast the copy without paying its mana cost.",
+        "Eye of the Storm",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger: {parsed:#?}");
+    };
+    let exile = trigger.execute.as_deref().expect("the trigger's body");
+    assert!(
+        matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        ),
+        "{exile:#?}"
+    );
+    let copy = exile.sub_ability.as_deref().expect("the copy instruction");
+    let Effect::CopySpell { copier, .. } = &*copy.effect else {
+        panic!("expected a copy instruction: {copy:#?}");
+    };
+    assert_eq!(copier, &Some(ControllerRef::TriggeringPlayer));
+    let rider = copy.sub_ability.as_deref().expect("the cast rider");
+    assert!(
+        matches!(&*rider.effect, Effect::Unimplemented { .. }),
+        "{rider:#?}"
+    );
 }
 
 #[test]
@@ -72608,6 +73105,65 @@ fn put_zone_change_lifts_transformed_and_finality_counter_suffix() {
             );
         }
         other => panic!("expected ChangeZone, got {other:?}"),
+    }
+}
+
+/// CR 109.2a + CR 122.6 — SHAPE: the put clause reads an entry-counter rider
+/// only after the destination. A "with a <kind> counter on it" phrase before
+/// it describes which card moves, like the dig keep's filter-side phrase
+/// (`sequence::tests::dig_keep_entry_counters_ignores_filter_side_and_non_battlefield`).
+///
+/// The two clauses are the whole printed class: Karn, Scion of Urza's "−1: Put
+/// a card you own with a silver counter on it from exile into your hand." and
+/// Imbraham, Dean of Theory's "Then you may put a card you own in exile with a
+/// study counter on it into your hand.", each as the put parser receives it.
+/// The rider after the destination stays lifted:
+/// `put_zone_change_lifts_with_counters_suffix`.
+#[test]
+fn put_zone_change_reads_entry_counters_only_after_the_destination() {
+    for (text, kind) in [
+        (
+            "put a card you own with a silver counter on it from exile into your hand",
+            "silver",
+        ),
+        (
+            "put a card you own in exile with a study counter on it into your hand",
+            "study",
+        ),
+    ] {
+        let lower = text.to_lowercase();
+        let effect = try_parse_put_zone_change(&lower, text).expect("the put clause parses");
+        let Effect::ChangeZone {
+            destination,
+            target,
+            enter_with_counters,
+            ..
+        } = effect
+        else {
+            panic!("expected ChangeZone for {text:?}, got {effect:?}");
+        };
+        assert_eq!(destination, Zone::Hand, "{text}");
+        // Reach guard: the phrase was read, as a property of the moved card.
+        let TargetFilter::Typed(typed) = &target else {
+            panic!("expected a typed card filter for {text:?}, got {target:?}");
+        };
+        assert!(
+            typed.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(CounterType::Generic(name)),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                } if name == kind
+            )),
+            "{text}: the {kind}-counter qualifier stays on the filter, got {:?}",
+            typed.properties
+        );
+        // CR 122.2: the card reaches the hand with no counters; this clause adds none.
+        assert!(
+            enter_with_counters.is_empty(),
+            "{text}: a filter-side counter is not an entry rider, got {enter_with_counters:?}"
+        );
     }
 }
 
@@ -113187,7 +113743,7 @@ fn counted_hand_reveal_shapes() {
     );
     let single = count_slot_effects("Reveal a card from your hand.");
     assert!(
-        matches!(&single[0], Effect::RevealHand { count: None, .. }),
+        matches!(&single[0], Effect::ChooseFromZone { count: 1, .. }),
         "{single:?}"
     );
 
@@ -121655,30 +122211,65 @@ fn undercity_plague_sacrifice_is_scoped_to_target_player() {
     assert_eq!(legs[0].controller, Some(ControllerRef::TargetPlayer));
 }
 
-/// CR 608.2c + CR 701.21a: Nicol Bolas, Planeswalker's −9 "That player or that
-/// planeswalker's controller ... then sacrifices seven permanents" is the
-/// player declared by the damage node, the same one its discard reads.
+/// SHAPE. CR 608.2c + CR 109.4: "that player or that planeswalker's controller"
+/// as an acting subject is the parent target's controller, which answers for a
+/// player target and for a planeswalker target. The declared player names no one
+/// for a planeswalker. Nicol Bolas's elided "then sacrifices" (CR 701.21a)
+/// carries the same player.
 #[test]
-fn nicol_bolas_minus_nine_sacrifice_is_the_declared_player() {
-    let parsed = parse_oracle_text(
-        "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice.",
-        "Nicol Bolas, Planeswalker",
-        &[],
-        &["Planeswalker".to_string()],
-        &["Bolas".to_string()],
-    );
-    let nodes = all_card_defs(&parsed);
-    let group = nodes
-        .iter()
-        .find(|d| matches!(&*d.effect, Effect::DealDamage { .. }))
-        .and_then(|d| d.declares_chosen_group)
-        .expect("the damage node declares a group");
-    let legs = typed_legs(first_sacrifice(&nodes));
-    assert_eq!(legs.len(), 1);
-    assert_eq!(
-        legs[0].controller,
-        Some(ControllerRef::DeclaredPlayer { group })
-    );
+fn player_or_planeswalker_controller_subject_is_the_parent_targets_controller() {
+    for (name, core_type, text) in [
+        ("Blightning", "Sorcery", "Blightning deals 3 damage to target player or planeswalker. That player or that planeswalker's controller discards two cards."),
+        ("Rakdos's Return", "Sorcery", "Rakdos's Return deals X damage to target opponent or planeswalker. That player or that planeswalker's controller discards X cards."),
+        ("Nicol Bolas, Planeswalker", "Planeswalker", "[+3]: Destroy target noncreature permanent.\n[\u{2212}2]: Gain control of target creature.\n[\u{2212}9]: Nicol Bolas deals 7 damage to target player or planeswalker. That player or that planeswalker's controller discards seven cards, then sacrifices seven permanents of their choice."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+        let nodes = all_card_defs(&parsed);
+        // Reach guard: the chain does announce a player, so the bare-anaphor rewrite is armed.
+        assert!(
+            nodes.iter().any(|d| matches!(&*d.effect, Effect::DealDamage { .. })
+                && d.declares_chosen_group.is_some()),
+            "{name}"
+        );
+        let discard = nodes
+            .iter()
+            .find(|d| matches!(&*d.effect, Effect::Discard { .. }))
+            .expect("a Discard node");
+        assert_eq!(
+            discard.effect.target_filter(),
+            Some(&TargetFilter::ParentTargetController),
+            "{name}"
+        );
+        if core_type == "Planeswalker" {
+            let legs = typed_legs(first_sacrifice(&nodes));
+            assert_eq!(legs.len(), 1);
+            assert_eq!(
+                legs[0].controller,
+                Some(ControllerRef::ParentTargetController)
+            );
+        }
+    }
+}
+
+/// CR 608.2c: the compound referent is not a bare "that player"; every bare one
+/// still counts, including one in the same text as the compound.
+#[test]
+fn player_anaphor_scan_skips_only_the_compound_referent() {
+    for (text, expected) in [
+        // Blightning, in both apostrophe forms.
+        ("that player or that planeswalker's controller discards two cards", false),
+        ("that player or that planeswalker\u{2019}s controller discards two cards", false),
+        // Duress.
+        ("that player discards that card", true),
+        // Chain of Plasma: its "any target" announces no player, so nothing rebinds it.
+        ("that player or that permanent's controller may discard a card", true),
+        // Quenchable Fire.
+        ("it deals an additional 3 damage to that player or planeswalker at the beginning of your next upkeep step unless that player or that planeswalker's controller pays {u} before that step", true),
+        // Flames of the Blood Hand.
+        ("if that player or that planeswalker's controller would gain life this turn, that player gains no life instead", true),
+    ] {
+        assert_eq!(has_player_anaphoric_reference(text), expected, "{text}");
+    }
 }
 
 /// CR 608.2c: the declared-player sacrifice scope does not reach zone changes.
@@ -130548,6 +131139,65 @@ fn counter_pronoun_after_targeted_exile_keeps_the_target() {
     assert_eq!(put_counter_target(counter), &TargetFilter::ParentTarget);
 }
 
+/// The card is named after the keyword action "exile" (CR 701.13a), so the
+/// self-reference normalizer must not consume its leading verb into `~`
+/// (see `mask_card_name_keyword_action`). Without that guard the spell parsed
+/// to an `Unimplemented` gap and did not exile anything.
+#[test]
+fn exile_card_exiles_nonwhite_attacking_creature_and_gains_life() {
+    let parsed = parse_oracle_text(
+        "Exile target nonwhite attacking creature. You gain life equal to its toughness.",
+        "Exile",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let spell = parsed.abilities.first().expect("the spell");
+    match &*spell.effect {
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(tf),
+            ..
+        } => {
+            assert!(
+                tf.type_filters
+                    .iter()
+                    .any(|f| matches!(f, TypeFilter::Creature)),
+                "expected a creature target filter, got {tf:?}"
+            );
+            assert!(
+                tf.properties.iter().any(|p| matches!(
+                    p,
+                    FilterProp::NotColor {
+                        color: ManaColor::White
+                    }
+                )),
+                "expected the nonwhite restriction, got {tf:?}"
+            );
+            assert!(
+                tf.properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::Attacking { .. })),
+                "expected the attacking restriction, got {tf:?}"
+            );
+        }
+        other => panic!("expected an Exile change-zone, got {other:?}"),
+    }
+    match spell.sub_ability.as_deref().map(|sub| &*sub.effect) {
+        Some(Effect::GainLife {
+            amount:
+                QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::Toughness {
+                            scope: ObjectScope::Anaphoric,
+                        },
+                },
+            ..
+        }) => {}
+        other => panic!("expected a gain-life tail, got {other:?}"),
+    }
+}
+
 /// CR 608.2c + CR 115.10a (#8119): in "damage to each <player> equal to …", a
 /// possessive "that player's" binds to each damaged player, while an explicit
 /// "target player's" count (CR 115.1) keeps its own announcement.
@@ -130816,6 +131466,74 @@ fn reveal_your_hand_names_the_controller() {
         )),
         "{ninja:#?}"
     );
+}
+
+/// phase-rs/phase#12729, CR 608.2c + CR 701.20a: Atemsis's "if" gates the loss
+/// on the cards the optional reveal showed. It is not an intervening "if"
+/// (CR 603.4), so the trigger itself has no condition.
+#[test]
+fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
+    let parsed = parse_oracle_text(
+        "Flying\n{2}{U}, {T}: Draw two cards, then discard a card.\nWhenever Atemsis deals damage to an opponent, you may reveal your hand. If cards with at least six different mana values are revealed this way, that player loses the game.",
+        "Atemsis, All-Seeing",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Sphinx".to_string()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger: {parsed:#?}");
+    };
+    assert!(trigger.condition.is_none(), "{trigger:#?}");
+    let reveal = trigger.execute.as_deref().expect("trigger body");
+    assert!(reveal.optional, "{reveal:#?}");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "{reveal:#?}"
+    );
+    let lose = reveal.sub_ability.as_deref().expect("the loss step");
+    assert!(
+        matches!(
+            &*lose.effect,
+            Effect::LoseTheGame {
+                target: Some(TargetFilter::TriggeringPlayer)
+            }
+        ),
+        "{lose:#?}"
+    );
+    assert_eq!(
+        lose.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCountDistinct {
+                    filter: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0)
+                    },
+                    qualities: vec![SharedQuality::ManaValue],
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 6 },
+        })
+    );
+    assert!(
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_If"
+        )),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let effects: Vec<&Effect> = all_card_defs(&parsed)
+        .into_iter()
+        .map(|def| &*def.effect)
+        .collect();
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
 
 /// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.

@@ -181,7 +181,8 @@ enum HumanResponseModel {
 
 /// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
 /// paid, so canceling is the only answer to it. A restored prompt gets here when
-/// split second (CR 702.61a) forbids the activation; see
+/// split second (CR 702.61a) forbids the activation, or when its source or a
+/// creature it listed is phased out (CR 702.26b); see
 /// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
 /// selection projection both ask this, so what is published can be submitted.
 fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
@@ -1694,6 +1695,7 @@ struct OutsideSelectionProjection {
     min: usize,
     max: usize,
     source_id: ObjectId,
+    constraint: SearchSelectionConstraint,
 }
 
 #[derive(Debug, Clone)]
@@ -2455,6 +2457,7 @@ fn outside_selection_projection(
         count,
         up_to,
         source_id,
+        constraint,
         ..
     } = waiting_for
     else {
@@ -2466,6 +2469,11 @@ fn outside_selection_projection(
         } else {
             total.checked_add(match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                // Cap the Limited basic-land supply (MTR 7.2) to the
+                // prompt's selection count so `candidate_count` stays small.
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 // CR 400.11b + CR 406.3: a single physical card each.
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
@@ -2498,9 +2506,17 @@ fn outside_selection_projection(
                     }
                 }
                 OutsideGameChoiceSource::Companion { .. } => OutsideGameSelection::Companion,
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                    OutsideGameSelection::LimitedBasicLand {
+                        land_type: *land_type,
+                    }
+                }
             };
             let copies = match &choice.source {
                 OutsideGameChoiceSource::Sideboard { .. } => choice.count as usize,
+                OutsideGameChoiceSource::LimitedBasicLand { .. } => {
+                    choice.count.min(*count as u32) as usize
+                }
                 OutsideGameChoiceSource::FaceUpExile { .. }
                 | OutsideGameChoiceSource::BoosterPack { .. }
                 | OutsideGameChoiceSource::Companion { .. } => 1,
@@ -2516,6 +2532,7 @@ fn outside_selection_projection(
         min: if *up_to { 0 } else { *count },
         max: *count,
         source_id: *source_id,
+        constraint: constraint.clone(),
     }))
 }
 
@@ -2639,14 +2656,10 @@ fn mana_payment_direct_actions(
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        super::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-    });
+    let has_delve = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| super::casting::pending_has_delve_payment(state, player, pending));
     let activation_upper_bound = state
         .battlefield
         .iter()
@@ -5039,7 +5052,8 @@ fn chosen_set_selection_constraint(
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
         | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
-        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. })
+        | Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5213,7 +5227,9 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
-        PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
+        PayCostKind::UnattachFrom { .. } | PayCostKind::PutIntoLibrary { .. } => {
+            InteractionIntentCode::Choose
+        }
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
@@ -5459,6 +5475,7 @@ fn selection_projection(
                 | PayCostKind::Sacrifice
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileFromManaZone { .. }
@@ -7065,6 +7082,11 @@ fn project_action_payload(
                     OutsideGameSelection::Companion => {
                         push_value_surface(surfaces, InteractionRoleCode::Companion, "companion")
                     }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => push_value_surface(
+                        surfaces,
+                        InteractionRoleCode::CardName,
+                        land_type.as_subtype_str(),
+                    ),
                 }
             }
         }
@@ -8792,6 +8814,13 @@ fn outside_selection_choices(
                         &candidate.name,
                     );
                 }
+                OutsideGameSelection::LimitedBasicLand { .. } => {
+                    push_value_surface(
+                        &mut surfaces,
+                        InteractionRoleCode::CardName,
+                        &candidate.name,
+                    );
+                }
             }
             InteractionChoice {
                 id: interaction_choice_id(interaction_id, 'w', index),
@@ -9629,12 +9658,23 @@ fn opportunity_for_slot(
             };
             let min = projection.min.min(u32::MAX as usize) as u32;
             let max = projection.max.min(u32::MAX as usize) as u32;
+            // CR 608.2c: Constrained outside-game prompts require engine-side
+            // set validation (e.g., "with different names"), so emit
+            // `EngineValidatedCount` consistently on BOTH `response` and `surfaces`.
+            let selection_constraint = match projection.constraint {
+                SearchSelectionConstraint::None => SelectionConstraint::Count { min, max },
+                SearchSelectionConstraint::SharesQualities { .. }
+                | SearchSelectionConstraint::TotalManaValue { .. }
+                | SearchSelectionConstraint::MatchEachFilter { .. } => {
+                    SelectionConstraint::EngineValidatedCount { min, max }
+                }
+            };
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
                     response: InteractionOpportunityResponse::Schema {
                         spec: InteractionResponseSpec::Select {
-                            constraint: SelectionConstraint::Count { min, max },
+                            constraint: selection_constraint.clone(),
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates: outside_selection_choices(
@@ -9645,7 +9685,7 @@ fn opportunity_for_slot(
                     },
                     surfaces: std::iter::once(InteractionPresentationSurface::Selection {
                         intent: InteractionIntentCode::Choose,
-                        constraint: SelectionConstraint::Count { min, max },
+                        constraint: selection_constraint,
                         confirm: ConfirmSemantics::Explicit,
                     })
                     .chain(object_surface(
