@@ -218,11 +218,19 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         return [
           ...[box.width, box.height, box.top, box.left, window.innerWidth, window.innerHeight,
             ...footprints.flatMap(Object.values)].map(Math.round),
-          ...Array.from(cards, (card) => `${card.getAttribute("data-permanent-card") ?? ""}:${card.getAttribute("data-tap-angle") ?? ""}`),
+          ...Array.from(cards, (card) => card.getAttribute("data-permanent-card")),
           ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
             (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
+      };
+      // Late overflow can add wrapping, but only a new gutter decision can remove it.
+      const wrapSupport = (row: HTMLElement) => {
+        if (row.dataset.railCrowded !== undefined) return false;
+        const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
+        if (!middle || middle.scrollWidth <= middle.clientWidth + 1) return false;
+        row.dataset.railCrowded = "";
+        return true;
       };
       const decide = (row: HTMLElement, cards: NodeListOf<Element>) => {
         row.style.paddingRight = "";
@@ -247,9 +255,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (!padding) return;
         row.style[side] = padding;
         row.dataset.railPadded = "";
-        // Where the support cards' own width would push the row's end back under the rail, let them wrap.
-        const middle = row.querySelector<HTMLElement>("[data-debug-label='Middle Row']");
-        if (middle && middle.scrollWidth > middle.clientWidth + 1) row.dataset.railCrowded = "";
+        wrapSupport(row);
       };
       const lanes = [];
       let changedLayout = false;
@@ -261,11 +267,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const padded = row.dataset.railPadded;
         const box = padded === undefined ? null : row.getBoundingClientRect();
         const hit = box !== null && padded === question(row, cards, box);
-        if (!hit) {
-          decide(row, cards);
-          changedLayout ||= padded !== undefined || row.dataset.railPadded !== undefined;
+        if (hit && !wrapSupport(row)) {
+          lanes.push({ row, cards, box, decided: false });
+          continue;
         }
-        lanes.push({ row, cards, box: hit && box ? box : row.getBoundingClientRect(), decided: !hit });
+        if (!hit) decide(row, cards);
+        changedLayout ||= padded !== undefined || row.dataset.railPadded !== undefined;
+        lanes.push({ row, cards, box: row.getBoundingClientRect(), decided: true });
       }
       // A later gutter can move an earlier lane across a control. Follow such changes for at
       // most one trip through the lanes, so mutually dependent wraps cannot chase each other.
@@ -343,7 +351,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
-        ? record.attributeName === "data-tap-angle" || (record.target as Element).matches("[data-flex-zone]")
+        ? (record.target as Element).matches("[data-flex-zone]")
         // The columns themselves changing places moves cards without adding or removing one.
         : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
@@ -351,7 +359,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-tap-angle"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
     window.addEventListener("resize", schedule);
 
     resized.observe(area);

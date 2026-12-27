@@ -165,7 +165,40 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("198px");
   });
 
-  it("decides once from bare cards on arrival, tap, untap and resize back, just like a fresh mount", async () => {
+  it("wraps late support overflow once and keeps the gutter when wrapping clears the overflow", () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { ref, row, rowBox, cardBox } = board();
+    row.removeAttribute("data-debug-label");
+    const middle = row.appendChild(document.createElement("div"));
+    middle.dataset.debugLabel = "Middle Row";
+    let loaded = false;
+    Object.defineProperty(middle, "clientWidth", { value: 400 });
+    Object.defineProperty(middle, "scrollWidth", {
+      get: () => loaded && row.dataset.railCrowded === undefined ? 420 : 400,
+    });
+    rowBox.mockImplementation(() => new DOMRect(0, 330, 1000, row.dataset.railCrowded === undefined ? 60 : 120));
+    cardBox.mockReturnValue(new DOMRect(865, 350, 80, 40));
+    renderHook(() => useRailFootprintReserve(ref, true, 0, true));
+    expect(row.style.paddingRight).toBe("158px");
+    expect(row.dataset.railCrowded).toBeUndefined();
+    cardBox.mockClear();
+    loaded = true;
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.dataset.railCrowded).toBe("");
+    const changes = new MutationObserver(() => {});
+    changes.observe(row, { attributes: true });
+    for (let i = 0; i < 2; i++) {
+      window.dispatchEvent(new Event("resize"));
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(row.dataset.railCrowded).toBe("");
+      expect(row.style.paddingRight).toBe("158px");
+      expect(changes.takeRecords()).toEqual([]);
+    }
+    changes.disconnect();
+    expect(cardBox).not.toHaveBeenCalled();
+  });
+
+  it("decides on arrival and resize but leaves a scrolled row untouched on tap and untap", async () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
     const { ref, row, face, rowBox, cardBox, rail } = board();
     const lower = rail.appendChild(document.createElement("button"));
@@ -197,8 +230,27 @@ describe("useDockedRailReserve", () => {
       const arrival = row.appendChild(document.createElement("div"));
       arrival.dataset.permanentCard = "2";
     }, "158px");
-    await change(() => { face.dataset.tapAngle = "90"; }, "208px");
-    await change(() => { delete face.dataset.tapAngle; }, "158px");
+    row.scrollLeft = 12;
+    const changes = new MutationObserver(() => {});
+    changes.observe(row, { attributes: true });
+    cardBox.mockClear();
+    for (const tapped of [true, false]) {
+      rowBox.mockClear();
+      await act(async () => {
+        if (tapped) face.dataset.tapAngle = "90";
+        else delete face.dataset.tapAngle;
+      });
+      act(() => { vi.advanceTimersByTime(500); });
+      expect(rowBox).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event("resize"));
+      act(() => { vi.advanceTimersToNextFrame(); });
+      expect(rowBox).toHaveBeenCalled();
+      expect(cardBox).not.toHaveBeenCalled();
+      expect(changes.takeRecords()).toEqual([]);
+      expect(row.scrollLeft).toBe(12);
+      expect(row.style.paddingRight).toBe("158px");
+    }
+    changes.disconnect();
     for (const size of [width - 20, width]) {
       await change(() => {
         vi.stubGlobal("innerWidth", size);
