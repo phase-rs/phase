@@ -1,4 +1,6 @@
 import { createContext, type RefObject, useLayoutEffect, useRef } from "react";
+import type { DerivedViews } from "../adapter/types.ts";
+import type { GroupedPermanent } from "../viewmodel/battlefieldProps.ts";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
 import { screenScale } from "../utils/screenScale.ts";
@@ -33,10 +35,15 @@ const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
 export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
 
+/** Count the resting ghost, never the hover expansion or the fitted card bounds. */
+export function hasCreatureGhost(groups: Pick<GroupedPermanent, "ids">[], links: DerivedViews["linked_exile_ids"]): boolean {
+  return !!links && groups.some(({ ids }) => ids.some((id) => links[id]?.length));
+}
+
 /** Reach into the default desktop pane at the creature lane, including controls lifted by a hint. */
-function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>): number {
+function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>, hasGhost: boolean): number {
   const laneTop = Math.round(lane.top);
-  const laneBottom = Math.round(lane.bottom);
+  const laneBottom = Math.round(lane.bottom + (hasGhost ? EXILE_GHOST_OFFSET_PX : 0));
   const column = rail.querySelector("[data-corner-controls]");
   let reach = 0;
   for (const part of parts) {
@@ -54,7 +61,7 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: Nod
   return reach;
 }
 
-export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number): void {
+export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, hasGhost = false): void {
   useLayoutEffect(() => {
     const area = areaRef.current;
     const pane = area?.parentElement;
@@ -90,7 +97,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         parts.forEach((part) => resized.observe(part));
         const box = pane.getBoundingClientRect();
         const css = getComputedStyle(area);
-        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts);
+        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts, hasGhost);
         const inset = parseFloat(css.paddingRight) || 0;
         if (reach > inset && (budget === "always" || Number(budget) / 2 + reach >= box.width / 2)) {
           padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * screenScale())}px`;
@@ -117,7 +124,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       row.style.paddingRight = "";
       delete row.dataset.railPadded;
     };
-  }, [areaRef, enabled, seat]);
+  }, [areaRef, enabled, seat, hasGhost]);
 }
 
 /**

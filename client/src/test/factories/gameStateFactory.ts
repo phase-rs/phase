@@ -1294,6 +1294,26 @@ export class GameStateFactory extends Factory<GameState> {
     return this.params({ command_zone: ids });
   }
 
+  /** Replace both sides of a host's attachment list, including moves between hosts. */
+  withAttachments(host: ObjectId, ...ids: ObjectId[]) {
+    return this.afterBuild((state) => {
+      const objects = state.objects;
+      const next = new Set(ids);
+      for (const id of objects[host].attachments) {
+        if (!next.has(id)) objects[id] = { ...objects[id], attached_to: null };
+      }
+      for (const id of next) {
+        const previous = objects[id].attached_to;
+        if (previous?.type === "Object" && previous.data !== host) {
+          const oldHost = objects[previous.data];
+          objects[previous.data] = { ...oldHost, attachments: oldHost.attachments.filter((other) => other !== id) };
+        }
+        objects[id] = { ...objects[id], attached_to: { type: "Object", data: host } };
+      }
+      objects[host] = { ...objects[host], attachments: [...next] };
+    });
+  }
+
   /** Put the supplied exile objects in the shared zone and publish their source links. */
   withTrackedExiles(source: ObjectId, ...ids: ObjectId[]) {
     return this.afterBuild((state) => {

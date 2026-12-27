@@ -70,10 +70,19 @@ export function crowdedBoard(creatures: number, tapLast = false): GameState {
   return railBoardFactory(crowdedCreatures(creatures, tapLast)).build();
 }
 
-export function staggeredBoard(copies: number, groups = 4): GameState {
-  const piles = Array.from({ length: groups }, (_, pile) => Array.from({ length: copies }, (_, member) =>
+function staggeredCreatures(copies: number, groups: number) {
+  return Array.from({ length: groups }, (_, pile) => Array.from({ length: copies }, (_, member) =>
     counterBear(1050 + pile * 4 + member, pile + 1).build())).flat();
-  return railBoardFactory(piles).build();
+}
+
+export function staggeredBoard(copies: number, groups = 4): GameState {
+  return railBoardFactory(staggeredCreatures(copies, groups)).build();
+}
+
+export function smallRailBoard(linked: boolean): GameState {
+  const exiled = bear.withId(firstExtraId).ownedBy(1).inExile().build();
+  const board = railBoardFactory(staggeredCreatures(1, 6), linked ? [exiled] : []);
+  return { ...(linked ? board.withTrackedExiles(1070, exiled.id) : board).build(), command_zone: [] };
 }
 
 export function withManyLinkedExiles(creatures: number, host: number, count: number): GameState {
@@ -96,9 +105,7 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
 export async function openRailAttachmentBoard(page: Page, host: number, count: number) {
   const cards = Array.from({ length: count }, (_, i) => aura.withId(firstExtraId + i).build());
   const ids = cards.map((card) => card.id);
-  const state = railBoardFactory(crowdedCreatures(8), cards).build();
-  state.objects[host] = { ...state.objects[host], attachments: ids };
-  for (const card of cards) state.objects[card.id] = { ...card, attached_to: { type: "Object", data: host } };
+  const state = railBoardFactory(crowdedCreatures(8), cards).withAttachments(host, ...ids).build();
   await openRailBoard(page, state, { dismissedFlowHelpNudge: true }, {
     waitingForKind: { code: "choose", terminal: false, simultaneous: null },
     authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [], attachmentFans: {},

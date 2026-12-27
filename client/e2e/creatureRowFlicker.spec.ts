@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { expect, test, type Page } from "@playwright/test";
-import { creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, staggeredBoard, withManyLinkedExiles } from "./railFixture";
+import { creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, smallRailBoard, staggeredBoard, withManyLinkedExiles } from "./railFixture";
 
 const docked = `${creatureRow}[data-rail-padded="dock"]`;
 const budget = `${creatureRow} [data-rail-line-width]`;
@@ -23,7 +23,7 @@ async function recordCreatureLayout(page: Page) {
       signal: "", firstSignalAt: 0, signalFrames: 0, overlaps: [],
     };
     (window as unknown as TraceWindow).__creatureTrace = trace;
-    const visibleBox = (element: Element) => {
+    const visibleBox = (element: Element, requireWhole = false) => {
       const bounds = element.getBoundingClientRect();
       let { left, right, top, bottom } = bounds;
       left = Math.max(0, left); right = Math.min(innerWidth, right);
@@ -37,6 +37,7 @@ async function recordCreatureLayout(page: Page) {
         if (overflowX !== "visible") { left = Math.max(left, clip.left); right = Math.min(right, clip.right); }
         if (overflowY !== "visible") { top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom); }
       }
+      if (requireWhole && Math.max(left - bounds.left, bounds.right - right, top - bounds.top, bounds.bottom - bottom) > 0.5) return null;
       return right > left && bottom > top ? { left, right, top, bottom } : null;
     };
     // Sample after the frame's layout callbacks, not between reserve and fit.
@@ -55,7 +56,7 @@ async function recordCreatureLayout(page: Page) {
         trace.firstSignalAt ||= sampledAt;
         trace.signalFrames++;
       }
-      if (trace.firstSignalAt && (!signal || !visibleBox(signal))) {
+      if (trace.firstSignalAt && (!signal || !visibleBox(signal, true))) {
         const lost = `missing or clipped: ${trace.signal}`;
         if (!trace.overlaps.includes(lost)) trace.overlaps.push(lost);
       }
@@ -247,15 +248,18 @@ test("staggered faces need the gutter even when the base line fits beside the ra
 
 test("a creature and its attachments stay clear when their fan opens", async ({ page }) => {
   await recordCreatureLayout(page);
-  await openRailAttachmentBoard(page, 1050, 32);
+  await openRailAttachmentBoard(page, 1050, 4);
   const host = page.locator(card(1050));
-  const peek = `${card(1050)} > [data-attach-peek]`;
+  const peeks = host.locator(":scope > [data-attach-peek]");
   await expect(page.locator(docked)).toBeVisible();
-  await expect(page.locator(peek)).toBeVisible();
+  await expect(peeks).toHaveCount(1);
   await expectSteady(page);
-  await arm(page, peek);
-  await host.getByRole("button", { name: "Show 31 hidden attached cards" }).click();
-  await expect(page.locator("[data-attachment-fan]")).toBeVisible();
+  await arm(page, `${card(1050)} > :nth-child(4 of [data-attach-peek])`);
+  await host.click();
+  await expect(peeks).toHaveCount(4);
+  await expect(peeks.last()).toBeVisible();
+  await expect(host).toHaveAttribute("data-fan-reserve", /^[1-9]\d*$/);
+  await expect(page.locator("[data-attachment-fan]")).toHaveCount(0);
   await expectSteady(page, { signal: true, keepGutter: true });
 });
 
@@ -284,7 +288,7 @@ test("a custom action rail does not use the counted creature reserve", async ({ 
   await expect(page.locator(docked)).toHaveCount(0);
 });
 
-test("six creatures keep their full lane when the action controls are below it", async ({ page }) => {
+async function openSmallLane(page: Page, linked: boolean) {
   await page.setViewportSize({ width: 1100, height: 720 });
   await recordCreatureLayout(page);
   const { deliver } = await openRailBoard(page, { ...staggeredBoard(1, 1), command_zone: [] }, {
@@ -302,8 +306,8 @@ test("six creatures keep their full lane when the action controls are below it",
     parseFloat(getComputedStyle(element).bottom) + element.getBoundingClientRect().top - laneBottom - 4, laneBottom);
   await page.addStyleTag({ content: `${railSelector} { bottom: ${dockBottom}px !important; }` });
   const lastFace = page.locator(card(1070));
-  await arm(page, card(1070));
-  deliver({ ...staggeredBoard(1, 6), command_zone: [] }, []);
+  await arm(page, linked ? `${card(1070)} [data-exile-ghost]` : card(1070));
+  deliver({ ...smallRailBoard(linked) }, []);
   await expect(lastFace).toBeVisible();
   const bounds = await row.evaluate((element) => {
     const lane = element.getBoundingClientRect();
@@ -314,6 +318,23 @@ test("six creatures keep their full lane when the action controls are below it",
   expect(controls.y).toBeGreaterThan(bounds.bottom + 2);
   expect(controls.y).toBeLessThan(bounds.floor);
   expect(bounds.right - controls.x).toBeGreaterThan(150);
+  const nearest = await rail.locator("[data-corner-controls] :is([data-testid='turn-status-line'], button, .corner-action-panel, .corner-action-offers)")
+    .evaluateAll((parts) => Math.min(...parts.map((part) => part.getBoundingClientRect())
+      .filter((rect) => rect.width && rect.height).map((rect) => rect.top)));
+  expect(nearest).toBeGreaterThan(bounds.bottom);
+  expect(nearest).toBeLessThan(bounds.bottom + 20); // Inside one resting ghost's offset.
+  return row;
+}
+
+test("a linked exile clears the rail control just below the creature lane", async ({ page }) => {
+  await openSmallLane(page, true);
+  await expect(page.locator(`${card(1070)} [data-exile-ghost]`)).toBeVisible();
+  await expect(page.locator(docked)).toBeVisible();
+  await expectSteady(page, { signal: true });
+});
+
+test("six creatures keep their full lane when the action controls are below it", async ({ page }) => {
+  const row = await openSmallLane(page, false);
   await expectSteady(page, { signal: true, keepGutter: true });
   await expect(page.locator(docked)).toHaveCount(0);
   const heights = await row.locator("[data-permanent-card]").evaluateAll((faces) =>

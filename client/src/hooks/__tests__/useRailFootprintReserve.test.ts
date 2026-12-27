@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
+import { hasCreatureGhost, useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 function board() {
   const root = document.createElement("div");
@@ -75,6 +75,25 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("");
     resizeLane(449, 41);
     expect(row.style.paddingRight).toBe("200px");
+  });
+
+  it("extends the lane by one resting ghost only for a linked creature in this row", () => {
+    const { ref, row, rowBox } = board();
+    rowBox.mockReturnValue(new DOMRect(0, 231, 1000, 100));
+    const groups = [{ ids: [1] }, { ids: [2, 3] }];
+    const initialProps: Record<string, number[]> = { 1: [], 4: [10] };
+    const { rerender } = renderHook((links: Record<string, number[]>) =>
+      useDockedRailReserve(ref, true, 0, hasCreatureGhost(groups, links)), { initialProps });
+    expect(row.style.paddingRight).toBe("");
+    rerender({ 3: [10] });
+    expect(row.style.paddingRight).toBe("200px");
+    rerender({ 3: [] });
+    expect(row.style.paddingRight).toBe("");
+    rerender({ 3: [10, 11] });
+    expect(row.style.paddingRight).toBe("200px");
+    rowBox.mockReturnValue(new DOMRect(0, 230, 1000, 100));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("");
   });
 
   it("only yields on a narrow budget if it opens a pile or can fan out", async () => {
