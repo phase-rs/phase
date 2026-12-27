@@ -24,7 +24,9 @@ export function ControlGlowLayer() {
   const [glows] = useState(() => new Map<ObjectId, Glow>());
 
   useLayoutEffect(() => {
-    const clear = () => { for (const glow of glows.values()) glow.stop(); };
+    const clear = (event?: Event) => {
+      for (const glow of glows.values()) if (event?.type !== "scroll" || (event.target instanceof Node && event.target.contains(glow.node))) glow.stop();
+    };
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
       if (next.gameSessionGeneration !== previous.gameSessionGeneration || next.rewindCount !== previous.rewindCount
         || next.pendingUndoId !== previous.pendingUndoId) {

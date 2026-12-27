@@ -82,7 +82,7 @@ function Board({ seats = [0, 1, 2], revision = 0, destination }: BoardOptions) {
     const view = buildPlayerBattlefieldView(state, seat, false);
     const row = <BattlefieldRow groups={view.creatures} rowType="creatures" />;
     return <div key={`${seat}:${revision}`} data-play-surface={seat}
-      data-seat-rows-scroller={seat === 1 && destination === "scrollport" ? "" : undefined}
+      data-seat-rows-scroller={seat !== 0 && destination === "scrollport" ? "" : undefined}
       data-seat-held={seat === 1 && destination === "held" ? "" : undefined}>
       {seat === 1 && destination === "veiled" ? <div style={{ visibility: "hidden" }}>{row}</div> : row}
       {seat === 1 && destination === "drawer" && createPortal(<div data-battlefield-drawer="left">{row}</div>, document.body)}
@@ -295,12 +295,14 @@ it.each([true, false])("glows only if the destination fits the scrollport (clipp
   expect(glows()).toHaveLength(clipped ? 0 : 1);
 });
 
-it.each(["scroll", "resize"])("retires a live glow on %s without replaying it", (type) => {
+it.each(["ancestor scroll", "document scroll", "resize"])("retires a live glow on %s without replaying it", (source) => {
   show(beforeTreason, { destination: "scrollport" });
   commit();
   expect(glows()).toHaveLength(1);
 
-  const target = type === "scroll" ? tile().closest("[data-seat-rows-scroller]")! : window;
+  const target = source === "ancestor scroll" ? tile().closest("[data-seat-rows-scroller]")!
+    : source === "document scroll" ? document : window;
+  const type = source === "resize" ? "resize" : "scroll";
   target.dispatchEvent(new Event(type, { bubbles: false }));
   expect(animations[0].stop).toHaveBeenCalledOnce();
   expect(glows()).toHaveLength(0);
@@ -308,6 +310,17 @@ it.each(["scroll", "resize"])("retires a live glow on %s without replaying it", 
   target.dispatchEvent(new Event(type, { bubbles: false }));
   expect(animations).toHaveLength(1);
   expect(glows()).toHaveLength(0);
+});
+
+it("keeps a live glow when a sibling scrollport scrolls", () => {
+  show(beforeTreason, { destination: "scrollport" });
+  commit();
+  const [glow] = glows();
+  expect(glow).toBeInTheDocument();
+
+  const sibling = document.querySelector('[data-play-surface="2"][data-seat-rows-scroller]')!;
+  sibling.dispatchEvent(new Event("scroll", { bubbles: false }));
+  expect(glows()).toEqual([glow]);
 });
 
 it("does not start on a held seat or replay after the trial ends", () => {
