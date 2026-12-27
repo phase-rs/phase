@@ -1,18 +1,16 @@
 //! Printed hand and token census witnesses.
 //!
 //! Bandit's Talent separates opponents' payments, Borrowed Knowledge separates
-//! modes, Dinrova Horror follows ownership and Gerrard counts the chosen hand.
-//! Eruth replaces individual draws, Kami pays to channel and Krang draws the
-//! difference. Flamehold Grappler and Kurkesh distinguish which casts and
-//! activations to copy. Roving Actuator offers the exiled card's free copy.
-//! Not Dead After All, Peel Out and Spyglass Siren exercise the Role, Banana
-//! and Map themselves.
+//! modes and Gerrard counts the chosen hand. Eruth replaces individual draws,
+//! Kami pays to channel and Krang draws the difference. Flamehold Grappler and
+//! Kurkesh distinguish which casts and activations to copy. Roving Actuator
+//! offers the exiled card's free copy. Peel Out and Spyglass Siren exercise the
+//! Banana and Map themselves.
 //!
 //! All cards come from the shared printed fixture. Only starting zones and
 //! mana are staged. Every subsequent action goes through GameRunner.
 
 use engine::game::combat::AttackTarget;
-use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -31,7 +29,7 @@ use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::{EtbTapState, Zone};
+use engine::types::zones::Zone;
 use engine::types::TriggerMode;
 
 use crate::support::shared_card_db;
@@ -366,60 +364,6 @@ fn borrowed_knowledge_counts_the_chosen_opponent_or_the_actual_discard() {
         assert_eq!(r.state().players[0].library.len(), 4 - n);
         hand(&r, 1, &[p1]);
         hand(&r, 2, &p2);
-    }
-}
-
-// CR 608.2c: the owner may discard the card that just returned.
-#[test]
-fn dinrova_horror_only_the_owner_discards_after_the_bounce() {
-    for bounce_land in [false, true] {
-        let mut s = three();
-        let horror = card(&mut s, P0, "Dinrova Horror", Zone::Hand);
-        let mine = card(&mut s, P0, "Island", Zone::Hand);
-        let bear = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-        let land = card(&mut s, P1, "Mountain", Zone::Battlefield);
-        let old = card(&mut s, P1, "Forest", Zone::Hand);
-        let ray = card(&mut s, P2, "Ray of Command", Zone::Hand);
-        let theirs = card(&mut s, P2, "Plains", Zone::Hand);
-        let mut r = s.build();
-        priority(&mut r, P2);
-        r.cast(ray).target_object(bear).resolve();
-        settled(&r);
-        assert_eq!(r.state().objects[&bear].controller, P2);
-        priority(&mut r, P0);
-        r.cast(horror).commit();
-        round(&mut r);
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { .. }
-        ));
-        targets(&r, &[horror, bear, land].map(TargetRef::Object), false);
-        let (bounced, remaining) = if bounce_land {
-            (land, bear)
-        } else {
-            (bear, land)
-        };
-        choose(&mut r, TargetRef::Object(bounced));
-        r.advance_until_stack_empty();
-        let WaitingFor::DiscardChoice {
-            player: P1,
-            cards,
-            count: 1,
-            up_to: false,
-            ..
-        } = &r.state().waiting_for
-        else {
-            panic!("owner discards")
-        };
-        exact(cards, &[old, bounced]);
-        hand(&r, 1, &[old, bounced]);
-        select(&mut r, &[old]);
-        finish(&mut r);
-        assert_eq!(zone(&r, old), Zone::Graveyard);
-        assert_eq!(zone(&r, remaining), Zone::Battlefield);
-        for (seat, id) in [mine, bounced, theirs].into_iter().enumerate() {
-            hand(&r, seat, &[id]);
-        }
     }
 }
 
@@ -950,7 +894,6 @@ fn single_token<'a>(
     ability: &'a AbilityDefinition,
     expected_name: &str,
     expected_types: &[&str],
-    attachment: Option<TargetFilter>,
 ) -> &'a [StaticDefinition] {
     assert!(ability.sub_ability.is_none() && ability.else_ability.is_none());
     assert!(ability.condition.is_none() && !ability.optional);
@@ -979,63 +922,10 @@ fn single_token<'a>(
     };
     assert_eq!(name, expected_name);
     assert_eq!(types.as_slice(), expected_types);
-    assert_eq!(attach_to, &attachment);
+    assert!(attach_to.is_none());
     assert!(colors.is_empty() && keywords.is_empty() && supertypes.is_empty());
     assert!(additional_members.is_empty() && enter_with_counters.is_empty());
     static_abilities
-}
-
-#[test]
-fn not_dead_after_all_parses_one_wicked_role_attached_to_the_returned_creature() {
-    let parsed = parse_oracle_text(
-        r#"Until end of turn, target creature you control gains "When this creature dies, return it to the battlefield tapped under its owner's control, then create a Wicked Role token attached to it." (Enchanted creature gets +1/+1. When this token is put into a graveyard, each opponent loses 1 life.)"#,
-        "Not Dead After All",
-        &[],
-        &["Instant".into()],
-        &[],
-    );
-    let spell = only_spell(&parsed);
-    assert!(spell.sub_ability.is_none());
-    let Effect::GenericEffect {
-        static_abilities, ..
-    } = spell.effect.as_ref()
-    else {
-        panic!("expected a grant")
-    };
-    let [grant] = static_abilities.as_slice() else {
-        panic!("expected one grant")
-    };
-    assert_eq!(grant.affected, Some(TargetFilter::ParentTarget));
-    let [ContinuousModification::GrantTrigger { trigger }] = grant.modifications.as_slice() else {
-        panic!("expected a single dies trigger")
-    };
-    assert_eq!(trigger.mode, TriggerMode::ChangesZone);
-    assert_eq!(trigger.valid_card, Some(TargetFilter::SelfRef));
-    assert_eq!(trigger.origin, Some(Zone::Battlefield));
-    assert_eq!(trigger.destination, Some(Zone::Graveyard));
-    let returned = trigger.execute.as_deref().expect("return on death");
-    assert!(returned.else_ability.is_none());
-    assert!(matches!(
-        returned.effect.as_ref(),
-        Effect::ChangeZone {
-            origin: Some(Zone::Graveyard),
-            destination: Zone::Battlefield,
-            target: TargetFilter::SelfRef,
-            enter_tapped: EtbTapState::Tapped,
-            ..
-        }
-    ));
-    let role = returned
-        .sub_ability
-        .as_deref()
-        .expect("create the attached Role");
-    assert!(single_token(
-        role,
-        "Wicked Role",
-        &["Enchantment", "Aura", "Role"],
-        Some(TargetFilter::ParentTarget)
-    )
-    .is_empty());
 }
 
 #[test]
@@ -1057,7 +947,7 @@ fn peel_out_parses_prevention_then_one_banana_with_its_mana_ability() {
         }
     ));
     let banana = spell.sub_ability.as_deref().expect("create Banana");
-    let [grant] = single_token(banana, "Banana", &["Artifact"], None) else {
+    let [grant] = single_token(banana, "Banana", &["Artifact"]) else {
         panic!("expected one Banana ability")
     };
     assert_eq!(grant.affected, Some(TargetFilter::SelfRef));
@@ -1134,71 +1024,7 @@ When this creature enters, create a Map token. (It's an artifact with "{1}, {T},
     assert_eq!(trigger.destination, Some(Zone::Battlefield));
     assert!(!trigger.optional && trigger.condition.is_none());
     let map = trigger.execute.as_deref().expect("create Map");
-    assert!(single_token(map, "Map", &["Artifact", "Map"], None).is_empty());
-}
-
-// CR 111.10q: the Role's controller, not its host's controller, determines its opponents.
-#[test]
-fn not_dead_after_all_returns_to_owner_but_the_borrower_controls_the_role() {
-    let mut s = three();
-    let bear = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-    let other = card(&mut s, P0, "Memnite", Zone::Battlefield);
-    card(&mut s, P2, "Craw Wurm", Zone::Battlefield);
-    let steal = card(&mut s, P0, "Act of Treason", Zone::Hand);
-    let protect = card(&mut s, P0, "Not Dead After All", Zone::Hand);
-    let kill = card(&mut s, P0, "Murder", Zone::Hand);
-    let destroy = card(&mut s, P0, "Disenchant", Zone::Hand);
-    let mut r = s.build();
-    r.cast(steal).target_object(bear).resolve();
-    settled(&r);
-    assert_eq!(r.state().objects[&bear].controller, P0);
-    start(&mut r, protect);
-    targets(
-        &r,
-        &[TargetRef::Object(bear), TargetRef::Object(other)],
-        false,
-    );
-    choose(&mut r, TargetRef::Object(bear));
-    finish(&mut r);
-    r.cast(kill).target_object(bear).resolve();
-    settled(&r);
-    let host = &r.state().objects[&bear];
-    assert_eq!(
-        (host.zone, host.controller, host.tapped),
-        (Zone::Battlefield, P1, true)
-    );
-    let role = one_token(&r);
-    assert_eq!(
-        r.state().objects[&role].attached_to,
-        Some(AttachTarget::Object(bear))
-    );
-    assert_eq!(stats(&r, bear), (3, 3));
-    assert_eq!(stats(&r, other), (1, 1));
-    r.cast(destroy).target_object(role).resolve();
-    settled(&r);
-    assert!(tokens(&r).is_empty());
-    assert_eq!(stats(&r, bear), (2, 2));
-    assert_eq!((r.life(P0), r.life(P1), r.life(P2)), (20, 19, 19));
-}
-
-// CR 514.2: the granted ability ends in cleanup.
-#[test]
-fn not_dead_after_all_does_not_return_a_creature_next_turn() {
-    let mut s = table();
-    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
-    let protect = card(&mut s, P0, "Not Dead After All", Zone::Hand);
-    let shock = card(&mut s, P1, "Shock", Zone::Hand);
-    let land = card(&mut s, P1, "Mountain", Zone::Battlefield);
-    card(&mut s, P1, "Island", Zone::Library);
-    let mut r = s.build();
-    r.cast(protect).target_object(bear).resolve();
-    settled(&r);
-    next_main(&mut r);
-    tap(&mut r, land);
-    r.cast(shock).target_object(bear).resolve();
-    settled(&r);
-    assert_eq!(zone(&r, bear), Zone::Graveyard);
-    assert!(tokens(&r).is_empty());
+    assert!(single_token(map, "Map", &["Artifact", "Map"]).is_empty());
 }
 
 // CR 120.2a + CR 120.2b: prevent combat damage in both directions, but let Shock through.

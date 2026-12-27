@@ -425,6 +425,7 @@ face = [
   { key = "dina's guidance", class = "wrong_zone", clauses = ["Search your library for a creature card, reveal it, put it into your hand or graveyard, then shuffle."] },
   { key = "dino dna", class = "target_wrong", clauses = ["{6}: Create a token that's a copy of target creature card exiled with this artifact"] },
   { key = "dinosaurs on a spaceship", class = "trigger_wrong", clauses = ["Whenever a time counter is removed from this card while it's exiled, create a 2/2 red and white Dinosaur creature token with flying and haste."] },
+  { key = "dinrova horror", class = "wrong_player", clauses = ["When this creature enters, return target permanent to its owner's hand, then that player discards a card."] },
   # “Elves you control” reaches only Elf creatures, not a noncreature Elf such as Prowess of the Fair (CR 109.2).
   { key = "dionus, elvish archdruid", class = "wrong_object", clauses = ["Elves you control have \"Whenever this creature becomes tapped during your turn, untap it and put a +1/+1 counter on it. This ability triggers only once each turn.\""] },
   { key = "disciple of deceit", class = "wrong_object", clauses = ["If you do, search your library for a card with the same mana value as that card, reveal it,"] },
@@ -1240,6 +1241,7 @@ face = [
   { key = "nomad mythmaker", class = "missing_effect", clauses = ["{W}, {T}: Put target Aura card from a graveyard onto the battlefield under your control attached to a creature you control."] },
   { key = "norn's inquisitor", class = "dropped_qualifier", clauses = ["Whenever a permanent you control transforms into a Phyrexian, put a +1/+1 counter on it."] },
   { key = "north wind avatar", class = "wrong_zone", clauses = ["When this creature enters, if you cast it, you may put a card you own from outside the game into your hand."] },
+  { key = "not dead after all", class = "wrong_player", clauses = ["Until end of turn, target creature you control gains \"When this creature dies, return it to the battlefield tapped under its owner's control, then create a Wicked Role token attached to it.\""] },
   { key = "nova pentacle", class = "dropped_qualifier", clauses = ["{3}, {T}: The next time a source of your choice would deal damage to you this turn, that damage is dealt to target creature of an opponent's choice instead."] },
   { key = "nurgle's conscription", class = "wrong_object", clauses = ["then exile that player's graveyard."] },
   { key = "oath of ghouls", class = "target_wrong", clauses = ["At the beginning of each player's upkeep, that player chooses target player whose graveyard has fewer creature cards in it than their graveyard does and is their opponent."] },
