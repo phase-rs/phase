@@ -3215,9 +3215,8 @@ button.permanent-count-badge:hover {
   min-width: fit-content;
 }
 
-/* The automatic split lends support the width for one line when it fits.
-   A custom split uses the stored ratio, not the cards' intrinsic basis. */
-[data-rail-padded="dock"][data-rail-auto-columns] [data-flex-zone="support-col"] { flex-basis: max-content; }
+/* The default split lends support the width for one line when it fits. */
+[data-rail-padded="dock"] [data-flex-zone="support-col"] { flex-basis: max-content; }
 [data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]) { min-width: min-content; }
 
 /* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each

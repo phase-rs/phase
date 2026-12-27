@@ -34,7 +34,7 @@ import { groupCardScale } from "./groupRenderMode.ts";
 import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
-import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
+import { DockedRailReserveContext, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -475,8 +475,19 @@ export function PlayerArea({
   const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
-  // The action rail docks over the viewer's board: its rows lay out beside it.
-  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
+  const defaultFlexLayout = usePreferencesStore(({ flexLayout }) => {
+    const offset = flexLayout.widgets.actionRail;
+    return flexLayout.activePreset === "default" && !offset?.dx && !offset?.dy &&
+      (flexLayout.scales?.actionRail ?? 1) === 1;
+  });
+  const reservesRail = mode === "full" && Boolean(gameState);
+  const order = storedMiddleOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
+  // GamePage puts the command slot in the rail only on the desktop slim bar.
+  const usesDockedRailReserve = reservesRail && commandInRail && !fitSeat && !splitOverview && !flexEditMode &&
+    defaultFlexLayout && landSupportRatio === DEFAULT_LAND_SUPPORT_RATIO && order.length === DEFAULT_MIDDLE_ROW_ORDER.length &&
+    DEFAULT_MIDDLE_ROW_ORDER.every((cell, i) => order[i] === cell && (cellAlign?.[cell] ?? DEFAULT_CELL_ALIGN[cell]) === DEFAULT_CELL_ALIGN[cell]);
+  useRailFootprintReserve(seatContentRef, reservesRail && !usesDockedRailReserve, playerId);
+  useDockedRailReserve(seatContentRef, usesDockedRailReserve, playerId);
 
   if (!gameState) return null;
 
@@ -824,7 +835,6 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
-        data-docked-rail-reserve={isOwnArea && !fitSeat ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
@@ -870,7 +880,7 @@ export function PlayerArea({
             </div>
           </>
         ) : (
-          <>
+          <DockedRailReserveContext.Provider value={usesDockedRailReserve}>
             <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
@@ -878,18 +888,17 @@ export function PlayerArea({
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea && supportCount > 0 ? "" : undefined}
-              data-rail-auto-columns={isOwnArea && landSupportRatio === DEFAULT_LAND_SUPPORT_RATIO ? "" : undefined}
+            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={usesDockedRailReserve && supportCount > 0 ? "" : undefined}
               className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
-              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={usesDockedRailReserve ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
                 <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}
-          </>
+          </DockedRailReserveContext.Provider>
         )}
       </div>
       {/* Eliminated badge */}

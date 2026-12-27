@@ -1,4 +1,4 @@
-import { Fragment, useRef, useState, useEffect, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { Fragment, useContext, useRef, useState, useEffect, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { LayoutGroup } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -6,6 +6,7 @@ import type { ObjectId } from "../../adapter/types";
 import { creatureHeightDemand, fitBattlefieldLines } from "./boardSizing.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
+import { DockedRailReserveContext } from "../../hooks/useRailFootprintReserve.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { decorationScale, observeViewportSize, screenScale } from "../../utils/screenScale.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -14,7 +15,7 @@ import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import type { PermanentCount } from "./PermanentCountBadge.tsx";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX, permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX, permanentTapAngle, permanentTapOvershoot, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { KEEP_TAP_SIZE, REGROUP_RESERVE_PX } from "./useFitSeatZoom.ts";
@@ -132,8 +133,9 @@ export function BattlefieldRow({
 }: BattlefieldRowProps) {
   const { t } = useTranslation("game");
   const battlefieldCardDisplay = usePreferencesStore((s) => s.battlefieldCardDisplay);
-  const cardSize = usePreferencesStore((s) => s.cardSize);
-  const showKeywordStrip = usePreferencesStore((s) => s.showKeywordStrip);
+  const usesDockedRailReserve = useContext(DockedRailReserveContext) && !fixedSize;
+  const largeCards = usePreferencesStore((s) => usesDockedRailReserve && s.cardSize === "large");
+  const showKeywordStrip = usePreferencesStore((s) => usesDockedRailReserve && (s.showKeywordStrip ?? true));
   const tapRotation = usePreferencesStore((s) => s.tapRotation);
   const isCompactHeight = useIsCompactHeight();
   const isPhone = useIsPhoneScreen();
@@ -156,8 +158,8 @@ export function BattlefieldRow({
   // CR 506.4c: committed targets come from the engine's live map; an attacker
   // whose planeswalker or battle left combat has no entry and must not fall
   // back to its stale declaration target.
-  const derived = useGameStore((s) => s.gameState?.derived);
-  const derivedAttackTargets = derived?.attack_targets;
+  const derivedAttackTargets = useGameStore((s) => s.gameState?.derived?.attack_targets);
+  const derived = useGameStore((s) => usesDockedRailReserve ? s.gameState?.derived : undefined);
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerSize, setContainerSize] = useState<{ width: number; height: number; besideRail: boolean } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
@@ -430,17 +432,27 @@ export function BattlefieldRow({
   // a fully open fan. The solver's measured ink depends on its fitted faces.
   let railLineWidth: number | undefined;
   let railCardOutset: number | undefined;
-  if (!opponentCards && !fixedSize && !splitOverview) {
+  if (usesDockedRailReserve) {
+    const aspect = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
+    const cap = MAX_CARD_H * (fitted && largeCards ? 1.25 : 1);
+    // The desktop support face can be up to 7rem × 1.4 (full card), before Card Size.
+    const faceHeight = rowType === "creatures" ? cap : 160 * viewportScale * (largeCards ? 1.25 : 1);
+    const attachmentAspect = isArtCrop && (rowType === "lands" || rowType === "support") ? 1 / 0.85 : aspect;
     const path = new Set<ObjectId>();
-    const cardOutset = (id: ObjectId): number => {
+    const cardOutset = (id: ObjectId, faceScale: number): number => {
       if (path.has(id)) return 0;
       const attached = gameObjects?.[id]?.attachments;
       const ghosts = derived?.linked_exile_ids?.[id]?.length ?? 0;
       const hasBadge = (attached?.length ?? 0) > 1 || ghosts > 1 || (showKeywordStrip && getKeywordRows(derived, id)?.length);
-      let reach = Math.max(Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0);
+      // Attachments take no slot margin. Bound the composed tap sweep, even
+      // while untapped, so their rotation does not change the row's budget.
+      const angle = (tapAngleNow + permanentTapOvershoot(tapAngleNow)) * (path.size + 1);
+      const tilt = path.size ? faceHeight * faceScale * tapRestOverhang(attachmentAspect, angle).inline
+        + tapRestOverhangFixedPx(isArtCrop, attachmentAspect, angle) : 0;
+      let reach = tilt + Math.max(Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0) * viewportScale;
       if (attached?.length) {
         path.add(id);
-        attached.forEach((child, i) => { reach = Math.max(reach, attachmentPeekPx(i) + cardOutset(child)); });
+        attached.forEach((child, i) => { reach = Math.max(reach, attachmentPeekPx(i) * viewportScale + cardOutset(child, faceScale)); });
         path.delete(id);
       }
       return reach;
@@ -451,24 +463,20 @@ export function BattlefieldRow({
       let widest = 0;
       let sum = 0;
       for (const id of group.ids) {
-        const outset = cardOutset(id);
+        const outset = cardOutset(id, groupCardScale(group));
         widest = Math.max(widest, outset);
         sum += outset;
       }
       edgeOutset = Math.max(edgeOutset, widest);
       lineOutsets += renderMode === "expanded" ? sum : widest;
     }
-    railCardOutset = edgeOutset * viewportScale || undefined;
+    railCardOutset = edgeOutset || undefined;
     if (rowType === "creatures") {
-      const aspect = isArtCrop ? ART_CROP_AR : FULL_CARD_AR;
-      // A fitted row can keep the ordinary solve, whose ceiling ignores the
-      // preference factor. Budget whichever of its two ceilings is larger.
-      const cap = MAX_CARD_H * (fitted && cardSize === "large" ? 1.25 : 1);
       railLineWidth = Math.ceil(
         cap * totalVisibleSlotWidth * (aspect + 2 * overhang.inline)
         + 2 * totalVisibleCardSlots * overhangFixedPx + totalVisibleStagger
         + Math.max(0, totalVisibleCardSlots - 1 - openPileGaps) * ROW_GAP_PX
-        + openPileGaps * PILE_GAP_PX + 2 * lineOutsets * viewportScale,
+        + openPileGaps * PILE_GAP_PX + 2 * lineOutsets,
       );
     }
   }

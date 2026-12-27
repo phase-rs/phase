@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { GameObject, GameState } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
-import { gameStateFactory, playerFactory } from "../src/test/factories/gameStateFactory.ts";
+import { gameStateFactory, playerFactory, waitingForFactory } from "../src/test/factories/gameStateFactory.ts";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 export const desktop = { width: 1920, height: 1080 };
@@ -17,6 +17,8 @@ const railPreferences = {
 };
 const artifacts = ["Sol Ring", "Arcane Signet", "Mind Stone", "Fellwar Stone", "Thought Vessel", "Prismatic Lens", "Commander's Sphere"];
 const commanderName = "Isamaru, Hound of Konda";
+const casketName = "Glass Casket";
+const casketText = "When this artifact enters, exile target creature an opponent controls with mana value 3 or less until this artifact leaves the battlefield.";
 
 function island(id: number, owner: number, counter = 0) {
   return gameObjectFactory.land().withId(id).ownedBy(owner).named("Island")
@@ -35,15 +37,20 @@ function artifact(id: number, name: string, counter: number) {
     .params({ counters: { charge: counter } }).build();
 }
 
+function glassCasket(id: number, counter: number) {
+  return gameObjectFactory.artifact().withId(id).named(casketName).withCost(["White"], 1).colored("White")
+    .params({ counters: { charge: counter } }).build();
+}
+
 const database = Object.fromEntries([
-  ...artifacts.map((name) => artifact(1, name, 0)), island(1, 0).build(), bear(1, 0).build(),
+  ...artifacts.map((name) => artifact(1, name, 0)), glassCasket(1, 0), island(1, 0).build(), bear(1, 0).build(),
   gameObjectFactory.commander().creature().withCost(["White"]).colored("White").named(commanderName)
     .params({ card_types: { subtypes: ["Dog"] } }).build(),
 ].map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: card.power == null ? null : { type: "Fixed", value: card.power },
   toughness: card.toughness == null ? null : { type: "Fixed", value: card.toughness },
-  loyalty: null, defense: null, oracle_text: null,
+  loyalty: null, defense: null, oracle_text: card.name === casketName ? casketText : null,
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
@@ -76,17 +83,39 @@ export function addBear(state: GameState, count: number): GameState {
     objects: { ...state.objects, [id]: bear(id, 0, count).build() } };
 }
 
-export function addLinkedSupport(state: GameState, count: number): GameState {
-  const id = state.next_object_id;
-  const exiled = bear(id + 1, 1).inExile().build();
-  const arrivals = Array.from({ length: count }, (_, i) =>
-    artifact(i === 0 ? id : id + 1 + i, "Commander's Sphere", 11 + i));
+export function withSupportTargetChoice(state: GameState): GameState {
+  const source = glassCasket(1080, 1);
+  const legal = [{ Object: 1150 }, { Object: 1151 }];
   return {
-    ...state, next_object_id: id + 1 + count, battlefield: [...state.battlefield, ...arrivals.map((card) => card.id)],
+    ...state,
+    objects: { ...state.objects, [source.id]: source },
+    waiting_for: waitingForFactory.triggerTargetSelection({
+      source_id: source.id, description: casketText,
+      target_slots: [{ legal_targets: legal }],
+      selection: { current_slot: 0, current_legal_targets: legal },
+    }).build(),
+  };
+}
+
+export function addLinkedSupport(state: GameState, count: number): GameState {
+  const start = state.next_object_id;
+  const casket = glassCasket(start + count - 1, 11 + count);
+  const exiled = bear(start + count, 1).inExile().build();
+  const arrivals = Array.from({ length: count - 1 }, (_, i) => artifact(start + i, "Commander's Sphere", 11 + i));
+  arrivals.push(casket);
+  return {
+    ...state, next_object_id: exiled.id + 1, battlefield: [...state.battlefield, ...arrivals.map((card) => card.id)],
     objects: { ...state.objects, [exiled.id]: exiled, ...Object.fromEntries(arrivals.map((card) => [card.id, card])) },
     exile: [...state.exile, exiled.id],
-    exile_links: [{ exiled_id: exiled.id, source_id: id, kind: { UntilSourceLeaves: { return_zone: "Battlefield" } } }],
-    derived: { ...state.derived, linked_exile_ids: { [id]: [exiled.id] } },
+    exile_links: [{ exiled_id: exiled.id, source_id: casket.id, kind: { UntilSourceLeaves: { return_zone: "Battlefield" } } }],
+    derived: {
+      ...state.derived, linked_exile_ids: { [casket.id]: [exiled.id] },
+      // Online snapshots must carry the engine's display rows: raw counters do not distinguish piles.
+      counter_display: {
+        ...state.derived?.counter_display,
+        ...Object.fromEntries(arrivals.map((card) => [card.id, { pills: [{ counter: "charge" as const, count: card.counters.charge! }] }])),
+      },
+    },
   };
 }
 
