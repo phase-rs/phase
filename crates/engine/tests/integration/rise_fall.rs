@@ -9,14 +9,15 @@
 //! graveyard and a creature on the battlefield. Each is checked on its own at resolution,
 //! each goes to its owner's hand (CR 400.3), and a returned creature that watches its
 //! controller's graveyard still sees the card leave (CR 603.10a). Commander owners answer
-//! CR 903.9b in turn order before either object moves (CR 101.4), except when a target is
-//! a merged commander (R7b).
+//! CR 903.9b in turn order before either object moves (CR 101.4), also about a commander that
+//! is part of a merged or melded permanent (CR 903.9c).
 
 use engine::database::card_db::CardDatabase;
-use engine::game::merge::MergeSide;
+use engine::game::meld::perform_meld;
+use engine::game::merge::{merge_object_onto, MergeSide};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{EffectKind, TargetRef};
+use engine::types::ability::{Effect, EffectKind, ResolvedAbility, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -769,24 +770,25 @@ fn add_ramirez(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-/// P0's `murder` destroys P1's `commander`, and P1 leaves it in the graveyard (CR 903.9a).
+/// P0's `murder` destroys `commander`, and its owner leaves it in the graveyard (CR 903.9a).
 fn murder_commander_left_in_graveyard(
     runner: &mut GameRunner,
     murder: ObjectId,
     commander: ObjectId,
 ) {
+    let owner = runner.state().objects[&commander].owner;
     runner.cast(murder).target_object(commander).resolve();
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::CommanderZoneChoice {
-            player: P1,
+            player: owner,
             commander_id: commander,
             current_zone: Zone::Graveyard,
         }
     );
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
-        .expect("P1 leaves the commander in the graveyard");
+        .expect("the owner leaves the commander in the graveyard");
     assert_resolved(runner);
     assert_eq!(zone(runner, commander), Zone::Graveyard);
 }
@@ -971,24 +973,24 @@ fn rise_lets_one_owner_order_two_commander_choices() {
     assert!(in_hand(&runner, P1, kydele));
 }
 
-/// Mutates P0's `gemrazer` under P0's `arcades` through a cast for its mutate cost.
-fn mutate_gemrazer_under_arcades(runner: &mut GameRunner, gemrazer: ObjectId, arcades: ObjectId) {
+/// Mutates P0's `rider` under P0's `host` through a cast for its mutate cost.
+fn mutate_under(runner: &mut GameRunner, rider: ObjectId, host: ObjectId) {
     runner
-        .cast(gemrazer)
+        .cast(rider)
         .alternative_cast(AlternativeCastDecision::Alternative)
         .casting_variant(CastingVariant::Mutate)
-        .target_object(arcades)
+        .target_object(host)
         .resolve();
     runner
         .act(GameAction::ChooseMutateMergeSide {
             side: MergeSide::Bottom,
         })
-        .expect("Gemrazer mutates under Arcades");
+        .expect("the rider mutates under the host");
     runner.advance_until_stack_empty();
     assert_resolved(runner);
     assert_eq!(
-        runner.state().objects[&arcades].merged_components,
-        [arcades, gemrazer]
+        runner.state().objects[&host].merged_components,
+        [host, rider]
     );
 }
 
@@ -1008,7 +1010,7 @@ fn rise_returns_every_card_of_a_merged_permanent() {
         .id();
     let rise = add_sorcery(&mut scenario, "Rise", RISE);
     let mut runner = scenario.build();
-    mutate_gemrazer_under_arcades(&mut runner, gemrazer, arcades);
+    mutate_under(&mut runner, gemrazer, arcades);
 
     runner
         .cast(rise)
@@ -1021,69 +1023,299 @@ fn rise_returns_every_card_of_a_merged_permanent() {
     assert!(in_hand(&runner, P1, bears));
 }
 
-/// R7b. CR 903.9c + CR 730.3: the same permanent, with Arcades as P0's commander, returned
-/// with P1's commander Yargle. Each owner is asked once. Arcades goes where P0 chooses, and
-/// Gemrazer goes to P0's hand either way.
-///
-/// The prompt order is not asserted. The choice about a merged permanent's commander
-/// component comes while the permanent is being delivered, so this list is not joined and
-/// its owners are asked slot by slot, as before.
+/// Both owners' choices about Yargle in P1's graveyard and a permanent of P0's that is
+/// represented by `commander` and `other`, open or answered. P0, the active player, chooses
+/// first, P1 second, and neither target moves until both have chosen.
+fn assert_merged_commander_choices_precede_the_move(
+    runner: &mut GameRunner,
+    permanent: ObjectId,
+    commander: ObjectId,
+    other: ObjectId,
+    yargle: ObjectId,
+    commander_to: Zone,
+    yargle_to: Zone,
+) {
+    let case = format!("the commander to {commander_to:?}, Yargle to {yargle_to:?}");
+    let components = runner.state().objects[&permanent].merged_components.clone();
+    assert_eq!(
+        sorted(components.clone()),
+        sorted(vec![commander, other]),
+        "{case}: one permanent is represented by both cards"
+    );
+    for (asked, destination) in [((P0, commander), commander_to), ((P1, yargle), yargle_to)] {
+        assert_eq!(asked_commander(runner), asked, "{case}");
+        assert_zones(
+            runner,
+            &[
+                ("Yargle has not moved", yargle, Zone::Graveyard),
+                ("the permanent has not moved", permanent, Zone::Battlefield),
+            ],
+        );
+        assert!(runner.state().battlefield.contains(&permanent), "{case}");
+        assert_eq!(
+            runner.state().objects[&permanent].merged_components,
+            components,
+            "{case}: the permanent is still whole"
+        );
+        assert!(!in_hand(runner, P0, other), "{case}: {other:?} waits too");
+        round_trip(runner);
+        answer_commander(runner, destination);
+    }
+
+    assert_resolved(runner);
+    assert_zones(
+        runner,
+        &[
+            (case.as_str(), commander, commander_to),
+            (case.as_str(), other, Zone::Hand),
+            (case.as_str(), yargle, yargle_to),
+        ],
+    );
+    assert_eq!(in_hand(runner, P0, commander), commander_to == Zone::Hand);
+    assert!(
+        in_hand(runner, P0, other),
+        "{case}: the other card is in P0's hand"
+    );
+    assert_eq!(in_hand(runner, P1, yargle), yargle_to == Zone::Hand);
+}
+
+/// The four pairs of answers the two owners can give.
+const ANSWERS: [(Zone, Zone); 4] = [
+    (Zone::Command, Zone::Command),
+    (Zone::Command, Zone::Hand),
+    (Zone::Hand, Zone::Command),
+    (Zone::Hand, Zone::Hand),
+];
+
+/// R7b. CR 101.4 + CR 903.9b + CR 903.9c: P0 casts their commander Yidris and mutates
+/// Gemrazer under it. P1's commander Yargle died to Murder and stayed in the graveyard. P0's
+/// printed Rise returns Yargle and Yidris. The choice about Yidris belongs to one card of a
+/// merged permanent, and it is still made first, before anything moves. Gemrazer goes to P0's
+/// hand whatever P0 chooses.
 #[test]
-fn rise_asks_once_about_a_merged_commander_and_returns_the_other_component() {
-    for arcades_to in [Zone::Command, Zone::Hand] {
+fn rise_asks_a_merged_commanders_owner_in_apnap_order_before_moving_either() {
+    for (yidris_to, yargle_to) in ANSWERS {
         let mut scenario = commander_main_phase();
         scenario.with_mana_pool(
             P0,
             mana(&[
+                // Yidris, Maelstrom Wielder
+                ManaType::Blue,
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Green,
+                // Gemrazer's mutate cost
                 ManaType::Green,
                 ManaType::Green,
+                ManaType::Colorless,
+                // Murder
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Colorless,
+                // Rise
+                ManaType::Blue,
+                ManaType::Black,
+            ]),
+        );
+        let yidris = scenario.add_real_card(P0, "Yidris, Maelstrom Wielder", Zone::Command, db());
+        let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+        let yargle =
+            scenario.add_real_card(P1, "Yargle, Glutton of Urborg", Zone::Battlefield, db());
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+        let rise = scenario.add_real_card(P0, "Rise", Zone::Hand, db());
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+        designate_commanders(&mut runner, &[yidris, yargle]);
+        runner.cast(yidris).resolve();
+        assert_eq!(zone(&runner, yidris), Zone::Battlefield);
+        mutate_under(&mut runner, gemrazer, yidris);
+        murder_commander_left_in_graveyard(&mut runner, murder, yargle);
+
+        runner
+            .cast(rise)
+            .modal_back_face(false)
+            .target_objects(&[yargle, yidris])
+            .resolve();
+
+        assert_merged_commander_choices_precede_the_move(
+            &mut runner,
+            yidris,
+            yidris,
+            gemrazer,
+            yargle,
+            yidris_to,
+            yargle_to,
+        );
+        assert_eq!(zone(&runner, rise), Zone::Graveyard);
+    }
+}
+
+/// R7c. CR 730.2c + CR 903.9c: P0's commander Otrimi is the card underneath, so the permanent
+/// Rise targets is Gemrazer and the choice is about a card that is not its target.
+#[test]
+fn rise_asks_about_a_commander_mutated_under_another_card() {
+    for (otrimi_to, yargle_to) in ANSWERS {
+        let mut scenario = commander_main_phase();
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                ManaType::Black,
+                ManaType::Green,
+                ManaType::Blue,
                 ManaType::Colorless,
                 ManaType::Black,
                 ManaType::Black,
                 ManaType::Colorless,
             ]),
         );
-        let arcades =
-            scenario.add_real_card(P0, "Arcades, the Strategist", Zone::Battlefield, db());
+        let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Battlefield, db());
+        let otrimi = scenario.add_real_card(P0, "Otrimi, the Ever-Playful", Zone::Command, db());
         let yargle =
             scenario.add_real_card(P1, "Yargle, Glutton of Urborg", Zone::Battlefield, db());
-        let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
         let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
         let rise = add_sorcery(&mut scenario, "Rise", RISE);
         let mut runner = scenario.build();
-        designate_commanders(&mut runner, &[arcades, yargle]);
-        mutate_gemrazer_under_arcades(&mut runner, gemrazer, arcades);
+        designate_commanders(&mut runner, &[otrimi, yargle]);
+        mutate_under(&mut runner, otrimi, gemrazer);
         murder_commander_left_in_graveyard(&mut runner, murder, yargle);
 
         runner
             .cast(rise)
-            .target_objects(&[yargle, arcades])
+            .target_objects(&[yargle, gemrazer])
             .resolve();
 
-        let mut asked = Vec::new();
-        for _ in 0..2 {
-            let (player, commander) = asked_commander(&runner);
-            asked.push((player, commander));
-            round_trip(&mut runner);
-            let destination = if commander == arcades {
-                arcades_to
-            } else {
-                Zone::Hand
-            };
-            answer_commander(&mut runner, destination);
-        }
+        assert_merged_commander_choices_precede_the_move(
+            &mut runner,
+            gemrazer,
+            otrimi,
+            gemrazer,
+            yargle,
+            otrimi_to,
+            yargle_to,
+        );
+    }
+}
+
+/// R7d. CR 712.21 + CR 903.9c: P0's commander Gisela is melded with Bruna into Brisela. The
+/// meld itself is staged with `perform_meld`.
+#[test]
+fn rise_asks_about_a_melded_commander_before_moving_either() {
+    let meld: Effect = db()
+        .get_face_by_name("Gisela, the Broken Blade")
+        .expect("Gisela is in the card data")
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|execute| matches!(*execute.effect, Effect::Meld { .. }))
+        .map(|execute| (*execute.effect).clone())
+        .expect("Gisela's end-step trigger melds");
+    for (gisela_to, yargle_to) in ANSWERS {
+        let mut scenario = commander_main_phase();
+        scenario.with_mana_pool(
+            P0,
+            mana(&[ManaType::Black, ManaType::Black, ManaType::Colorless]),
+        );
+        let gisela =
+            scenario.add_real_card(P0, "Gisela, the Broken Blade", Zone::Battlefield, db());
+        let bruna = scenario.add_real_card(P0, "Bruna, the Fading Light", Zone::Battlefield, db());
+        let yargle =
+            scenario.add_real_card(P1, "Yargle, Glutton of Urborg", Zone::Battlefield, db());
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+        let rise = add_sorcery(&mut scenario, "Rise", RISE);
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+        designate_commanders(&mut runner, &[gisela, yargle]);
+        perform_meld(
+            runner.state_mut(),
+            &ResolvedAbility::new(meld.clone(), Vec::new(), gisela, P0),
+            &mut Vec::new(),
+        )
+        .expect("Gisela and Bruna meld");
+        assert_eq!(
+            runner.state().objects[&gisela].name,
+            "Brisela, Voice of Nightmares"
+        );
+        murder_commander_left_in_graveyard(&mut runner, murder, yargle);
+
+        runner
+            .cast(rise)
+            .target_objects(&[yargle, gisela])
+            .resolve();
+
+        assert_merged_commander_choices_precede_the_move(
+            &mut runner,
+            gisela,
+            gisela,
+            bruna,
+            yargle,
+            gisela_to,
+            yargle_to,
+        );
+        assert_eq!(
+            runner.state().objects[&gisela].name,
+            "Gisela, the Broken Blade"
+        );
+    }
+}
+
+/// R7e. CR 800.4a: P1 is asked about the commander in their merged permanent, on top or
+/// underneath, and concedes instead of answering. Their cards leave the game, and Rise goes
+/// on to P2's choice.
+#[test]
+fn rise_goes_on_when_the_merged_commanders_owner_concedes() {
+    for commander_on_top in [true, false] {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            mana(&[ManaType::Black, ManaType::Black, ManaType::Colorless]),
+        );
+        let arcades =
+            scenario.add_real_card(P1, "Arcades, the Strategist", Zone::Battlefield, db());
+        let gemrazer = scenario.add_real_card(P1, "Gemrazer", Zone::Battlefield, db());
+        let yargle =
+            scenario.add_real_card(P2, "Yargle, Glutton of Urborg", Zone::Battlefield, db());
+        let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+        let rise = add_sorcery(&mut scenario, "Rise", RISE);
+        let mut runner = scenario.build();
+        let (host, rider) = if commander_on_top {
+            (arcades, gemrazer)
+        } else {
+            (gemrazer, arcades)
+        };
+        merge_object_onto(
+            runner.state_mut(),
+            rider,
+            host,
+            MergeSide::Bottom,
+            &mut Vec::new(),
+        );
+        runner.state_mut().battlefield.retain(|id| *id != rider);
+        designate_commanders(&mut runner, &[arcades, yargle]);
+        murder_commander_left_in_graveyard(&mut runner, murder, yargle);
+
+        runner.cast(rise).target_objects(&[yargle, host]).resolve();
+        assert_eq!(asked_commander(&runner), (P1, arcades));
+        engine::game::engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        )
+        .expect("a player may concede at any time");
+
+        assert_eq!(asked_commander(&runner), (P2, yargle));
+        assert_eq!(zone(&runner, yargle), Zone::Graveyard);
+        round_trip(&mut runner);
+        answer_commander(&mut runner, Zone::Hand);
 
         assert_resolved(&runner);
-        asked.sort();
-        assert_eq!(
-            asked,
-            [(P0, arcades), (P1, yargle)],
-            "each owner is asked once, about their own commander"
-        );
-        assert_eq!(zone(&runner, arcades), arcades_to);
-        assert_eq!(in_hand(&runner, P0, arcades), arcades_to == Zone::Hand);
-        assert!(in_hand(&runner, P0, gemrazer));
-        assert!(in_hand(&runner, P1, yargle));
+        assert!(in_hand(&runner, P2, yargle));
+        for id in [arcades, gemrazer] {
+            assert!(
+                !runner.state().battlefield.contains(&id) && !in_hand(&runner, P1, id),
+                "commander_on_top={commander_on_top}: {id:?} left the game with P1"
+            );
+        }
         assert_eq!(zone(&runner, rise), Zone::Graveyard);
     }
 }

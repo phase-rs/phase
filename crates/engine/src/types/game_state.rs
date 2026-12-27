@@ -11378,9 +11378,11 @@ impl PendingBatchDeliveries {
         }
         if member.merged_departure.is_some()
             && (member.request.cause != PendingBatchZoneChangeCause::MergedComponentRouting
-                || member.request.destination != Zone::Library)
+                || !matches!(member.request.destination, Zone::Library | Zone::Hand))
         {
-            return Err("a staged merge departure requires a physical library request".into());
+            return Err(
+                "a staged merge departure requires a physical library or hand request".into(),
+            );
         }
         let approved_object = |event: &ProposedEvent| match event {
             ProposedEvent::ZoneChange {

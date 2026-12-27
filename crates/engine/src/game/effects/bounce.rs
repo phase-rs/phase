@@ -186,9 +186,8 @@ fn next_list_slot(parent: &ResolvedAbility) -> Option<&ResolvedAbility> {
 ///
 /// `None` leaves the node-by-node path unchanged. The join is all or nothing: a
 /// list with a slot that is not admitted (`return_slot_requests`) is not joined in
-/// part, because that slot's owner would still be asked late. The same holds for a
-/// merged commander (`has_commander_component`). With fewer than two objects left to
-/// move there is nothing to join.
+/// part, because that slot's owner would still be asked late. With fewer than two
+/// objects left to move there is nothing to join.
 #[inline(never)]
 pub(super) fn prepare_joined_return_run(
     state: &GameState,
@@ -236,34 +235,13 @@ pub(super) fn prepare_joined_return_run(
     // CR 601.2c: two instances of "target" may name one object. It moves once.
     let mut seen = std::collections::HashSet::new();
     requests.retain(|request| seen.insert(request.object_id));
-    if requests.len() < 2
-        || requests
-            .iter()
-            .any(|request| has_commander_component(state, request.object_id))
-    {
+    if requests.len() < 2 {
         return None;
     }
     Some(JoinedReturnRun {
         tail_anchor,
         requests,
     })
-}
-
-/// CR 903.9c: whether `id` is a merged or melded permanent with a commander among
-/// its components (`merged_components` lists every card, the surviving object
-/// included). Its owner's choice (CR 903.9b) belongs to that component and is asked
-/// while the permanent is being delivered. In a joined run it would come after every
-/// other owner's choice, even when its owner is the active player (CR 101.4).
-fn has_commander_component(state: &GameState, id: ObjectId) -> bool {
-    state.format_config.command_zone
-        && state.objects.get(&id).is_some_and(|object| {
-            object.merged_components.iter().any(|component| {
-                state
-                    .objects
-                    .get(component)
-                    .is_some_and(|card| card.uses_command_zone_rules())
-            })
-        })
 }
 
 /// The moves of one slot of a joined return, or `None` when the slot is not a

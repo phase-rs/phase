@@ -10,7 +10,8 @@
 //! and Retrieve.
 
 use crate::support::shared_card_db;
-use engine::game::merge::MergeSide;
+use engine::game::effects::attach::attach_to;
+use engine::game::merge::{merge_object_onto, MergeSide};
 use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -673,8 +674,8 @@ fn retrieve_runs_its_exile_once_after_the_whole_return() {
 
 /// G5. CR 903.9c + CR 101.4: Peel from Reality returns Arcades, P0's commander with
 /// Gemrazer mutated underneath, and then P1's commander Yargle. P0 is the active player and
-/// is asked first, about Arcades, although that choice belongs to a component and comes only
-/// while the merged permanent is being delivered. Gemrazer goes to P0's hand either way.
+/// is asked first, although that choice is about one card of a merged permanent, and nothing
+/// moves until P1 has chosen too. Gemrazer goes to P0's hand either way.
 #[test]
 fn peel_from_reality_asks_the_active_player_first_about_a_merged_commander() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -732,7 +733,13 @@ fn peel_from_reality_asks_the_active_player_first_about_a_merged_commander() {
         answer_commander(&mut runner, wanted);
 
         assert_eq!(asked_commander(&runner), (P1, yargle));
-        assert_eq!(zone(&runner, yargle), Zone::Battlefield);
+        for id in [arcades, yargle] {
+            assert!(
+                runner.state().battlefield.contains(&id),
+                "{id:?} has not moved"
+            );
+        }
+        assert!(!runner.state().players[0].hand.contains(&gemrazer));
         round_trip(&mut runner);
         answer_commander(&mut runner, "Put into hand");
 
@@ -742,5 +749,162 @@ fn peel_from_reality_asks_the_active_player_first_about_a_merged_commander() {
         assert_eq!(hands[0].contains(&arcades), arcades_to == Zone::Hand);
         assert!(hands[0].contains(&gemrazer), "Gemrazer is in P0's hand");
         assert!(hands[1].contains(&yargle), "Yargle is in P1's hand");
+    }
+}
+
+/// G6. CR 101.4 + CR 903.9c: P0 casts Peel from Reality on P1's turn, and both creatures it
+/// returns are merged permanents with a commander. P1 is asked first although their creature
+/// is the second target. Brokkos has Circuit Mender's leaves-the-battlefield ability from
+/// under it, and that one departure draws one card (CR 730.3). The merges are staged with
+/// `merge_object_onto`.
+#[test]
+fn peel_from_reality_asks_about_two_merged_commanders_before_moving_either() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let [(arcades, gemrazer), (brokkos, mender)] = [
+        (P0, "Arcades, the Strategist", "Gemrazer"),
+        (P1, "Brokkos, Apex of Forever", "Circuit Mender"),
+    ]
+    .map(|(player, commander, other)| {
+        (
+            scenario.add_real_card(player, commander, Zone::Battlefield, db),
+            scenario.add_real_card(player, other, Zone::Battlefield, db),
+        )
+    });
+    scenario.with_library_top(P1, &["Forest", "Island"]);
+    let peel = free_spell(&mut scenario, "Peel from Reality", true, PEEL_FROM_REALITY);
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P1;
+    for (commander, other) in [(arcades, gemrazer), (brokkos, mender)] {
+        let state = runner.state_mut();
+        merge_object_onto(state, other, commander, MergeSide::Bottom, &mut Vec::new());
+        state.battlefield.retain(|id| *id != other);
+        state
+            .objects
+            .get_mut(&commander)
+            .expect("the commander exists")
+            .is_commander = true;
+    }
+
+    runner
+        .cast(peel)
+        .target_objects(&[arcades, brokkos])
+        .resolve();
+
+    for (asked, wanted) in [
+        ((P1, brokkos), "Move to command zone"),
+        ((P0, arcades), "Put into hand"),
+    ] {
+        assert_eq!(asked_commander(&runner), asked);
+        for id in [arcades, brokkos] {
+            assert!(
+                runner.state().battlefield.contains(&id),
+                "{id:?} has not moved"
+            );
+        }
+        round_trip(&mut runner);
+        answer_commander(&mut runner, wanted);
+    }
+
+    assert_eq!(zone(&runner, brokkos), Zone::Command);
+    for id in [arcades, gemrazer, mender] {
+        assert_eq!(zone(&runner, id), Zone::Hand, "{id:?} is returned");
+    }
+    runner.advance_until_stack_empty();
+    assert_resolved(&runner);
+    assert_eq!(
+        runner.state().players[1].hand.len(),
+        2,
+        "P1 holds Circuit Mender and the one card its ability drew"
+    );
+}
+
+/// G7. CR 603.10a: both creatures Peel from Reality returns are merged permanents, and P1's
+/// wears P2's Bonesplitter. If P2 concedes while P0 is asked about Arcades, the Equipment is
+/// gone before the creatures leave, so P1's Costume Closet ("Whenever a modified creature you
+/// control leaves the battlefield, ...") does not trigger. Without the concession it does.
+#[test]
+fn peel_from_reality_merged_departures_look_back_to_just_before_the_move() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for concede in [false, true] {
+        let p2 = PlayerId(2);
+        let mut scenario = GameScenario::new_with_format(FormatConfig::commander(), 3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [(arcades, gemrazer), (brokkos, mender)] = [
+            (P0, "Arcades, the Strategist", "Gemrazer"),
+            (P1, "Brokkos, Apex of Forever", "Circuit Mender"),
+        ]
+        .map(|(player, top, under)| {
+            (
+                scenario.add_real_card(player, top, Zone::Battlefield, db),
+                scenario.add_real_card(player, under, Zone::Battlefield, db),
+            )
+        });
+        let closet = scenario.add_real_card(P1, "Costume Closet", Zone::Battlefield, db);
+        let bonesplitter = scenario.add_real_card(p2, "Bonesplitter", Zone::Battlefield, db);
+        scenario.with_library_top(P1, &["Forest", "Island"]);
+        let peel = free_spell(&mut scenario, "Peel from Reality", true, PEEL_FROM_REALITY);
+        let mut runner = scenario.build();
+        for (top, under) in [(arcades, gemrazer), (brokkos, mender)] {
+            let state = runner.state_mut();
+            merge_object_onto(state, under, top, MergeSide::Bottom, &mut Vec::new());
+            state.battlefield.retain(|id| *id != under);
+        }
+        let state = runner.state_mut();
+        state
+            .objects
+            .get_mut(&arcades)
+            .expect("Arcades exists")
+            .is_commander = true;
+        attach_to(state, bonesplitter, brokkos);
+        let counters = |runner: &GameRunner| {
+            runner.state().objects[&closet]
+                .counters(Reader::Rule)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or(0)
+        };
+        let before = counters(&runner);
+
+        runner
+            .cast(peel)
+            .target_objects(&[arcades, brokkos])
+            .resolve();
+        assert_eq!(asked_commander(&runner), (P0, arcades));
+        assert!(runner.state().battlefield.contains(&brokkos));
+        if concede {
+            engine::game::engine::apply(
+                runner.state_mut(),
+                p2,
+                GameAction::Concede { player_id: p2 },
+            )
+            .expect("a player may concede at any time");
+            assert_eq!(asked_commander(&runner), (P0, arcades));
+        }
+        answer_commander(&mut runner, "Put into hand");
+        // Costume Closet and Circuit Mender trigger together for P1.
+        for _ in 0..8 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::OrderTriggers { triggers, .. } => {
+                    runner
+                        .act(GameAction::OrderTriggers {
+                            order: (0..triggers.len()).collect(),
+                        })
+                        .expect("P1 orders their triggers");
+                }
+                _ => runner.advance_until_stack_empty(),
+            }
+        }
+
+        assert_resolved(&runner);
+        for id in [arcades, gemrazer, brokkos, mender] {
+            assert_eq!(zone(&runner, id), Zone::Hand, "{id:?} is returned");
+        }
+        assert_eq!(
+            counters(&runner) - before,
+            u32::from(!concede),
+            "concede={concede}: Costume Closet sees an equipped creature leave"
+        );
     }
 }
