@@ -135,7 +135,8 @@
                 },
                 "total": 17
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -783,7 +784,8 @@
                 },
                 "total": 24
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -944,7 +946,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -1017,7 +1020,8 @@
                 },
                 "total": 22
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -1318,7 +1322,8 @@
                 },
                 "total": 22
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -1772,7 +1777,8 @@
                 },
                 "total": 23
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -1919,7 +1925,8 @@
                 },
                 "total": 22
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -2403,7 +2410,8 @@
                 },
                 "total": 23
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -2641,7 +2649,8 @@
                 },
                 "total": 21
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -2688,7 +2697,8 @@
                 },
                 "total": 20
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -2857,7 +2867,8 @@
                 },
                 "total": 21
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -3360,7 +3371,8 @@
                 },
                 "total": 21
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -4632,7 +4644,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -6221,7 +6234,8 @@
                 },
                 "total": 16
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -6774,7 +6788,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -6809,7 +6824,8 @@
                 },
                 "total": 18
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -6844,7 +6860,8 @@
                 },
                 "total": 17
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -6879,7 +6896,8 @@
                 },
                 "total": 16
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -6914,7 +6932,8 @@
                 },
                 "total": 15
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -6949,7 +6968,8 @@
                 },
                 "total": 14
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -6984,7 +7004,8 @@
                 },
                 "total": 13
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -7019,7 +7040,8 @@
                 },
                 "total": 12
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "Later"
             },
             "type": "LifeChanged"
           },
@@ -7224,7 +7246,8 @@
                 },
                 "total": 23
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -9391,7 +9414,8 @@
                 },
                 "total": 18
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -9521,7 +9545,8 @@
                 },
                 "total": 27
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -9757,7 +9782,8 @@
                 },
                 "total": 21
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -9888,7 +9914,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -9992,7 +10019,8 @@
                 },
                 "total": 23
               },
-              "player_id": 0
+              "player_id": 0,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -10390,7 +10418,8 @@
                 },
                 "total": 23
               },
-              "player_id": 0
+              "player_id": 0,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -10838,7 +10867,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -10957,7 +10987,8 @@
                 },
                 "total": 23
               },
-              "player_id": 0
+              "player_id": 0,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -11288,7 +11319,8 @@
                 },
                 "total": 23
               },
-              "player_id": 0
+              "player_id": 0,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -11809,7 +11841,8 @@
                 },
                 "total": 19
               },
-              "player_id": 1
+              "player_id": 1,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
@@ -12268,7 +12301,8 @@
                 },
                 "total": 18
               },
-              "player_id": 2
+              "player_id": 2,
+              "position": "First"
             },
             "type": "LifeChanged"
           },
