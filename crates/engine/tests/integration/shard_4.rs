@@ -374,6 +374,7 @@ mod locke_mug_single_treasure_multiplayer;
 mod locus_once_per_turn_cap;
 mod loki_becomes_target_ability;
 mod lolth_emblem_recipient;
+mod lone_pick_follow_up_instructions;
 mod look_and_exile_anaphor_bindings;
 mod look_at_prompt_departure;
 mod loop_only_dependency_fallback;

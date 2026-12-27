@@ -9103,6 +9103,38 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
     .expect("consumed-before-priority trigger journal cause must be live");
 }
 
+/// CR 603.2 + CR 603.2c + CR 603.7b: offer delayed triggers the battlefield
+/// entries a resumed logical owner is about to claim for every collector. Entries
+/// `collector` hands off stay with the post-action scan; `already_offered` and
+/// entries a delayed claim already names are not offered again.
+pub(crate) fn collect_logical_zone_entry_delayed_observers(
+    state: &mut GameState,
+    group: &LogicalZoneChangeGroup,
+    collector: EntryOccurrenceCollector,
+    already_offered: &[GameEvent],
+) {
+    let entries: Vec<GameEvent> = group
+        .all_origin_occurrences
+        .iter()
+        .map(|occurrence| &occurrence.event)
+        .filter(|event| {
+            battlefield_entry_key(event).is_some_and(|key| {
+                !already_offered
+                    .iter()
+                    .any(|offered| battlefield_entry_key(offered) == Some(key))
+            }) && owner_collects_occurrence(collector, event)
+                && !claimed_for_delayed_watchers(
+                    event,
+                    &state.consumed_before_priority_trigger_events,
+                )
+        })
+        .cloned()
+        .collect();
+    if !entries.is_empty() {
+        collect_delayed_trigger_contexts_into_deferred(state, &entries);
+    }
+}
+
 /// Collect the one final observer pass owned by a completed logical zone-change
 /// group. Segment collection already admitted each moved member's own
 /// event-subject trigger, so settlement replays a member only over the other
