@@ -458,8 +458,7 @@ pub struct ResourceVector {
 /// Serde adaptor for every [`ResourceVector`] map whose key is not string-like:
 /// [`ResourceVector::counters`] (a `(CounterClass, ObjectClass)` TUPLE key) and the four
 /// [`PlayerId`]-keyed maps, riding the wire as a pair SEQUENCE — the shape
-/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode. Not
-/// `types::game_state::tuple_key_map`: it stringifies, and is monomorphic.
+/// `ShortcutDecisionSchema.points` already uses — so there is no map key to encode.
 ///
 /// The `PlayerId` maps need it on the PRODUCTION path though they encode fine in isolation,
 /// and the reason is the ENCLOSING type: `WaitingFor` is adjacently tagged, so its payload
