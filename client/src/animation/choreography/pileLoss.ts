@@ -20,7 +20,8 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import {
   countPileLoss, goneFromPile, holdPilePicture, recordPileLoss, slidFromPile, usePileLossStore,
 } from "../../stores/pileLossStore.ts";
-import { type PresentingBounds, visibleRect } from "../../utils/visibleRect.ts";
+import { type PresentingBounds, scrollportClip } from "../../utils/visibleRect.ts";
+import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { ChoreographyContext } from "../presenters/types.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
@@ -30,9 +31,6 @@ import { getCardColors } from "../wubrgColors.ts";
 import { visiblePreEventSnapshot } from "./snapshots.ts";
 
 type Move = Extract<AnimationEvent, { type: "ZoneChanged" }>;
-
-/** A rounded or turned tile may reach this far past its scroll box. */
-const CLIP_SLACK_PX = 2;
 
 /** A pair, stacked or not, keeps the look of single cards. */
 const PILE_MIN = 3;
@@ -52,8 +50,8 @@ interface PileCue {
 }
 interface StepPlan {
   departures: ReadonlyMap<ObjectId, Departure>;
-  /** Each pile the step has reached: its cue, or `null` for main's own look. */
-  piles: Map<HTMLElement, PileCue | null>;
+  /** Each pile the step has already reached, including those that use main's look. */
+  seenPiles: Set<HTMLElement>;
   covered: Map<ObjectId, PileCue>;
 }
 const plans = new WeakMap<readonly StepEffect[], StepPlan>();
@@ -124,40 +122,41 @@ function lookOf({ id, report, to, move }: Departure, pre: GameState | null): { d
 function sharedLook(lost: readonly Departure[], pre: GameState | null): PileCardDeparture | null {
   const holders = Object.values(useAnimationStore.getState().animationNewState?.derived?.linked_exile_ids ?? {});
   if (lost.some(({ id }) => holders.some((held) => held.includes(id)))) return null;
-  const [lead, ...others] = lost.map((departure) => lookOf(departure, pre));
-  return lead && others.every((other) => other?.fate === lead.fate) ? lead.departure : null;
+  if (lost.length === 0) return null;
+  const lead = lookOf(lost[0], pre);
+  if (!lead) return null;
+  for (let i = 1; i < lost.length; i++) {
+    if (lookOf(lost[i], pre)?.fate !== lead.fate) return null;
+  }
+  return lead.departure;
 }
 
-/** Whether `pile` shows whole: the card that slides out is drawn unclipped, so from a
- *  pile half scrolled out of its row it would start over the row's edge. */
+/** The unclipped copy must start inside the board and the painted client boxes of its scrollports. */
 function onScreen(pile: HTMLElement, { left, top, right, bottom }: PresentingBounds): boolean {
-  const whole = pile.getBoundingClientRect();
-  const box = visibleRect(pile, whole);
-  const row = pile.closest("[data-card-swing-clip]")?.getBoundingClientRect();
-  if (row && (whole.left < row.left - CLIP_SLACK_PX || whole.right > row.right + CLIP_SLACK_PX)) return false;
-  if (box.width < whole.width - CLIP_SLACK_PX || box.height < whole.height - CLIP_SLACK_PX) return false;
-  return Math.min(box.right, right) > Math.max(box.left, left) && Math.min(box.bottom, bottom) > Math.max(box.top, top);
+  const tile = pile.getBoundingClientRect();
+  const clip = scrollportClip(pile);
+  return tile.width > 0 && tile.height > 0
+    && tile.left >= Math.max(left, clip.left) && tile.top >= Math.max(top, clip.top)
+    && tile.right <= Math.min(right, clip.right) && tile.bottom <= Math.min(bottom, clip.bottom);
 }
 
 function creaturesInCombat(pre: GameState | null): ReadonlySet<ObjectId> {
   const combat = pre?.combat;
-  return new Set([
-    ...(combat?.attackers ?? []).map(({ object_id }) => object_id),
-    ...Object.keys(combat?.blocker_to_attacker ?? {}).map(Number),
-  ]);
+  const creatures = blockingCreatures(combat);
+  for (const { object_id } of combat?.attackers ?? []) creatures.add(object_id);
+  return creatures;
 }
 
-/** Records what `pile` loses in this step and shows it as one sliding card, or
- *  answers `null` where main's own look applies. */
+/** Records what `pile` loses in this step and, where possible, covers it with one sliding card. */
 function presentPile(
   pile: HTMLElement, plan: StepPlan, context: ChoreographyContext, pace: number, still: boolean,
-): PileCue | null {
+): void {
   const { snapshotSeq } = context;
   const members = (pile.dataset.groupedIds ?? "").split(/\s+/).filter(Boolean).map(Number);
   const present = members.filter((id) => !goneFromPile(id));
   // The step's own order decides whose departure the one card shows.
   const lost = [...plan.departures.values()].filter(({ id }) => present.includes(id));
-  if (lost.length === 0) return null;
+  if (lost.length === 0) return;
   const lostIds = lost.map(({ id }) => id);
   const survivors = present.filter((id) => !plan.departures.has(id));
 
@@ -175,7 +174,7 @@ function presentPile(
   const remaining = Number(count?.textContent?.replace("×", "")) - offNow;
   // Measured before anything is recorded: a board that cannot be measured keeps main's look.
   const slide = count && departure ? planPileSlide({
-    pile, count, lost: lost.length, remaining, departure, face, still, pace, context,
+    pile, count, survivors, lost: lost.length, remaining, departure, face, still, pace, context,
     color: colors.length > 0 ? hexToRgb(getCardColors(colors)[0]) : undefined,
     inCombat: creaturesInCombat(pre),
   }) : null;
@@ -186,7 +185,7 @@ function presentPile(
   if (!slide) {
     // A number that has already gone down keeps up; otherwise main's stands until the commit.
     if (members.some((id) => departedIds.has(id))) countPileLoss(snapshotSeq, gone);
-    return null;
+    return;
   }
   holdPilePicture(snapshotSeq, survivors, pilePicture(pile));
   const callbacks: (() => void)[] = [];
@@ -214,7 +213,6 @@ function presentPile(
     },
   });
   for (const id of lostIds) plan.covered.set(id, cue);
-  return cue;
 }
 
 /** Presents `effect` as part of its pile's loss and answers what `presentEffect`
@@ -232,7 +230,7 @@ export function presentPileLoss(
     || context.presentationLifetime?.aborted || document.hidden) return null;
   let plan = plans.get(context.stepEffects);
   if (!plan) {
-    plan = { departures: departuresOf(context.stepEffects), piles: new Map(), covered: new Map() };
+    plan = { departures: departuresOf(context.stepEffects), seenPiles: new Set(), covered: new Map() };
     plans.set(context.stepEffects, plan);
   }
   let cue = plan.covered.get(id);
@@ -242,7 +240,10 @@ export function presentPileLoss(
     if (!plan.departures.has(id)) return null;
     const pile = permanentSurface(id);
     if (!pile?.dataset.groupedIds) return null;
-    if (!plan.piles.has(pile)) plan.piles.set(pile, presentPile(pile, plan, context, pace, still));
+    if (!plan.seenPiles.has(pile)) {
+      presentPile(pile, plan, context, pace, still);
+      plan.seenPiles.add(pile);
+    }
     cue = plan.covered.get(id);
     if (!cue) return null;
   }

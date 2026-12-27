@@ -203,7 +203,7 @@ describe("part of a pile leaves", () => {
     } as never } }));
     pileOnBoard(ids);
     present(effects(destroyed(100)));
-    expect([...slides[0].inCombat]).toEqual([7, 8]);
+    expect(slides[0].inCombat).toEqual(new Set([7, 8]));
   });
 
   it("loads no face the viewer may not see", () => {
@@ -215,6 +215,18 @@ describe("part of a pile leaves", () => {
     expect(slides[0].color).toBeUndefined();
   });
 });
+
+/** A row whose measured client box excludes any scrollbar gutter. */
+function swingRow(pile: HTMLElement, box: DOMRect, clientWidth = box.width) {
+  const row = boxed(document.createElement("div"), box);
+  Object.defineProperties(row, {
+    clientWidth: { value: clientWidth },
+    clientHeight: { value: box.height },
+  });
+  row.setAttribute("data-card-swing-clip", "");
+  row.append(pile.parentElement!);
+  document.body.append(row);
+}
 
 describe("what keeps today's look", () => {
   it.each([
@@ -286,10 +298,7 @@ describe("what keeps today's look", () => {
     seed(ids.map(runeclawBear));
     const { pile, count } = pileOnBoard(ids);
     const before = count.textContent;
-    const row = boxed(document.createElement("div"), new DOMRect(400, 100, PILE_W / 2, PILE_H));
-    row.setAttribute("data-card-swing-clip", "");
-    row.append(pile.parentElement!);
-    document.body.append(row);
+    swingRow(pile, new DOMRect(400, 100, PILE_W / 2, PILE_H));
     const { queuePendingDeath } = present(effects(destroyed(100)));
     expect(slides).toHaveLength(0);
     expect(queuePendingDeath).toHaveBeenCalledTimes(1);
@@ -300,14 +309,27 @@ describe("what keeps today's look", () => {
     expect(count.textContent).toBe(before);
   });
 
-  it("a pile reaching 2px past its row still slides", () => {
+  it.each([
+    ["one pixel beyond a row edge", new DOMRect(401, 100, PILE_W, PILE_H), PILE_W],
+    ["one pixel above a row edge", new DOMRect(400, 101, PILE_W, PILE_H), PILE_W],
+    ["one pixel behind a scrollbar gutter", new DOMRect(400, 100, PILE_W + 10, PILE_H), PILE_W - 1],
+  ])("keeps the ordinary death look when the pile is %s", (_name, rowBox, clientWidth) => {
     const ids = range(100, 5);
     seed(ids.map(runeclawBear));
     const { pile } = pileOnBoard(ids);
-    const row = boxed(document.createElement("div"), new DOMRect(398, 100, PILE_W + 4, PILE_H));
-    row.setAttribute("data-card-swing-clip", "");
-    row.append(pile.parentElement!);
-    document.body.append(row);
+    swingRow(pile, rowBox, clientWidth);
+    const { queuePendingDeath } = present(effects(destroyed(100)));
+    expect(slides).toHaveLength(0);
+    expect(queuePendingDeath).toHaveBeenCalledTimes(1);
+  });
+
+  it("slides from a turned tile whose painted box just fits its row", () => {
+    const ids = range(100, 5);
+    seed(ids.map(runeclawBear));
+    const { pile } = pileOnBoard(ids);
+    pile.dataset.tapAngle = "90";
+    boxed(pile, new DOMRect(388, 112, PILE_H, PILE_W));
+    swingRow(pile, pile.getBoundingClientRect());
     present(effects(destroyed(100)));
     expect(slides).toHaveLength(1);
   });

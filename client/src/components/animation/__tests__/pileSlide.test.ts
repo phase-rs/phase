@@ -30,7 +30,7 @@ function play(overrides: Partial<PileSlideRequest> = {}, contextOverrides: Param
   // A second pile on the same spot would be a neighbour the card avoids.
   const board = pile && count ? { pile, count } : pileOnBoard(BEARS);
   const plan = planPileSlide({
-    ...board, lost: 2, remaining: 4, departure: { look: "shatter" },
+    ...board, survivors: [3, 4, 5, 6], lost: 2, remaining: 4, departure: { look: "shatter" },
     face: { objectId: 1, cardName: "Runeclaw Bear", faceIndex: 0, isToken: false },
     inCombat: new Set(), still: false, pace: 1, context: harness.context, ...overrides,
   });
@@ -311,6 +311,33 @@ describe("a card sliding out of its pile", () => {
     expect(layers()).toHaveLength(0);
   });
 
+  it("ends on scroll of the replacement row after the commit, not another row", () => {
+    const makeRow = (pile: HTMLElement) => {
+      const row = document.createElement("div");
+      row.dataset.battlefieldRow = "creatures";
+      row.style.overflowY = "auto";
+      row.append(pile.parentElement!);
+      return row;
+    };
+    const board = pileOnBoard(BEARS);
+    const row = makeRow(board.pile);
+    document.body.append(row);
+    const { onFinish } = play(board);
+    vi.advanceTimersByTime(SET_OUT_MS + 50);
+
+    useGameStore.setState({ lastCommittedSeq: 1 });
+    const replacement = makeRow(pileOnBoard([3, 4, 5, 6]).pile);
+    row.replaceWith(replacement);
+    const other = makeRow(pileOnBoard([10, 11, 12]).pile);
+    document.body.append(other);
+    vi.advanceTimersByTime(40);
+    other.dispatchEvent(new Event("scroll"));
+    expect(layers()).toHaveLength(2);
+    replacement.dispatchEvent(new Event("scroll"));
+    expect(layers()).toHaveLength(0);
+    expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
   it("ends the cue, not the step, when copying the card fails", () => {
     const board = pileOnBoard(BEARS);
     board.pile.cloneNode = () => { throw new Error("no copy"); };
@@ -325,7 +352,8 @@ describe("a card sliding out of its pile", () => {
     pile.getBoundingClientRect = () => { throw new Error("no box"); };
     const { context } = choreographyContext();
     expect(planPileSlide({
-      pile, count, lost: 1, remaining: 5, departure: { look: "exile" }, face: null, inCombat: new Set(), still: false, pace: 1, context,
+      pile, count, survivors: [2, 3, 4, 5, 6], lost: 1, remaining: 5, departure: { look: "exile" },
+      face: null, inCombat: new Set(), still: false, pace: 1, context,
     })).toBeNull();
     expect(layers()).toHaveLength(0);
   });
@@ -337,7 +365,8 @@ describe("a card sliding out of its pile", () => {
     document.body.append(drawer);
     const { context } = choreographyContext();
     expect(planPileSlide({
-      pile, count, lost: 1, remaining: 5, departure: { look: "exile" }, face: null, inCombat: new Set(), still: false, pace: 1, context,
+      pile, count, survivors: [2, 3, 4, 5, 6], lost: 1, remaining: 5, departure: { look: "exile" },
+      face: null, inCombat: new Set(), still: false, pace: 1, context,
     })).toBeNull();
     expect(layers()).toHaveLength(0);
   });

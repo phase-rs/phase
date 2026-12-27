@@ -16,9 +16,9 @@ import type { ChoreographyContext } from "../../animation/presenters/types.ts";
 import { tileAngle } from "../../animation/tilePose.ts";
 import { QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS, QUIET_REMOVAL_LIFT_PX } from "../../animation/quietRemoval.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import type { PresentingBounds } from "../../utils/visibleRect.ts";
+import { CARD_SCROLLPORTS, type PresentingBounds } from "../../utils/visibleRect.ts";
 import { swingHome } from "./CardSlamAnimation.tsx";
-import { type CardPose, CARD_SURFACE_IDENTITY_ATTRIBUTES, faceImages, measureCardPose } from "./cardVfx/cardAnchors.ts";
+import { type CardPose, CARD_SURFACE_IDENTITY_ATTRIBUTES, faceImages, measureCardPose, permanentSurface } from "./cardVfx/cardAnchors.ts";
 import type { StartPileCard } from "./cardVfx/cardVfxSpecs.ts";
 import { drawSurface, measureSurfaceLayout } from "./cardVfx/surfaceTexture.ts";
 import { playDeathShatter, SHATTER_PADDING } from "./deathShatterCanvas.ts";
@@ -76,6 +76,8 @@ export interface PileSlideRequest {
   /** The pile's one card, and the button that counts it. */
   pile: HTMLElement;
   count: HTMLElement;
+  /** Still represented on the board when the commit replaces the pile's row. */
+  survivors: readonly ObjectId[];
   lost: number;
   remaining: number;
   departure: PileCardDeparture;
@@ -316,7 +318,7 @@ function measurePlan(request: PileSlideRequest): PileSlidePlan {
     : null;
   return {
     ...request, from, rest, slideMs, countPose, countBox, labelWidth, labelOn,
-    stillSpot: stillNumberSpot(countBox, labelWidth, countPose.h, screen, obstacles),
+    stillSpot: rest ? null : stillNumberSpot(countBox, labelWidth, countPose.h, screen, obstacles),
   };
 }
 
@@ -344,12 +346,16 @@ export function playPileSlide(plan: PileSlidePlan, { onDepart, onFinish }: PileS
   const onVisibility = () => {
     if (document.hidden) finish();
   };
-  // Listed now: the commit can take the pile's own tile off the page while the
-  // card still leaves, and the lists around it scroll on.
+  // Keep the original scroll ancestors even if the commit takes the tile off the page.
   const scrollers = new Set<EventTarget>([document]);
   for (let around: HTMLElement | null = pile; around; around = around.parentElement) scrollers.add(around);
   const onScroll = ({ target }: Event) => {
     if (target && scrollers.has(target)) finish();
+    // A commit can replace a scrollport as well as the tile. Follow the members
+    // that stayed, not every list on the board.
+    else if (target instanceof Element && target.matches(CARD_SCROLLPORTS)
+      && useGameStore.getState().lastCommittedSeq >= snapshotSeq
+      && plan.survivors.some((id) => target.contains(permanentSurface(id)))) finish();
   };
   const cancelAnimations = () => {
     for (const animation of running) animation.cancel();
