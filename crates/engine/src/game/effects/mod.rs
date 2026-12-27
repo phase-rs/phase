@@ -35940,7 +35940,7 @@ fn resolve_chain_body(
             // Two member sources:
             //  * `TrackedSetSize` — a set populated by a prior chain effect
             //    (Winds of Abandon: each exiled creature's controller searches
-            //    their own library).
+            //    their own library), or its `FilteredTrackedSetSize` subset.
             //  * `ObjectCount { filter }` — "For each [object], <verb> that
             //    object" with no prior set (Second Harvest copies each token you
             //    control; Cleansing destroys each land; Cut the Tethers bounces
@@ -36058,6 +36058,30 @@ fn resolve_chain_body(
                         .and_then(|id| state.tracked_object_sets.get(&id).cloned())
                         .unwrap_or_default()
                 }
+                // CR 608.2c + CR 608.2h: "For each creature exiled this way, its
+                // controller ..." binds the members its filtered count tallies.
+                Some(QuantityExpr::Ref {
+                    qty:
+                        QuantityRef::FilteredTrackedSetSize {
+                            filter,
+                            caused_by,
+                            destination,
+                        },
+                }) if effect_refs_parent_target_metadata(&effective.effect) => state
+                    .chain_tracked_set_id
+                    .and_then(|id| state.tracked_object_sets.get_key_value(&id))
+                    .map(|(id, members)| {
+                        crate::game::quantity::filtered_tracked_set_members(
+                            state,
+                            *id,
+                            members,
+                            filter,
+                            *caused_by,
+                            *destination,
+                            &filter::FilterContext::from_ability(effective),
+                        )
+                    })
+                    .unwrap_or_default(),
                 Some(QuantityExpr::Ref {
                     qty: QuantityRef::ObjectCount { filter },
                 }) if ability_iterates_over_parent_target(effective) || per_object => {
