@@ -4870,7 +4870,7 @@ fn can_attack(state: &GameState, obj_id: ObjectId) -> bool {
 }
 
 /// Returns true when the AI can deal lethal damage this turn by attacking:
-/// - All opponent creatures are tapped (no blockers available)
+/// - Tapped status bars every opponent creature from blocking (no blockers available)
 /// - For some opponent, the damage assigned by the AI's creatures that can attack that
 ///   player >= that player's life total
 ///

@@ -384,7 +384,7 @@ fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> Ga
         }
     }
 
-    // When a lethal attack is available (opponent has no untapped blockers and AI has
+    // When a lethal attack is available (opponent has no creature free to block and AI has
     // enough power to kill them), reject pre-combat main spells. Attacking first is
     // almost always correct — spending mana dorks or convoke creatures before attacking
     // removes them from the attack and misses the lethal window.
