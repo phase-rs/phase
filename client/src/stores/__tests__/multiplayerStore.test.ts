@@ -3487,31 +3487,6 @@ describe("multiplayerStore", () => {
     expect(p2pMocks.dispose).not.toHaveBeenCalled();
   });
 
-  it("keeps the P2P seat names when a replay clears them during the start", async () => {
-    const ok = await useMultiplayerStore.getState().startP2PHostingSession(
-      hostingSettings(),
-      { main_deck: ["Forest"], sideboard: [], commander: [] },
-      { brokerUrl: null },
-    );
-    expect(ok).toBe(true);
-    useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
-    p2pMocks.startPregameGame.mockImplementationOnce(async () => {
-      useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
-    });
-    p2pMocks.getPlayerSlots.mockReturnValue([
-      { playerId: 0, name: "Ada", kind: { type: "HostHuman" } },
-      { playerId: 1, name: "Grace", kind: { type: "JoinedHuman" } },
-    ]);
-    try {
-      await useMultiplayerStore.getState().startLobbyWithCurrentPlayers();
-    } finally {
-      p2pMocks.getPlayerSlots.mockReturnValue([]);
-    }
-
-    expect(useMultiplayerStore.getState().pendingGameRoute).toMatch(/\?mode=p2p-host$/);
-    expect(useMultiplayerStore.getState().playerNames).toEqual(new Map([[0, "Ada"], [1, "Grace"]]));
-  });
-
   it("does not assign the host seat until the P2P game has started", async () => {
     const ok = await useMultiplayerStore.getState().startP2PHostingSession(
       hostingSettings(),

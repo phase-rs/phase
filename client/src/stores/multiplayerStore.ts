@@ -2365,14 +2365,11 @@ async function startActiveP2PHostGame(
 
   await adapter.startPregameGame();
   const gameId = activeP2PHostGameId ?? crypto.randomUUID();
-  const slots = adapter.getPlayerSlots();
-  bindHostedGameSleeves(gameId, useMultiplayerStore.getState().hostSession, slots);
+  bindHostedGameSleeves(gameId, useMultiplayerStore.getState().hostSession, adapter.getPlayerSlots());
   saveActiveGame({ id: gameId, mode: "p2p-host", difficulty: "" });
   useGameStore.setState({ gameId });
   setState({
     activePlayerId: 0,
-    // A replay opened during the start clears the names the host announced once.
-    playerNames: new Map(slots.filter((slot) => slot.name).map((slot) => [slot.playerId, slot.name])),
     pendingGameRoute: `/game/${gameId}?mode=p2p-host`,
     hostGameCode: null,
     hostingStatus: "idle",
