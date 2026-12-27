@@ -349,6 +349,8 @@
     "title": "{{action}} fehlgeschlagen",
     "skipTarget": "Ziel überspringen",
     "genericAction": "Aktion",
+    "stopUnconfirmed": "„Nicht passen“ konnte nicht bestätigt werden",
+    "stopAgain": "Wenn nach dem Wiederverbinden weiterhin automatisch gepasst wird, drücke erneut auf „Nicht passen“.",
     "unknownEngineError": "Unbekannter Engine-Fehler"
   },
   "troubleshooting": {

@@ -29,7 +29,7 @@ use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::game_object::GameObject;
-use super::printed_cards::{apply_back_face_to_object, swap_object_faces};
+use super::printed_cards::{restore_face_down_stash, swap_object_faces};
 
 /// CR 109.1 + CR 601.2a + CR 405.1: A spell is an object on the stack from
 /// announcement, even while this engine retains its origin-zone field until
@@ -523,13 +523,23 @@ fn apply_zone_exit_cleanup(
         super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
         crate::game::layers::mark_layers_full(state);
         super::layers::prune_host_left_effects(state, object_id);
-        release_once_per_turn_permissions(state, object_id);
     }
+    release_once_per_turn_permissions(state, object_id, from, to);
 }
 
 /// CR 400.7: a permission source's "once each turn" belongs to the departed
-/// object; a later object under the same id has its own.
-pub(crate) fn release_once_per_turn_permissions(state: &mut GameState, object_id: ObjectId) {
+/// object; a later object under the same id has its own. Runs on the entry too,
+/// because a cast whose cost sacrificed the source (As Foretold, a creature
+/// through Opalescence) records the use after that departure.
+pub(crate) fn release_once_per_turn_permissions(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+) {
+    if from != Zone::Battlefield && to != Zone::Battlefield {
+        return;
+    }
     state.graveyard_cast_permissions_used.remove(&object_id);
     state
         .graveyard_cast_permissions_used_per_type
@@ -626,7 +636,7 @@ pub(super) fn restore_card_face_on_exit(
         object.face_down = false;
         object.forget_face_down_marks();
         if let Some(back_face) = object.back_face.take() {
-            apply_back_face_to_object(object, back_face);
+            restore_face_down_stash(object, back_face);
         }
     }
 
@@ -1740,9 +1750,7 @@ pub fn apply_resolved_zone_change(
     // CR 400.7: the same object-bound grant lifetime as the live cleanup
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
-    if command.from == Zone::Battlefield {
-        release_once_per_turn_permissions(state, command.object.object_id);
-    }
+    release_once_per_turn_permissions(state, command.object.object_id, command.from, command.to);
     let object = state
         .objects
         .get_mut(&command.object.object_id)
@@ -2283,10 +2291,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     }
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: the other direction of the same relationship — each
@@ -2297,6 +2302,8 @@ pub(crate) fn move_to_zone_with_entry_flags(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre_bump_incarnation),
         });
     }
 
@@ -3837,11 +3844,7 @@ impl LibraryReorderOperation {
             if surviving.is_empty() {
                 return None;
             }
-            reorder_within_library(state, owner, &surviving, None);
-            // A singleton is already retired above if its position changed.
-            if surviving.len() > 1 {
-                retire_reordered_library_reveals(state, &surviving);
-            }
+            place_ordered_library_bottom(state, owner, &surviving);
             return Some((owner, surviving));
         }
         for (player, before) in self.libraries {
@@ -3861,6 +3864,18 @@ impl LibraryReorderOperation {
             }
         }
         None
+    }
+}
+
+/// CR 701.20d: a private order ends reveals even if the pile stays in place.
+pub(crate) fn place_ordered_library_bottom(
+    state: &mut GameState,
+    owner: PlayerId,
+    ordered: &[ObjectId],
+) {
+    reorder_within_library(state, owner, ordered, None);
+    if ordered.len() > 1 {
+        retire_reordered_library_reveals(state, ordered);
     }
 }
 
@@ -4192,10 +4207,7 @@ pub fn move_to_library_at_index(
     );
 
     if let Some(old_target) = unattached_from {
-        events.push(GameEvent::Unattached {
-            attachment_id: object_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, object_id, old_target));
     }
 
     // CR 701.3d: mirrors the `move_to_zone` emit — the attachments
@@ -4204,6 +4216,8 @@ pub fn move_to_library_at_index(
         events.push(GameEvent::Unattached {
             attachment_id,
             old_target: crate::types::ability::TargetRef::Object(object_id),
+            // CR 400.7: the host that left, not the object it became.
+            old_target_incarnation: Some(pre),
         });
     }
 
@@ -9443,6 +9457,7 @@ mod tests {
                 GameEvent::Unattached {
                     attachment_id,
                     old_target: crate::types::ability::TargetRef::Object(old_host),
+                    ..
                 } if *attachment_id == equipment && *old_host == host
             )),
             "host exit must announce the unattach: {events:?}"
@@ -9977,7 +9992,8 @@ mod tests {
                     event,
                     GameEvent::Unattached {
                         attachment_id,
-                        old_target
+                        old_target,
+                        ..
                     } if *attachment_id == aura
                         && *old_target == crate::types::ability::TargetRef::Object(host)
                 )
@@ -9988,9 +10004,20 @@ mod tests {
 
     /// CR 400.7: the per-turn exile list and the seven once-each-turn usage sets
     /// drop the departing source's entries on its battlefield exit and keep
-    /// every other source's.
+    /// every other source's. The usage sets drop them on its return, too.
     #[test]
     fn battlefield_departure_ends_the_sources_per_turn_entries() {
+        fn record_every_use(state: &mut GameState, source: ObjectId) {
+            state.graveyard_cast_permissions_used.insert(source);
+            state
+                .graveyard_cast_permissions_used_per_type
+                .extend([(source, CoreType::Creature), (source, CoreType::Land)]);
+            state.hand_cast_free_permissions_used.insert(source);
+            state.alt_cost_grant_permissions_used.insert(source);
+            state.exile_play_permissions_used.insert(source);
+            state.exile_cast_permissions_used.insert(source);
+            state.top_of_library_cast_permissions_used.insert(source);
+        }
         let mut state = setup();
         let [departing, staying] = [CardId(1), CardId(2)].map(|card_id| {
             create_object(
@@ -10005,15 +10032,7 @@ mod tests {
             state
                 .cards_exiled_with_source_this_turn
                 .insert(source, vec![ObjectId(99)]);
-            state.graveyard_cast_permissions_used.insert(source);
-            state
-                .graveyard_cast_permissions_used_per_type
-                .extend([(source, CoreType::Creature), (source, CoreType::Land)]);
-            state.hand_cast_free_permissions_used.insert(source);
-            state.alt_cost_grant_permissions_used.insert(source);
-            state.exile_play_permissions_used.insert(source);
-            state.exile_cast_permissions_used.insert(source);
-            state.top_of_library_cast_permissions_used.insert(source);
+            record_every_use(&mut state, source);
         }
 
         move_to_zone(&mut state, departing, Zone::Graveyard, &mut Vec::new());
@@ -10039,6 +10058,31 @@ mod tests {
         };
         assert_eq!(holds(&state, departing), [false; 9]);
         assert_eq!(holds(&state, staying), [true; 9]);
+
+        // A cast whose cost sacrificed its source records the use after the departure;
+        // the entry ends it, live and replayed.
+        record_every_use(&mut state, departing);
+        let mut replayed = state.clone();
+        let record = crate::types::game_state::ZoneChangeRecord::test_minimal(
+            departing,
+            Some(Zone::Graveyard),
+            Zone::Battlefield,
+        );
+        let command = resolve_and_apply_zone_change(
+            &mut state,
+            departing,
+            Zone::Graveyard,
+            Zone::Battlefield,
+            PlayerId(0),
+            None,
+            record,
+        )
+        .expect("the source returns");
+        apply_resolved_zone_change(&mut replayed, &command).expect("the return replays");
+        for state in [&state, &replayed] {
+            assert_eq!(holds(state, departing), [false; 9]);
+            assert_eq!(holds(state, staying), [true; 9]);
+        }
     }
 
     /// CR 603.10a + CR 607.2a: the departure record keeps the departed

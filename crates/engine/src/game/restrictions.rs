@@ -1222,7 +1222,7 @@ pub(crate) fn energy_available_for_payment(
         .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
-/// CR 701.26a: Tap `id` to pay a cost, honoring any `StaticMode::CantTap`
+/// CR 701.26a + CR 118.1: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
 /// ("can't become tapped") restriction. Single authority for every cost-driven
 /// creature/permanent tap ({T} activation costs, convoke, crew, station, saddle,
 /// harmonize, tap-N additional costs, {T} mana abilities) so the restriction is
@@ -1237,6 +1237,7 @@ pub(crate) fn energy_available_for_payment(
 /// commit.
 pub(crate) fn tap_permanent_for_cost(
     state: &mut crate::types::game_state::GameState,
+    payer: PlayerId,
     id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -1253,7 +1254,7 @@ pub(crate) fn tap_permanent_for_cost(
     )
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
-        events.push(GameEvent::permanent_tapped(state, id, None));
+        events.push(GameEvent::permanent_tapped(state, id, Some(payer), None));
     }
     Ok(())
 }
@@ -2757,23 +2758,21 @@ fn target_filter_accepts_player(filter: &crate::types::ability::TargetFilter) ->
     }
 }
 
-fn target_ref_matches_spell_targets_filter(
+/// CR 109.2 + CR 110.1: whether one of a spell's targets fits an "if it targets
+/// [filter]" description. "A permanent" or "a creature" is one on the
+/// battlefield, not a card in a graveyard or a spell.
+pub(crate) fn target_ref_matches_spell_targets_filter(
     state: &crate::types::game_state::GameState,
     target: &crate::types::ability::TargetRef,
     filter: &crate::types::ability::TargetFilter,
     context: &super::filter::FilterContext,
 ) -> bool {
-    use crate::types::ability::{TargetFilter, TargetRef};
+    use crate::types::ability::TargetRef;
     match target {
         TargetRef::Player(_) => target_filter_accepts_player(filter),
-        TargetRef::Object(object_id) => match filter {
-            TargetFilter::Player => false,
-            TargetFilter::Or { filters } => filters.iter().any(|branch| match branch {
-                TargetFilter::Player => false,
-                branch => super::filter::matches_target_filter(state, *object_id, branch, context),
-            }),
-            _ => super::filter::matches_target_filter(state, *object_id, filter, context),
-        },
+        TargetRef::Object(object_id) => {
+            super::filter::matches_stack_entry_object_target(state, *object_id, filter, context)
+        }
     }
 }
 
@@ -6035,7 +6034,7 @@ mod tests {
         let mut state = crate::types::game_state::GameState::new_two_player(42);
         let restricted = creature_with_cant_tap(&mut state);
         let mut events = Vec::new();
-        let result = tap_permanent_for_cost(&mut state, restricted, &mut events);
+        let result = tap_permanent_for_cost(&mut state, PlayerId(0), restricted, &mut events);
         assert!(
             result.is_err(),
             "a can't-become-tapped creature can't pay a tap cost"
@@ -6068,7 +6067,7 @@ mod tests {
             .core_types
             .push(CoreType::Creature);
         let mut events = Vec::new();
-        assert!(tap_permanent_for_cost(&mut state, plain, &mut events).is_ok());
+        assert!(tap_permanent_for_cost(&mut state, PlayerId(0), plain, &mut events).is_ok());
         assert!(state.objects.get(&plain).unwrap().tapped);
         assert_eq!(events.len(), 1, "unrestricted tap emits PermanentTapped");
     }
@@ -6081,6 +6080,7 @@ mod tests {
         // CR 701.26a: an effect can't tap the creature — process_one_tap no-ops.
         crate::game::effects::tap_untap::process_one_tap(
             &mut state,
+            PlayerId(0),
             restricted,
             restricted,
             &mut events,

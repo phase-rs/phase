@@ -705,6 +705,7 @@ mod tests {
             active_player: PlayerId(0),
             phase: Phase::CombatDamage,
             current_trigger_event: Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,

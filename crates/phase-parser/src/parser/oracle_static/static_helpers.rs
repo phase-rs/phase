@@ -55,9 +55,10 @@ fn parse_bare_supertype_spell_filter(base: &str) -> Option<TargetFilter> {
     ])))
 }
 
-/// CR 105.2 + CR 700.6 + CR 205.4a + CR 601.2f: Resolve a BARE-word spell-subject
-/// filter for a cost modifier — a color or color-CATEGORY ("white", "colorless",
-/// "monocolored", "multicolored"), "historic", or a supertype ("legendary").
+/// CR 105.2 + CR 700.6 + CR 708.4 + CR 205.4a + CR 601.2f: Resolve a BARE-word
+/// spell-subject filter for a cost modifier — a color or color-CATEGORY ("white",
+/// "colorless", "monocolored", "multicolored"), "historic", "face-down", or a
+/// supertype ("legendary").
 /// `parse_type_phrase_folding` declines all of these because they carry no trailing type
 /// noun (it needs "white creature", not a lone "white"), so without this the
 /// whole restriction dropped and the cost modifier (mis)applied to EVERY spell.
@@ -78,12 +79,18 @@ fn parse_bare_spell_subject_filter(base: &str) -> Option<TargetFilter> {
         ));
     }
     // CR 700.6: "historic" = legendary supertype, artifact card type, or Saga subtype.
-    if all_consuming(tag::<_, _, OracleError<'_>>("historic"))
-        .parse(lower.as_str())
-        .is_ok()
+    // CR 708.4: "face-down" = cast face down (Goblin Maskmaker); it names no type.
+    if let Ok((_, prop)) = all_consuming(alt((
+        value(
+            FilterProp::Historic,
+            tag::<_, _, OracleError<'_>>("historic"),
+        ),
+        value(FilterProp::FaceDown, tag("face-down")),
+    )))
+    .parse(lower.as_str())
     {
         return Some(TargetFilter::Typed(
-            TypedFilter::card().properties(vec![FilterProp::Historic]),
+            TypedFilter::card().properties(vec![prop]),
         ));
     }
     // CR 205.4a: a lone supertype word ("legendary", "snow", ...).
@@ -579,6 +586,12 @@ pub(crate) fn try_parse_cost_modification(
     };
     let text = cost_text.original;
     let lower = cost_text.lower;
+
+    // CR 601.2f: two conjoined modifiers are two statics, which
+    // `parse_static_line_multi` returns. One static would drop the second.
+    if parse_conjoined_self_spell_cost_clauses(lower).is_ok() {
+        return None;
+    }
 
     let is_raise = nom_primitives::scan_contains(lower, "more to cast")
         || nom_primitives::scan_contains(lower, "more to activate");
@@ -1199,13 +1212,16 @@ fn parse_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
-            tag("less to cast"),
-            tag("more to cast"),
-            tag("less to activate"),
-            tag("more to activate"),
+            parse_cast_cost_modifier_verb,
+            value((), alt((tag("less to activate"), tag("more to activate")))),
         )),
     )
     .parse(input)
+}
+
+/// The cost verb of a spell's cost modifier.
+pub(crate) fn parse_cast_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("less to cast"), tag("more to cast")))).parse(input)
 }
 
 /// CR 601.2f: Find the gate after the FIRST cost verb ("less/more to
@@ -2022,6 +2038,7 @@ fn rebind_scoped_designation_anaphor(condition: &mut StaticCondition, antecedent
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }

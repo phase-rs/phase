@@ -273,20 +273,24 @@ fn revealed_population_is_not_exposed_in_any_audiences_payload() {
         ("P1", filter_state_for_viewer(runner.state(), P1)),
         ("unseated", filter_state_for_unseated_viewer(runner.state())),
     ] {
-        let payload = serde_json::to_value(&projected).expect("projected state serializes");
-        let carried: Vec<u64> = payload["tracked_object_sets"]
-            .as_object()
-            .expect("tracked sets serialize as a map")
+        let carried: Vec<ObjectId> = projected
+            .tracked_object_sets
             .values()
-            .flat_map(|members| members.as_array().expect("members").iter())
-            .filter_map(serde_json::Value::as_u64)
+            .flatten()
+            .copied()
             .collect();
         for id in &revealed {
             assert!(
-                !carried.contains(&id.0),
+                !carried.contains(id),
                 "{label}: tracked_object_sets carries the library card {id:?}"
             );
         }
+        let payload = serde_json::to_value(&projected).expect("projected state serializes");
+        assert!(payload.get("objects").is_some());
+        assert!(
+            payload.get("tracked_object_sets").is_none(),
+            "{label}: the payload omits tracked_object_sets"
+        );
     }
 }
 
