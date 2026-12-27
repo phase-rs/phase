@@ -475,6 +475,7 @@ mod tests {
 
         let miracle_reveal = WaitingFor::MiracleReveal {
             player: PlayerId(0),
+            displaced_player: PlayerId(0),
             object_id,
             cost: engine::types::mana::ManaCost::generic(1),
         };

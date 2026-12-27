@@ -26962,6 +26962,29 @@ impl GameState {
         }
     }
 
+    /// CR 117.5 load migration: a miracle prompt saved before it recorded
+    /// `displaced_player` returns priority to the active player.
+    fn migrate_restored_miracle_displaced_player(&mut self) {
+        let WaitingFor::MiracleReveal {
+            displaced_player, ..
+        } = self.waiting_for
+        else {
+            return;
+        };
+        if displaced_player != unrecorded_displaced_player() {
+            return;
+        }
+        let active_player = self.active_player;
+        self.edit_waiting_for(|prompt| {
+            if let WaitingFor::MiracleReveal {
+                displaced_player, ..
+            } = prompt
+            {
+                *displaced_player = active_player;
+            }
+        });
+    }
+
     /// CR 402.3: the exact paused producer's scan scope for an
     /// `EffectZoneChoice`, used by viewer projection so privacy is decided
     /// independently of the prompt's validation `zone`.
@@ -29879,6 +29902,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        state.migrate_restored_miracle_displaced_player();
         crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
             crate::game::combat::migrate_restored_entering_block_history(&mut state);
@@ -29892,6 +29916,7 @@ impl PersistedGameState {
         {
             checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            checkpoint.state.migrate_restored_miracle_displaced_player();
             crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
                 &mut checkpoint.state,
             );
@@ -30439,6 +30464,13 @@ impl UntapStepProgress {
     fn absent_on_wire() -> Self {
         Self::BeforeTurnBasedActions
     }
+}
+
+/// Serde default for [`WaitingFor::MiracleReveal::displaced_player`] on a prompt
+/// saved without it: a seat no player holds, which the restore boundary replaces
+/// (`GameState::migrate_restored_miracle_displaced_player`).
+fn unrecorded_displaced_player() -> PlayerId {
+    PlayerId(u8::MAX)
 }
 
 /// CR 601.2 + CR 115.10a: Why the caster is choosing an opponent mid-cast in
@@ -32445,6 +32477,12 @@ pub enum WaitingFor {
         player: PlayerId,
         object_id: ObjectId,
         cost: super::mana::ManaCost,
+        /// CR 117.5: the player who would have received priority when this prompt
+        /// took that window's place. Either answer returns priority to them, and
+        /// everyone who may not know of the offer is shown their Priority
+        /// (CR 702.94a).
+        #[serde(default = "unrecorded_displaced_player")]
+        displaced_player: PlayerId,
     },
     /// CR 608.2d + CR 101.4: An opponent may choose to perform an optional effect.
     /// Prompts opponents in APNAP order. First accept wins; remaining are not prompted.

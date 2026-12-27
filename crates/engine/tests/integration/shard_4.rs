@@ -454,6 +454,7 @@ mod mimeoplasm_interactive_exile;
 mod mindslaver_controlled_declare_attackers;
 mod miniaturizer_equipment_copy;
 mod minimus_containment_treasure_grant;
+mod miracle_displaced_priority;
 mod miracle_offer_hidden_from_opponents;
 mod mirkwood_nurturer;
 mod mirror_box_same_name_anthem;

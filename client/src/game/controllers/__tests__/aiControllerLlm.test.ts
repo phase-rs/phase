@@ -50,6 +50,7 @@ vi.mock("../../../services/llm/llmClient", () => ({
 }));
 
 interface TestAdapter {
+  getAiActor?: (seats: readonly number[]) => Promise<number | null>;
   getAiActionProposal?: (difficulty: string, playerId: number) => Promise<AiActionProposal | null>;
   getAiTacticalActionProposal?: (
     difficulty: string,
@@ -125,6 +126,20 @@ function bindSeatToProvider(): void {
   useLlmStore.getState().bindSeat(0, id);
 }
 
+// Stands in for the engine's `get_ai_actor`, whose seat choice is tested in the engine.
+const getAiActor = async (seats: readonly number[]) => {
+  const state = storeState.gameState;
+  if (!state) return null;
+  const waiting = state.waiting_for;
+  if (waiting.type === "MulliganDecision" || waiting.type === "OpeningHandBottomCards") {
+    return waiting.data.pending.find((entry) => seats.includes(entry.player))?.player ?? null;
+  }
+  if (waiting.type === "ResolveAllConsent") {
+    return seats.includes(waiting.data.representative) ? waiting.data.representative : null;
+  }
+  return seats.includes(state.priority_player) ? state.priority_player : null;
+};
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(Math, "random").mockReturnValue(1);
@@ -169,6 +184,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -197,6 +213,7 @@ describe("LLM-driven AI seats", () => {
       const getAiActionProposal = vi.fn(async () => proposal(PASS, "heuristic"));
       const buildLlmDecisionRequest = vi.fn();
       storeState.adapter = {
+        getAiActor,
         getAiActionProposal, buildLlmDecisionRequest,
         getAiActionProposalFromLlmResponse: vi.fn(),
       };
@@ -228,6 +245,7 @@ describe("LLM-driven AI seats", () => {
       fingerprint: "fp", optionCount: 2, request: HTTP_SPEC,
     }));
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -274,6 +292,7 @@ describe("LLM-driven AI seats", () => {
     }));
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: "{}" });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(async () => ({ proposal: proposal(CAST, "llm-bound") })),
@@ -298,6 +317,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -328,6 +348,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -363,6 +384,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -408,6 +430,7 @@ describe("LLM-driven AI seats", () => {
     };
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -456,6 +479,7 @@ describe("LLM-driven AI seats", () => {
     const getAiActionProposalFromLlmResponse = vi.fn(async () => ({ proposal: llmProposal }));
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: '{"choice":1}' });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse,
@@ -491,6 +515,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "explicit-engine");
     const buildLlmDecisionRequest = vi.fn();
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -522,6 +547,7 @@ describe("LLM-driven AI seats", () => {
     }));
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: '{"choice":1}' });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse,
@@ -557,6 +583,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     llmMocks.executeLlmRequest.mockRejectedValue(new Error("network down"));
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest: vi.fn(async () => ({
         fingerprint: "fp-1",
@@ -581,6 +608,7 @@ describe("LLM-driven AI seats", () => {
     const heuristic = proposal(PASS, "heuristic");
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: "I am not sure" });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest: vi.fn(async () => ({
         fingerprint: "fp-1",
@@ -606,7 +634,7 @@ describe("LLM-driven AI seats", () => {
   it("falls back to the engine AI when the adapter has no LLM capability", async () => {
     bindSeatToProvider();
     const heuristic = proposal(PASS, "heuristic");
-    storeState.adapter = { getAiActionProposal: vi.fn(async () => heuristic) };
+    storeState.adapter = { getAiActor, getAiActionProposal: vi.fn(async () => heuristic) };
 
     const controller = createAIController({
       seats: [{ playerId: 1, difficulty: "Medium", llmSeatIndex: 0 }],
@@ -630,6 +658,7 @@ describe("LLM-driven AI seats", () => {
     }));
     dispatchMocks.dispatchAiActionProposal.mockResolvedValue({ status: "stale" });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -662,6 +691,7 @@ describe("LLM-driven AI seats", () => {
     }));
     dispatchMocks.dispatchAiActionProposal.mockResolvedValue({ status: "stale" });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -689,6 +719,7 @@ describe("LLM-driven AI seats", () => {
     const buildLlmDecisionRequest = vi.fn(async () => null);
     dispatchMocks.dispatchAiActionProposal.mockResolvedValue({ status: "stale" });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -725,6 +756,7 @@ describe("LLM-driven AI seats", () => {
     }));
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: '{"choice":0}' });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(async () => ({
@@ -752,6 +784,7 @@ describe("LLM-driven AI seats", () => {
     bindSeatToProvider();
     llmMocks.executeLlmRequest.mockResolvedValue({ status: 200, body: '{"choice":0}' });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest: vi.fn(async () => ({
         fingerprint: "fp-1",
@@ -792,6 +825,7 @@ describe("LLM-driven AI seats", () => {
       error: "HTTP 429: rate limited",
     }));
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest: vi.fn(async () => ({
         fingerprint: "fp-1",
@@ -837,6 +871,7 @@ describe("LLM-driven AI seats", () => {
       body: JSON.stringify({ error: { message: INJECTION } }),
     });
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => proposal(PASS, "heuristic")),
       buildLlmDecisionRequest: vi.fn(async () => ({
         fingerprint: "fp-1",
@@ -885,6 +920,7 @@ describe("LLM-driven AI seats", () => {
       reasoning: "Standing pass: no new information since previous pass decision",
     }));
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse: vi.fn(),
@@ -922,6 +958,7 @@ describe("LLM seats on a message thread", () => {
     }));
     const getAiActionProposalFromLlmResponse = vi.fn(async () => resolve());
     storeState.adapter = {
+      getAiActor,
       getAiActionProposal: vi.fn(async () => heuristic),
       buildLlmDecisionRequest,
       getAiActionProposalFromLlmResponse,
@@ -1437,7 +1474,7 @@ describe("LLM seats on a message thread", () => {
       stack: [],
     });
     storeState.waitingFor = storeState.gameState.waiting_for;
-    const adapter = threadedAdapter(() => ({ proposal: proposal(CAST, "llm-controlled") }));
+    const adapter = threadedAdapter(() => ({ proposal: { ...proposal(CAST, "llm-controlled"), actor: 2 } }));
     endGameOnDispatch();
 
     const controller = createAIController({

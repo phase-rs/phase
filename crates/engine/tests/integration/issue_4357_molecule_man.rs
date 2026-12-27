@@ -93,6 +93,7 @@ fn molecule_man_accepted_miracle_cast_uses_granted_zero_cost() {
 
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: drawn_spell,
         cost: offer.cost,
     };

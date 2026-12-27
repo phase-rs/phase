@@ -208,6 +208,7 @@ fn aminatou_accepted_miracle_cast_pays_mv_minus_4() {
 
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: drawn,
         cost: offer.cost.clone(),
     };
@@ -529,6 +530,7 @@ fn aminatou_miracle_casts_at_latched_cost_after_source_removed() {
     // Accept the miracle reveal → pushes the miracle triggered ability.
     runner.state_mut().waiting_for = WaitingFor::MiracleReveal {
         player: P0,
+        displaced_player: P0,
         object_id: drawn,
         cost: offer.cost.clone(),
     };
