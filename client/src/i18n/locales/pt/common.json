@@ -349,8 +349,6 @@
     "title": "{{action}} falhou",
     "skipTarget": "Pular alvo",
     "genericAction": "Ação",
-    "stopUnconfirmed": "Não foi possível confirmar «Não passar»",
-    "stopAgain": "Se a passagem automática ainda estiver ativa após a reconexão, pressione «Não passar» novamente.",
     "unknownEngineError": "Erro desconhecido do motor"
   },
   "troubleshooting": {

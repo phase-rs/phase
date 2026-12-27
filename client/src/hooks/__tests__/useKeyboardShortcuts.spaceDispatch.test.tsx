@@ -12,10 +12,6 @@ import {
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { useKeyboardShortcuts } from "../useKeyboardShortcuts";
-import { forgetPassPresses } from "../../game/passPressState";
-
-// Each test starts with no press behind it.
-afterEach(forgetPassPresses);
 
 const dispatchActionMock = vi.hoisted(() => vi.fn<(action: GameAction) => Promise<void>>());
 
@@ -29,7 +25,6 @@ function KeyboardHarness() {
 }
 
 function resetStores(): void {
-  forgetPassPresses();
   act(() => {
     useGameStore.getState().reset();
     useMultiplayerStore.setState({ activePlayerId: null, isSpectator: false });

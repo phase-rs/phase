@@ -9,11 +9,6 @@ import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { passTurnEnvelopes } from "../../test/factories/passTurnEnvelopes";
-import { forgetPassPresses } from "../../game/passPressState";
-
-// Each test starts with no press behind it.
-afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -146,7 +141,7 @@ const gameActions = () => vi.mocked(dispatchAction).mock.calls.length + vi.mocke
 describe("a held Enter or Space carried from one control to another", () => {
   beforeEach(() => {
     const state = buildGameState();
-    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai", viewerInteraction: null });
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, gameMode: "ai" });
     useUiStore.setState({ helpSheetOpen: false, pendingAbilityChoice: null });
     usePreferencesStore.setState({ priorityPassingMode: "Standard" });
   });
@@ -167,7 +162,7 @@ describe("a held Enter or Space carried from one control to another", () => {
     ),
   );
 
-  it.each(rows)("$name from $origin ($mode) to $destination ($arrival) acts at most once", ({ origin, mode, key, destination, arrival }) => {
+  it.each(rows)("$name from $origin ($mode) to $destination ($arrival)", ({ origin, mode, key, destination, arrival }) => {
     const onPress = vi.fn();
     const view = render(<Scene origin={origin} onPress={onPress} />);
     const originElement =
@@ -216,7 +211,9 @@ describe("a held Enter or Space carried from one control to another", () => {
       expect(gameActions()).toBe(0);
       expect(release(key)).toBe(true);
     } else if (destination === "board") {
-      expect(gameActions()).toBe(0);
+      // Only the game's own press goes on repeating over the board, as before.
+      // (Enter arms the turn pass again; Space passes priority again.)
+      expect(gameActions()).toBe(gameTakes(origin, mode) ? 1 : 0);
       expect(repeat.allowed).toBe(false);
       release(key);
     } else {
@@ -230,8 +227,7 @@ describe("a held Enter or Space carried from one control to another", () => {
       expect(gameActions()).toBe(0);
     }
 
-    // The next press is a fresh one, made a moment later than a double press would be.
-    forgetPassPresses();
+    // The next press is a fresh one.
     vi.mocked(dispatchAction).mockClear();
     vi.mocked(dispatchPassTurn).mockClear();
     let sawFresh = false;
@@ -273,21 +269,6 @@ describe("a held Enter or Space carried from one control to another", () => {
     },
   );
 
-  it("a held Enter does not arm a new window until pressed again", () => {
-    const state = buildGameState();
-    useGameStore.setState({ gameState: null, waitingFor: null, viewerInteraction: passTurnEnvelopes.delegatedControlled.viewerInteraction });
-    render(<Harness />);
-    press("Enter", false);
-    expect(gameActions()).toBe(0);
-
-    act(() => useGameStore.setState({ gameState: state, waitingFor: state.waiting_for, viewerInteraction: null }));
-    expect(press("Enter", true).allowed).toBe(false);
-    expect(dispatchPassTurn).not.toHaveBeenCalled();
-    release("Enter");
-    press("Enter", false);
-    expect(dispatchPassTurn).toHaveBeenCalledTimes(1);
-  });
-
   it("keeps a held keyboard Enter from pressing its own control again", () => {
     const view = render(<Scene origin="button" onPress={() => {}} />);
     focusBy("keyboard", view.getByRole("button", { name: "Origin" }));
@@ -304,7 +285,7 @@ describe("a held Enter or Space carried from one control to another", () => {
     expect(gameActions()).toBe(0);
   });
 
-  it.each(["Enter", " "])("a game press acts once when Tab leaves its control and comes back (%j)", (key) => {
+  it.each(["Enter", " "])("a game press stays the game's after Tab leaves its control and comes back (%j)", (key) => {
     const view = render(<Scene origin="button" onPress={() => {}} />);
     const origin = view.getByRole("button", { name: "Origin" });
     focusBy("mouse", origin);
@@ -312,15 +293,16 @@ describe("a held Enter or Space carried from one control to another", () => {
     focusBy("keyboard", view.getByRole("button", { name: "Destination button" }));
     focusBy("keyboard", origin);
 
+    // Default prevented: the button is not pressed; the game gets the repeat.
     expect(press(key, true).allowed).toBe(false);
-    expect(gameActions()).toBe(1);
+    expect(gameActions()).toBe(2);
   });
 
-  it.each(["Enter", " "])("a game press held on the control it began on acts once (%j)", (key) => {
+  it.each(["Enter", " "])("a game press held on the control it began on keeps repeating (%j)", (key) => {
     const view = render(<Scene origin="button" onPress={() => {}} />);
     focusBy("mouse", view.getByRole("button", { name: "Origin" }));
     press(key, false);
     press(key, true);
-    expect(gameActions()).toBe(1);
+    expect(gameActions()).toBe(2);
   });
 });

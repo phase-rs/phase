@@ -3,7 +3,6 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetPassPresses } from "../../../game/passPressState.ts";
 import type { GameAction, GameObject } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -236,7 +235,6 @@ describe("real board buttons own Enter and Space reached with the keyboard", () 
   });
 
   afterEach(() => {
-    forgetPassPresses();
     cleanup();
     restoreEnvironment();
     vi.restoreAllMocks();

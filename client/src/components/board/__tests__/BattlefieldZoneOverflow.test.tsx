@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { forgetPassPresses } from "../../../game/passPressState.ts";
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
@@ -200,7 +199,6 @@ describe("BattlefieldZoneOverflow", () => {
   });
 
   afterEach(() => {
-    forgetPassPresses();
     vi.useRealTimers();
     cleanup();
     restoreEnvironment();
