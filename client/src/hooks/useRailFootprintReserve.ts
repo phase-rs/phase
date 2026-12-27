@@ -216,9 +216,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
       const question = (row: HTMLElement, cards: NodeListOf<Element>, box: DOMRect) => {
         return [
-          ...[box.width, box.height, box.top, box.left, window.innerWidth, window.innerHeight,
-            ...footprints.flatMap(Object.values)].map(Math.round),
-          ...Array.from(cards, (card) => card.getAttribute("data-permanent-card")),
+          ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
           ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
             (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
@@ -360,7 +358,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
-    window.addEventListener("resize", schedule);
 
     resized.observe(area);
     remeasureCreatures.current = () => reserve(true);
@@ -369,7 +366,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     schedule();
     return () => {
       remeasureCreatures.current = null;
-      window.removeEventListener("resize", schedule);
       resized.disconnect();
       changed.disconnect();
       arrived.disconnect();

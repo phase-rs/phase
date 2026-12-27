@@ -29,6 +29,17 @@ function board() {
   return { ref: { current: area }, row, face, rail, rowBox, cardBox };
 }
 
+function mockResizeObserver() {
+  const observed = new Set<Element>();
+  let notify = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(callback: () => void) { notify = callback; }
+    observe(target: Element) { observed.add(target); }
+    disconnect() { observed.clear(); }
+  });
+  return (target: Element) => { if (observed.has(target)) notify(); };
+}
+
 describe("useDockedRailReserve", () => {
   beforeEach(() => { vi.useFakeTimers(); });
 
@@ -50,13 +61,7 @@ describe("useDockedRailReserve", () => {
 
   it("yields only while the resized lane and the control share a whole-pixel band", () => {
     const { ref, row, rowBox } = board();
-    const observed = new Set<Element>();
-    let notify = () => {};
-    vi.stubGlobal("ResizeObserver", class {
-      constructor(callback: () => void) { notify = callback; }
-      observe(target: Element) { observed.add(target); }
-      disconnect() { observed.clear(); }
-    });
+    const resize = mockResizeObserver();
     rowBox.mockReturnValue(new DOMRect(0, 250, 1000, 100.4));
     renderHook(() => useDockedRailReserve(ref, true, 0));
     act(() => { vi.advanceTimersToNextFrame(); });
@@ -65,7 +70,7 @@ describe("useDockedRailReserve", () => {
     const resizeLane = (top: number, height: number) => {
       rowBox.mockReturnValue(new DOMRect(0, top, 1000, height));
       act(() => {
-        if (observed.has(row)) notify();
+        resize(row);
         vi.advanceTimersToNextFrame();
       });
     };
@@ -137,6 +142,7 @@ describe("useDockedRailReserve", () => {
   it("leaves a wrapped support row untouched until a rail part changes", () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
     const { ref, row, rowBox, cardBox, rail } = board();
+    const resize = mockResizeObserver();
     row.removeAttribute("data-debug-label");
     const middle = row.appendChild(document.createElement("div"));
     middle.dataset.debugLabel = "Middle Row";
@@ -152,7 +158,7 @@ describe("useDockedRailReserve", () => {
     changes.observe(row, { attributes: true });
     for (let i = 0; i < 3; i++) {
       rowBox.mockClear();
-      window.dispatchEvent(new Event("resize"));
+      resize(row);
       act(() => { vi.advanceTimersToNextFrame(); });
       expect(rowBox).toHaveBeenCalled();
       expect(changes.takeRecords()).toEqual([]);
@@ -160,7 +166,7 @@ describe("useDockedRailReserve", () => {
     }
     changes.disconnect();
     vi.mocked(rail.firstElementChild!.getBoundingClientRect).mockReturnValue(new DOMRect(810, 350, 190, 100));
-    window.dispatchEvent(new Event("resize"));
+    resize(rail.firstElementChild!);
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(row.style.paddingRight).toBe("198px");
   });
@@ -171,6 +177,7 @@ describe("useDockedRailReserve", () => {
     row.removeAttribute("data-debug-label");
     const middle = row.appendChild(document.createElement("div"));
     middle.dataset.debugLabel = "Middle Row";
+    const resize = mockResizeObserver();
     let loaded = false;
     Object.defineProperty(middle, "clientWidth", { value: 400 });
     Object.defineProperty(middle, "scrollWidth", {
@@ -188,7 +195,7 @@ describe("useDockedRailReserve", () => {
     const changes = new MutationObserver(() => {});
     changes.observe(row, { attributes: true });
     for (let i = 0; i < 2; i++) {
-      window.dispatchEvent(new Event("resize"));
+      resize(row);
       act(() => { vi.advanceTimersToNextFrame(); });
       expect(row.dataset.railCrowded).toBe("");
       expect(row.style.paddingRight).toBe("158px");
@@ -203,9 +210,9 @@ describe("useDockedRailReserve", () => {
     const { ref, row, face, rowBox, cardBox, rail } = board();
     const lower = rail.appendChild(document.createElement("button"));
     vi.spyOn(lower, "getBoundingClientRect").mockReturnValue(new DOMRect(800, 455, 200, 30));
-    const width = window.innerWidth;
-    rowBox.mockImplementation(() => new DOMRect(0, 325, window.innerWidth === width ? 1000 : 980,
-      row.style.paddingRight ? 100 : 125));
+    const resize = mockResizeObserver();
+    let width = 1000;
+    rowBox.mockImplementation(() => new DOMRect(0, 325, width, row.style.paddingRight ? 100 : 125));
     cardBox.mockImplementation(() => {
       expect(row.style.paddingRight).toBe("");
       expect(row.style.paddingLeft).toBe("");
@@ -221,7 +228,7 @@ describe("useDockedRailReserve", () => {
       act(() => { vi.advanceTimersToNextFrame(); });
       expect(row.style.paddingRight).toBe(expected);
       expect(cardBox).toHaveBeenCalledTimes(1);
-      window.dispatchEvent(new Event("resize"));
+      resize(row);
       act(() => { vi.advanceTimersByTime(500); });
       expect(cardBox).toHaveBeenCalledTimes(1);
       expect(row.style.paddingRight).toBe(expected);
@@ -242,7 +249,7 @@ describe("useDockedRailReserve", () => {
       });
       act(() => { vi.advanceTimersByTime(500); });
       expect(rowBox).not.toHaveBeenCalled();
-      window.dispatchEvent(new Event("resize"));
+      resize(face);
       act(() => { vi.advanceTimersToNextFrame(); });
       expect(rowBox).toHaveBeenCalled();
       expect(cardBox).not.toHaveBeenCalled();
@@ -251,23 +258,49 @@ describe("useDockedRailReserve", () => {
       expect(row.style.paddingRight).toBe("158px");
     }
     changes.disconnect();
-    for (const size of [width - 20, width]) {
+    for (const size of [980, 1000]) {
       await change(() => {
-        vi.stubGlobal("innerWidth", size);
-        window.dispatchEvent(new Event("resize"));
-      }, size === width ? "158px" : "138px");
+        width = size;
+        resize(row);
+      }, size === 1000 ? "158px" : "138px");
     }
     cardBox.mockClear();
     const picture = face.appendChild(document.createElement("img"));
     vi.spyOn(picture, "getBoundingClientRect").mockReturnValue(new DOMRect(865, 365, 80, 60));
     picture.dispatchEvent(new Event("load"));
-    window.dispatchEvent(new Event("resize"));
+    resize(face);
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(cardBox).not.toHaveBeenCalled();
     const settled = [row.style.paddingRight, row.dataset.railPadded];
     unmount();
     renderHook(() => useRailFootprintReserve(ref, true, 0, false));
     expect([row.style.paddingRight, row.dataset.railPadded]).toEqual(settled);
+  });
+
+  it("leaves a scrolled creature row untouched when a same-sized creature replaces another", async () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { ref, row, face, rowBox, cardBox } = board();
+    const box = new DOMRect(865, 365, 80, 60);
+    cardBox.mockReturnValue(box);
+    renderHook(() => useRailFootprintReserve(ref, true, 0, false));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("158px");
+
+    row.scrollLeft = 12;
+    const replacement = document.createElement("div");
+    replacement.dataset.permanentCard = "2";
+    const replacementBox = vi.spyOn(replacement, "getBoundingClientRect").mockReturnValue(box);
+    rowBox.mockClear();
+    const changes = new MutationObserver(() => {});
+    changes.observe(row, { attributes: true });
+    await act(async () => { face.replaceWith(replacement); });
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(rowBox).toHaveBeenCalled();
+    expect(replacementBox).not.toHaveBeenCalled();
+    expect(changes.takeRecords()).toEqual([]);
+    changes.disconnect();
+    expect(row.scrollLeft).toBe(12);
+    expect(row.style.paddingRight).toBe("158px");
   });
 
   it("reconsiders an earlier row moved clear by a later gutter before caching", () => {
