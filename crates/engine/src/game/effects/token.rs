@@ -764,7 +764,7 @@ fn token_member_attrs(
     })
 }
 
-fn propose_token_member(
+pub(crate) fn propose_token_member(
     state: &GameState,
     ability: &ResolvedAbility,
     effect: &Effect,
