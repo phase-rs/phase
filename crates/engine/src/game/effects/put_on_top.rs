@@ -15,16 +15,22 @@ use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-/// CR 608.2d: Use the same private-zone candidates for optional feasibility
-/// and the resolution-time selection prompt.
-pub(super) fn private_zone_selection<'a>(
+/// CR 608.2d: Use the same candidates for optional feasibility and the
+/// resolution-time selection prompt.
+pub(super) fn resolution_zone_selection<'a>(
     state: &'a GameState,
     ability: &'a ResolvedAbility,
     target: &'a TargetFilter,
 ) -> Option<(PlayerId, Zone, impl Iterator<Item = ObjectId> + 'a)> {
     let source_zone = target.extract_in_zone()?;
-    if !matches!(source_zone, Zone::Hand | Zone::Library) {
-        return None;
+    match source_zone {
+        Zone::Hand | Zone::Library => {}
+        // CR 115.10a: "target card from a graveyard" was chosen on announcement
+        // and may be in any graveyard; only an untargeted card is chosen here.
+        Zone::Graveyard if ability.target_choice_timing == TargetChoiceTiming::Resolution => {}
+        Zone::Graveyard | Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => {
+            return None;
+        }
     }
     let choosing_player =
         crate::game::effects::controller_for_relative_filter(state, ability, target);
@@ -32,7 +38,8 @@ pub(super) fn private_zone_selection<'a>(
     let candidates = match source_zone {
         Zone::Hand => &player.hand,
         Zone::Library => state.library_of(choosing_player),
-        Zone::Battlefield | Zone::Graveyard | Zone::Stack | Zone::Exile | Zone::Command => {
+        Zone::Graveyard => state.graveyard_of(choosing_player),
+        Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => {
             return None;
         }
     };
@@ -304,7 +311,7 @@ pub fn resolve(
         }
     }
 
-    // CR 115.1 + CR 400.2: When the filter specifies a private zone (hand/library)
+    // CR 115.1 + CR 608.2d: When the filter specifies a hand, library or graveyard
     // and no targets were pre-selected during casting (because the Oracle text does
     // not say "target"), present an EffectZoneChoice for resolution-time selection.
     // This covers an exact count — Brainstorm ("put two cards from your hand on top
@@ -398,9 +405,9 @@ pub fn resolve(
             });
             return Ok(());
         }
-        let private_selection = private_zone_selection(state, ability, &target_filter)
+        let zone_selection = resolution_zone_selection(state, ability, &target_filter)
             .map(|(player, zone, eligible)| (player, zone, eligible.collect::<Vec<_>>()));
-        if let Some((choosing_player, source_zone, eligible)) = private_selection {
+        if let Some((choosing_player, source_zone, eligible)) = zone_selection {
             let eligible_count = eligible.len();
             if eligible.is_empty() {
                 events.push(GameEvent::EffectResolved {

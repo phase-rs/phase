@@ -93,7 +93,7 @@ function savedDeckText(): string {
  * Collect source printing pins from the repaired main, sideboard, and commander rows.
  *
  * `sourcePrinting` is itself optional: a plain "4 Lightning Bolt" list pins
- * nothing, and only a list carrying `(SET) NUM` annotations contributes at all.
+ * nothing, and only a list that names a card's set contributes at all.
  * An empty result is the common case, not a failure.
  *
  * `resolveOracleIdSync` is the app's single name-to-oracle-id rule — annotation

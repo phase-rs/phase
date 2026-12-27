@@ -4,6 +4,7 @@ import { P2PDraftGuest } from "../p2p-draft-guest";
 import * as persistence from "../../services/draftPersistence";
 
 import { P2PDraftHost } from "../p2p-draft-host";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
 import type { DraftPlayerView, PairingView } from "../draft-adapter";
 import type { DraftMatchLaunch, DraftP2PMessage } from "../../network/draftProtocol";
 // draft-core's workspace operations cannot load under vitest; contract-faithful
@@ -92,6 +93,7 @@ function asPrivate(host: P2PDraftHost): PrivateHost {
  */
 function stubAdapter(overrides: Record<string, unknown> = {}) {
   return {
+    draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: "Untimed" })),
     submitDeckForSeat: vi.fn(async () => ({ status: "Deckbuilding", seat_view: "submitting" })),
     getViewForSeat: vi.fn(async () => ({
       status: "Deckbuilding",

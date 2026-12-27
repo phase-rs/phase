@@ -1182,17 +1182,15 @@ fn combat_damage_loss_after_stealing_an_observer_retires_the_stolen_observers_tr
     );
 }
 
-/// CR 603.3 + CR 117.5: a loss applied at a prompt that leaves no resolution to
-/// resume. The engine's #962 safety net applies P1's CR 704.5a loss at the prompt
-/// rather than at the next priority check (CR 704.3), a deliberate divergence.
-/// P1 is at 1 life, owns a Grizzly Bears, and casts Ad
-/// Nauseam; the revealed card costs P1 2 life and Ad Nauseam asks whether to
-/// repeat. P1 has lost, so the loss is applied at that prompt, and the spell
-/// leaves with its controller. The ability the departure triggered, P0's Super
-/// Shredder seeing the Bears leave the game, is on the stack before any player
-/// has priority, and nothing is left waiting.
+/// CR 704.3 + CR 704.4 + CR 603.3: a caster below 1 life finishes their own spell.
+/// P1 is at 1 life, owns a Grizzly Bears, and casts Ad Nauseam; the revealed
+/// card costs P1 2 life and Ad Nauseam asks whether to repeat. No player would
+/// receive priority during the resolution, so P1 is still in the game and answers.
+/// The spell then finishes and P1 loses (CR 704.5a). The ability the departure
+/// triggered, P0's Super Shredder seeing the Bears leave the game, is on the
+/// stack before any player has priority, and nothing is left waiting.
 #[test]
-fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_stack() {
+fn a_caster_below_one_life_finishes_the_spell_before_the_departure_triggers_go_on_the_stack() {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -1213,7 +1211,7 @@ fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_
         .expect("priority passes to P1");
     runner.cast(nauseam).commit();
     for _ in 0..3 {
-        if runner.state().players[1].is_eliminated {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             break;
         }
         runner
@@ -1221,8 +1219,24 @@ fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_
             .expect("priority passes while Ad Nauseam resolves");
     }
     assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RepeatDecision { player: P1, .. }
+        ),
+        "P1 decides whether to repeat: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[1].life, -1);
+    assert!(
+        !runner.state().players[1].is_eliminated,
+        "CR 104.3b: no player would receive priority yet"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 stops repeating");
+    assert!(
         runner.state().players[1].is_eliminated,
-        "#962 safety net: P1's CR 704.5a loss applied at Ad Nauseam's repeat prompt: {:?}",
+        "CR 704.5a: P1 loses once Ad Nauseam has resolved: {:?}",
         runner.state().waiting_for
     );
     assert_eq!(zone(&runner, bears), Zone::Exile);

@@ -766,8 +766,9 @@ pub(crate) enum ContinuationAst {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
-    /// A bounded selection filter could not be read completely.
-    DigFromAmongFilterUnreadable { fragment: String },
+    /// A bounded selection filter could not be read completely. `gap` is the coverage category
+    /// of the refused selection.
+    SelectionFilterUnreadable { gap: &'static str, fragment: String },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },
@@ -1982,7 +1983,9 @@ pub(crate) enum UtilityImperativeAst {
         object_pronoun_ref: Option<TargetFilter>,
     },
     Regenerate {
-        text: String,
+        target: TargetFilter,
+        /// CR 115.10a: `All` for the untargeted "each/all ..." population.
+        scope: EffectScope,
     },
     Copy {
         target: TargetFilter,
@@ -2009,9 +2012,7 @@ pub(crate) enum UtilityImperativeAst {
     /// rather than a parameterization of it because CR 701.27a and CR 710 are
     /// different game actions with different copiable-value semantics
     /// (CR 710.1c holds color and mana cost fixed).
-    FlipPermanent {
-        target: TargetFilter,
-    },
+    FlipPermanent { target: TargetFilter },
     Attach {
         attachment: TargetFilter,
         target: TargetFilter,
@@ -2053,9 +2054,7 @@ pub(crate) enum UtilityImperativeAst {
         target: TargetFilter,
     },
     /// CR 613.4d: Switch power and toughness.
-    SwitchPT {
-        target: TargetFilter,
-    },
+    SwitchPT { target: TargetFilter },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2079,8 +2078,10 @@ pub(crate) enum HandRevealImperativeAst {
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
     /// with power 5 or greater", Rosheen's "cards with {X} in their mana cost").
     /// Without a filter the selection could reveal nothing, so it lowers to an
-    /// explicit unimplemented gap rather than a silently empty reveal.
-    UnreadableAnyNumberFilter { fragment: String },
+    /// explicit unimplemented gap rather than a silently empty reveal. `gap` is the
+    /// coverage category: the same refusal covers a fused "and you choose …" whose
+    /// restriction is unread.
+    UnreadableCardFilter { gap: &'static str, fragment: String },
     /// CR 701.20a: a counted reveal from a hand — "reveals X cards from their
     /// hand, where X is …", "reveals a card at random from their hand". `target`
     /// is the hand's owner; `selection` is `Random` exactly when the text says
@@ -2152,6 +2153,10 @@ pub(crate) enum ChooseImperativeAst {
     RevealHandFilter {
         card_filter: TargetFilter,
         choice_optional: bool,
+    },
+    /// CR 608.2d: "choose a card from it" whose restriction is unread. Lowers to an explicit gap.
+    UnreadableRevealHandFilter {
+        clause: String,
     },
     /// "choose N of them/those [cards]" — anaphoric reference to a previously
     /// revealed/exiled set of cards. Lowered to `Effect::ChooseFromZone`.
@@ -4309,6 +4314,7 @@ mod duration_distribution_tests_7923 {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         }
     }
 
