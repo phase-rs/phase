@@ -25352,7 +25352,7 @@ fn delayed_trigger_event_with_index(
                 matches!(e,
                     GameEvent::ZoneChanged { object_id: id, from: Some(Zone::Battlefield), record, .. }
                     if *id == *object_id && record.departure.observed_leaving_battlefield(false)
-                )
+                ) && super::range::trigger_event_in_range(state, source_id, controller, e, true)
             })
             .map(|(idx, event)| (idx, event.clone())),
         // CR 603.7c: "when [object] dies" — zone change to graveyard from battlefield
@@ -25408,7 +25408,8 @@ fn delayed_trigger_event_with_index(
                         record,
                         ..
                     } if record.departure.observed_leaving_battlefield(true)
-                ) && matches!(
+                ) && super::range::trigger_event_in_range(state, source_id, controller, e, true)
+                    && matches!(
                     e,
                     GameEvent::ZoneChanged { object_id, to, record, .. }
                         if delayed_zone_change_filter_matches(
@@ -25570,6 +25571,13 @@ fn delayed_zone_change_event_with_index(
                     && (record.departure.is_moved()
                         || (from == Some(Zone::Battlefield)
                             && record.departure.observed_leaving_battlefield(to.is_some())))
+                    && super::range::trigger_event_in_range(
+                        state,
+                        source_id,
+                        controller,
+                        event,
+                        from == Some(Zone::Battlefield),
+                    )
                     && delayed_zone_change_filter_matches(
                         state,
                         *object_id,

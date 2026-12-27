@@ -1504,7 +1504,7 @@ pub(crate) fn modal_chooser_candidates(
     // any other non-controller chooser walks the living ring. Fallback
     // `None` keeps today's empty set (the caller's `unwrap_or(controller)`
     // stays the defensive backstop, never the fallback).
-    if candidates.is_empty() && state.range_snapshot.is_some() {
+    if candidates.is_empty() && super::range::snapshot_for_source(state, source_id).is_some() {
         let relation = if modal.chooser == PlayerFilter::Opponent {
             PlayerRelation::Opponent
         } else {
@@ -5327,7 +5327,9 @@ fn slot_legal_targets(
         if let Some(announcer) = ability.context.announcing_opponent {
             if !players::is_alive(state, announcer) {
                 legal.clear();
-            } else if let Some(snapshot) = state.range_snapshot.as_ref() {
+            } else if let Some(snapshot) =
+                super::range::snapshot_for_source(state, ability.source_id)
+            {
                 legal.retain(|target| match target {
                     TargetRef::Object(id) => {
                         crate::game::range::object_in_range(state, snapshot, announcer, *id)
@@ -9379,7 +9381,7 @@ pub(crate) fn collect_player_targets(
             .collect(),
         _ => Vec::new(),
     };
-    let Some(snapshot) = state.range_snapshot.as_ref() else {
+    let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id) else {
         return players;
     };
     let observer = ability.original_controller.unwrap_or(ability.controller);
@@ -10149,18 +10151,19 @@ fn legal_targets_for_ability_filter_uncapped(
         // controller's range can't be announced as a target. Slot-built
         // members arrive pre-gated; this covers the not-yet-built
         // every-player fallback. `None` ⟺ unlimited (fast path).
-        let candidates: Vec<PlayerId> = match state.range_snapshot.as_ref() {
-            None => candidates,
-            Some(snapshot) => {
-                let observer = ability.original_controller.unwrap_or(ability.controller);
-                candidates
-                    .into_iter()
-                    .filter(|&player| {
-                        crate::game::range::player_in_range(snapshot, observer, player)
-                    })
-                    .collect()
-            }
-        };
+        let candidates: Vec<PlayerId> =
+            match super::range::snapshot_for_source(state, ability.source_id) {
+                None => candidates,
+                Some(snapshot) => {
+                    let observer = ability.original_controller.unwrap_or(ability.controller);
+                    candidates
+                        .into_iter()
+                        .filter(|&player| {
+                            crate::game::range::player_in_range(snapshot, observer, player)
+                        })
+                        .collect()
+                }
+            };
         assignments = assignments
             .into_iter()
             .flat_map(|assignment| {

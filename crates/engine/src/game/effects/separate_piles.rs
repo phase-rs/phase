@@ -231,18 +231,19 @@ fn resolve_battlefield(
 /// controller-range half; scope untouched (range narrows candidacy, never
 /// re-scopes it). `None` snapshot ⟺ unlimited (transparent inside the
 /// helper).
-fn separator_candidates_in_range(state: &GameState, controller: PlayerId) -> Vec<PlayerId> {
+fn separator_candidates_in_range(
+    state: &GameState,
+    controller: PlayerId,
+    source_id: ObjectId,
+) -> Vec<PlayerId> {
+    let range_snap = crate::game::range::snapshot_for_source(state, source_id);
     state
         .players
         .iter()
         .filter(|p| {
             p.id != controller
                 && crate::game::players::player_exists_for_choice(state, p.id)
-                && crate::game::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
-                    controller,
-                    p.id,
-                )
+                && crate::game::range::player_in_range_opt(range_snap, controller, p.id)
         })
         .map(|p| p.id)
         .collect()
@@ -307,7 +308,7 @@ fn resolve_revealed_from_library_top(
     // performs the partition. With a single opponent the choice is trivial. A CHOICE,
     // not a target (CR 115.10a): existence authority only, no targeting exclusions.
     // `p.id != controller` stays — opponent SCOPE, not legality.
-    let candidates = separator_candidates_in_range(state, controller);
+    let candidates = separator_candidates_in_range(state, controller, ability.source_id);
 
     let eligible: crate::im::Vector<ObjectId> = revealed_ids.into_iter().collect();
 
@@ -320,12 +321,14 @@ fn resolve_revealed_from_library_top(
     // at all) keeps today's controller-partitions shape (the engine never
     // strands revealed cards); unlimited boards keep the existing arms exactly.
     let partitioner = match candidates.as_slice() {
-        [] if state.range_snapshot.is_some() => crate::game::players::closest_chooser_left(
-            state,
-            controller,
-            crate::types::ability::PlayerRelation::Opponent,
-        )
-        .unwrap_or(controller),
+        [] if crate::game::range::snapshot_for_source(state, ability.source_id).is_some() => {
+            crate::game::players::closest_chooser_left(
+                state,
+                controller,
+                crate::types::ability::PlayerRelation::Opponent,
+            )
+            .unwrap_or(controller)
+        }
         [] => controller,
         [player] => *player,
         _ => {
@@ -395,19 +398,21 @@ fn resolve_exiled_this_way(
     // opponent performs the partition (trivial in two-player). A CHOICE, not a target
     // (CR 115.10a): existence authority only. The SECOND pile-source mint of this
     // variant; it must narrow identically to the `RevealedFromLibraryTop` mint above.
-    let candidates = separator_candidates_in_range(state, controller);
+    let candidates = separator_candidates_in_range(state, controller, ability.source_id);
 
     // CR 801.5c (C8): same fallback as the Revealed mint — no in-range
     // separator under an active snapshot ⇒ the fallback partitions with no
     // election prompt; no living opponent at all ⇒ today's
     // controller-partitions shape.
     let partitioner = match candidates.as_slice() {
-        [] if state.range_snapshot.is_some() => crate::game::players::closest_chooser_left(
-            state,
-            controller,
-            crate::types::ability::PlayerRelation::Opponent,
-        )
-        .unwrap_or(controller),
+        [] if crate::game::range::snapshot_for_source(state, ability.source_id).is_some() => {
+            crate::game::players::closest_chooser_left(
+                state,
+                controller,
+                crate::types::ability::PlayerRelation::Opponent,
+            )
+            .unwrap_or(controller)
+        }
         [] => controller,
         [player] => *player,
         _ => {

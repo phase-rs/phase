@@ -7234,7 +7234,7 @@ pub(super) fn handle_resolution_choice(
             if matches!(round.actor, crate::types::game_state::VoteActor::SubjectActs)
                 && !round.candidate_objects.is_empty()
             {
-                if let Some(snapshot) = state.range_snapshot.as_ref() {
+                if let Some(snapshot) = crate::game::range::snapshot_for_source(state, round.source_id) {
                     let voted = round.candidate_objects[candidate_index as usize];
                     if !crate::game::range::object_in_range(state, snapshot, round.player, voted) {
                         return Err(EngineError::InvalidAction(format!(

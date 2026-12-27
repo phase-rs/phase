@@ -7630,7 +7630,11 @@ fn pause_for_resolution_division(
         Some(chooser) => {
             match crate::game::targeting::resolve_effect_player_ref(state, ability, chooser) {
                 Some(seat) => seat,
-                None if state.range_snapshot.is_none() => ability.controller,
+                None if crate::game::range::snapshot_for_source(state, ability.source_id)
+                    .is_none() =>
+                {
+                    ability.controller
+                }
                 None => match unfiltered_divider_seat(state, ability, chooser) {
                     Some(_) => {
                         let relation = if matches!(chooser, TargetFilter::Opponent) {
@@ -7654,13 +7658,14 @@ fn pause_for_resolution_division(
     // CR 801.5a (C16): divisions choose OBJECTS (damage recipients), so the
     // divider half narrows the controller-gated pool to the divider's range.
     // 801.5b exempts option content, never chooser seating or recipient choice.
-    let candidates: Vec<ObjectId> = match state.range_snapshot.as_ref() {
-        None => candidates,
-        Some(snapshot) => candidates
-            .into_iter()
-            .filter(|id| crate::game::range::object_in_range(state, snapshot, player, *id))
-            .collect(),
-    };
+    let candidates: Vec<ObjectId> =
+        match crate::game::range::snapshot_for_source(state, ability.source_id) {
+            None => candidates,
+            Some(snapshot) => candidates
+                .into_iter()
+                .filter(|id| crate::game::range::object_in_range(state, snapshot, player, *id))
+                .collect(),
+        };
     if total == 0 || candidates.is_empty() {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),

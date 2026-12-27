@@ -455,7 +455,7 @@ pub fn player_is_legal_target_with_source_name(
         // influence can't be the target of a spell or ability they control.
         // `None` snapshot ⟺ unlimited (transparent inside the helper).
         && super::range::player_in_range_opt(
-            state.range_snapshot.as_ref(),
+            super::range::snapshot_for_source(state, source_id),
             source_controller,
             player,
         )

@@ -37443,7 +37443,7 @@ fn activation_structural_eligibility(
         && !is_suspend_special_action(Some(obj), ability_def)
         && !crate::game::range::object_in_range_opt(
             state,
-            state.range_snapshot.as_ref(),
+            crate::game::range::snapshot_for_source(state, source_id),
             player,
             source_id,
         )

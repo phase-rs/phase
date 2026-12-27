@@ -6658,7 +6658,7 @@ fn resolve_ref_exact(
                         // `range_observer`, never this candidate.) `None` ⟺
                         // unlimited.
                         && super::range::player_in_range_opt(
-                            state.range_snapshot.as_ref(),
+                            super::range::snapshot_for_source(state, ctx.source),
                             controller,
                             p.id,
                         )
@@ -8650,7 +8650,11 @@ fn scoped_players_matching<'a>(
         // seats outside the range are correctly excluded. `None` ⟺
         // unlimited (transparent inside the helper).
         .filter(move |p| {
-            super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, p.id)
+            super::range::player_in_range_opt(
+                super::range::snapshot_for_source(state, ctx.source),
+                controller,
+                p.id,
+            )
         })
         .filter(move |p| match scope {
             CountScope::Controller | CountScope::Owner => p.id == controller,
@@ -11447,7 +11451,7 @@ where
                         // CR 801.11: aggregates range over in-range players
                         // only. `None` ⟺ unlimited (transparent inside).
                         && super::range::player_in_range_opt(
-                            state.range_snapshot.as_ref(),
+                            super::range::snapshot_for_source(state, ctx.source),
                             controller,
                             p.id,
                         )
@@ -11460,6 +11464,7 @@ where
         // players still in the game, optionally excluding the `exclude`
         // anchor ("each OTHER player").
         PlayerScope::AllPlayers { aggregate, exclude } => {
+            let source_id = ctx.source;
             let excluded_id = exclude.as_deref().and_then(|ex| {
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
@@ -11473,7 +11478,7 @@ where
                             // CR 801.11: aggregates range over in-range
                             // players only. `None` ⟺ unlimited.
                             && super::range::player_in_range_opt(
-                                state.range_snapshot.as_ref(),
+                                super::range::snapshot_for_source(state, source_id),
                                 controller,
                                 p.id,
                             )
@@ -11526,7 +11531,7 @@ where
                     // same-turn-departed members (frozen-set membership,
                     // not liveness). `None` ⟺ unlimited.
                     && super::range::player_in_range_opt(
-                        state.range_snapshot.as_ref(),
+                        super::range::snapshot_for_source(state, ctx.source),
                         controller,
                         p.id,
                     )
@@ -11535,6 +11540,7 @@ where
             &mut extract,
         ),
         PlayerScope::AllPlayers { aggregate, exclude } => {
+            let source_id = ctx.source;
             let excluded_id = exclude.as_deref().and_then(|ex| {
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
@@ -11545,7 +11551,7 @@ where
                         // members stay via frozen-set membership. `None` ⟺
                         // unlimited.
                         && super::range::player_in_range_opt(
-                            state.range_snapshot.as_ref(),
+                            super::range::snapshot_for_source(state, source_id),
                             controller,
                             p.id,
                         )
@@ -11638,7 +11644,7 @@ where
                     // CR 801.11: aggregates range over in-range players
                     // only. `None` ⟺ unlimited.
                     && super::range::player_in_range_opt(
-                        state.range_snapshot.as_ref(),
+                        super::range::snapshot_for_source(state, ctx.source),
                         controller,
                         p.id,
                     )
@@ -11647,6 +11653,7 @@ where
             &mut extract,
         ),
         PlayerScope::AllPlayers { aggregate, exclude } => {
+            let source_id = ctx.source;
             let excluded_id = exclude.as_deref().and_then(|ex| {
                 resolve_single_player_scope(state, ex, controller, ctx, targets, ability)
             });
@@ -11657,7 +11664,7 @@ where
                         // CR 801.11: aggregates range over in-range
                         // players only. `None` ⟺ unlimited.
                         && super::range::player_in_range_opt(
-                            state.range_snapshot.as_ref(),
+                            super::range::snapshot_for_source(state, source_id),
                             controller,
                             p.id,
                         )
@@ -12164,7 +12171,11 @@ pub(crate) fn player_count_matching_ids(
             // not liveness — a same-turn-departed foe is still in the set,
             // a pre-turn-departed foe never was. `None` ⟺ unlimited.
             .filter(|p| {
-                super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, p.id)
+                super::range::player_in_range_opt(
+                    super::range::snapshot_for_source(state, ctx.source),
+                    controller,
+                    p.id,
+                )
             })
             .map(|p| p.id)
             .collect();
@@ -12188,7 +12199,7 @@ pub(crate) fn player_count_matching_ids(
                     // `None` ⟺ unlimited (transparent inside the helper).
                     .filter(|pid| {
                         super::range::player_in_range_opt(
-                            state.range_snapshot.as_ref(),
+                            super::range::snapshot_for_source(state, ctx.source),
                             controller,
                             *pid,
                         )
@@ -12213,7 +12224,7 @@ pub(crate) fn player_count_matching_ids(
                 // the G8 gate identically; this is the single gate site,
                 // not a second conjunct inside them. `None` ⟺ unlimited.
                 && super::range::player_in_range_opt(
-                    state.range_snapshot.as_ref(),
+                    super::range::snapshot_for_source(state, ctx.source),
                     controller,
                     p.id,
                 )

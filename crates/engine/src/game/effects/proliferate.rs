@@ -25,12 +25,19 @@ pub(crate) enum ProliferateThroughReplacementOutcome {
     Prevented,
 }
 
-fn collect_proliferate_eligible(state: &GameState, actor: PlayerId) -> Vec<TargetRef> {
+fn collect_proliferate_eligible(
+    state: &GameState,
+    actor: PlayerId,
+    source_id: Option<ObjectId>,
+) -> Vec<TargetRef> {
     // CR 702.26b: phased-out permanents are absent for this choice.
     // CR 801.5a (C9): the actor chooses within their own range (single range —
     // the actor is the controller on every production path, so the chooser and
     // controller halves coincide).
-    let snapshot = state.range_snapshot.as_ref();
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    let snapshot = source_id.map_or(state.range_snapshot.as_ref(), |id| {
+        crate::game::range::snapshot_for_source(state, id)
+    });
     let mut eligible: Vec<TargetRef> = state
         .battlefield
         .iter()
@@ -69,7 +76,7 @@ pub(crate) fn restore_proliferate_choice(state: &mut GameState) {
         return;
     };
     let actor = *player;
-    let live = collect_proliferate_eligible(state, actor);
+    let live = collect_proliferate_eligible(state, actor, None);
     state.edit_waiting_for(|prompt| {
         if let WaitingFor::ProliferateChoice { eligible, .. } = prompt {
             eligible.retain(|recipient| live.contains(recipient));
@@ -97,7 +104,7 @@ fn drive_single_proliferate_action(
     remaining_after_this: u32,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    let eligible = collect_proliferate_eligible(state, actor);
+    let eligible = collect_proliferate_eligible(state, actor, Some(source_id));
     if eligible.is_empty() {
         emit_empty_proliferate_action(actor, events);
         return true;

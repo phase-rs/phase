@@ -639,6 +639,60 @@ fn planechase_plane_and_sentinel_exempt_from_limited_range() {
         6,
         "CR 801.18: plane ability affects all 6 players even at range 0"
     );
+
+    assert!(
+        crate::game::targeting::player_is_legal_target(runner.state(), p(3), plane_id, p(0)),
+        "CR 801.18: plane ability can target out-of-range player even at range 0"
+    );
+    let counted = crate::game::quantity::player_count_matching_ids_for_ability(
+        runner.state(),
+        &PlayerFilter::All,
+        &ability,
+    );
+    assert_eq!(
+        counted.len(),
+        6,
+        "CR 801.18: plane quantity information sees all 6 players even at range 0"
+    );
+}
+
+#[test]
+fn non_planar_source_stays_restricted_at_range_zero() {
+    let mut scenario = n_seat_limited(6, 0, BTreeMap::new());
+    let spell_id = scenario
+        .add_artifact_from_oracle(p(0), "Normal Artifact", "")
+        .id();
+    let mut runner = scenario.build();
+    begin_limited(&mut runner);
+
+    assert!(!planechase::is_range_exempt_planar_source(
+        runner.state(),
+        spell_id
+    ));
+    assert!(range::snapshot_for_source(runner.state(), spell_id).is_some());
+    assert!(
+        !crate::game::targeting::player_is_legal_target(runner.state(), p(3), spell_id, p(0)),
+        "CR 801.4: non-planar source cannot target out-of-range player at range 0"
+    );
+    let ability = ResolvedAbility::new(
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        },
+        vec![],
+        spell_id,
+        p(0),
+    );
+    assert_eq!(
+        crate::game::quantity::player_count_matching_ids_for_ability(
+            runner.state(),
+            &PlayerFilter::All,
+            &ability,
+        )
+        .len(),
+        1,
+        "CR 801.11: non-planar quantity read sees only self at range 0"
+    );
 }
 
 // ── Ingress gate open ──

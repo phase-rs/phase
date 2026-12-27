@@ -237,7 +237,7 @@ fn stamp_unelected_fallback_announcer(
         };
         if next_announcing_opponent_choice(ability).is_none()
             || !choosable_opponents(state, walk.player).is_empty()
-            || state.range_snapshot.is_none()
+            || crate::game::range::snapshot_for_source(state, walk.copy_id).is_none()
         {
             return Ok(());
         }

@@ -323,7 +323,8 @@ pub fn resolve(
     // CR 801.5a (C3): the chooser half over the controller-gated pool — then
     // the same empty/clamp discipline as above (a pool the chooser half
     // empties is an impossible choice, CR 609.3, not an empty prompt).
-    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
+    let cards =
+        filter_candidates_to_chooser_range(state, ability.source_id, choosing_player, cards);
     if cards.is_empty() {
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::ChooseFromZone);
         events.push(GameEvent::EffectResolved {
@@ -639,7 +640,8 @@ pub(crate) fn resolve_with_choosing_player(
     }
     // CR 801.5a (C3): the chooser half — the empty/clamp checks below then run
     // over the dual-gated pool.
-    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
+    let cards =
+        filter_candidates_to_chooser_range(state, ability.source_id, choosing_player, cards);
     // CR 608.2d: The pool can only have shrunk to empty if state changed while
     // paused (it cannot — see above), but fail closed identically to `resolve`.
     if cards.is_empty() || count == 0 {
@@ -708,7 +710,8 @@ pub(crate) fn present_bound_reciprocal_consumer(
     super::validate_bound_reciprocal_consumer(state, ability, choosing_player)?;
     // CR 801.5a (C3): the chooser half — the empty check below then runs over
     // the dual-gated pool.
-    let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
+    let cards =
+        filter_candidates_to_chooser_range(state, ability.source_id, choosing_player, cards);
     if cards.is_empty() || count == 0 {
         let ticket = super::reciprocal_no_candidate_ticket(state, choosing_player)?;
         return super::complete_reciprocal_consume_no_candidates(state, ticket, events);
@@ -739,10 +742,12 @@ pub(crate) fn present_bound_reciprocal_consumer(
 /// unlimited (transparent inside the helper).
 fn filter_candidates_to_chooser_range(
     state: &GameState,
+    source_id: ObjectId,
     choosing_player: PlayerId,
     cards: Vec<ObjectId>,
 ) -> Vec<ObjectId> {
-    let Some(snapshot) = state.range_snapshot.as_ref() else {
+    // CR 801.18: planar sources are exempt via `snapshot_for_source`.
+    let Some(snapshot) = crate::game::range::snapshot_for_source(state, source_id) else {
         return cards;
     };
     cards
@@ -892,7 +897,8 @@ fn prompt_next_category_member(
         let cards = filter_category_pool(state, ability, pool, zone, &member_filter);
         // CR 801.5a (C3): the chooser half — the empty skip and the singleton
         // fast path below then run over the dual-gated pool.
-        let cards = filter_candidates_to_chooser_range(state, choosing_player, cards);
+        let cards =
+            filter_candidates_to_chooser_range(state, ability.source_id, choosing_player, cards);
         if cards.is_empty() {
             continue;
         }
@@ -1927,7 +1933,7 @@ fn advance_per_player_iteration(
             // CR 801.5a (C3): the chooser half over this seat's pool. A pool
             // the chooser half empties skips the seat exactly like an empty
             // pool (CR 101.3 — nothing to do), via the same re-advance.
-            let cards = filter_candidates_to_chooser_range(state, maker, cards);
+            let cards = filter_candidates_to_chooser_range(state, ability.source_id, maker, cards);
             if cards.is_empty() {
                 return advance_per_player_iteration(
                     state,
@@ -2138,19 +2144,13 @@ fn per_player_substitute_election(
     // 800.4g election shape itself is unchanged (P2 option-b: call-site
     // filtering, no signature change).
     let controller = crate::game::stack::resolving_object_controller(state, object);
+    let range_snap = crate::game::range::snapshot_for_source(state, object.source_id);
     let candidates = election
         .candidates
         .into_iter()
         .filter(|&candidate| {
-            crate::game::range::player_in_range_opt(
-                state.range_snapshot.as_ref(),
-                election.elector,
-                candidate,
-            ) && crate::game::range::player_in_range_opt(
-                state.range_snapshot.as_ref(),
-                controller,
-                candidate,
-            )
+            crate::game::range::player_in_range_opt(range_snap, election.elector, candidate)
+                && crate::game::range::player_in_range_opt(range_snap, controller, candidate)
         })
         .collect();
     Ok(players::SubstituteChooserElection {
@@ -2225,7 +2225,7 @@ pub(crate) fn validate_public_answer(
     // CR 801.5a (C3): validate against the same dual-gated pool the offer
     // presented — the chooser half applies at answer time too.
     let pool = spec.reduced_pool(state, &frame.ability, owner, frame.into());
-    let pool = filter_candidates_to_chooser_range(state, player, pool);
+    let pool = filter_candidates_to_chooser_range(state, frame.ability.source_id, player, pool);
     let valid = match chosen {
         [] => spec.up_to && !pool.is_empty(),
         [id] => pool.contains(id),
@@ -3126,7 +3126,7 @@ fn per_player_iteration_population(
         // seat's choice admits only itself as appropriate.
         .filter(|&player| {
             crate::game::range::player_in_range_opt(
-                state.range_snapshot.as_ref(),
+                crate::game::range::snapshot_for_source(state, ability.source_id),
                 ability.controller,
                 player,
             )

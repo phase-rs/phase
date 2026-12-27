@@ -52,7 +52,15 @@ pub(super) fn begin(
         ));
     }
     let controller = ability.controller;
-    let candidates = players::choosable_opponents(state, controller);
+    let range_snap = crate::game::range::snapshot_for_source(state, ability.source_id);
+    let candidates = if range_snap.is_none() {
+        players::opponents_unlimited(state, controller)
+            .into_iter()
+            .filter(|&id| players::player_exists_for_choice(state, id))
+            .collect()
+    } else {
+        players::choosable_opponents(state, controller)
+    };
     // CR 608.2b: The stack's legality pass has already removed illegal target slots.
     let separator_player = match separator {
         PileSeparator::Controller => Some(controller),
@@ -60,7 +68,7 @@ pub(super) fn begin(
             // CR 801.5c (C8): no in-range separator under an active snapshot
             // — the fallback separates with no election prompt. `None` (no
             // living opponent at all) keeps the no-op.
-            [] if state.range_snapshot.is_some() => {
+            [] if range_snap.is_some() => {
                 match players::closest_chooser_left(state, controller, PlayerRelation::Opponent) {
                     Some(fallback) => Some(fallback),
                     None => return Ok(()),
@@ -159,15 +167,12 @@ fn election_candidates(state: &GameState) -> Vec<PlayerId> {
                 .candidates
                 .into_iter()
                 .filter(|&candidate| {
-                    crate::game::range::player_in_range_opt(
-                        state.range_snapshot.as_ref(),
-                        election.elector,
-                        candidate,
-                    ) && crate::game::range::player_in_range_opt(
-                        state.range_snapshot.as_ref(),
-                        controller,
-                        candidate,
-                    )
+                    let range_snap =
+                        crate::game::range::snapshot_for_source(state, frame.context.source_id);
+                    crate::game::range::player_in_range_opt(range_snap, election.elector, candidate)
+                        && crate::game::range::player_in_range_opt(
+                            range_snap, controller, candidate,
+                        )
                 })
                 .collect()
         }
@@ -432,6 +437,7 @@ fn partition(
     }
     let frame = frame_mut(state);
     let controller = frame.context.controller;
+    let source_id = frame.context.source_id;
     frame.partition = Some(PileResult {
         subject: player,
         pile_a: pile_a.iter().copied().collect(),
@@ -443,12 +449,20 @@ fn partition(
     match frame.chooser {
         PileChooser::Controller => bind_chooser(state, controller),
         PileChooser::ElectedOpponent => {
-            let candidates = players::choosable_opponents(state, controller);
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            let candidates = if range_snap.is_none() {
+                players::opponents_unlimited(state, controller)
+                    .into_iter()
+                    .filter(|&id| players::player_exists_for_choice(state, id))
+                    .collect()
+            } else {
+                players::choosable_opponents(state, controller)
+            };
             match candidates.as_slice() {
                 // CR 801.5c (C8): same fallback as the separator election —
                 // the fallback chooses the pile with no prompt; `None`
                 // finishes as before.
-                [] if state.range_snapshot.is_some() => {
+                [] if range_snap.is_some() => {
                     match players::closest_chooser_left(state, controller, PlayerRelation::Opponent)
                     {
                         Some(fallback) => bind_chooser(state, fallback),
@@ -1090,19 +1104,14 @@ pub(crate) fn reconcile_departure(
     // CR 801.5a + CR 801.10 (C8): same elector ∩ controller narrowing as
     // `election_candidates` — the departure settle mints from the same
     // authority, so it narrows identically.
+    let source_id = frame.context.source_id;
     let candidates: Vec<PlayerId> = election
         .candidates
         .into_iter()
         .filter(|&candidate| {
-            crate::game::range::player_in_range_opt(
-                state.range_snapshot.as_ref(),
-                election.elector,
-                candidate,
-            ) && crate::game::range::player_in_range_opt(
-                state.range_snapshot.as_ref(),
-                controller,
-                candidate,
-            )
+            let range_snap = crate::game::range::snapshot_for_source(state, source_id);
+            crate::game::range::player_in_range_opt(range_snap, election.elector, candidate)
+                && crate::game::range::player_in_range_opt(range_snap, controller, candidate)
         })
         .collect();
     match candidates.as_slice() {
