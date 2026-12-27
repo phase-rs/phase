@@ -33,8 +33,8 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ParseContext, PlayerAntecedents,
-    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -1478,8 +1478,7 @@ fn parse_target_with_referent<'a>(
             if let Some(pinned) = ctx
                 .demonstrative_object_ref
                 .as_deref()
-                .and_then(DemonstrativeObjectPin::object_filter)
-                .cloned()
+                .and_then(|pin| pin.object_named_by(&filter))
             {
                 return (pinned, rem, syntax);
             }
@@ -1889,6 +1888,17 @@ fn parse_target_with_referent<'a>(
         ))
         .parse(input)
     }) {
+        // CR 608.2k + CR 120.1: in an active-voice damage condition the subject
+        // is the dealer, so "the other" is the damaged object.
+        let filter = if ctx.object_pronoun_role == ObjectPronounRole::ObjectOnly
+            && matches!(
+                ctx.demonstrative_object_ref.as_deref(),
+                Some(DemonstrativeObjectPin::Object(TargetFilter::EventTarget))
+            ) {
+            TargetFilter::EventTarget
+        } else {
+            filter
+        };
         return (filter, rest, syntax);
     }
 
@@ -3118,7 +3128,7 @@ fn typed_filter_admits_anaphor_noun(noun: &AnaphorNoun, tf: &TypedFilter) -> boo
 /// battlefield zone class was already checked, while spell/card-only type
 /// leaves and a bare `Kindred` card (which may not have another permanent type)
 /// do not. A `AnyOf` disjunction qualifies only when every branch does.
-fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
+pub(crate) fn type_filter_admits_permanent_noun(filter: &TypeFilter) -> bool {
     match filter {
         TypeFilter::Artifact
         | TypeFilter::Battle
@@ -14039,11 +14049,11 @@ fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<Filt
 /// words they accept — the continuation used to carry its own copy of the
 /// grammar and its own copy of the `on`-check. It is not the repo's only zone
 /// phrase grammar: `oracle_nom::condition::parse_zone_phrase` keeps its own
-/// preposition/qualifier table, `oracle_nom::quantity::parse_commander_zone_disjunction`
-/// is a verbatim tag for one phrase, and `oracle_effect::mod`'s
-/// `put_hand_graveyard_origin_zones` is a verbatim table for the
-/// prepositionless list. Consolidating those onto this entry is a separate
-/// change.
+/// preposition/qualifier table, and
+/// `oracle_nom::quantity::parse_commander_zone_disjunction` is a verbatim tag for
+/// one phrase. Consolidating those onto this entry is a separate change. The
+/// prepositionless hand/graveyard list the put and exile verbs read
+/// ([`parse_your_hand_or_graveyard_origin`]) is composed from this entry.
 ///
 /// Oracle text writes the battlefield with "on" and every other zone with "in"
 /// or "from" — CR 110.1 is why ("a permanent is a card or token ON the
@@ -14162,15 +14172,16 @@ fn parse_zone_suffix_nom(
     //   became a `many0` — so "from your hand or graveyard" (34 printed cards
     //   whose second zone omits its preposition) keeps declining HERE instead of
     //   half-reading the hand alone. Only part of that sub-class is covered
-    //   elsewhere: `oracle_effect::mod`'s `put_hand_graveyard_origin_zones` is a
-    //   verbatim-phrase table reaching just the hand/graveyard spellings, 17 of
-    //   the 34 are outside it, and 11 of the 34 are `supported: false` — e.g.
-    //   Soulless Jailer ("Players can't cast noncreature spells from graveyards
-    //   or exile"), whose single coverage gap IS that line. Generalizing the
-    //   continuation's preposition to `opt` would retire that table and cover
-    //   the whole sub-class; that is a separate change with its own 34-card
-    //   measurement, deliberately not folded in here. Declining is still the
-    //   right behavior for THIS grammar — an honest gap beats half a zone list.
+    //   elsewhere: `parse_your_hand_or_graveyard_origin`, composed from this
+    //   entry for the put and exile verbs, reads just the hand/graveyard
+    //   spellings, 17 of the 34 are outside them, and some of the 34 are
+    //   `supported: false` — e.g. Soulless Jailer ("Players can't cast
+    //   noncreature spells from graveyards or exile"), whose single coverage gap
+    //   IS that line. Generalizing the continuation's preposition to `opt` would
+    //   let this grammar cover the whole sub-class; that is a separate change
+    //   with its own 34-card measurement, deliberately not folded in here.
+    //   Declining is still the right behavior for THIS grammar — an honest gap
+    //   beats half a zone list.
     // * "and" does not commit. After a zone phrase it far more often joins the
     //   next instruction ("exile target card from a graveyard and put an oil
     //   counter on this creature") than another zone phrase. Measured over every
@@ -14277,6 +14288,44 @@ fn parse_single_zone_entry(i: &str) -> OracleResult<'_, (Vec<FilterProp>, Option
     )
     .parse(i)?;
     Ok((i, lower_zone_qual(FilterProp::InZone { zone }, &qual)))
+}
+
+/// CR 400.1 + CR 109.5: "from your hand or graveyard" (either order, "or" /
+/// "and/or"): one possessive over two of the controller's own zones, in printed
+/// order. Composes the shared zone entry, zone words and qualifier lowering.
+pub(crate) fn parse_your_hand_or_graveyard_origin(
+    i: &str,
+) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>)> {
+    let (i, (qual, zones)) = verify(
+        map(
+            (
+                preceded(peek(tag("from ")), parse_zone_phrase_entry),
+                delimited(
+                    alt((tag(" and/or "), tag(" or "))),
+                    parse_zone_word,
+                    peek_zone_boundary,
+                ),
+            ),
+            |((qual, first), second)| (qual, [first, second]),
+        ),
+        |(qual, zones): &(ZoneQual, [Zone; 2])| {
+            *qual == ZoneQual::You
+                && matches!(
+                    zones,
+                    [Zone::Hand, Zone::Graveyard] | [Zone::Graveyard, Zone::Hand]
+                )
+        },
+    )
+    .parse(i)?;
+    Ok((
+        i,
+        lower_zone_qual(
+            FilterProp::InAnyZone {
+                zones: zones.to_vec(),
+            },
+            &qual,
+        ),
+    ))
 }
 
 /// CR 109.2 + CR 110.1: a zone-less leg is a battlefield permanent. A union of

@@ -21,6 +21,7 @@ import { EMPTY_DRAFT_POOL_GROUPS } from "../draft-adapter";
 import type { DraftPlayerView, PairingView } from "../draft-adapter";
 import type { DraftMatchBinding, DraftMatchLaunch, DraftRoomBinding } from "../../network/draftProtocol";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
+import { draftLobbyMetadataFixture } from "./draftProcedureFixture";
 
 function pairing(round: number, table: number): PairingView {
   return {
@@ -120,6 +121,7 @@ function makeHost(restoredView: DraftPlayerView, kind: "Premier" | "Traditional"
   const adapter = (host as unknown as { adapter: Record<string, unknown> })
     .adapter;
   adapter.importSession = vi.fn(async () => restoredView);
+  adapter.draftLobbyMetadata = vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: "Untimed" }));
   adapter.generatePairings = vi.fn(async () =>
     viewFor("MatchInProgress", restoredView.current_round + 1, [
       pairing(restoredView.current_round + 1, 0),
@@ -220,6 +222,17 @@ describe("P2PDraftHost.restoreFromPersisted — pairing-window recovery", () => 
     // bailing out before the branch.
     expect(adapter.importSession).toHaveBeenCalled();
     expect(adapter.generatePairings).not.toHaveBeenCalled();
+  });
+
+  it("loads the pick-clock classification when nothing loaded it before the restore", async () => {
+    const { host, adapter } = makeHost(
+      viewFor("MatchInProgress", 1, [pairing(1, 0)]),
+    );
+
+    await host.restoreFromPersisted(persistedSession());
+
+    expect(adapter.importSession).toHaveBeenCalled();
+    expect(adapter.draftLobbyMetadata).toHaveBeenCalledOnce();
   });
 
   it("replays the frozen private room without rebuilding either registration", async () => {
