@@ -2212,13 +2212,13 @@ mod tests {
 
     #[test]
     fn legacy_sensation_limit_in_a_detached_sideboard_is_refused_and_retained() {
-        use engine::types::ability::ZoneChangeOccurrence;
+        use engine::types::ability::EventOccurrence;
 
         assert_legacy_sideboard_limit_refused(
             "Crawling Sensation",
             1,
             "Land",
-            Some(ZoneChangeOccurrence::FirstEachTurn),
+            Some(EventOccurrence::FirstEachTurn),
             None,
         );
     }
@@ -2227,7 +2227,7 @@ mod tests {
         name: &str,
         slot: usize,
         noun: &str,
-        occurrence: Option<engine::types::ability::ZoneChangeOccurrence>,
+        occurrence: Option<engine::types::ability::EventOccurrence>,
         constraint: Option<engine::types::ability::TriggerConstraint>,
     ) {
         use engine::game::deck_loading::DeckEntry;
@@ -2237,7 +2237,7 @@ mod tests {
         let cards = Arc::new(engine::database::CardDatabase::from_integration_fixture().unwrap());
         let face = cards.get_face_by_name(name).unwrap();
         let trigger = &face.triggers[slot];
-        assert_eq!(trigger.zone_change_occurrence, occurrence);
+        assert_eq!(trigger.event_occurrence, occurrence);
         assert_eq!(trigger.constraint, constraint);
         let mut pool = pool_named("Forest");
         pool.current_sideboard = Arc::new(vec![DeckEntry::from_resolved_face(&cards, face, 1)]);
