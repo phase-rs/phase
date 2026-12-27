@@ -66,12 +66,16 @@ function reportShuffle(playerId = 0) {
   });
 }
 
-function start({ faceUp = false, count = 3, reportSeat = 0 } = {}) {
+function seedBoard(faceUp = false, count = 3) {
   const top = gameObjectFactory.withId(TOP).named("Forest").ownedBy(0).inLibrary()
     .params({ display_visible_to_viewer: faceUp }).build();
   const board = gameStateFactory.withPlayers({ id: 0, library: [TOP, 12, 13].slice(0, count) }, 1)
     .withObjects(top).priority(0);
   setGameStoreForTest({ gameMode: "local", gameState: board.build() });
+}
+
+function start({ faceUp = false, count = 3, reportSeat = 0 } = {}) {
+  seedBoard(faceUp, count);
   const rendered = render(tree());
   reportShuffle(reportSeat);
   return rendered;
@@ -105,6 +109,17 @@ it("does not cover the face-up top card", () => {
   start({ faceUp: true });
   expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
   expect(riffle()).toBeNull();
+});
+
+it("does not suppress the next shuffle after an undrawn riffle expires", () => {
+  start({ count: 1 });
+  expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(true);
+  expect(riffle()).toBeNull();
+  now += 600;
+  seedBoard();
+  expect(riffle()).toBeNull();
+  reportShuffle();
+  expect(riffle()).toBeInTheDocument();
 });
 
 it("keeps the running DOM and start time on an overlapping report, but replaces an expired entry", () => {

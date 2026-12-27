@@ -9,7 +9,7 @@ import type { GameObject, ObjectId } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId, usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -85,15 +85,15 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   );
 }
 
-function RiffleBacks({ seat, id, startedAt, age, duration, sleeve, backClass, facing }: {
-  seat: number; id: number; startedAt: number; age: number; duration: number;
+function RiffleBacks({ seat, id, age, duration, sleeve, backClass, facing }: {
+  seat: number; id: number; age: number; duration: number;
   sleeve: BackPresentation | undefined; backClass: string; facing: number;
 }) {
   // Keep the delay stable across updates to this mount; a new mount resumes by age.
   const [delay] = useState(() => -age);
   return (
     <div
-      data-library-riffle data-riffle-started-at={startedAt} inert aria-hidden="true"
+      data-library-riffle inert aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-[5]"
       style={{ "--riffle-length": `${duration}ms`, animationDelay: `${delay}ms` } as CSSProperties}
       onAnimationEnd={(event) => {
@@ -124,7 +124,6 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   const { t } = useTranslation("game");
   const myId = usePlayerId();
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
-  const perspectiveId = usePerspectivePlayerId();
   const riffle = useLibraryRiffleStore((s) => s.bySeat.get(pileSeat));
   const sleeve = useGameStore(useShallow((s) => libraryBack(s.gameState, pileSeat)));
   const count = useGameStore(
@@ -214,7 +213,8 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   const w = size?.width ?? "var(--card-w)";
   const h = size?.height ?? "var(--card-h)";
   const faceUp = visibleTopObject != null && !topInFlight;
-  const backClass = `h-full w-full ${sleeve && sleeve.seat !== myId ? "rotate-180" : ""}`;
+  const backFacesAway = sleeve != null && sleeve.seat !== myId;
+  const backClass = `h-full w-full ${backFacesAway ? "rotate-180" : ""}`;
   const riffleAge = riffle ? performance.now() - riffle.startedAt : Infinity;
 
   return (
@@ -274,9 +274,9 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
         )}
       </button>
       {riffle && riffleAge < riffle.duration && !faceUp && count >= 2 && (
-        <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} startedAt={riffle.startedAt} age={riffleAge}
+        <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
           duration={riffle.duration} sleeve={sleeve} backClass={backClass}
-          facing={playerId === perspectiveId ? 1 : -1} />
+          facing={backFacesAway ? -1 : 1} />
       )}
       <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />
 
