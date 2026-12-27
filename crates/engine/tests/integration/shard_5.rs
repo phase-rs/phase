@@ -646,6 +646,7 @@ mod yenna_aura_token_copy;
 mod yidaro_cycle_publication;
 mod you_attack_head_tails;
 mod you_have_been_caught_stealing_any_damage;
+mod your_graveyard_cost_reduction;
 mod yuna_grand_summoner;
 mod yunas_whistle;
 mod yusri_fortunes_flame;
