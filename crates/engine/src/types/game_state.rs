@@ -5569,6 +5569,9 @@ pub struct PendingContinuation {
     )]
     pub predecessor_look:
         crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// CR 118.12a: This tail follows an already answered "unless" payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unless_payment_choice: Option<AutoMayChoice>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5735,6 +5738,14 @@ pub struct PendingExileFromTopUntil {
 }
 
 impl PendingContinuation {
+    /// CR 118.12 + CR 118.12a: Completing the penalty cannot change the payment answer.
+    pub(crate) fn record_effect_completion(&mut self, performed: bool) {
+        if self.unless_payment_choice.is_none() {
+            self.chain
+                .set_optional_effect_performed_recursive(performed);
+        }
+    }
+
     /// Install a `player_scope` clause's detached-tail sidecar. `None` keeps the
     /// sidecar [`Self::new`] cloned from the resolving clause, if any.
     pub(crate) fn install_player_scope_tail(&mut self, scope: Option<PendingPlayerScopeTail>) {
@@ -5758,6 +5769,7 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            unless_payment_choice: None,
             pending_look: Default::default(),
             predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
@@ -30206,6 +30218,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
+        state.restore_legacy_sacrifice_payment()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
@@ -30229,6 +30242,7 @@ impl PersistedGameState {
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
             checkpoint.state.restore_discard_nouns()?;
+            checkpoint.state.restore_legacy_sacrifice_payment()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -53196,6 +53210,91 @@ impl GameState {
                 Ok(())
             }
         }
+    }
+
+    /// CR 118.12 + CR 118.12a: completing the penalty cannot pay the cost.
+    /// Older writers stripped the modifier from the executing clone and did
+    /// not save the answer on its tail. The sacrifice batch itself can carry
+    /// a synthetic template, so identify the instruction by its successor.
+    fn restore_legacy_sacrifice_payment(&mut self) -> Result<(), PersistedRestoreError> {
+        use super::ability::Effect;
+
+        let Some(batch) = &self.pending_player_scope_sacrifice_choice else {
+            return Ok(());
+        };
+        let detached = match self.resolution_stack.active_predecessor() {
+            Some(ResolutionFrame::UnlessCompletion(report)) => Some(report.source_id()),
+            _ => None,
+        };
+        let Some(frame) = self.resolution_stack.active_ability_continuation_mut() else {
+            return Ok(());
+        };
+        let pending = &mut frame.pending;
+        if pending.unless_payment_choice.is_some() || !batch.completion.spans_replacement_pause {
+            return Ok(());
+        }
+        let tail = &pending.chain;
+        let ambiguous = || {
+            PersistedRestoreError::InvalidPerPlayerChoice(
+                "cannot identify the payment for a paused sacrifice".into(),
+            )
+        };
+        let rebuilt;
+        let root = if let Some(entry) = &self.resolving_stack_entry {
+            // A permanent spell with no ability has no payment to recover.
+            let Some(root) = entry.ability() else {
+                return Ok(());
+            };
+            root
+        } else {
+            // Nonspells can retire at the payment prompt. The adjacent report
+            // identifies the payment, and the tail retains its exact trigger.
+            let definition = tail
+                .triggered_definition()
+                .and_then(|def| def.execute.as_deref());
+            if definition.is_none() && detached.is_none() && batch.resolving_entry.is_none() {
+                return Ok(());
+            }
+            rebuilt = crate::game::ability_utils::build_resolved_from_def(
+                definition.ok_or_else(ambiguous)?,
+                tail.source_id,
+                tail.controller,
+            );
+            &rebuilt
+        };
+        let sacrifices = std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .filter(|node| matches!(node.effect, Effect::Sacrifice { .. }));
+        if !sacrifices.clone().any(|node| node.unless_pay.is_some()) {
+            return Ok(());
+        }
+        let mut matching = sacrifices.filter(|node| {
+            node.sub_ability
+                .as_ref()
+                .is_some_and(|next| next.effect == tail.effect && next.condition == tail.condition)
+        });
+        let instruction = matching.next().ok_or_else(ambiguous)?;
+        let same_resolution = match &self.resolving_stack_entry {
+            Some(entry) => batch.resolving_entry == Some(entry.id) && detached.is_none(),
+            None => batch.resolving_entry.is_none() && detached == Some(tail.source_id),
+        };
+        if !same_resolution
+            || matching.next().is_some()
+            || batch.ability.source_id != tail.source_id
+            || instruction.source_id != tail.source_id
+            || (matches!(
+                instruction.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ) && batch.completion.announced != [tail.source_id])
+        {
+            return Err(ambiguous());
+        }
+        if instruction.unless_pay.is_some() {
+            pending.unless_payment_choice = Some(AutoMayChoice::Decline);
+        }
+        Ok(())
     }
 
     /// CR 701.9c: restore the discard noun a writer from before the field
