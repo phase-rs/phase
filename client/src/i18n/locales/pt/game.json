@@ -1645,6 +1645,8 @@
       "subtitleUpTo_other": "Selecione até {{count}} cartas para colocar {{destination}}",
       "subtitleManaValueUpTo_one": "Selecione até {{count}} carta com valor de mana total {{value}} ou menos para colocar {{destination}}",
       "subtitleManaValueUpTo_other": "Selecione até {{count}} cartas com valor de mana total {{value}} ou menos para colocar {{destination}}",
+      "subtitleMatchUpTo_one": "Escolha até {{count}} carta, uma para cada descrição listada",
+      "subtitleMatchUpTo_other": "Escolha até {{count}} cartas, uma para cada descrição listada",
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
@@ -1711,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Escolher do Sideboard",
+      "titleRevealed": "Escolher entre Cartas Reveladas",
       "subtitleExact": "Escolha {{count}}",
-      "subtitleUpTo": "Escolha até {{count}}"
+      "subtitleUpTo": "Escolha até {{count}}",
+      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes",
+      "subtitleUpToDifferentNames": "Escolha até {{count}} com nomes diferentes"
     },
     "chooseFromZone": {
       "title": "Escolher Cartas",
@@ -3036,6 +3041,7 @@
   "outsideGame": {
     "fromExile": "Do exílio",
     "fromCompanion": "Do companheiro",
+    "fromBasicLandSupply": "Do suprimento de terrenos básicos",
     "fromSideboard": "Do sideboard",
     "fromBoosterPack": "De um booster de {{setCode}}",
     "fromCubeBoosterPack": "De um booster do cube"

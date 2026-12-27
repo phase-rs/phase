@@ -30611,18 +30611,27 @@ fn kaalia_zenith_seeker_reveal_list_keeps_every_listed_type() {
         destination,
         rest_destination,
         rest_order,
+        constraint,
         ..
     } = &*def.effect
     else {
         panic!("expected Effect::Dig, got {:?}", def.effect);
     };
     assert_eq!(*count, QuantityExpr::Fixed { value: 6 });
-    assert_eq!(*keep_count, Some(1));
-    assert!(*up_to, "\"you may reveal\" is an optional (up to one) pick");
+    assert_eq!(*keep_count, Some(3));
+    assert!(*up_to, "\"you may reveal\" is optional");
     assert!(*reveal, "the instruction reveals the cards publicly");
     assert_eq!(*destination, Some(Zone::Hand));
     assert_eq!(*rest_destination, Some(Zone::Library));
     assert_eq!(*rest_order, DigRestOrder::Random);
+    assert!(
+        matches!(
+            constraint,
+            Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter { filters })
+                if filters.len() == 3
+        ),
+        "one slot per listed type, got {constraint:?}"
+    );
 
     let TargetFilter::Or { filters } = filter else {
         panic!("the reveal list must fold into one union filter (issue #8068), got {filter:?}");
@@ -38119,6 +38128,44 @@ fn mizzix_two_sentence_copy_cast_still_folds() {
     assert!(cast_copy.repeat_for.is_none());
 }
 
+/// CR 707.12 + CR 707.12a: "Copy each card exiled with ~. You may cast any number of the copies"
+/// (Arcane Bombardment, Wizard's Spellbook) is one `CastCopyOfCard` over the linked cards. A
+/// single exiled card keeps the copy and the cast as two decisions (Isochron Scepter), and a cast
+/// that names other cards is not a cast of the copies.
+#[test]
+fn copying_each_linked_card_and_casting_the_copies_is_one_instruction() {
+    let def = parse_effect_chain(
+        "Copy each card exiled with ~. You may cast any number of the copies without paying their mana costs.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            &*def.effect,
+            Effect::CastCopyOfCard {
+                target: TargetFilter::ExiledBySource,
+                count: None,
+                constraint: None,
+                ..
+            }
+        ),
+        "{:?}",
+        def.effect
+    );
+    assert!(!def.optional && def.sub_ability.is_none());
+
+    for text in [
+        "Copy the exiled card. You may cast the copy without paying its mana cost.",
+        "Copy each card exiled with ~. You may cast any number of spells from your hand without paying their mana costs.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(
+            matches!(&*def.effect, Effect::CopySpell { .. }) && def.sub_ability.is_some(),
+            "{text}: {:?}",
+            def.effect
+        );
+    }
+}
+
 /// Regression: a bare "copy it" with no coordinated free-cast tail (Fork /
 /// Reverberate class) must stay a plain `CopySpell` — the splitter's connector
 /// match fails and the clause falls through to the normal copy path.
@@ -39748,24 +39795,47 @@ fn parse_optional_exile_from_revealed_hand_preserves_nonland_filter() {
     assert!(!exile.optional);
 }
 
-#[test]
-fn parse_reveal_a_card_from_your_hand_sets_any_card_filter() {
-    let def = parse_effect_chain("Reveal a card from your hand.", AbilityKind::Spell);
-
-    let Effect::RevealHand {
-        target,
-        card_filter,
+/// The card filter of a one-card own-hand reveal (`None` is any card): a
+/// mandatory direct pick from the controller's hand, then a reveal of the picked
+/// card only.
+#[track_caller]
+fn own_hand_pick_filter(def: &AbilityDefinition) -> Option<TargetFilter> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        zone: Zone::Hand,
+        zone_owner: ZoneOwner::Controller,
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        filter,
         ..
     } = &*def.effect
     else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
+        panic!("expected a hand pick, got {:?}", def.effect);
     };
-    assert_eq!(*target, TargetFilter::Controller);
-    assert_eq!(
-        *card_filter,
-        TargetFilter::Any,
-        "singular hand reveal must let the player choose any hand card"
+    let reveal = def.sub_ability.as_deref().expect("the pick is revealed");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{:?}",
+        reveal.effect
     );
+    filter.clone()
+}
+
+#[test]
+fn parse_reveal_a_card_from_your_hand_sets_any_card_filter() {
+    for text in [
+        "Reveal a card from your hand.",
+        "Reveal a card in your hand.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert_eq!(own_hand_pick_filter(&def), None, "{text}");
+    }
 }
 
 #[test]
@@ -39792,43 +39862,62 @@ fn parse_reveal_a_card_from_target_opponents_hand_preserves_hand_owner() {
 }
 
 #[test]
-fn parse_eladamri_hand_mode_reveal_sets_any_card_filter() {
-    let def = parse_effect_chain(
-            "Reveal a card from your hand. If it's a creature card, you may put it onto the battlefield.",
-            AbilityKind::Activated,
-        );
-
-    let Effect::RevealHand {
-        target,
-        card_filter,
-        ..
-    } = &*def.effect
-    else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
-    };
-    assert_eq!(*target, TargetFilter::Controller);
-    assert_eq!(*card_filter, TargetFilter::Any);
-}
-
-#[test]
 fn parse_reveal_creature_card_from_your_hand_sets_creature_filter() {
     let def = parse_effect_chain("Reveal a creature card from your hand.", AbilityKind::Spell);
 
-    let Effect::RevealHand {
-        target,
-        card_filter,
-        ..
-    } = &*def.effect
-    else {
-        panic!("Expected RevealHand, got {:?}", def.effect);
-    };
-    assert_eq!(*target, TargetFilter::Controller);
+    let card_filter = own_hand_pick_filter(&def);
     assert!(
         matches!(
-            card_filter,
-            TargetFilter::Typed(tf) if tf.type_filters.contains(&TypeFilter::Creature)
+            &card_filter,
+            Some(TargetFilter::Typed(tf)) if tf.type_filters.contains(&TypeFilter::Creature)
         ),
         "typed singular hand reveal must preserve the card filter, got {card_filter:?}"
+    );
+}
+
+/// CR 701.20a: "at random" is one random card; a tail the parser can't read is
+/// a gap, never a whole-hand reveal; another player's hand keeps its route.
+#[test]
+fn own_hand_single_reveal_boundaries() {
+    let random = parse_effect_chain(
+        "Reveal a card from your hand at random.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            &*random.effect,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                count: Some(QuantityExpr::Fixed { value: 1 }),
+                selection: CardSelectionMode::Random,
+                ..
+            }
+        ),
+        "{:?}",
+        random.effect
+    );
+
+    let unread = count_slot_effects("Reveal a card in your hand, covering the artist credit.");
+    assert!(unread.iter().any(is_gap), "{unread:?}");
+    assert!(
+        !unread
+            .iter()
+            .any(|e| matches!(e, Effect::RevealHand { .. } | Effect::ChooseFromZone { .. })),
+        "{unread:?}"
+    );
+
+    let theirs = count_slot_effects("Target player reveals a card from their hand.");
+    assert!(
+        matches!(&theirs[0], Effect::RevealHand { .. }),
+        "{theirs:?}"
+    );
+
+    let either_type = count_slot_effects("Reveal an Island or Swamp card from your hand.");
+    assert!(
+        !either_type
+            .iter()
+            .any(|e| matches!(e, Effect::ChooseOneOf { .. })),
+        "one reveal of either type is not a branch choice: {either_type:?}"
     );
 }
 
@@ -57472,6 +57561,217 @@ fn effect_for_each_opponent_exile_up_to_one_preserves_optional_fanout_slots() {
         }
         other => panic!("expected ChangeZone TargetPlayer permanent, got {other:?}"),
     }
+}
+
+const WINDGRACES_JUDGMENT: &str =
+    "For any number of opponents, destroy target nonland permanent that player controls.";
+
+/// CR 107.1c + CR 601.2c: "any number of opponents" announces zero or one
+/// target for each opponent.
+fn assert_any_number_of_opponents_target_fanout(def: &AbilityDefinition) {
+    let Effect::Destroy {
+        target: TargetFilter::Typed(target),
+        ..
+    } = &*def.effect
+    else {
+        panic!("expected a destroy instruction, got {:?}", def.effect);
+    };
+    assert_eq!(
+        target.type_filters,
+        [
+            TypeFilter::Permanent,
+            TypeFilter::Non(Box::new(TypeFilter::Land))
+        ]
+    );
+    assert_eq!(target.controller, Some(ControllerRef::TargetPlayer));
+    assert_eq!(
+        def.multi_target,
+        Some(MultiTargetSpec::bounded(
+            0,
+            QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            },
+        ))
+    );
+    assert_eq!(def.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(def.repeat_for, None);
+    assert_eq!(def.player_scope, None);
+    assert_eq!(def.sub_ability, None);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_parser_shape() {
+    let parsed = parse_oracle_text(
+        WINDGRACES_JUDGMENT,
+        "Windgrace's Judgment",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let [ability] = parsed.abilities.as_slice() else {
+        panic!("expected one spell ability: {parsed:#?}");
+    };
+    assert_any_number_of_opponents_target_fanout(ability);
+    assert_eq!(parsed.parse_warnings, []);
+}
+
+#[test]
+fn any_number_of_opponents_target_fanout_stays_one_clause() {
+    assert_eq!(
+        super::sequence::split_clause_sequence(WINDGRACES_JUDGMENT).len(),
+        1
+    );
+}
+
+/// SYNTHETIC: no printed card gives this head a counted or further-restricted
+/// target. The nearest are Windgrace's Judgment, whose text is the reach guard,
+/// and, for "without reminder text", The Gaming Explainer's "For each player"
+/// ability.
+#[test]
+fn any_number_of_opponents_target_fanout_rejects_unsupported_bodies() {
+    assert_any_number_of_opponents_target_fanout(&parse_effect_chain(
+        WINDGRACES_JUDGMENT,
+        AbilityKind::Spell,
+    ));
+    for body in [
+        "destroy two target nonland permanents that player controls.",
+        "destroy up to one target nonland permanent that player controls.",
+        "destroy target nonland permanent that player controls without reminder text.",
+    ] {
+        let def = parse_effect_chain(
+            &format!("For any number of opponents, {body}"),
+            AbilityKind::Spell,
+        );
+        assert!(
+            matches!(
+                &*def.effect,
+                Effect::Unimplemented { name, .. } if name == "each_player_target_fanout"
+            ),
+            "{body}: {def:#?}"
+        );
+        assert_eq!(def.multi_target, None, "{body}");
+        assert_eq!(def.repeat_for, None, "{body}");
+        assert_eq!(def.sub_ability, None, "{body}");
+    }
+}
+
+/// The `copier` of every spell copy `text` creates.
+fn copy_spell_copiers(name: &str, core_type: &str, text: &str) -> Vec<Option<ControllerRef>> {
+    let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &[]);
+    let mut copiers = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(ability) = node {
+            if let Effect::CopySpell { copier, .. } = &*ability.effect {
+                copiers.push(copier.clone());
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    copiers
+}
+
+/// CR 707.10: "that player copies it" puts the copy on the stack under the
+/// player whose spell triggered the ability.
+#[test]
+fn that_player_copies_names_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Precursor Golem",
+            "Creature",
+            "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\nWhenever a player casts an instant or sorcery spell that targets only a single Golem, that player copies that spell for each other Golem that spell could target. Each copy targets a different one of those Golems.",
+        ),
+        (
+            "Bonus Round",
+            "Sorcery",
+            "Until end of turn, whenever a player casts an instant or sorcery spell, that player copies it and may choose new targets for the copy.",
+        ),
+        (
+            "Mirrorwing Dragon",
+            "Creature",
+            "Flying\nWhenever a player casts an instant or sorcery spell that targets only this creature, that player copies that spell for each other creature they control that the spell could target. Each copy targets a different one of those creatures.",
+        ),
+        (
+            "Glimmervoid Basin",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell with a single target, that player copies that spell for each other spell, permanent, card not on the battlefield, and/or player the spell could target. Each copy targets a different one of them.\nWhenever chaos ensues, choose target creature. Each player except that creature's controller creates a token that's a copy of that creature.",
+        ),
+        (
+            "Izzet Steam Maze",
+            "Plane",
+            "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.",
+        ),
+    ] {
+        assert_eq!(
+            copy_spell_copiers(name, core_type, text),
+            [Some(ControllerRef::TriggeringPlayer)],
+            "{name}"
+        );
+    }
+}
+
+/// A copy whose printed copier is not the triggering player keeps no copier:
+/// Chain of Smog's is its target player, and Hive Mind's is each other player.
+#[test]
+fn other_copy_subjects_do_not_name_the_triggering_player_as_copier() {
+    for (name, core_type, text) in [
+        (
+            "Chain of Smog",
+            "Sorcery",
+            "Target player discards two cards. That player may copy this spell and may choose a new target for that copy.",
+        ),
+        (
+            "Hive Mind",
+            "Enchantment",
+            "Whenever a player casts an instant or sorcery spell, each other player copies that spell. Each of those players may choose new targets for their copy.",
+        ),
+    ] {
+        assert_eq!(copy_spell_copiers(name, core_type, text), [None], "{name}");
+    }
+}
+
+/// CR 707.10 + CR 707.12: Eye of the Storm's "that player copies" follows its
+/// exile instruction, and its cast rider stays unsupported.
+#[test]
+fn eye_of_the_storm_copy_after_the_exile_names_the_triggering_player() {
+    let parsed = parse_oracle_text(
+        "Whenever a player casts an instant or sorcery card, exile it. Then that player copies each instant or sorcery card exiled with this enchantment. For each copy, the player may cast the copy without paying its mana cost.",
+        "Eye of the Storm",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger: {parsed:#?}");
+    };
+    let exile = trigger.execute.as_deref().expect("the trigger's body");
+    assert!(
+        matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        ),
+        "{exile:#?}"
+    );
+    let copy = exile.sub_ability.as_deref().expect("the copy instruction");
+    let Effect::CopySpell { copier, .. } = &*copy.effect else {
+        panic!("expected a copy instruction: {copy:#?}");
+    };
+    assert_eq!(copier, &Some(ControllerRef::TriggeringPlayer));
+    let rider = copy.sub_ability.as_deref().expect("the cast rider");
+    assert!(
+        matches!(&*rider.effect, Effect::Unimplemented { .. }),
+        "{rider:#?}"
+    );
 }
 
 #[test]
@@ -113486,7 +113786,7 @@ fn counted_hand_reveal_shapes() {
     );
     let single = count_slot_effects("Reveal a card from your hand.");
     assert!(
-        matches!(&single[0], Effect::RevealHand { count: None, .. }),
+        matches!(&single[0], Effect::ChooseFromZone { count: 1, .. }),
         "{single:?}"
     );
 
@@ -131417,4 +131717,145 @@ fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
         .map(|def| &*def.effect)
         .collect();
     assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
+}
+
+/// The `execute` body of the one trigger on `name` whose effect satisfies `is_body`.
+fn trigger_body(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+    is_body: fn(&Effect) -> bool,
+) -> &AbilityDefinition {
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .find(|body| is_body(&body.effect))
+        .unwrap_or_else(|| panic!("no matching trigger body in {parsed:#?}"))
+}
+
+fn is_single_tap_state(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::SetTapState {
+            scope: EffectScope::Single,
+            ..
+        }
+    )
+}
+
+/// CR 608.2d + CR 608.2h: Tangle Wire's upkeep player chooses, on resolution,
+/// one permanent for each fade counter.
+#[test]
+fn that_player_taps_for_each_is_that_players_resolution_choice() {
+    let parsed = parse_oracle_text(
+        "Fading 4 (This artifact enters with four fade counters on it. At the beginning of your upkeep, remove a fade counter from it. If you can't, sacrifice it.)\nAt the beginning of each player's upkeep, that player taps an untapped artifact, creature, or land they control for each fade counter on this artifact.",
+        "Tangle Wire",
+        &["Fading".to_string()],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let body = trigger_body(&parsed, is_single_tap_state);
+    assert!(
+        matches!(
+            &*body.effect,
+            Effect::SetTapState {
+                target: TargetFilter::Or { filters },
+                ..
+            } if filters.len() == 3
+        ),
+        "{body:#?}"
+    );
+    let fade_counters = QuantityExpr::Ref {
+        qty: QuantityRef::CountersOn {
+            scope: ObjectScope::Source,
+            counter_type: Some(CounterType::Fade),
+        },
+    };
+    assert_eq!(
+        body.multi_target,
+        Some(MultiTargetSpec::exact(fade_counters))
+    );
+    assert_eq!(body.target_chooser, Some(TargetFilter::ScopedPlayer));
+    assert_eq!(body.target_choice_timing, TargetChoiceTiming::Resolution);
+    assert!(
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "DynamicQty"
+        )),
+        "{:#?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 608.2d: the same subject with a printed count and no "for each".
+#[test]
+fn that_player_untaps_or_taps_a_printed_count_on_resolution() {
+    for (name, types, text, count) in [
+        (
+            "Hokori, Dust Drinker",
+            "Creature",
+            "Lands don't untap during their controllers' untap steps.\nAt the beginning of each player's upkeep, that player untaps a land they control.",
+            1,
+        ),
+        // No printed card says this; it checks that the count is read.
+        (
+            "Synthetic Count",
+            "Enchantment",
+            "At the beginning of each player's upkeep, that player taps two untapped creatures they control.",
+            2,
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+        let body = trigger_body(&parsed, is_single_tap_state);
+        assert_eq!(
+            body.multi_target,
+            Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: count })),
+            "{name}"
+        );
+        assert_eq!(body.target_chooser, Some(TargetFilter::ScopedPlayer), "{name}");
+        assert_eq!(
+            body.target_choice_timing,
+            TargetChoiceTiming::Resolution,
+            "{name}"
+        );
+    }
+}
+
+/// CR 601.2c: a printed "target" stays the controller's announcement, and the
+/// sacrifice form keeps its own count.
+#[test]
+fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
+    let siege = parse_oracle_text(
+        "As this enchantment enters, choose Khans or Dragons.\n• Khans — At the beginning of combat on your turn, put two +1/+1 counters on target creature you control.\n• Dragons — At the beginning of combat on each opponent's turn, tap target creature that player controls.",
+        "Citadel Siege",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    let tap = trigger_body(&siege, is_single_tap_state);
+    assert_eq!(tap.multi_target, None);
+    assert_eq!(tap.target_chooser, None);
+    assert_eq!(tap.target_choice_timing, TargetChoiceTiming::Stack);
+
+    let smokestack = parse_oracle_text(
+        "At the beginning of your upkeep, you may put a soot counter on this artifact.\nAt the beginning of each player's upkeep, that player sacrifices a permanent of their choice for each soot counter on this artifact.",
+        "Smokestack",
+        &[],
+        &["Artifact".to_string()],
+        &[],
+    );
+    let sacrifice = trigger_body(&smokestack, |effect| {
+        matches!(effect, Effect::Sacrifice { .. })
+    });
+    assert!(
+        matches!(
+            &*sacrifice.effect,
+            Effect::Sacrifice {
+                count: crate::types::ability::SacrificeSelection::Count(QuantityExpr::Ref {
+                    qty: QuantityRef::CountersOn { .. }
+                }),
+                ..
+            }
+        ),
+        "{sacrifice:#?}"
+    );
 }

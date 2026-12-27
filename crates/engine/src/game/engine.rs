@@ -7635,6 +7635,18 @@ fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bo
     })
 }
 
+/// CR 601.2d: whether the prompt asks to divide an effect among the targets of a spell that is
+/// being cast.
+pub(super) fn divides_among_cast_targets(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        }
+    ) && state.pending_cast.is_some()
+}
+
 /// CR 601.2c + CR 601.2f: the controller of the activation whose cost lock
 /// waits for target settlement, when `action` answers the prompt it is paused on
 /// and may therefore settle it. `None` for a cancel (nothing to
@@ -16212,8 +16224,11 @@ fn apply_non_priority_pass_action(
     // CR 709.3 / CR 712.11b: choosing which half or face to cast is a step of
     // that cast, made before it is put onto the stack and before any
     // `PendingCast` exists.
+    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
+    // held by the state.
     let answers_a_cast_step = state.waiting_for.has_pending_cast()
-        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. });
+        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || divides_among_cast_targets(state);
     // CR 805.5a: under shared team turns the Priority submitter may be any
     // living teammate, acting for themselves. Resolve the acting member once
     // here (the match below moves `action`, so per-arm resolution cannot borrow
@@ -17403,6 +17418,21 @@ fn apply_non_priority_pass_action(
                         paid_cost,
                         &mut events,
                     )?,
+                    // CR 401.4: Put the chosen cards on the top or bottom of the
+                    // payer's library, an activation cost (Penance class).
+                    PayCostKind::PutIntoLibrary { zone, position } => {
+                        engine_casting::handle_put_into_library_for_cost(
+                            state,
+                            *player,
+                            *zone,
+                            position.clone(),
+                            *pending_cast.clone(),
+                            *count,
+                            choices,
+                            &chosen,
+                            &mut events,
+                        )?
+                    }
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17569,7 +17599,8 @@ fn apply_non_priority_pass_action(
                     &chosen,
                     &mut events,
                 )?,
-                // ReturnToHand, Reveal, ExileFromZone, RemoveCounter, and Behold
+                // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
+                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17577,6 +17608,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::ReturnToHand
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17643,6 +17675,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }
@@ -23095,23 +23128,7 @@ fn land_play_allowance_refusal(
             ));
         }
     }
-    let additional = super::static_abilities::additional_land_drops(state, player);
-    let effective_limit = state.max_lands_per_turn.saturating_add(additional);
-    // CR 805.4c: per-player land count under team turns (each teammate has
-    // their own allowance); the legacy single-counter `lands_played_this_turn`
-    // is correct outside team-based formats, where only the active player
-    // ever plays lands during their own turn.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .map(|p| p.lands_played_this_turn)
-            .unwrap_or(0)
-    } else {
-        state.lands_played_this_turn
-    };
-    if lands_played >= effective_limit {
+    if super::static_abilities::land_allowance_reached(state, player) {
         return Err(EngineError::ActionNotAllowed(
             "Already played maximum lands this turn".to_string(),
         ));
@@ -24159,7 +24176,7 @@ fn mana_unit_eligible_for_cost(
 
 const SPLIT_SECOND_ACTIVATION_REFUSAL: &str = "Split second prevents activating a non-mana ability";
 
-/// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
+/// CR 602.5 + CR 702.61a + CR 702.26b: refuse a keyword activation of `source_id` that
 /// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
 /// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
 fn check_keyword_activation_allowed(
@@ -24183,6 +24200,11 @@ fn check_keyword_activation_allowed(
         Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
             Err(EngineError::ActionNotAllowed(format!(
                 "Activated abilities of this permanent can't be activated at this time (CR 602.5 + {keyword_rule})"
+            )))
+        }
+        Some(NonManaKeywordActivationBlock::PhasedOut) => {
+            Err(EngineError::ActionNotAllowed(format!(
+                "Phased-out permanents cannot activate abilities (CR 702.26b + {keyword_rule})"
             )))
         }
     }
@@ -24288,21 +24310,40 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
     }
 }
 
-/// CR 702.61a: a crew, saddle or station prompt can outlive the moment its
-/// activation was allowed, as in a save made while split second didn't stop crew
-/// yet. The announcement would refuse every creature, so the prompt lists none;
-/// nothing has been paid (CR 602.2b), so it can still be canceled. Equip has its
-/// own refresh, [`refresh_equip_target_offer`], and a ninjutsu-family activation
-/// has no prompt before it is announced.
+/// CR 702.61a + CR 702.26b: a crew, saddle or station prompt can outlive the
+/// moment its activation was allowed, as in a save made while split second or a
+/// phased-out permanent didn't stop crew yet. The announcement would refuse some or
+/// all of the creatures, so the prompt lists none; a shortened list might not reach
+/// the crew or saddle number. Nothing has been paid (CR 602.2b), so it can still be
+/// canceled. Equip has its own refresh, [`refresh_equip_target_offer`], and a
+/// ninjutsu-family activation has no prompt before it is announced.
 pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
-    let offers_creatures = matches!(
-        &state.waiting_for,
-        WaitingFor::CrewVehicle { eligible_creatures, .. }
-        | WaitingFor::SaddleMount { eligible_creatures, .. }
-        | WaitingFor::StationTarget { eligible_creatures, .. }
-            if !eligible_creatures.is_empty()
-    );
-    if !offers_creatures || !super::keywords::stack_has_split_second(state) {
+    let (source_id, creatures) = match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            vehicle_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            mount_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::StationTarget {
+            spacecraft_id: source_id,
+            eligible_creatures,
+            ..
+        } if !eligible_creatures.is_empty() => (source_id, eligible_creatures),
+        _ => return,
+    };
+    let phased_out = |id: &ObjectId| {
+        let object = state.objects.get(id);
+        object.is_some_and(|object| object.is_phased_out_permanent())
+    };
+    if !super::keywords::stack_has_split_second(state)
+        && !phased_out(source_id)
+        && !creatures.iter().any(phased_out)
+    {
         return;
     }
     state.edit_waiting_for(|waiting_for| match waiting_for {
@@ -24370,8 +24411,8 @@ fn handle_equip_activation(
 /// cost right now?
 ///
 /// Composes the two halves the crew payment path enforces — the tappability rule
-/// in [`is_tappable_creature_for_cost`] (controlled, untapped, a creature, and
-/// not under a `CantTap` restriction) and the `CantCrew` static — into one
+/// in [`is_tappable_creature_for_cost`] (phased in, controlled, untapped, a creature,
+/// and not under a `CantTap` restriction) and the `CantCrew` static — into one
 /// named authority.
 ///
 /// `pub` so consumers outside this module (`phase-ai`'s
@@ -24384,9 +24425,17 @@ pub fn creature_can_pay_crew(state: &GameState, id: ObjectId, player: PlayerId) 
         && !super::static_abilities::object_has_cant_crew(state, id)
 }
 
-fn is_tappable_creature_for_cost(state: &GameState, id: ObjectId, player: PlayerId) -> bool {
+/// Whether `player` can tap this creature to pay for crew, saddle or station
+/// (CR 702.122a, CR 702.171a, CR 702.184a). CR 702.26b: a phased-out creature is
+/// treated as though it does not exist, so it can't pay.
+pub(crate) fn is_tappable_creature_for_cost(
+    state: &GameState,
+    id: ObjectId,
+    player: PlayerId,
+) -> bool {
     state.objects.get(&id).is_some_and(|o| {
-        o.controller == player
+        o.is_phased_in_permanent()
+            && o.controller == player
             && !o.tapped
             && o.card_types
                 .core_types
@@ -24582,7 +24631,8 @@ fn handle_crew_activation(
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
     // CR 702.122a + CR 602.5 + CR 702.61a: Crew is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
@@ -24716,7 +24766,8 @@ fn handle_crew_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for crewing".to_string(),
             ));
@@ -24813,7 +24864,8 @@ fn handle_station_activation(
     }
 
     // CR 702.184a + CR 602.5 + CR 702.61a: Station is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     // CR 702.184a: "Activate only as a sorcery."
@@ -24879,19 +24931,7 @@ fn handle_station_announcement(
         ));
     }
 
-    let creature = state
-        .objects
-        .get(&creature_id)
-        .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-    if creature.zone != Zone::Battlefield
-        || creature.controller != player
-        || creature.tapped
-        || !creature
-            .card_types
-            .core_types
-            .contains(&crate::types::card_type::CoreType::Creature)
-        || crate::game::restrictions::object_cant_tap(state, creature_id)
-    {
+    if !is_tappable_creature_for_cost(state, creature_id, player) {
         return Err(EngineError::InvalidAction(
             "Creature is no longer eligible for Station".to_string(),
         ));
@@ -24972,7 +25012,8 @@ fn handle_saddle_activation(
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
     // CR 702.171a + CR 602.5 + CR 702.61a: Saddle is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     // CR 702.171a: "Activate only as a sorcery."
@@ -25065,7 +25106,8 @@ fn handle_saddle_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for saddling".to_string(),
             ));

@@ -1043,7 +1043,8 @@ pub struct CostPaidObjectSnapshot {
     pub incarnation: u64,
     /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
     /// object without moving it. A battlefield choice reads the bound
-    /// incarnation at resolution; a hand reveal uses the captured information.
+    /// incarnation at resolution; a hand reveal is read live while that card stays
+    /// in hand, otherwise from the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
     /// CR 608.2k: the declaration whose payment bound the object.
@@ -3436,7 +3437,8 @@ pub enum ParentTargetMissingReason {
     /// separate placement step. Thassa's Oracle now parses the placement
     /// into `Dig` itself.
     Dig,
-    /// CR 609.3: A `ChooseFromZone` had no cards to choose from. Consumers
+    /// CR 609.3: A `ChooseFromZone` had no cards to choose from, or a
+    /// single-card at-random `ChangeZone` zone pick had none. Consumers
     /// that name the missing choice through `ParentTarget` (e.g. a chained
     /// perpetual rider, `perpetual.rs`) must no-op instead of using the
     /// shared source fallback.

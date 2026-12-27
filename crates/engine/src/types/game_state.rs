@@ -2506,7 +2506,16 @@ fn is_battlefield_zone(zone: &Zone) -> bool {
 #[serde(tag = "type", content = "data")]
 pub enum ActivationTargetFact {
     Player(PlayerId),
-    Object { id: ObjectId, lki: Box<LKISnapshot> },
+    Object {
+        id: ObjectId,
+        lki: Box<LKISnapshot>,
+        /// CR 109.2: the zone the target was in when the ability was activated.
+        #[serde(
+            default = "battlefield_zone",
+            skip_serializing_if = "is_battlefield_zone"
+        )]
+        zone: Zone,
+    },
 }
 
 /// Snapshot of a spell's characteristics at cast time for per-turn history queries.
@@ -7967,6 +7976,16 @@ impl OutsideGameFaces {
     pub fn is_empty(&self) -> bool {
         self.paper.is_empty() && self.digital.is_empty()
     }
+}
+
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Database-face-order
+/// `(front, back)` pair cached for a multi-face outside-the-game card so
+/// materialization initializes face index 0 as the live face and face index 1
+/// as `back_face` even when `GameState::card_db` is absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideGamePrintedFaces {
+    pub front: CardFace,
+    pub back: BackFaceData,
 }
 
 /// CR 400.7 + CR 614.1: Remaining real battlefield entries for one debug
@@ -16158,6 +16177,12 @@ pub enum PendingCostMoveResume {
         /// `handle_replacement_choice`; resumption starts with the next object.
         paused_at_index: usize,
         destination: Zone,
+        /// CR 401.4: where in the library the cards still to be moved go, for a
+        /// cost that puts chosen cards on the top or bottom. `None` for every
+        /// other destination, and for a source's own move, which has no card
+        /// left to place once it has paused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_position: Option<LibraryPosition>,
         completion: PendingCostMoveCompletion,
         /// CR 118.11: the number of objects this cost CALLED FOR, owed to
         /// `last_effect_count` once every parked move has settled. A deterministic
@@ -19808,6 +19833,14 @@ pub enum OutsideGameChoiceSource {
     Companion {
         card: Box<crate::types::card::CardFace>,
     },
+    /// MTR 7.2 + CR 305.6 + CR 400.11a: One of the five basic lands
+    /// (Plains, Island, Swamp, Mountain, Forest) available in arbitrary
+    /// quantity in a Limited event's sideboard / outside-the-game pool.
+    /// Boxed `CardFace` keeps `WaitingFor` within the `GameState` stack budget.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+        card: Box<crate::types::card::CardFace>,
+    },
 }
 
 /// Where an opened booster pack came from, for display. Every card in one pack
@@ -19829,10 +19862,115 @@ pub struct OutsideGameChoiceEntry {
     pub count: u32,
     /// Display name for UI; mirrors the underlying card / object's printed name.
     pub name: String,
+    /// CR 608.2c + CR 201.2b: Engine-computed maximum copies selectable from this
+    /// entry under the prompt's active constraint (`None` defaults to `count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_selectable: Option<u32>,
+    /// CR 201.2b + CR 709.4a: Engine-computed mutual-exclusion keys (sorted,
+    /// deterministic). Two entries sharing any key cannot both be selected in the
+    /// same submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_keys: Vec<String>,
+}
+
+/// Engine-authored prompt presentation hint for `WaitingFor::OutsideGameChoice`.
+/// The frontend renders selection copy from this enum rather than interpreting
+/// `SearchSelectionConstraint` rules in React.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutsideGameSelectionMode {
+    #[default]
+    Standard,
+    /// CR 201.2b: Prompt requires chosen cards to have different names.
+    DifferentNames,
+}
+
+impl OutsideGameSelectionMode {
+    pub fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    pub fn from_constraint(constraint: &SearchSelectionConstraint) -> Self {
+        match constraint {
+            SearchSelectionConstraint::SharesQualities {
+                qualities,
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            } if qualities.contains(&crate::types::ability::SharedQuality::Name) => {
+                Self::DifferentNames
+            }
+            SearchSelectionConstraint::None
+            | SearchSelectionConstraint::SharesQualities { .. }
+            | SearchSelectionConstraint::TotalManaValue { .. }
+            | SearchSelectionConstraint::MatchEachFilter { .. } => Self::Standard,
+        }
+    }
 }
 
 fn default_one_u32() -> u32 {
     1
+}
+
+fn is_default_outside_game_constraint(c: &SearchSelectionConstraint) -> bool {
+    matches!(c, SearchSelectionConstraint::None)
+}
+
+/// CR 400.11 + CR 400.11b + CR 608.2d: Lifecycle stage of an outside-game
+/// selection prompt (`WaitingFor::OutsideGameChoice`).
+///
+/// - `Direct`: Legacy single-step Wish / Learn / Booster Pack prompt; chosen
+///   cards immediately enter the game into `acting_player`'s destination zone.
+/// - `RevealForSubsetChoice`: Stage 1 of a reveal-then-choose outside-game
+///   search (e.g. Extrapolate the Impossible). The controller's selections are
+///   revealed outside the game without bringing them in (CR 701.20b +
+///   CR 400.11b), then `chooser` picks `choose_count` of them in Stage 2.
+/// - `ChooseRevealedSubset`: Stage 2. The revealed cards are public (CR 701.20a)
+///   and the chosen subset enters `owner`'s destination zone while unchosen
+///   cards stay outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum OutsideGameChoiceStage {
+    #[default]
+    Direct,
+    RevealForSubsetChoice {
+        chooser: crate::types::ability::Chooser,
+        choose_count: usize,
+    },
+    ChooseRevealedSubset {
+        owner: PlayerId,
+    },
+}
+
+impl OutsideGameChoiceStage {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    /// CR 701.20a: Stage 2 choices were already revealed to all players at
+    /// Stage 1, so visibility filtering must NOT redact them. Stage 1 and
+    /// `Direct` show the controller's private sideboard/outside-game pool.
+    pub fn choices_are_public(&self) -> bool {
+        matches!(self, Self::ChooseRevealedSubset { .. })
+    }
+
+    /// CR 400.11b + CR 108.3b: The player who owns the outside-game pool and
+    /// receives the brought-in cards in their destination zone.
+    pub fn delivery_owner(&self, acting_player: PlayerId) -> PlayerId {
+        match *self {
+            Self::ChooseRevealedSubset { owner } => owner,
+            Self::Direct | Self::RevealForSubsetChoice { .. } => acting_player,
+        }
+    }
+}
+
+/// CR 400.11 + CR 608.2d: Revealed outside-game entries carried across a
+/// multiplayer `WaitingFor::ChooseFromZoneOpponentChooser` pause while the
+/// spell's controller elects which opponent will choose the Stage 2 subset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOutsideGameSubset {
+    pub owner: PlayerId,
+    pub source_id: ObjectId,
+    pub choices: Vec<OutsideGameChoiceEntry>,
+    pub count: usize,
+    pub destination: Zone,
 }
 
 /// CR 400.11: the sealed booster products a game can open packs from.
@@ -20723,6 +20861,14 @@ pub enum PayCostKind {
     /// Exile objects from the specified zone.
     ExileFromZone {
         zone: ExileCostSourceZone,
+    },
+    /// CR 118.3 + CR 401.4: Put cards the payer chooses from their own hand or
+    /// graveyard on the top or bottom of their library (Penance, Battlefield
+    /// Scrounger). The payer owns those cards, so the order they are chosen in is
+    /// the owner's arrangement: the first chosen ends up nearest the top.
+    PutIntoLibrary {
+        zone: ExileCostSourceZone,
+        position: LibraryPosition,
     },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
@@ -24876,6 +25022,27 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
     validate_final_part_at_boundary(state, None)
 }
 
+/// CR 608.2g: whether the prompt belongs to a spell that is cast during a resolution. That
+/// resolution is not done, also when none of its instructions follow the cast.
+fn announces_resolution_cast(state: &GameState) -> bool {
+    let card = match &state.waiting_for {
+        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
+    };
+    card.and_then(|card| state.objects.get(&card))
+        .is_some_and(|object| {
+            object.casting_permissions.iter().any(|permission| {
+                matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        resolution_cleanup: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
@@ -25074,6 +25241,7 @@ fn validate_final_part_at_boundary(
             StackReportDebt::Instructions { entry: id }
                 if entry.id == id
                     && (casting_parent == Some(id)
+                        || announces_resolution_cast(state)
                         || !crate::game::engine::resolution_instructions_are_done(state)) => {}
             StackReportDebt::SpellDelivery {
                 spell,
@@ -29385,10 +29553,12 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
         // CR 702.167a: craft materials from the battlefield or the graveyard.
         PayCostKind::ExileMaterials { .. } => &[Zone::Battlefield, Zone::Graveyard],
-        PayCostKind::ExileFromZone { zone } => match zone {
-            ExileCostSourceZone::Hand => &[Zone::Hand],
-            ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
-        },
+        PayCostKind::ExileFromZone { zone } | PayCostKind::PutIntoLibrary { zone, .. } => {
+            match zone {
+                ExileCostSourceZone::Hand => &[Zone::Hand],
+                ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
+            }
+        }
         PayCostKind::ExileFromManaZone { zone } | PayCostKind::ExileAggregate { zone, .. } => {
             std::slice::from_ref(zone)
         }
@@ -30203,6 +30373,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// next player in turn order after them, elects the player who arranges
     /// that batch.
     SubstituteArranger,
+    /// CR 400.11b + CR 608.2d: After Stage 1 reveals outside-the-game cards in
+    /// a 3+ player game, the controller elects which opponent will choose the
+    /// Stage 2 subset (`PendingOutsideGameSubset`).
+    OutsideGameSubset,
 }
 
 impl ZoneOpponentChooserPurpose {
@@ -31536,6 +31710,17 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
         destination: Zone,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction propagated
+        /// from `Effect::SearchOutsideGame.selection_constraint`.
+        #[serde(default, skip_serializing_if = "is_default_outside_game_constraint")]
+        constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: Stage of the outside-game choice pipeline.
+        #[serde(default, skip_serializing_if = "OutsideGameChoiceStage::is_direct")]
+        stage: OutsideGameChoiceStage,
+        /// Engine-authored presentation mode so the client renders prompt copy
+        /// without interpreting `constraint`.
+        #[serde(default, skip_serializing_if = "OutsideGameSelectionMode::is_standard")]
+        selection_mode: OutsideGameSelectionMode,
     },
     /// CR 608.2d: Player selects card(s) from a tracked set (e.g., exiled cards).
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
@@ -32956,6 +33141,10 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 400.11b + CR 608.2d: Revealed outside-game cards awaiting Stage 2
+        /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
         /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
         /// controller left the game, held while a `SubstituteChooser` election
         /// picks who makes the remaining labels. `None` for every other choice.
@@ -41236,6 +41425,20 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
+    /// CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b: Canonical
+    /// database-face-order `(front, back)` pairs for multi-face cards in
+    /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
+    /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
+    /// `put_outside_game_face_into` initializes face index 0 as the live face
+    /// and face index 1 as `back_face` even when `state.card_db` is absent
+    /// (e.g. `load_and_hydrate_decks` without `install_card_db`).
+    /// Deterministic `BTreeMap` inside `Arc` keeps clones O(1) and stack
+    /// footprint to 8 bytes.
+    #[serde(skip)]
+    pub outside_game_back_faces: Arc<
+        std::collections::BTreeMap<crate::types::card::PrintedCardRef, OutsideGamePrintedFaces>,
+    >,
+
     /// Handle to the loaded card database, for the rare resolver that must
     /// query the WHOLE card corpus at resolution time instead of pre-staging a
     /// copy of it into state.
@@ -41323,7 +41526,7 @@ declare_game_state! {
 
     /// CR 608.2c + CR 609.3 + issue #4950: Set when the most
     /// recently resolved `Dig`/`RevealTop`/`ChooseFromZone`/`RevealHand` reveal-choice/
-    /// `ExileTop` / library search came up with nothing (empty library, no eligible card, an
+    /// `ExileTop` / library search / single-card random `ChangeZone` pick came up with nothing (empty library, no eligible card, an
     /// empty reveal-choice set, or no card exiled respectively; `ExileTop`
     /// since issue #8798; a `RevealUntil` that revealed no matching card) — distinct from "none of those has run
     /// in this chain link," which is `None`. This is a brief, transient
@@ -53327,6 +53530,7 @@ impl GameState {
             all_card_names: Arc::from([]),
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
+            outside_game_back_faces: Arc::new(std::collections::BTreeMap::new()),
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
@@ -58212,6 +58416,7 @@ impl GameState {
             all_card_names: _,
             card_face_registry: _,
             meld_pair_registry: _,
+            outside_game_back_faces: _,
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
@@ -59735,6 +59940,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         all_card_names: _,
         card_face_registry: _,
         meld_pair_registry: _,
+        outside_game_back_faces: _,
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
@@ -73578,6 +73784,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
@@ -73637,6 +73844,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73658,6 +73866,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73688,6 +73897,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..
             } if deferred_cost_events.is_empty() && departure_record_indices.is_empty()
         ));
+    }
+
+    /// CR 401.4: a paused cost move keeps its library position; a root saved
+    /// before the field existed reads as having none.
+    #[test]
+    fn cast_cost_move_root_library_position_is_additive_on_the_wire() {
+        let root = |library_position| PendingCostMoveResume::Cast {
+            player: PlayerId(0),
+            pending: None,
+            chosen: vec![ObjectId(3), ObjectId(4)],
+            paused_at_index: 0,
+            destination: Zone::Library,
+            library_position,
+            completion: PendingCostMoveCompletion::FinishPending,
+            requested_cost_count: None,
+            deferred_cost_events: vec![],
+            departure_record_indices: vec![],
+            completed_action: None,
+            departure_snapshots: vec![],
+        };
+        let reload = |json: &str| match serde_json::from_str(json).expect("deserialize the root") {
+            PendingCostMoveResume::Cast {
+                library_position, ..
+            } => library_position,
+            other => panic!("expected a cast root, got {other:?}"),
+        };
+        let json = serde_json::to_string(&root(None)).expect("serialize");
+        assert!(!json.contains("library_position"), "{json}");
+        assert_eq!(reload(&json), None);
+
+        let json = serde_json::to_string(&root(Some(LibraryPosition::Bottom))).expect("serialize");
+        assert_eq!(reload(&json), Some(LibraryPosition::Bottom));
     }
 
     /// N1 (P5b-1, C5b1.4): CR 104.4b + CR 608.2h: `normalize_for_loop` keeps
@@ -83908,6 +84149,21 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 spell: dummy_pending(),
             },
         }));
+        for (zone, position) in [
+            (ExileCostSourceZone::Hand, LibraryPosition::Top),
+            (ExileCostSourceZone::Graveyard, LibraryPosition::Bottom),
+        ] {
+            variants.push(Box::new(WaitingFor::PayCost {
+                player: PlayerId(0),
+                kind: PayCostKind::PutIntoLibrary { zone, position },
+                choices: vec![ObjectId(1)],
+                count: 1,
+                min_count: 1,
+                resume: CostResume::Spell {
+                    spell: dummy_pending(),
+                },
+            }));
+        }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
@@ -84020,7 +84276,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 43);
+        assert_eq!(variants.len(), 45);
     }
 
     #[test]
@@ -89499,6 +89755,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         let decoded = GameStateDecode::decode_cast_inverse(raw.clone(), Some(clone)).unwrap();
         assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
+        // CR 608.2g: the target prompt of a spell that isn't cast during the resolution
+        // doesn't stand in for unfinished instructions.
+        let mut ordinary = GameScenario::new();
+        ordinary.at_phase(Phase::PreCombatMain);
+        ordinary.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let shock = ordinary.add_real_card(P0, "Shock", Zone::Hand, &db);
+        let mut ordinary = ordinary.build();
+        let card_id = ordinary.state().objects[&shock].card_id;
+        ordinary
+            .act(GameAction::CastSpell {
+                object_id: shock,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            ordinary.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let mut foreign = ordinary.state().clone();
+        foreign.resolving_stack_entry = gap.resolving_stack_entry.clone();
+        foreign.resolving_stack_outcome = gap.resolving_stack_outcome;
+        assert_eq!(
+            validate_owed_spell_final_part_coherence(&foreign),
+            Err("stack report does not match its suspended operation".to_string())
+        );
         let mut legacy = raw;
         legacy["resolving_stack_outcome"] = serde_json::json!("Resolved");
         assert!(
@@ -91096,6 +91379,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
@@ -91127,6 +91411,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                             phyrexian_choices: None,
                             pre_payment_checks: Some(Box::new(pre_payment_checks())),
