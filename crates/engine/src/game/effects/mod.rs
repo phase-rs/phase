@@ -42513,8 +42513,8 @@ fn evaluate_condition_for_reader(
                     .post_replacement_event_source()
                     .is_some_and(|source_id| {
                         let context = crate::game::filter::FilterContext::from_ability(ability);
-                        match state.post_replacement_event_source_incarnation() {
-                            Some(incarnation) => {
+                        match crate::game::targeting::departed_prevented_source(state, source_id) {
+                            Some((incarnation, _)) => {
                                 crate::game::filter::source_incarnation_matches_filter(
                                     state,
                                     source_id,

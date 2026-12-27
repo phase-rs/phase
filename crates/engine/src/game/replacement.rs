@@ -3872,11 +3872,7 @@ fn shield_has_inline_runtime_rider(
 /// CR 615.5 + CR 120.1: True when a prevention `runtime_execute` rider reflects
 /// against the PER-EVENT prevented damage source — a `PostReplacementDamageSource`
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
-/// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
-/// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_shield` and routes them through the per-event stash where
-/// each prevented event supplies its own damage source. Walks the whole rider
-/// chain.
+/// gate (Comeuppance). Walks the whole rider chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
     if matches!(
         &rider.condition,
@@ -3902,13 +3898,22 @@ fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
         .is_some_and(rider_reflects_per_event_damage_source)
 }
 
-/// CR 615.5 + CR 120.1: True when the shield identified by `rid` carries a
-/// per-event-source-reflecting `runtime_execute` rider (Comeuppance). Such a
-/// rider cannot ride the aggregate batch path (which pins a single chosen
-/// source) — it keeps its per-event stash + inline drain so each reflection
-/// binds its own damage source and prevented amount. The shield's PUBLIC
-/// prevented amount still aggregates into the combat batch tally (CR 615.13);
-/// `fire_batch_prevention_riders` emits the aggregate event but does not
+/// CR 615.5 + CR 609.7a: a rider that reads its damage source cannot ride the aggregate
+/// batch path while the shield can meet several sources (Comeuppance). Against one chosen
+/// source the batch has one dealer, so the aggregate path owns the rider and it happens
+/// once for the whole prevented instance (Shadowbane).
+fn shield_needs_per_event_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    def.chosen_damage_source.is_none()
+        && state
+            .replacement_rider(def)
+            .is_some_and(rider_reflects_per_event_damage_source)
+}
+
+/// CR 615.5 + CR 120.1: True when the shield identified by `rid` keeps its
+/// `runtime_execute` rider per event (`shield_needs_per_event_rider`) — its per-event
+/// stash + inline drain binds each reflection's own damage source and prevented amount.
+/// The shield's PUBLIC prevented amount still aggregates into the combat batch tally
+/// (CR 615.13); `fire_batch_prevention_riders` emits the aggregate event but does not
 /// re-fire the rider.
 pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: ReplacementId) -> bool {
     let repl = if rid.source == ObjectId(0) {
@@ -3920,8 +3925,7 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.and_then(|r| state.replacement_rider(r))
-        .is_some_and(rider_reflects_per_event_damage_source)
+    repl.is_some_and(|r| shield_needs_per_event_rider(state, r))
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: accumulate one prevention application
@@ -8461,6 +8465,17 @@ fn chosen_damage_source_admits(
             },
         ) => chosen_source_matches(state, chosen, *source_id, *source_incarnation),
         _ => true,
+    }
+}
+
+/// CR 400.7 + CR 609.7b: the incarnation a chosen source deals its damage as: the chosen
+/// one, or the permanent a chosen permanent spell became.
+pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
+    let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);
+    if is_permanent_spell_successor(state, chosen, became) {
+        became.incarnation
+    } else {
+        chosen.incarnation
     }
 }
 
@@ -18495,9 +18510,7 @@ fn apply_replacement_with(
                 let batched_combat_shield = !unpreventable_prevention
                     && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
-                    && !state
-                        .replacement_rider(repl_def)
-                        .is_some_and(rider_reflects_per_event_damage_source)
+                    && !shield_needs_per_event_rider(state, repl_def)
                     && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {

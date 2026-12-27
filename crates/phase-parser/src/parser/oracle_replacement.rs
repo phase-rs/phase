@@ -40973,7 +40973,7 @@ mod snapshot_tests {
         // Samite Ministration and Judgment of Alexander.
         for sentence in [
             "Whenever damage from a black or red source is prevented this way this turn, you gain that much life.",
-            "Whenever damage from a creature is prevented this way this turn, Judgment of Alexander deals that much damage to that creature.",
+            "Whenever damage from a creature is prevented this way, each commander creature you control deals damage equal to its power to that creature.",
         ] {
             assert_eq!(prevented_this_way_rider_source_gate(sentence), None);
         }
