@@ -41406,7 +41406,7 @@ declare_game_state! {
     pub pending_cost_move_resume: Option<PendingCostMoveResume>,
 
     /// CR 701.23h + CR 732.2a: an accepted search shortcut waiting on its holder's one search
-    /// dialogue; serialized with that prompt and dropped from every projection.
+    /// dialogue; serialized with that prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) parked_take: Option<Box<ParkedTake>>,
 

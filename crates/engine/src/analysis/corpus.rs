@@ -6541,6 +6541,8 @@ mod tests {
             );
         }
         assert!(state.parked_take.is_none());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(held_empty(state));
     }
 
     /// CR 701.24a + CR 603.2: each search of a held take publishes its shuffle, and the release
@@ -6578,6 +6580,11 @@ mod tests {
                 "{recorded:?}"
             );
             assert_shuffled_once_from(&at_dialogue, runner.state());
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            );
+            assert!(held_empty(runner.state()));
         }
     }
 
@@ -6603,6 +6610,7 @@ mod tests {
         assert_shuffled_once_from(&at_dialogue, state);
         assert!(held_empty(state));
         assert!(LibrarySearchMemory::current(state, P0).is_some());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     }
 
     /// CR 701.24a + CR 732.2a: a take that stops where Hedron Crab mills the Grizzly Bears buried
@@ -6924,5 +6932,81 @@ mod tests {
         let (cards, count) = dialogue(restored.state());
         restored.act(select(&cards[..count])).expect("answered");
         unchanged(at_dialogue.state(), restored.state());
+    }
+
+    /// CR 732.2a + CR 117.3d: on P1's turn, a take P0 proposed that is withdrawn — a seat leaves
+    /// during the dialogue, or a restore drops P0's search record — hands priority back to P0.
+    #[test]
+    fn a_take_withdrawn_on_another_players_turn_hands_priority_to_its_proposer() {
+        let mut sc = GameScenario::new_n_player(3, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        put_n(&mut sc, db(), P0, "Forest", Zone::Library, 20).expect("fixture card");
+        for seat in [P1, PlayerId(2)] {
+            put_n(&mut sc, db(), seat, "Island", Zone::Library, 30).expect("fixture card");
+        }
+        for card in [
+            "Scute Swarm",
+            "Retreat to Coralhelm",
+            "Wight of the Reliquary",
+            "Grizzly Bears",
+        ] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("fixture card");
+        }
+        put_n(&mut sc, db(), P0, "Forest", Zone::Battlefield, 6).expect("fixture card");
+        let mut board = scute_coralhelm_board(db(), &[]).expect("fixture cards");
+        board.runner = finish(sc);
+        let state = board.runner.state_mut();
+        state.active_player = P1;
+        state.priority_player = P0;
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
+        let (offer, n) = offered_at(board);
+        assert_eq!(offer.active_player, P1);
+        let handed_back = |state: &GameState| {
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            assert!(state.parked_take.is_none());
+        };
+        let roundtrip = |state: &GameState| -> GameRunner {
+            let json = serde_json::to_string(state).expect("serializes");
+            GameRunner::from_state(serde_json::from_str(&json).expect("deserializes"))
+        };
+
+        let mut conceded = responded(&offer, n, ShortcutResponse::Accept);
+        assert!(conceded.state().parked_take.is_some());
+        crate::game::engine::apply(
+            conceded.state_mut(),
+            PlayerId(2),
+            GameAction::Concede {
+                player_id: PlayerId(2),
+            },
+        )
+        .expect("a concession is legal");
+        let (cards, count) = dialogue(conceded.state());
+        conceded.act(select(&cards[..count])).expect("answered");
+        handed_back(conceded.state());
+
+        let mut restored = roundtrip(responded(&offer, n, ShortcutResponse::Accept).state());
+        let (cards, count) = dialogue(restored.state());
+        restored.act(select(&cards[..count])).expect("answered");
+        handed_back(restored.state());
+
+        let mut declared = GameRunner::from_state(offer.clone());
+        declared
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("declared");
+        let mut restored = roundtrip(declared.state());
+        while matches!(
+            restored.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            restored
+                .act(GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Accept,
+                })
+                .expect("accepted");
+        }
+        handed_back(restored.state());
     }
 }

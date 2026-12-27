@@ -6922,9 +6922,7 @@ fn apply_confirmed_shortcut(
     proposal: &crate::analysis::loop_check::ShortcutProposal,
 ) -> Result<(), EngineError> {
     if shortcut_withdrawn(state, proposal) {
-        // CR 732.2a: the refused shortcut is declined, so the proposer's plays leave the trace.
-        super::play_trace::discard_seat(state, proposal.proposer);
-        hand_back_shortcut(state, result, proposal.proposer);
+        withdraw_take(state, result, proposal.proposer);
         return Ok(());
     }
     match proposal.count {
@@ -7062,7 +7060,7 @@ fn park_or_withdraw(
         cards
     });
     let Some(cards) = cards.filter(|cards| cards.len() >= picks) else {
-        end_shortcut_at_priority(state, result, proposal, false, TakeEnd::Boundary);
+        withdraw_take(state, result, holder);
         return;
     };
     let prompt = WaitingFor::SearchChoice {
@@ -7117,7 +7115,7 @@ fn answer_parked_take(
         }
         crate::analysis::decision_template::IterationCount::Fixed(_)
         | crate::analysis::decision_template::IterationCount::WithoutEnd => {
-            end_shortcut_at_priority(state, &mut result, &proposal, false, TakeEnd::Boundary);
+            withdraw_take(state, &mut result, proposal.proposer);
             return Ok(result);
         }
     };
@@ -8995,6 +8993,14 @@ fn hand_back_shortcut(state: &mut GameState, result: &mut ActionResult, proposer
     };
     state.set_waiting_for(WaitingFor::Priority { player: seat });
     result.waiting_for = state.waiting_for.clone();
+}
+
+/// CR 732.2a + CR 117.3d: the proposer held priority when it suggested the shortcut and never
+/// passed, so a take not taken hands priority back to it.
+fn withdraw_take(state: &mut GameState, result: &mut ActionResult, proposer: PlayerId) {
+    // CR 732.2a: the shortcut is declined, so the proposer's plays leave the trace.
+    super::play_trace::discard_seat(state, proposer);
+    hand_back_shortcut(state, result, proposer);
 }
 
 /// What a refusal of a loop-shortcut answer may read (CR 732.2a/b). `Measured` reads the offer's
