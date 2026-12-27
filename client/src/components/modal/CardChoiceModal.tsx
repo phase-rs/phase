@@ -275,7 +275,7 @@ export function CardChoiceModal() {
       // over overlapping piles still differ.
       return (
         <DigModal
-          key={`${waitingFor.data.player}:${waitingFor.data.kept_destination}:${waitingFor.data.keep_count}:${waitingFor.data.cards.join(",")}`}
+          key={`${waitingFor.data.player}:${waitingFor.data.source_id}:${waitingFor.data.kept_destination}:${waitingFor.data.keep_count}:${waitingFor.data.cards.join(",")}`}
           data={waitingFor.data}
         />
       );
@@ -1257,6 +1257,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
           );
         case "TotalManaValue":
         case "SharesQualities":
+        case "MatchEachFilter":
           // The engine validates the selected set on submission.
           return true;
         default: {
