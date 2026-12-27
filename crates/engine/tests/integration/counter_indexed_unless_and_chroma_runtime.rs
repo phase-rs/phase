@@ -11,7 +11,7 @@
 //!   symbols devotion counts (CR 700.5): each symbol once, hybrid once, only the
 //!   controller's permanents, the Shepherd itself included.
 
-use crate::support::shared_card_db;
+use crate::support::{restore, save, shared_card_db};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -19,7 +19,7 @@ use engine::types::ability::{AbilityCost, ChoiceType};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{ReplacementChoiceKind, WaitingFor};
+use engine::types::game_state::{PersistedRestoreError, ReplacementChoiceKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -224,6 +224,33 @@ fn choose_rest_in_peace(runner: &mut GameRunner, [rest, leyline]: [ObjectId; 2])
     runner.act(GameAction::ChooseReplacement { index }).unwrap();
 }
 
+fn saved_decline(runner: &GameRunner) -> (serde_json::Value, serde_json::Value) {
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::Order,
+            ..
+        }
+    ));
+    let current = save(runner);
+    let mut legacy = current.clone();
+    let frame = legacy["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    assert_eq!(frame["type"], "AbilityContinuation");
+    // v0.151.0 omitted the answer. Remove only that field from the current writer.
+    let answer = frame["data"]["pending"]
+        .as_object_mut()
+        .unwrap()
+        .remove("unless_payment_choice")
+        .expect("the current writer saves the payment answer");
+    assert_eq!(answer["type"], "Decline");
+    (current, legacy)
+}
+
 /// CR 118.12 + CR 118.12a: Only paying for the wind counters causes damage.
 #[test]
 fn cyclone_declined_payment_survives_sacrifice_replacement_order() {
@@ -245,6 +272,15 @@ fn cyclone_declined_payment_survives_sacrifice_replacement_order() {
         add_mana(&mut runner, P0, ManaType::Green, 2);
         runner.act(GameAction::PayUnlessCost { pay }).unwrap();
         if !pay {
+            // Synthetic legacy shape: Cyclone gained its damage tail after release.
+            let (_, legacy) = saved_decline(&runner);
+            let mut restored = GameRunner::from_state(restore(&legacy).unwrap());
+            choose_rest_in_peace(&mut restored, replacements);
+            assert_finished(&restored);
+            assert_eq!(restored.state().objects[&cyclone].zone, Zone::Exile);
+            for player in [P0, P1] {
+                assert_eq!(restored.life(player), 20);
+            }
             choose_rest_in_peace(&mut runner, replacements);
         }
         assert_finished(&runner);
@@ -292,6 +328,21 @@ fn great_desert_hellion_intensifies_only_for_the_discard_after_replacement_order
             runner
                 .act(GameAction::SelectCards { cards: vec![card] })
                 .unwrap();
+        } else {
+            let (current, legacy) = saved_decline(&runner);
+            let mut ambiguous = legacy.clone();
+            ambiguous["state"]["pending_player_scope_sacrifice_choice"]["completion"]
+                ["announced"] = serde_json::json!([card]);
+            assert!(matches!(
+                restore(&ambiguous),
+                Err(PersistedRestoreError::InvalidPerPlayerChoice(_))
+            ));
+            for saved in [current, legacy] {
+                let mut restored = GameRunner::from_state(restore(&saved).unwrap());
+                choose_rest_in_peace(&mut restored, replacements);
+                assert_declined_hellion(&mut restored, hellion, card);
+                assert_finished(&restored);
+            }
         }
         choose_rest_in_peace(&mut runner, replacements);
         let source = &runner.state().objects[&hellion];
@@ -300,20 +351,25 @@ fn great_desert_hellion_intensifies_only_for_the_discard_after_replacement_order
             assert_eq!(source.zone, Zone::Battlefield);
             assert_eq!(source.intensity, 2);
         } else {
-            assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
-            assert_eq!(source.zone, Zone::Exile);
-            assert_eq!(source.intensity, 1);
-            // CR 603.6c: Decline the separate leaves-the-battlefield trigger.
-            runner.advance_until_stack_empty();
-            assert!(matches!(runner.state().waiting_for,
-                WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == hellion
-            ));
-            runner
-                .act(GameAction::DecideOptionalEffect { accept: false })
-                .unwrap();
+            assert_declined_hellion(&mut runner, hellion, card);
         }
         assert_finished(&runner);
     }
+}
+
+fn assert_declined_hellion(runner: &mut GameRunner, hellion: ObjectId, card: ObjectId) {
+    let source = &runner.state().objects[&hellion];
+    assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+    assert_eq!(source.zone, Zone::Exile);
+    assert_eq!(source.intensity, 1);
+    // CR 603.6c: Decline the separate leaves-the-battlefield trigger.
+    runner.advance_until_stack_empty();
+    assert!(matches!(runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == hellion
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
 }
 
 /// CR 702.24a + CR 603.4: cumulative upkeep checks for the permanent again at resolution.
