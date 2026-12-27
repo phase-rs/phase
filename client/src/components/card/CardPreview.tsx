@@ -1508,6 +1508,7 @@ function CardPreviewInner({
   return (
     <motion.div
       ref={previewRef}
+      inert={!isPresent}
       className={`fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)] ${coversCard ? "[&_*]:pointer-events-none!" : ""}`}
       style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={

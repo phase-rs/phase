@@ -100,11 +100,11 @@ describe("CardPreview chosen attributes", () => {
     render(<GameCardPreview />);
     fireEvent.keyDown(window, { key: "Control" });
     act(() => useUiStore.getState().setAltHeld(true));
-    expect(screen.getByText("Insectile Aberration")).toBeInTheDocument();
+    expect(screen.getByText("Insectile Aberration").closest("[data-card-preview]")).not.toHaveAttribute("inert");
 
     act(() => useUiStore.getState().dismissPreview());
     fireEvent.keyUp(window, { key: "Control" });
-    expect(screen.getByText("Insectile Aberration")).toBeInTheDocument();
+    expect(screen.getByText("Insectile Aberration").closest("[data-card-preview]")).toHaveAttribute("inert");
     expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
   });
 

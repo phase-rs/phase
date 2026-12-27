@@ -493,26 +493,6 @@ describe("PopoverMenu", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it("fits an oversized menu between the safe edges and the viewport padding", () => {
-    const root = document.documentElement.style;
-    const edges = { left: 32, right: 16, top: 24, bottom: 20 };
-    for (const [side, px] of Object.entries(edges)) root.setProperty(`--safe-${side}`, `${px}px`);
-    try {
-      render(
-        <PopoverMenu ariaLabel="Wide menu" menuWidthPx={window.innerWidth}>
-          {() => <button type="button" role="menuitem">Action</button>}
-        </PopoverMenu>,
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Wide menu" }));
-      expect(screen.getByRole("menu", { name: "Wide menu" })).toHaveStyle({
-        left: "40px", width: `${window.innerWidth - 64}px`,
-        top: "32px", maxHeight: `${window.innerHeight - 60}px`,
-      });
-    } finally {
-      for (const side of Object.keys(edges)) root.removeProperty(`--safe-${side}`);
-    }
-  });
-
   it("clamps_an_oversized_menu_to_viewport_edges_before_positioning_it", () => {
     const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 120 });

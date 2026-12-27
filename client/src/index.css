@@ -509,7 +509,6 @@ html body [data-flex-zone="actionRail"]:has([data-commander-rail-tab] .commander
 /* Background tokens. Tabular numerals use Tailwind's built-in `tabular-nums`. */
 :root {
   /* Readable from script, which cannot read env() itself. */
-  --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);

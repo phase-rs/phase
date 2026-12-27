@@ -1,5 +1,5 @@
 import type { ParseKeys, TFunction } from "i18next";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HordeRulesPopover } from "./HordeRulesPopover.tsx";
@@ -23,8 +23,6 @@ import type {
 } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useBoundedLoopRepetitions } from "../../hooks/usePlayerDesignations.ts";
-import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
-import { isDialogVisibleFor } from "../../viewmodel/dialogPrompts.ts";
 import {
   useDesignationTokenArt,
   type DesignationArtKind,
@@ -286,17 +284,6 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     }, DUNGEON_HOVER_CLOSE_DELAY_MS);
   }, [cancelClose]);
   useEffect(() => () => cancelClose(), [cancelClose]);
-
-  // The HUD map portals above DialogHost. Drop both ways it can stay open
-  // when a new prompt reaches this seat, even if the pointer hasn't moved.
-  const prompt = useGameStore((s) => isDialogVisibleFor(s.waitingFor) ? s.waitingFor : null);
-  const canAct = useCanActForWaitingState();
-  useLayoutEffect(() => {
-    if (!prompt || !canAct) return;
-    cancelClose();
-    setHoverOpen(false);
-    setPinned(false);
-  }, [prompt, canAct, cancelClose]);
 
   // Dismiss a pinned panel on the next outside click or on Escape — the two
   // gestures a latched overlay has to answer to.

@@ -199,22 +199,23 @@ export function PopoverMenu({
     const contentScale = matchTriggerScale && trigger.offsetWidth > 0
       ? rect.width / trigger.offsetWidth
       : 1;
-    const root = getComputedStyle(document.documentElement);
-    const inset = (side: string) => MENU_VIEWPORT_PADDING_PX + (Number.parseFloat(root.getPropertyValue(`--safe-${side}`)) || 0);
-    const minLeft = inset("left");
-    const maxRight = window.innerWidth - inset("right");
-    const minTop = inset("top");
-    const maxBottom = window.innerHeight - inset("bottom");
-    const width = Math.min(menuWidthPx * contentScale, Math.max(0, maxRight - minLeft));
-    const left = Math.max(minLeft, Math.min(rect.right, maxRight) - width);
-    const below = Math.max(minTop, rect.bottom + MENU_GAP_PX);
-    const above = Math.min(maxBottom, rect.top - MENU_GAP_PX);
-    const spaceBelow = maxBottom - below;
-    const spaceAbove = above - minTop;
+    const width = Math.min(
+      menuWidthPx * contentScale,
+      Math.max(0, window.innerWidth - MENU_VIEWPORT_PADDING_PX * 2),
+    );
+    const left = Math.max(
+      MENU_VIEWPORT_PADDING_PX,
+      Math.min(
+        rect.right - width,
+        window.innerWidth - width - MENU_VIEWPORT_PADDING_PX,
+      ),
+    );
+    const spaceBelow = window.innerHeight - rect.bottom - MENU_GAP_PX - MENU_VIEWPORT_PADDING_PX;
+    const spaceAbove = rect.top - MENU_GAP_PX - MENU_VIEWPORT_PADDING_PX;
     const openUp = spaceBelow < OPEN_UP_THRESHOLD_PX && spaceAbove > spaceBelow;
     setStyle({
-      top: openUp ? "auto" : below,
-      bottom: openUp ? window.innerHeight - above : "auto",
+      top: openUp ? "auto" : rect.bottom + MENU_GAP_PX,
+      bottom: openUp ? window.innerHeight - rect.top + MENU_GAP_PX : "auto",
       left,
       width,
       maxHeight: Math.max(0, openUp ? spaceAbove : spaceBelow),

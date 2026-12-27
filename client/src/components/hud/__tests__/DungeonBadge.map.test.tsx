@@ -2,9 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DungeonRoomView } from "../../../adapter/types.ts";
-import { useGameStore } from "../../../stores/gameStore.ts";
-import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
-import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { DungeonBadge } from "../HudBadges.tsx";
 
 // The panel resolves its art through the Scryfall sidecars, which are static
@@ -162,30 +159,6 @@ describe("DungeonBadge map panel", () => {
 
     fireEvent.mouseLeave(chip);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  });
-
-  it("closes the pinned map when our prompt arrives, not for another seat's prompt", async () => {
-    const previous = useGameStore.getState();
-    const game = gameStateFactory.withPlayers(0, 1);
-    setGameStoreForTest({ gameMode: "ai", gameState: game.priority().build() });
-    const view = render(<DungeonBadge room={lostMine()} />);
-    try {
-      const chip = screen.getByRole("button", { name: /venturing in/i });
-      fireEvent.mouseEnter(chip);
-      fireEvent.click(chip);
-      expect(await screen.findByRole("dialog")).toBeInTheDocument();
-
-      setGameStoreForTest({ gameState: game.optionalEffectChoice({ player: 1 }).build() });
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      setGameStoreForTest({ gameState: game.optionalEffectChoice({ player: 0 }).build() });
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(chip).toHaveAttribute("aria-expanded", "false");
-      setGameStoreForTest({ gameState: game.priority().build() });
-      expect(screen.queryByRole("dialog")).toBeNull();
-    } finally {
-      view.unmount();
-      useGameStore.setState(previous);
-    }
   });
 
   it("stays open after a click, so touch devices and pinning work", async () => {
