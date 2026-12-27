@@ -2550,10 +2550,27 @@ fn damage_done_once_source_matches(
     source_context: &TriggerSourceContext,
 ) -> bool {
     if let Some(filter) = &trigger.valid_source {
-        damage_event_source_matches(state, filter, damage, source_context)
+        (!super::filter::filter_denotes_battlefield_permanent(filter)
+            || damage_source_was_on_battlefield(state, damage))
+            && damage_event_source_matches(state, filter, damage, source_context)
     } else {
         damage.source_id == source_event_subject_id(source_context)
     }
+}
+
+/// CR 109.2 + CR 608.2h: whether the damage source was a permanent when it dealt
+/// the damage. A card whose ability deals damage from another zone ("When you
+/// cycle this card") was not; a permanent sacrificed to pay for it was.
+fn damage_source_was_on_battlefield(state: &GameState, damage: DamageEventSource<'_>) -> bool {
+    super::filter::damage_record_for_event(
+        state,
+        damage.source_id,
+        damage.source_incarnation,
+        damage.target,
+        damage.amount,
+        damage.is_combat,
+    )
+    .is_none_or(|record| record.source_zone == Zone::Battlefield)
 }
 
 /// CR 120.1 + CR 603.2c: filters the aggregate combat event to the sources
@@ -18917,6 +18934,7 @@ mod tests {
             player,
             caused_by: cause,
             incarnation: None,
+            origin: None,
         }
     }
 
@@ -19011,6 +19029,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event,
@@ -19032,6 +19051,7 @@ mod tests {
             player: None,
             caused_by: Some(opp_source),
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event2,

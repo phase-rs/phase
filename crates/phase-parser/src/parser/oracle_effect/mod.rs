@@ -7989,7 +7989,8 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// cost-modification continuous effect — "Spells you cast this turn that are
 /// [colors] cost {X} less to cast, where X is the amount of life you [lost|
 /// gained] this turn." (Rowan, Scion of War; Will, Scion of Peace, activated as
-/// `{T}: ...`). This is distinct from a *printed* cost-modification static
+/// `{T}: ...`), "Artifact spells you cast this turn cost {1} less to cast."
+/// (Armor Wars). This is distinct from a *printed* cost-modification static
 /// (which is always on) because the subject's "this turn" duration marker makes
 /// it a continuous effect created by resolution (CR 611.2a) — it must expire at
 /// end of turn.
@@ -7997,35 +7998,35 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// The static-line authority (`parse_static_line`) already lowers the entire
 /// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
 /// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
-/// rather than re-implementing cost-modifier parsing. The resulting static is
-/// then granted onto the resolving source for one turn via `GrantStaticAbility`
-/// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
-/// installs it on the source's `static_definitions` where
-/// `collect_battlefield_cost_modifiers` reads it at cast time.
+/// rather than re-implementing cost-modifier parsing. The grant is bound to the
+/// controller and read by the player-wide half of
+/// `collect_battlefield_cost_modifiers`.
 fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
-    // The "this turn" subject duration is the structural discriminator that
-    // separates this temporary effect from a printed cost-mod static. The
-    // subject is "spells you cast this turn ..." (a duration on the affected
-    // SET, CR 611.2a), so require the marker on the cost-modify subject before
-    // delegating to the static authority.
-    if !scan_contains_phrase(tp.lower, "spells you cast this turn") {
-        return None;
-    }
+    // CR 611.2a: "this turn" is the duration of the effect, not part of the
+    // subject. Without it the line is the printed static's own sentence, which
+    // is the only form the static reader knows.
+    let (kind, rest) = super::oracle_nom::bridge::split_once_on_lower(
+        tp.original,
+        tp.lower,
+        "spells you cast this turn",
+    )?;
     if !scan_contains_phrase(tp.lower, "less to cast")
         && !scan_contains_phrase(tp.lower, "more to cast")
     {
         return None;
     }
 
-    let static_def = super::oracle_static::parse_static_line(tp.original)?;
+    let static_def =
+        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?
+            .description(tp.original.to_string());
     if !matches!(static_def.mode, StaticMode::ModifyCost { .. }) {
         return None;
     }
 
-    // CR 611.2c: Grant the parsed cost-mod static onto the resolving source for
-    // one turn. `affected: SelfRef` anchors the host grant to the source; the
-    // inner static carries its own controller-scoped `affected` (cards you
-    // control) so it functions exactly as if printed on the source.
+    // CR 611.2c + CR 113.7a: the effect changes a rule for the player, not an
+    // object, so it is bound to the controller and outlives its source (Ballad
+    // of the Black Flag is sacrificed after this very chapter; a scheme and a
+    // plane never were on the battlefield).
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
@@ -8035,12 +8036,12 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
         linked_exile_return: None,
         effect: Effect::GenericEffect {
             static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
+                .affected(TargetFilter::Controller)
                 .modifications(vec![ContinuousModification::GrantStaticAbility {
                     definition: Box::new(static_def.resolution_installed()),
                 }])],
             duration: Some(Duration::UntilEndOfTurn),
-            target: Some(TargetFilter::SelfRef),
+            target: None,
             end_cost: None,
         },
         distribute: None,
@@ -51780,6 +51781,11 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     let own_scope = match player {
         TargetFilter::ScopedPlayer => PlayerFilter::All,
         TargetFilter::Opponent => PlayerFilter::Opponent,
+        // CR 603.2c: "each of those opponents' libraries"
+        // (`parse_event_players_library_suffix`).
+        TargetFilter::PlayerMatching { player } if **player == PlayerFilter::TriggeringPlayer => {
+            PlayerFilter::TriggeringPlayer
+        }
         // Every other owner is a real single-library reference (Controller, Player,
         // Typed{Opponent} for "target opponent's", ParentTarget, …): pass through untouched.
         _ => return,
@@ -51800,7 +51806,8 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     }
 }
 
-/// CR 401.1: `TargetFilter::Opponent` in an `Effect::ExileTop.player` slot is a PARSE-ONLY
+/// CR 401.1: `TargetFilter::Opponent` or `TargetFilter::PlayerMatching` in an
+/// `Effect::ExileTop.player` slot is a PARSE-ONLY
 /// scope sentinel that `lift_distributive_exile_top_scope` erases unconditionally.
 /// If one ever survives, `exile_top.rs` resolves it through `resolve_player_for_context_ref`,
 /// whose `Opponent` arm falls back to `opponents(..).first()` (`game/targeting.rs`) — silently
@@ -51816,8 +51823,9 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
 /// `lift_distributive_exile_top_scope`; this catches a future edit that reintroduces a
 /// conditional path.
 ///
-/// Roots are enumerated deliberately. Five of the seven cards in this class are TRIGGERS
-/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia; Processing Plant's
+/// Roots are enumerated deliberately. Six of the eight cards in this class are TRIGGERS
+/// (Brainstealer Dragon, Nassari, Stolen Strategy, Mindleecher, Lobelia, Breeches, Brazen
+/// Plunderer; Processing Plant's
 /// sits in a trigger's `else_ability`) and only Fire Lord Ozai's is an activated ability, so a
 /// guard wired to `abilities` alone would be vacuous exactly where the class lives.
 /// `visit_ability_def` supplies the recursion through `sub_ability` / `else_ability` /
@@ -51833,13 +51841,14 @@ pub(super) fn debug_assert_exile_top_opponent_sentinel_lifted(
                 !matches!(
                     effect,
                     Effect::ExileTop {
-                        player: TargetFilter::Opponent,
+                        player: TargetFilter::Opponent | TargetFilter::PlayerMatching { .. },
                         ..
                     }
                 ),
-                "unlifted ExileTop opponent-scope sentinel on {card_name} ({root}): \
-                 `TargetFilter::Opponent` must be erased by lift_distributive_exile_top_scope, \
-                 otherwise exile_top resolves it to a single opponent instead of each opponent"
+                "unlifted ExileTop player-scope sentinel on {card_name} ({root}): \
+                 `TargetFilter::Opponent` / `PlayerMatching` must be erased by \
+                 lift_distributive_exile_top_scope, otherwise exile_top does not visit each \
+                 player's library"
             );
             std::ops::ControlFlow::Continue(())
         });
@@ -59723,8 +59732,7 @@ fn parse_effect_chain_ir_body(
         // first imperative parser swallow the tail.
         if let Some(ref outer_condition) = condition {
             let body_chunks = split_clause_sequence(&text);
-            if body_chunks.len() > 1 {
-                refuse_token_result_reader!();
+            if matches!(body_chunks.len(), 1 | 2) {
                 // CR 118.12 + CR 608.2c: a body that is exactly one selection from
                 // among the looked-at cards and one rest instruction continues the
                 // optional look, whose optional Dig is the "If you do" gate.
@@ -59736,20 +59744,27 @@ fn parse_effect_chain_ir_body(
                             parse_followup_continuation_ast(&body.text, &look, &mut candidate_ctx)
                         })
                         .collect::<Option<Vec<_>>>()
-                        .filter(|continuations| {
-                            matches!(
-                                continuations.as_slice(),
-                                [
-                                    ContinuationAst::DigFromAmong {
-                                        enters_under,
-                                        face_down_profile,
-                                        ..
-                                    },
-                                    ContinuationAst::PutRest { .. }
-                                ] if dig_patch_represents_from_among(enters_under, face_down_profile)
-                            )
+                        .filter(|continuations| match continuations.as_slice() {
+                            // "put one of those cards on top ... and the rest on the
+                            // bottom ...": one clause holds the keep and the rest.
+                            [ContinuationAst::DigFromAmong {
+                                destination: Some(Zone::Library),
+                                rest_destination: Some(Zone::Library),
+                                filter: TargetFilter::Any,
+                                reveal_verb: false,
+                                ..
+                            }] => true,
+                            [ContinuationAst::DigFromAmong {
+                                enters_under,
+                                face_down_profile,
+                                ..
+                            }, ContinuationAst::PutRest { .. }] => {
+                                dig_patch_represents_from_among(enters_under, face_down_profile)
+                            }
+                            _ => false,
                         });
                     if let Some(continuations) = continuations {
+                        refuse_token_result_reader!();
                         *ctx = candidate_ctx;
                         let last = body_chunks.len() - 1;
                         for (index, (body, continuation)) in
@@ -59774,6 +59789,9 @@ fn parse_effect_chain_ir_body(
                         continue;
                     }
                 }
+            }
+            if body_chunks.len() > 1 {
+                refuse_token_result_reader!();
                 if has_player_anaphoric_reference(&text.to_lowercase()) {
                     ctx.enclosing_declared_player = declared_player_reference(
                         builder.clauses(),
@@ -60817,6 +60835,7 @@ fn parse_effect_chain_ir_body(
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
+            plural_opponent_antecedent: ctx.plural_opponent_antecedent,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -62116,8 +62135,9 @@ fn parse_effect_chain_ir_body(
             bind_search_library_for_each_antecedent(&mut clause.effect, target, &text_no_qty_lower);
         }
         // CR 608.2: `parse_exile_ast` uses `ScopedPlayer` as the structural
-        // marker for "each player's library" and `Opponent` for "each
-        // opponent's library". Lower either into the same player_scope-driven
+        // marker for "each player's library", `Opponent` for "each opponent's
+        // library" and `PlayerMatching` for "each of those opponents'
+        // libraries". Lower each into the same player_scope-driven
         // shape used by Evelyn/Jeleva-class effects: the resolver iterates the
         // players in scope and `Controller` reads the rebound per-player
         // controller.
@@ -67557,9 +67577,13 @@ fn extract_effect_verb(effect: &Effect) -> Option<&'static str> {
             destination: Zone::Exile,
             ..
         } => Some("exile"),
+        // CR 608.2c: "Return target creature card from a graveyard and target creature on
+        // the battlefield to their owners' hands" (Rise) — one verb over both conjuncts;
+        // the carried-forward "return" defaults to the owner's hand, the head's own
+        // destination.
         Effect::ChangeZone {
             destination: Zone::Hand,
-            origin: Some(Zone::Battlefield),
+            origin: Some(Zone::Battlefield | Zone::Graveyard),
             ..
         } => Some("return"),
         Effect::Bounce { .. } | Effect::BounceAll { .. } => Some("return"),
@@ -70414,7 +70438,9 @@ mod additional_phase_recipient_subject_tests {
     }
 
     #[test]
-    fn lightning_runner_full_oracle_keeps_payment_compound_unsupported() {
+    fn lightning_runner_gates_untap_and_combat_on_payment() {
+        use crate::types::ability::{EffectScope, SubAbilityLink, TapStateChange};
+
         let text = "Double strike, haste\nWhenever this creature attacks, you get {E}{E} (two energy counters), then you may pay eight {E}. If you pay, untap all creatures you control, and after this phase, there is an additional combat phase.";
         let parsed = parse_oracle_text(
             text,
@@ -70424,39 +70450,59 @@ mod additional_phase_recipient_subject_tests {
             &["Human".into(), "Warrior".into()],
         );
         assert_eq!(parsed.triggers.len(), 1);
-        let execute = parsed.triggers[0]
+        assert_eq!(parsed.triggers[0].mode, TriggerMode::Attacks);
+        let gain = parsed.triggers[0]
             .execute
-            .as_ref()
+            .as_deref()
             .expect("attack trigger body");
-        let mut pending = vec![execute.as_ref()];
-        let mut saw_gap = false;
-        while let Some(def) = pending.pop() {
-            assert!(
-                !matches!(
-                    *def.effect,
-                    Effect::AdditionalPhase { .. } | Effect::SetTapState { .. }
-                ),
-                "payment-gated semantics must not leak: {def:?}"
-            );
-            if matches!(&*def.effect, Effect::Unimplemented { name, .. } if name == "additional_phase")
-            {
-                saw_gap = true;
-            }
-            pending.extend(
-                [def.sub_ability.as_deref(), def.else_ability.as_deref()]
-                    .into_iter()
-                    .flatten(),
-            );
-        }
-        assert!(
-            saw_gap,
-            "the production trigger body reaches canonical additional_phase refusal"
-        );
-        assert!(parsed.abilities.is_empty());
+        let pay = gain.sub_ability.as_deref().expect("payment");
+        let untap = pay.sub_ability.as_deref().expect("untap");
+        let combat = untap.sub_ability.as_deref().expect("combat");
         assert_eq!(
-            recipients("Lightning Runner", "Creature", None, text),
-            vec![None]
+            *gain.effect,
+            Effect::GainEnergy {
+                amount: QuantityExpr::Fixed { value: 2 }
+            }
         );
+        assert_eq!(
+            *pay.effect,
+            Effect::PayCost {
+                cost: AbilityCost::PayEnergy {
+                    amount: QuantityExpr::Fixed { value: 8 }
+                },
+                scale: None,
+                payer: TargetFilter::Controller,
+            }
+        );
+        assert!(pay.optional);
+        assert_eq!(untap.condition, Some(AbilityCondition::effect_performed()));
+        assert_eq!(
+            *untap.effect,
+            Effect::SetTapState {
+                scope: EffectScope::All,
+                state: TapStateChange::Untap,
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            }
+        );
+        assert_eq!(combat.sub_link, SubAbilityLink::ContinuationStep);
+        assert_eq!(
+            *combat.effect,
+            Effect::AdditionalPhase {
+                recipient: ExtraPhaseRecipient::NoPlayer,
+                count: QuantityExpr::Fixed { value: 1 },
+                segment: TurnSegment::Phase(PhaseGroup::Combat),
+                after: ExtraPhaseAnchor::ThisPhase { named: None },
+                followed_by: vec![],
+                attacker_restriction: None,
+            }
+        );
+        assert!(combat.sub_ability.is_none());
+        assert!([gain, pay, untap, combat]
+            .iter()
+            .all(|def| def.else_ability.is_none()));
+        assert!(!gain.optional && !untap.optional && !combat.optional);
+        assert!(gain.condition.is_none() && pay.condition.is_none() && combat.condition.is_none());
+        assert!(parsed.abilities.is_empty());
     }
 
     #[test]

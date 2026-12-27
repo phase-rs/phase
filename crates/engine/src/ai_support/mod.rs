@@ -1920,6 +1920,109 @@ pub fn shortened_priority_state(
     })
 }
 
+/// CR 732.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
+/// period that draws from the proposer's library, the most repetitions that leave it the cards
+/// the turn structure takes (`draw_buffer`) up to and including its next turn's draw step
+/// (CR 504.1 + CR 704.5b). Draws from other abilities, such as Phyrexian Arena's, are not counted.
+/// `None` for a `WithoutEnd` suggestion, or when no repetition leaves those cards.
+pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::resource::SignatureScope;
+
+    let WaitingFor::LoopShortcut {
+        proposer,
+        predicted_winner,
+        schema,
+        certificate,
+        period,
+        ..
+    } = &window.waiting_for
+    else {
+        return None;
+    };
+    let IterationCount::Fixed(suggestion) = schema.iteration_count else {
+        return None;
+    };
+    let proposer = *proposer;
+    // A take the proposer wins needs no library afterwards (CR 104.2a); every scope's `period`
+    // states its first repetition, so one that leaves the library is outside the draw class.
+    let Some(signature) = certificate.per_cycle.as_ref().filter(|signature| {
+        *predicted_winner != Some(proposer)
+            && signature
+                .period
+                .delta
+                .library_delta
+                .get(&proposer)
+                .is_some_and(|moved| *moved < 0)
+    }) else {
+        return Some(suggestion);
+    };
+    let library = i64::try_from(window.library_of(proposer).len()).unwrap_or(i64::MAX);
+    let buffer = i64::try_from(draw_buffer(window, proposer)).unwrap_or(i64::MAX);
+    (1..=suggestion).rev().find(|&n| match signature.scope {
+        SignatureScope::EveryRepetition | SignatureScope::Unbounded => {
+            let moved = signature
+                .period
+                .total_over(n)
+                .library_delta
+                .get(&proposer)
+                .copied()
+                .unwrap_or(0);
+            library.saturating_add(moved) >= buffer
+        }
+        // The counting replay counted this offer from its frame and recorded each repetition's
+        // library; a repetition past the record keeps nothing.
+        SignatureScope::OneRepetition => period
+            .replayed_library(n)
+            .is_some_and(|cards| i64::from(cards) >= buffer),
+    })
+}
+
+/// The cards `proposer`'s library must hold at `window` for the draws the turn structure makes
+/// it take up to and including its next turn's draw step.
+fn draw_buffer(window: &GameState, proposer: PlayerId) -> usize {
+    use crate::game::{functioning_abilities, players, topology, turns};
+
+    let before_draw = window.phase < Phase::Draw;
+    // CR 504.1: the proposer's next turn's draw step.
+    let mut buffer = 1;
+    // CR 504.1 + CR 805.4a: this turn's draw step is still ahead of every turn player.
+    if before_draw && players::is_turn_player(window, proposer) {
+        buffer += 1;
+    }
+    // CR 102.3: a grant's "each opponent's" condition holds in every draw step counted below, so
+    // the statics are read unconditioned rather than against `window`'s turn.
+    let grants = turns::draw_step_grants(
+        functioning_abilities::game_functioning_statics(window),
+        proposer,
+    );
+    if grants > 0 {
+        // CR 805.4: each team takes turns, so the proposer is compared by its team's turn slot.
+        let me = topology::normalize_shared_turn_recipient(window, proposer);
+        let skipped = window
+            .turns_to_skip
+            .get(usize::from(me.0))
+            .copied()
+            .map_or(0, |turns| turns as usize);
+        // CR 614.10 + CR 500.7: each skipped proposer turn lets a round of opponents' turns
+        // precede its next one, and each queued extra turn adds one; the walk stops at the
+        // proposer's first slot, so a wider cap never over-counts.
+        let max_slots = 1
+            + window.seat_order.len() * (1 + skipped)
+            + window.extra_turns.len()
+            + window.scheduled_turn_controls.len();
+        let this_turn = usize::from(before_draw && players::is_opponents_turn(window, proposer));
+        let ahead = turns::projected_turn_order(window, max_slots)
+            .into_iter()
+            .skip(1)
+            .take_while(|&slot| slot != me)
+            .filter(|&slot| players::is_opponent(window, proposer, slot))
+            .count();
+        buffer += grants * (this_turn + ahead);
+    }
+    buffer
+}
+
 /// CR 732.2b: whether the proposer of the sequence `window`'s responder window offers can still
 /// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
 /// `RespondToShortcut` window.

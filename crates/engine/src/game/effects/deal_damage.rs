@@ -7145,15 +7145,7 @@ pub(super) fn prepare_joined_damage_run(
 fn can_collect_joined_damage(ability: &ResolvedAbility) -> bool {
     !super::is_damage_continuation_node(ability)
         && ability.context.parked_damage_batch.is_none()
-        && !ability.optional
-        && ability.optional_for.is_none()
-        && ability.unless_pay.is_none()
-        && ability.repeat_for.is_none()
-        && ability.repeat_until.is_none()
-        && ability.player_scope.is_none()
-        && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
-        && ability.reads_chosen_group.is_none()
+        && super::is_plain_instruction(ability)
         && !awaits_resolution_recipient_choice(ability)
         && (ability.distribution.is_some()
             || crate::game::ability_utils::resolution_time_division(ability).is_none())
@@ -9398,11 +9390,15 @@ fn collect_matching_players(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -9838,11 +9834,15 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -16507,6 +16507,58 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         );
     }
 
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` recipients are every
+    /// player of the triggering event batch, for both player-damage effects.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn damage_to_triggering_players_hits_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(1000), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let lives_after = |effect: Effect, resolve: fn(&mut GameState, &ResolvedAbility)| {
+            let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+            state.current_trigger_event = Some(occurrence(1));
+            state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+            let ability = ResolvedAbility::new(effect, vec![], ObjectId(1000), PlayerId(0));
+            resolve(&mut state, &ability);
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            lives_after(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::TriggeringPlayer,
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_each_player(state, ability, &mut Vec::new())
+                        .expect("DamageEachPlayer resolves");
+                },
+            ),
+            [20, 17, 17, 20]
+        );
+        assert_eq!(
+            lives_after(
+                Effect::DamageAll {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    player_filter: Some(PlayerFilter::TriggeringPlayer),
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_all(state, ability, &mut Vec::new()).expect("DamageAll resolves");
+                },
+            ),
+            [20, 17, 17, 20]
+        );
+    }
+
     /// Without `current_trigger_event` set, `OpponentOtherThanTriggering`
     /// degrades to plain `Opponent` semantics — every opponent except the
     /// controller is hit. Verifies the safety fallback for non-trigger
@@ -18665,6 +18717,7 @@ mod attacked_referent_recipient_tests {
             player: None,
             caused_by: None,
             incarnation: Some(triggering_old),
+            origin: None,
         });
         let mut ability = stamped(each_player(Some(DamageSource::TriggeringSource)), source);
         ability.trigger_source = host_latch;
