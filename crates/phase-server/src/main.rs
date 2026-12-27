@@ -29671,6 +29671,174 @@ mod state_transport_derived_tests {
 }
 
 #[cfg(test)]
+mod client_unread_journal_transport_tests {
+    use super::*;
+    use engine::database::card_db::CardDatabase;
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+    use serde_json::Value;
+
+    /// Client-unread journals the Sprout Swarm cast board fills.
+    const BOARD_JOURNALS: &[&str] = &[
+        "zone_changes_this_turn",
+        "created_tokens_this_turn",
+        "battlefield_entries_this_turn",
+        "spells_cast_this_turn_by_player",
+        "spells_cast_this_game_by_player",
+        "lki_cache",
+        "lki_by_incarnation",
+        "object_tap_count_this_turn",
+        "damage_dealt_this_turn",
+        "player_damage_history",
+        "resolved_rules_journal",
+    ];
+
+    /// One Sprout Swarm cast with buyback, convoked by a Llanowar Elves, resolved on the four-seat
+    /// token board.
+    fn sprout_swarm_cast() -> GameState {
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let p0 = PlayerId(0);
+        let mut scenario = GameScenario::new_n_player(4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            "Witherbloom, the Balancer",
+            "Chatterfang, Squirrel General",
+            "Doubling Season",
+        ] {
+            scenario.add_real_card(p0, name, Zone::Battlefield, &db);
+        }
+        let elf = scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        for _ in 0..2 {
+            scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        }
+        for seat in 0..4 {
+            for _ in 0..60 {
+                scenario.add_real_card(PlayerId(seat), "Forest", Zone::Library, &db);
+            }
+        }
+        let sprout = scenario.add_real_card(p0, "Sprout Swarm", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        runner
+            .cast(sprout)
+            .accept_optional()
+            .convoke_with(&[elf])
+            .commit()
+            .resolve();
+        runner.state().clone()
+    }
+
+    fn envelope_data(message: ServerMessage) -> Value {
+        let envelope = crate::socket_mailbox::Envelope {
+            message,
+            command_id: None,
+            quota_refusal: None,
+            state_encoding: crate::socket_mailbox::StateEncoding::Automatic,
+        };
+        serde_json::from_str::<Value>(&serde_json::to_string(&envelope).unwrap()).unwrap()["data"]
+            .clone()
+    }
+
+    fn untrimmed_storm_count(raw: &GameState, viewer: Option<PlayerId>) -> Value {
+        let filtered =
+            server_core::filter_state_for_player(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
+        serde_json::to_value(derive_filtered_views(raw, &filtered, viewer)).unwrap()["storm_count"]
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn every_server_site_omits_the_journals_and_derives_from_the_untrimmed_projection() {
+        let raw = sprout_swarm_cast();
+        let raw_value = serde_json::to_value(&raw).unwrap();
+        for journal in BOARD_JOURNALS {
+            assert!(
+                raw_value.get(journal).is_some(),
+                "the cast board fills {journal}"
+            );
+        }
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        session.state = raw.clone();
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(&raw);
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state: &raw,
+            events: std::borrow::Cow::Borrowed(&[]),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+
+        let seat = PlayerId(0);
+        let update = envelope_data(build_state_update_message(&source, &key, seat, vec![], &[]));
+        let Value::Object(mut final_view) =
+            serde_json::from_str::<Value>(&recipient_terminal_final_view_json(&raw, seat).unwrap())
+                .unwrap()
+        else {
+            panic!("a final view is an object");
+        };
+        let final_derived = final_view.remove("derived").expect("final view derived");
+        assert_eq!(
+            update["state"],
+            Value::Object(final_view.clone()),
+            "a seat's update and its final view carry the same state"
+        );
+        let views = [
+            ("update", Some(seat), update.clone()),
+            (
+                "start",
+                Some(seat),
+                envelope_data(build_game_started_message(
+                    &session,
+                    &decision,
+                    seat,
+                    None,
+                    vec![],
+                )),
+            ),
+            (
+                "spectator start",
+                None,
+                envelope_data(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                None,
+                envelope_data(
+                    build_spectator_state_update_message(&key, &raw, &[], &[], 1).unwrap(),
+                ),
+            ),
+            (
+                "final view",
+                Some(seat),
+                serde_json::json!({ "state": final_view, "derived": final_derived }),
+            ),
+        ];
+        for (site, viewer, view) in views {
+            let state = view["state"].as_object().expect("state object");
+            assert!(state.contains_key("objects"), "{site} carries the board");
+            for journal in BOARD_JOURNALS {
+                assert!(!state.contains_key(*journal), "{site} omits {journal}");
+            }
+            let expected = untrimmed_storm_count(&raw, viewer);
+            assert!(expected.as_u64().is_some_and(|count| count > 0));
+            assert_eq!(
+                view["derived"]["storm_count"], expected,
+                "{site} storm count"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod ranked_tests {
     use super::*;
     use tempfile::NamedTempFile;
