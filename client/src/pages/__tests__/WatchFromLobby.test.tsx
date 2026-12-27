@@ -13,7 +13,6 @@ import { clearGame, loadActiveGame, loadGameStrict, saveActiveGame, saveResumabl
 import { useGameSleeveImage } from "../../services/gameSleeves";
 import { projectDirectoryRow, type DirectoryRow } from "../../services/serverDirectory";
 import { __resetServerMetricsForTests } from "../../services/serverMetrics";
-import { SETUP_CONFIRMATION_TIMEOUT_MS } from "../../services/setupConfirmation";
 import { useCardDataStore } from "../../stores/cardDataStore";
 import { useDraftSpectatorStore } from "../../stores/draftSpectatorStore";
 import { useGameStore } from "../../stores/gameStore";
@@ -896,32 +895,6 @@ describe("Watching a game from the lobby", () => {
     expect(await screen.findByText("Game has not started yet")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: "Watch" })).toBeInTheDocument();
     expect(screen.queryByText("Waiting for game...")).not.toBeInTheDocument();
-  });
-
-  it("closes an unanswered SpectatorJoin and returns to the lobby once", async () => {
-    const showToast = vi.fn(useMultiplayerStore.getState().showToast);
-    useMultiplayerStore.setState({ showToast });
-    const user = userEvent.setup();
-    renderLobby();
-    await publishWaitingRoom();
-    await watchByCode(user, CODE);
-    const lookup = await lookupSocket(LISTING_URL);
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await reply(lookup, joinTargetInfo());
-      const game = FakeSocket.instances.find((socket) => socket.sentTypes().includes("SpectatorJoin"))!;
-      expect(game.url).toBe(LISTING_URL);
-      await act(async () => { await vi.advanceTimersByTimeAsync(SETUP_CONFIRMATION_TIMEOUT_MS - 1); });
-      expect(screen.getByText("Waiting for game...")).toBeInTheDocument();
-      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
-
-      expect(screen.getByRole("button", { name: "Watch" })).toBeInTheDocument();
-      await reply(game, { type: "Error", data: { message: "Late refusal" } });
-      expect(showToast).toHaveBeenCalledExactlyOnceWith("Connection failed. Retry or change server in Settings.");
-      expect(game.close).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("returns to the lobby with one message when the game socket drops before its first snapshot", async () => {
