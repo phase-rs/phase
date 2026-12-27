@@ -9,15 +9,43 @@
   to { --permanent-phasing-progress: 100%; }
 }
 
-.permanent-phasing-sweep {
-  --permanent-phasing-progress: 0%;
+/* Copies shed the card identity and paint only the resting tint. Pseudo-elements
+   also keep computed-style snapshots from freezing a partially painted sweep. */
+.permanent-phasing-tinted::before,
+[data-permanent-card] > div > :is([data-phasing-sweep], [data-phasing-waiting="in"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: color-mix(in oklab, var(--color-sky-500) 25%, transparent);
+  mix-blend-mode: screen;
+  border-radius: inherit;
+}
+
+[data-permanent-card] > div > [data-phasing-waiting="out"]::before {
+  content: none;
+}
+
+[data-permanent-card] > div > [data-phasing-sweep] {
   animation-name: permanent-phasing-sweep;
   animation-timing-function: linear;
   animation-fill-mode: both;
 }
 
-.permanent-phasing-line {
+[data-permanent-card] > div > [data-phasing-sweep="out"]::before {
+  clip-path: inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0);
+}
+
+[data-permanent-card] > div > [data-phasing-sweep="in"]::before {
+  clip-path: inset(var(--permanent-phasing-progress) 0 0 0);
+}
+
+[data-permanent-card] > div > [data-phasing-sweep]::after {
+  content: "";
+  position: absolute;
   top: var(--permanent-phasing-progress);
+  inset-inline: 0;
+  z-index: 30;
   height: 3px;
   transform: translateY(-50%);
   background: #e0f2fe;

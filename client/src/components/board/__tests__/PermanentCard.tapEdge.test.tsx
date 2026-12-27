@@ -7,7 +7,6 @@ import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../a
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
 import { PHASING_SWEEP_MS } from "../../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
-import { TURN_BANNER_FADE_MS } from "../../../animation/types.ts";
 import { processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
@@ -17,6 +16,7 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
+import { TurnBanner } from "../../animation/TurnBanner.tsx";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
 import { BoardInteractionContext } from "../BoardInteractionContext.tsx";
@@ -53,7 +53,7 @@ vi.mock("framer-motion", async (importOriginal) => {
       const rotate = actual.visualElementStore.get(node)!.getValue("rotate", 0);
       return rotate.on("animationStart", () => drawn.rotationStarts.push(node));
     }, [props]);
-    React.useImperativeHandle(ref, () => element.current!);
+    React.useImperativeHandle(ref, () => element.current!, []);
     const isFlash = props["data-tap-flash"] !== undefined;
     React.useEffect(() => {
       const card = element.current?.closest("[data-permanent-card]");
@@ -193,6 +193,7 @@ describe("PermanentCard tap edges", () => {
     publish([phased], []);
     const { container } = render(<PermanentCard objectId={7} />);
     const card = container.querySelector('[data-permanent-card="7"]');
+    render(<TurnBanner />);
     const post = gameStateFactory.withObjects({
       ...phased, tapped: false, phase_status: { status: "PhasedIn" },
     }).build();
@@ -218,6 +219,7 @@ describe("PermanentCard tap edges", () => {
     const island = useGameStore.getState().gameState!.objects[7];
     const { container } = render(<PermanentCard objectId={7} />);
     const opacity = drawn.card.animate?.opacity;
+    render(<TurnBanner />);
     act(() => useUiStore.setState({ showTurnBanner: true }));
     await act(async () => {
       await processRemoteUpdate({
@@ -233,10 +235,17 @@ describe("PermanentCard tap edges", () => {
 
     act(() => {
       useUiStore.setState({ showTurnBanner: false });
-      vi.advanceTimersByTime(TURN_BANNER_FADE_MS - 1);
+      // React has not committed the exit yet, even though the old fade clock
+      // would have elapsed.
+      vi.advanceTimersByTime(500);
     });
+    expect(screen.getByRole("status")).toBeInTheDocument();
     expect(drawn.card.animate?.opacity).toBe(opacity);
-    act(() => vi.advanceTimersByTime(1));
+    expect(container.querySelector("[data-phasing-sweep]")).toBeNull();
+    for (let elapsed = 0; elapsed < 1_400 && screen.queryByRole("status"); elapsed += 50) {
+      await advanceMotionTime(50);
+    }
+    expect(screen.queryByRole("status")).toBeNull();
     expect(container.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });

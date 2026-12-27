@@ -1,7 +1,8 @@
-import { useCallback, useLayoutEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { turnBannerPaint } from "../../animation/phasingCues";
 import { TURN_BANNER_FADE_MS } from "../../animation/types";
 import { usePlayerId } from "../../hooks/usePlayerId";
 import { useGameStore } from "../../stores/gameStore";
@@ -49,8 +50,29 @@ export function TurnBanner() {
     setPunchInScale(titleElement ? fitScaleFor(titleElement, PUNCH_IN_SCALE) : 1);
   }, [titleElement, turnBannerText]);
 
+  // The root stays mounted through AnimatePresence's exit. Only a renderer
+  // that can paint the banner reserves the beat for a show in the same commit.
+  const suppressed = startingRoll || choosingHand;
+  const bannerRoot = useRef<HTMLDivElement | null>(null);
+  const bannerRef = useCallback((node: HTMLDivElement | null) => {
+    bannerRoot.current = node;
+    turnBannerPaint.setState(node !== null, true);
+  }, []);
+  useLayoutEffect(() => {
+    if (suppressed) return;
+    const unsubscribe = useUiStore.subscribe((state, previous) => {
+      if (state.showTurnBanner !== previous.showTurnBanner) {
+        turnBannerPaint.setState(state.showTurnBanner || bannerRoot.current !== null, true);
+      }
+    });
+    return () => {
+      unsubscribe();
+      turnBannerPaint.setState(false, true);
+    };
+  }, [suppressed]);
+
   // Opening screens own the centre, including while an old banner would exit.
-  if (startingRoll || choosingHand) return null;
+  if (suppressed) return null;
 
   const colors = isYourTurn
     ? {
@@ -78,6 +100,7 @@ export function TurnBanner() {
         {showTurnBanner && (
           <motion.div
             className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+            ref={bannerRef}
             role="status"
             aria-live="polite"
             initial={{ opacity: 0 }}
@@ -114,6 +137,7 @@ export function TurnBanner() {
       {showTurnBanner && (
         <motion.div
           className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none pl-[var(--game-board-left,0px)] pr-[var(--game-board-right,0px)]"
+          ref={bannerRef}
           role="status"
           aria-live="polite"
           initial={{ opacity: 0 }}

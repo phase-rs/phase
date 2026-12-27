@@ -6,9 +6,9 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
-import { PHASING_SWEEP_MS, preparePhasingCues, usePhasingCues } from "../phasingCues.ts";
+import { PHASING_SWEEP_MS, preparePhasingCues, turnBannerPaint, usePhasingCues } from "../phasingCues.ts";
 import { cancelPresentationTails, commitPresentationTail, trackFlight } from "../presentationTail.ts";
-import { TURN_BANNER_FADE_MS, type PacingCategory } from "../types.ts";
+import type { PacingCategory } from "../types.ts";
 
 const OUT: GameEvent = { type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } };
 const IN: GameEvent = { type: "PermanentPhasedIn", data: { object_id: 7 } };
@@ -43,6 +43,7 @@ beforeEach(() => {
 afterEach(() => {
   faces.remove();
   cancelPresentationTails();
+  turnBannerPaint.setState(false, true);
   useUiStore.getState().resetTurnBanner();
   useGameStore.getState().reset();
   usePreferencesStore.setState(previousPacing);
@@ -52,11 +53,12 @@ afterEach(() => {
 });
 
 describe("live phasing cues", () => {
-  it("starts both sweeps together after the banner fades", () => {
+  it("starts both sweeps together only when the rendered banner exits", () => {
     const other = card.withId(8).build();
     const before = board(true, 1, other);
     useGameStore.getState().commitEngineSnapshot(before);
     useUiStore.setState({ showTurnBanner: true });
+    turnBannerPaint.setState(true, true);
     const after = board(false, 1, { ...other, phase_status: { status: "PhasedOut", cause: "Directly" } });
     const settle = preparePhasingCues(after, [IN, { type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
     expect(usePhasingCues.getState().get(7)).toBeUndefined();
@@ -67,10 +69,11 @@ describe("live phasing cues", () => {
     expect(usePhasingCues.getState().get(7)).toMatchObject({ direction: "in", startedAt: null });
 
     useUiStore.setState({ showTurnBanner: false });
-    vi.advanceTimersByTime(TURN_BANNER_FADE_MS - 1);
+    vi.advanceTimersByTime(2_000);
+    expect(useGameStore.getState().gameState).toBe(after.state);
     expect(usePhasingCues.getState().get(7)?.startedAt).toBeNull();
     expect(usePhasingCues.getState().get(8)?.startedAt).toBeNull();
-    vi.advanceTimersByTime(1);
+    turnBannerPaint.setState(false, true);
     const startedAt = performance.now();
     expect(usePhasingCues.getState().get(7)).toMatchObject({ startedAt, durationMs: 1100 });
     expect(usePhasingCues.getState().get(8)).toMatchObject({ startedAt, durationMs: 1100 });
@@ -85,6 +88,7 @@ describe("live phasing cues", () => {
     usePreferencesStore.getState().setPacingMultiplier("banners", 2);
     useGameStore.getState().commitEngineSnapshot(board(true));
     useUiStore.getState().flashTurnBanner("Your Turn", 3, true);
+    turnBannerPaint.setState(true, true);
     const after = board(false);
     const settle = preparePhasingCues(after, [IN]);
     const cancelFlight = vi.fn();
@@ -98,20 +102,25 @@ describe("live phasing cues", () => {
     vi.advanceTimersByTime(5_000);
     expect(cancelFlight).toHaveBeenCalledOnce();
     expect(usePhasingCues.getState().get(7)).toMatchObject({ startedAt: null });
-    vi.advanceTimersByTime(1_000 + TURN_BANNER_FADE_MS);
+    vi.advanceTimersByTime(1_000);
+    expect(useUiStore.getState().showTurnBanner).toBe(false);
+    expect(usePhasingCues.getState().get(7)?.startedAt).toBeNull();
+    turnBannerPaint.setState(false, true);
     expect(usePhasingCues.getState().get(7)?.startedAt).toBe(performance.now());
   });
 
   it("retires both a running and a queued sweep when Effects is turned off", () => {
     const other = card.withId(8).build();
     useGameStore.getState().commitEngineSnapshot(board(true, 1, other));
+    // A banner request with no paint owner must not stall the line.
+    useUiStore.setState({ showTurnBanner: true });
     const after = board(false, 1, other);
     const startFirst = preparePhasingCues(after, [IN]);
     useGameStore.getState().commitEngineSnapshot(after);
     startFirst?.();
     expect(usePhasingCues.getState().get(7)?.startedAt).toBe(performance.now());
 
-    useUiStore.setState({ showTurnBanner: true });
+    turnBannerPaint.setState(true, true);
     const next = board(false, 1, { ...other, phase_status: { status: "PhasedOut", cause: "Directly" } });
     const startSecond = preparePhasingCues(next, [{ type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
     useGameStore.getState().commitEngineSnapshot(next);
@@ -121,7 +130,7 @@ describe("live phasing cues", () => {
     usePreferencesStore.getState().setPacingMultiplier("effects", 0);
     expect(usePhasingCues.getState().size).toBe(0);
     useUiStore.setState({ showTurnBanner: false });
-    vi.advanceTimersByTime(TURN_BANNER_FADE_MS);
+    turnBannerPaint.setState(false, true);
     usePreferencesStore.getState().setPacingMultiplier("effects", 1);
     expect(usePhasingCues.getState().size).toBe(0);
   });
@@ -135,6 +144,18 @@ describe("live phasing cues", () => {
     expect(usePhasingCues.getState().get(7)?.direction).toBe("out");
     useGameStore.getState().commitEngineSnapshot(board(false));
     useGameStore.getState().commitEngineSnapshot(board(true));
+    expect(usePhasingCues.getState().has(7)).toBe(false);
+  });
+
+  it.each(["data-seat-held", "class", "data-swing-original"])("does not sweep a face revealed after publication under %s", (veil) => {
+    useGameStore.getState().commitEngineSnapshot(board(false));
+    faces.setAttribute(veil, veil === "class" ? "invisible" : "");
+    const after = board(true);
+    const settle = preparePhasingCues(after, [OUT]);
+    useGameStore.getState().commitEngineSnapshot(after);
+    settle?.();
+    faces.removeAttribute(veil);
+    expect(useGameStore.getState().gameState).toBe(after.state);
     expect(usePhasingCues.getState().has(7)).toBe(false);
   });
 

@@ -1,12 +1,10 @@
-import { create } from "zustand";
+import { create, createStore } from "zustand";
 
 import type { EngineSnapshot, GameEvent, ObjectId } from "../adapter/types.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
-import { useUiStore } from "../stores/uiStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
 import { trackPresentationCue } from "./presentationTail.ts";
-import { TURN_BANNER_FADE_MS } from "./types.ts";
 
 export const PHASING_SWEEP_MS = 550;
 
@@ -33,15 +31,8 @@ interface PhaseBatch {
   targets: ReadonlyMap<ObjectId, PhaseTarget>;
 }
 
-let bannerFadeUntil = 0;
-let bannerGeneration: number | undefined;
-const unsubscribeBannerClock = useUiStore.subscribe((state, previous) => {
-  if (previous.showTurnBanner && !state.showTurnBanner) {
-    bannerFadeUntil = performance.now() + TURN_BANNER_FADE_MS;
-    bannerGeneration = useGameStore.getState().gameSessionGeneration;
-  }
-});
-import.meta.hot?.dispose(unsubscribeBannerClock);
+/** The rendered TurnBanner owns this beat, including its exit. */
+export const turnBannerPaint = createStore<boolean>(() => false);
 
 function canPlay(): boolean {
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
@@ -73,7 +64,8 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
     const isOut = next.phase_status?.status === "PhasedOut";
     if (wasOut === isOut || isOut !== (direction === "out")) continue;
     const incarnation = next.incarnation ?? 0;
-    if (!document.querySelector(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]:not(.invisible)`)) continue;
+    const face = document.querySelector(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`);
+    if (!face || face.closest(".invisible, [data-seat-held], [data-swing-original]")) continue;
     targets.set(id, { direction, incarnation });
   }
   if (!targets.size) return;
@@ -93,7 +85,7 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
 function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
   const durationMs = PHASING_SWEEP_MS * usePreferencesStore.getState().animationSpeedMultiplier;
   const now = performance.now();
-  const banner = useUiStore.getState().showTurnBanner || (bannerGeneration === generation && now < bannerFadeUntil);
+  const banner = turnBannerPaint.getState();
   const cues = new Map<ObjectId, PhasingCue>();
   for (const [id, target] of targets) {
     cues.set(id, { ...target, seq, generation, rewind, durationMs, startedAt: banner ? null : now });
@@ -144,13 +136,8 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
   if (!banner) return;
 
   function beginAfterBanner(): void {
-    if (useUiStore.getState().showTurnBanner) return;
+    if (turnBannerPaint.getState()) return;
     const startedAt = performance.now();
-    const remainingFade = bannerFadeUntil - startedAt;
-    if (remainingFade > 0 && bannerGeneration === generation) {
-      timer = setTimeout(beginAfterBanner, remainingFade);
-      return;
-    }
     unsubscribeBanner?.();
     timer = setTimeout(stop, durationMs);
     usePhasingCues.setState((current) => {
@@ -162,10 +149,6 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
       return next ?? current;
     }, true);
   }
-  unsubscribeBanner = useUiStore.subscribe((state, previous) => {
-    if (state.showTurnBanner === previous.showTurnBanner) return;
-    clearTimeout(timer);
-    beginAfterBanner();
-  });
+  unsubscribeBanner = turnBannerPaint.subscribe(beginAfterBanner);
   beginAfterBanner();
 }
