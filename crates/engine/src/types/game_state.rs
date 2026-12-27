@@ -55015,7 +55015,7 @@ impl GameState {
                 })
             })
             .and_then(|_| {
-                crate::game::effects::choose::resolution_chosen_direction(self, source_id)
+                crate::game::effects::choose::resolution_chosen_direction(self)
             });
         let display_source = self.transient_display_source(source_id, creating_ability);
         let public_source_name = DisplayOnly::new(display_source.and_then(|source| {

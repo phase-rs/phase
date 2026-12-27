@@ -19,7 +19,7 @@ use engine::game::static_abilities::{player_has_protection_from_everything, stat
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
     AbilityCost, ContinuousModification, ControllerRef, Duration, Effect, PlayerScope,
-    StaticCondition, StaticDefinition, TargetFilter, TargetRef, UnlessPayScaling,
+    SeatDirection, StaticCondition, StaticDefinition, TargetFilter, TargetRef, UnlessPayScaling,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -1291,6 +1291,7 @@ fn a_horde_commanders_effect_lasts_through_the_other_commanders_turn() {
 
 const TEYO: &str = "When Teyo enters, create a 0/4 white Wall creature token with defender and flying.\n[+1]: You and target opponent each draw a card.\n[\u{2212}2]: Choose left or right. Until your next turn, each player may attack only the nearest opponent in the last chosen direction and planeswalkers controlled by that opponent.";
 const PRAMIKON: &str = "Flying, defender\nAs Pramikon enters, choose left or right.\nEach player may attack only the nearest opponent in the chosen direction and planeswalkers controlled by that opponent.";
+const RINGS_OF_BRIGHTHEARTH: &str = "Whenever you activate an ability, if it isn't a mana ability, you may pay {2}. If you do, copy that ability. You may choose new targets for the copy.";
 const HEROS_DOWNFALL: &str = "Destroy target creature or planeswalker.";
 
 fn teyo(scenario: &mut GameScenario) -> ObjectId {
@@ -1478,6 +1479,57 @@ fn teyo_attack_direction_applies_when_teyo_is_gone_before_resolution() {
 #[test]
 fn teyo_attack_direction_applies_when_a_token_teyo_ceases_to_exist() {
     teyo_attack_direction_applies_without_its_source(true);
+}
+
+/// CR 608.2h: each resolution keeps its own answer, so two copies of the -2
+/// that disagree leave no legal attack although Teyo shows only the later one.
+#[test]
+fn copied_teyo_directions_both_apply_while_teyo_remains() {
+    let mut scenario = three_players();
+    let teyo = teyo(&mut scenario);
+    scenario
+        .add_artifact_from_oracle(P0, "Rings of Brighthearth", RINGS_OF_BRIGHTHEARTH)
+        .id();
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let mut runner = scenario.build();
+    let ability_index = minus_two(&runner, teyo);
+    fund(&mut runner, P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: teyo,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let pool = runner.state().players[0].mana_pool.total();
+    let mut answers = ["Left", "Right"].into_iter();
+    for _ in 0..20 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
+                choice: answers.next().expect("two choices").to_string(),
+            },
+            ref other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).unwrap();
+    }
+    assert_eq!(answers.next(), None, "both resolutions asked");
+    assert_eq!(pool - runner.state().players[0].mana_pool.total(), 2);
+    assert_eq!(runner.state().objects[&teyo].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&teyo].chosen_direction(),
+        Some(SeatDirection::Right)
+    );
+    assert_eq!(runner.state().transient_continuous_effects.len(), 2);
+
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PreCombatMain)
+    });
+    assert_eq!(attackable(&runner, attacker), []);
 }
 
 /// P1's precombat main phase with Pramikon choosing Right and/or a destroyed

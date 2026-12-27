@@ -1414,8 +1414,9 @@ pub enum StaticMode {
     /// nearest opponent in the [last] chosen direction and planeswalkers
     /// controlled by that opponent." A nullary marker static — the chosen
     /// direction is stored on the source's `chosen_attributes`
-    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability) and runtime
-    /// enforcement is the attacker-declaration gate in `combat.rs`.
+    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability), or, for a grant
+    /// a player holds, on the transient effect; runtime enforcement is the
+    /// attacker-declaration gate in `combat.rs`.
     AttackOnlyNeighbor,
     /// CR 701.60a + CR 701.60d: The affected permanent can't become suspected
     /// (Airtight Alibi: "Enchanted creature ... can't become suspected"). A
