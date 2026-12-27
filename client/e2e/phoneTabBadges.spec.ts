@@ -165,6 +165,46 @@ function pilePrompt(state: BoardState): WaitingFor {
   };
 }
 
+test.describe("phone 320x568, 5 players", () => {
+  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true });
+
+  test("the partially visible leftmost tab keeps its badge list tappable after an elimination", async ({ page }, testInfo) => {
+    const state = dungeonState(5);
+    const { deliver } = await openOnlineFixture(page, state, {
+      database, playerCount: 5, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tabs = page.locator("[data-opponent-strip] button[data-player-hud]");
+    const tab = tabs.first();
+    await expect(tabs).toHaveCount(4);
+    await expect(tab).toBeInViewport();
+    const before = (await tab.boundingBox())!;
+    expect(before.x).toBeLessThan(0);
+    const row = tab.locator("..").getByTestId("tab-more-badges");
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    const checkRow = async () => {
+      await expect(row).toBeInViewport({ ratio: 1 });
+      // A stale inset still leaves the badge on screen, but off centre after the tab moves.
+      await expect.poll(async () => {
+        const box = (await tab.boundingBox())!;
+        const badge = (await row.boundingBox())!;
+        return Math.abs(badge.x + badge.width / 2 - (Math.max(0, box.x) + box.x + box.width) / 2);
+      }).toBeLessThan(1);
+      await tapRow(page, row);
+      await expect(list).toBeVisible();
+    };
+    await checkRow();
+    await expect(list).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath("320-four-opponents.png") });
+
+    deliver({ ...state, eliminated_players: [2] }, []);
+    await expect(tabs.nth(1)).toBeDisabled();
+    await expect.poll(async () => (await tab.boundingBox())!.x).toBeGreaterThan(before.x);
+    await checkRow();
+  });
+});
+
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
 

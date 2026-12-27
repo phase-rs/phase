@@ -1178,15 +1178,50 @@ function OpponentTabBadges({
   const { t } = useTranslation("game");
   const rowRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
+  // The Aura stays in the corner, including its optional ×N count.
+  const auraInset = auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length;
   useLayoutEffect(() => {
     const row = rowRef.current;
-    if (!row) return;
-    setWidth(row.clientWidth);
+    const tab = row?.parentElement;
+    const strip = tab?.parentElement;
+    if (!row || !tab || !strip) return;
+    let tabWidth = tab.clientWidth;
+    const measure = () => {
+      const box = tab.getBoundingClientRect();
+      let left = 1;
+      let right = auraInset;
+      // Only partially visible tabs need a narrower row. Convert viewport pixels through chrome zoom.
+      if (box.left < 0 && box.right > 0) {
+        left = 1 - box.left * tabWidth / box.width;
+        right = Math.min(right, tabWidth - left - TAB_MORE_PX);
+      } else if (box.left < window.innerWidth && box.right > window.innerWidth) {
+        right = Math.max(right, 1 + (box.right - window.innerWidth) * tabWidth / box.width);
+        left = Math.min(left, tabWidth - right - TAB_MORE_PX);
+      }
+      row.style.left = `${left}px`;
+      row.style.right = `${right}px`;
+      setWidth(tabWidth - left - right);
+    };
+    measure();
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
-    observer.observe(row);
-    return () => observer.disconnect();
-  }, []);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) if (entry.target === tab) tabWidth = entry.contentRect.width;
+      measure();
+    });
+    // An elimination can move a minimum-width tab without resizing it or the centred strip.
+    const observeStrip = () => {
+      observer.disconnect();
+      observer.observe(strip);
+      for (const child of strip.children) observer.observe(child, { box: "border-box" });
+    };
+    observeStrip();
+    const children = new MutationObserver(observeStrip);
+    children.observe(strip, { childList: true });
+    return () => {
+      children.disconnect();
+      observer.disconnect();
+    };
+  }, [auraInset]);
 
   const stride = TAB_BADGE_PX + TAB_GAP_PX;
   const count = badges.length;
@@ -1200,12 +1235,10 @@ function OpponentTabBadges({
       ref={rowRef}
       data-hud-tab-badges=""
       data-tap-through=""
-      className={`absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      className={`absolute top-full z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
       style={{
         "--tab-badge-size": `${TAB_BADGE_PX}px`,
         "--tab-more-size": `${TAB_MORE_PX}px`,
-        // The Aura stays in the corner, including its optional ×N count.
-        right: auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length,
       } as CSSProperties}
     >
       {count > 0 && (
