@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameLogEntry, LogSegment, TokenImageRef } from "../../../adapter/types.ts";
+import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildFormatConfig, buildGameState } from "../../../test/factories/gameStateFactory.ts";
@@ -12,10 +13,10 @@ import { filterLogEntries } from "../../../viewmodel/logSearch.ts";
 import { setSyntheticViewerName } from "../../../viewmodel/playerNames.ts";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: (name: string) => ({
+  useCardImage: vi.fn((name: string) => ({
     src: name === "Lightning Bolt" ? "/bolt-crop.jpg" : null,
-    isLoading: false,
-  }),
+    isLoading: name === "Loading",
+  })),
 }));
 
 const card = (name: string): LogSegment => ({ type: "CardName", value: { name, object_id: 7 } });
@@ -42,6 +43,16 @@ describe("log row art", () => {
     expect(art(container)).toHaveAttribute("alt", "");
   });
 
+  it("reserves the same crop box while the picture loads", () => {
+    const { container, rerender } = render(<LogEntry entry={entry([card("Loading")])} />);
+    const box = art(container);
+    expect(box).toHaveClass("h-9", "w-11", "shrink-0");
+    expect(box).not.toHaveAttribute("src");
+    rerender(<LogEntry entry={entry([card("Lightning Bolt")])} />);
+    expect(art(container)).toBe(box);
+    expect(box).toHaveAttribute("src", "/bolt-crop.jpg");
+  });
+
   it("keeps the row without a crop when the first card has no image", () => {
     const { container } = render(<LogEntry entry={entry([card("Island"), card("Lightning Bolt")])} />);
     expect(screen.getByRole("listitem")).toHaveTextContent("Island");
@@ -58,9 +69,9 @@ describe("log row art", () => {
     expect(art(container)).toBeNull();
   });
 
-  it("names the button of a face-down card, whose row prints no name", () => {
+  it("labels an unnamed reference without assuming the card is face down", () => {
     const { container } = render(<LogEntry entry={entry([card(""), card("Lightning Bolt")])} onInspectObjectSticky={() => {}} />);
-    expect(screen.getByRole("button", { name: "Face-down card" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Inspect card" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Lightning Bolt" })).not.toHaveAttribute("aria-label");
     expect(art(container)).toBeNull();
   });
@@ -80,7 +91,9 @@ describe("log row art", () => {
     ["a row hidden from players", entry([card("Lightning Bolt")], "HiddenInformation")],
     ["a row naming no card", entry([{ type: "Text", value: "Drew a card" }])],
   ] satisfies [string, GameLogEntry][])("draws no crop for %s", (_case, row) => {
+    vi.mocked(useCardImage).mockClear();
     const { container } = render(<LogEntry entry={row} />);
+    expect(useCardImage).not.toHaveBeenCalled();
     expect(art(container)).toBeNull();
   });
 });

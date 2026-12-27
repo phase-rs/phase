@@ -58,8 +58,7 @@ function LogCardButton({ card: { object_id, name }, inspect }: {
       {...click.handlers}
       type="button"
       data-segment="CardName"
-      // A face-down card prints no name, so the button needs one of its own.
-      aria-label={name ? undefined : t("card.faceDownName")}
+      aria-label={name ? undefined : t("log.inspectCard")}
       onClick={(event) => inspect(object_id, name, click.takePointerType(event))}
       className="-my-3 inline-flex min-h-11 min-w-11 items-center justify-center rounded-sm align-middle font-bold text-white underline-offset-2 transition hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-300"
     >

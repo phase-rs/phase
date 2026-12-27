@@ -1133,6 +1133,7 @@
     "filterSummary_many": "{{count}} entries",
     "filterSummary_other": "{{count}} entries",
     "options": "Log options",
+    "inspectCard": "Inspect card",
     "show": "Show",
     "filtered": "Filtered",
     "times": "{{times}} times",

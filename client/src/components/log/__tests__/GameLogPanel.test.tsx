@@ -173,6 +173,8 @@ describe("GameLogPanel", () => {
     // The shortcut must stay reachable without scrolling past unread entries.
     expect(log).not.toContainElement(jump);
     expect(log.parentElement).not.toContainElement(jump);
+    expect(jump).not.toHaveClass("absolute");
+    expect(jump).toHaveClass("shrink-0");
     fireEvent.click(jump);
     expect(log.scrollTop).toBe(280);
     expect(jump).not.toBeInTheDocument();
@@ -385,6 +387,10 @@ describe("GameLogPanel", () => {
     });
     setGameStoreForTest({
       logHistory: [
+        entry(0, "", {
+          game_number: 1, category: "Turn", segments: [],
+          presentation: { importance: "Context", tone: "Neutral", boundary: "Turn", visibility: "Public" },
+        }),
         phase(1, 1, "Upkeep"), entry(2, "Game one", { game_number: 1 }),
         phase(3, 2, "Draw"), entry(4, "Before heading", { game_number: 2 }),
         entry(5, "", {
@@ -393,13 +399,14 @@ describe("GameLogPanel", () => {
         }),
         entry(6, "After heading", { game_number: 2 }),
         phase(7, 2, "DeclareAttackers"), entry(8, "Attack", { game_number: 2 }),
+        { ...phase(9, 2, "Upkeep"), turn: 2 }, entry(10, "Next turn", { game_number: 2, turn: 2 }),
       ],
     });
     render(<GameLogPanel />);
 
-    expect(screen.getByText("Turn 1 · Upkeep")).toBeInTheDocument();
+    expect(screen.getByText("Turn 2 · Upkeep")).toBeInTheDocument();
     expect(screen.getByText("Turn 1 · Draw")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Turn 1" })).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { name: "Turn 1" })).toHaveLength(2);
     expect(screen.getByText("Declare Attackers")).toBeInTheDocument();
     expect(screen.queryByText("Turn 1 · Declare Attackers")).not.toBeInTheDocument();
   });
@@ -557,6 +564,15 @@ describe("GameLogPanel", () => {
 
     expect(screen.getByRole("region", { name: "Game log panel" })).toBeInTheDocument();
     expect(useUiStore.getState().logPanelOpen).toBe(true);
+  });
+
+  it("honours the desktop open choice even when the CSS breakpoint stacks the log", () => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      media, matches: media === "(width < 64rem)", addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }));
+    useUiStore.setState({ logPanelOpen: false });
+    render(<GameLogPanel />);
+    expect(screen.getByRole("button", { name: "Timeline" })).toBeInTheDocument();
   });
 
   it("never seeds the panel open on a mobile viewport", () => {
@@ -731,7 +747,7 @@ describe("GameLogPanel", () => {
         logHistory: [entry(0, "", { segments: [{ type: "CardName", value: { object_id: 42, name } }] })],
       });
       render(<><GameLogPanel /><GameCardPreview /></>);
-      fireEvent.click(screen.getByRole("button", { name: name || "Face-down card" }));
+      fireEvent.click(screen.getByRole("button", { name: name || "Inspect card" }));
     }
 
     it.each([
@@ -951,6 +967,21 @@ describe("GameLogPanel", () => {
     } finally {
       useMultiplayerStore.setState({ playerNames: names });
     }
+  });
+
+  it("passes shortcuts from Log options buttons but keeps select keys and Escape local", async () => {
+    const user = userEvent.setup();
+    const keys: string[] = [];
+    render(<div onKeyDown={(event) => keys.push(event.key)}><GameLogPanel /></div>);
+    const trigger = screen.getByRole("button", { name: "Log options" });
+    await user.click(trigger);
+    await user.click(screen.getByRole("button", { name: "Details" }));
+    await user.keyboard("zf");
+    expect(keys).toEqual(["z", "f"]);
+    await user.click(screen.getByRole("combobox"));
+    await user.keyboard("z{Escape}");
+    expect(keys).toEqual(["z", "f"]);
+    expect(trigger).toHaveFocus();
   });
 
   it("keeps search and filters behind the header until asked for", async () => {

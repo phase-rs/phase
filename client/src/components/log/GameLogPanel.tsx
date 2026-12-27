@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
 import { GAME_Z, STACKED_GAME_LOG_QUERY } from "../../constants/ui.ts";
+import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -57,7 +58,8 @@ export function GameLogPanel() {
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const hasGame = useGameStore((s) => s.gameState !== null);
-  const isMobile = useMediaQuery(STACKED_GAME_LOG_QUERY);
+  const isMobile = useIsMobile();
+  const stacked = useMediaQuery(STACKED_GAME_LOG_QUERY);
 
   const [view, setView] = useState<LogView>("timeline");
   const [searchQuery, setSearchQuery] = useState("");
@@ -340,7 +342,7 @@ export function GameLogPanel() {
     (objectId: ObjectId, cardName: string, pointerType?: string) => {
       // The entry names a card at one moment. If its object is hidden or another card by now, the name opens the card it names.
       const object = useGameStore.getState().gameState?.objects[objectId];
-      // An entry about a face-down card names nothing, so it opens the object itself.
+      // An unnamed reference can only open the object itself.
       const target = !object || !cardName || isOpenlyNamed(object, cardName) ? objectId : cardName;
       inspectObjectSticky(target, cardName || undefined, "cursor", cardName || undefined, undefined, undefined, pointerType);
     },
@@ -378,7 +380,7 @@ export function GameLogPanel() {
   const searchField = (
     <>
       <label className="sr-only" htmlFor="game-log-search">{t("log.searchLabel")}</label>
-      <input ref={focusSearchField} id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className={`block w-full min-w-0 rounded-md border border-gray-700 bg-gray-950 px-2 text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none ${isMobile ? "min-h-11 py-2 text-[11px]" : "min-h-[44px] py-1 text-xs"}`} />
+      <input ref={focusSearchField} id="game-log-search" type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder={t("log.searchPlaceholder")} className={`block w-full min-w-0 rounded-md border border-gray-700 bg-gray-950 px-2 text-gray-200 placeholder:text-gray-600 focus:border-cyan-500 focus:outline-none ${stacked ? "min-h-11 py-2 text-[11px]" : "min-h-[44px] py-1 text-xs"}`} />
     </>
   );
 
@@ -389,9 +391,9 @@ export function GameLogPanel() {
       onClick={jumpToLatest}
       aria-label={t("log.jumpToLatest", { count: unreadCount })}
       title={t("log.jumpToLatest", { count: unreadCount })}
-      className={`min-h-[44px] min-w-[44px] bg-cyan-700 text-[11px] font-medium tabular-nums text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200 ${isMobile
+      className={`min-h-[44px] min-w-[44px] bg-cyan-700 text-[11px] font-medium tabular-nums text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-200 ${stacked
         ? "ml-auto shrink-0 rounded px-1 [@container_game-log_(height<105px)]:fixed [@container_game-log_(height<105px)]:z-10 [@container_game-log_(height<105px)]:right-[env(safe-area-inset-right,0px)] [@container_game-log_(height<105px)]:bottom-[env(safe-area-inset-bottom,0px)]"
-        : "absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full px-3 shadow-lg"}`}
+        : "shrink-0 self-center rounded-full px-3 shadow-lg"}`}
     >
       ↓ {unreadCount > 99 ? "99+" : unreadCount}
     </button>
@@ -418,7 +420,7 @@ export function GameLogPanel() {
         >
           <div data-log-header="" className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))]">
             <h3 className="ml-[max(0px,var(--restore-end,0px)_-_12px)] max-lg:[body:has([data-un-launcher])_&]:ml-[max(0px,var(--restore-end,0px)_-_64px_-_env(safe-area-inset-left,0px))] min-w-0 truncate text-sm font-semibold text-gray-100 max-lg:shrink-[99] max-lg:text-[min(0.75rem,18px)] max-lg:uppercase max-lg:tracking-wider max-lg:text-gray-300">{t("log.title")}</h3>
-            {isMobile ? (
+            {stacked ? (
               <div className="flex min-w-0 items-center gap-1 [@container_game-log_(height<105px)]:[&>button]:px-0.5">
                 <button type="button" onClick={() => void handleCopy()} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.copyFiltered", { count: filteredEntries.length })}>{t("log.copy")}</button>
                 <button type="button" onClick={handleExport} className="min-h-11 min-w-0 truncate rounded px-2 text-[10px] text-gray-400 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" aria-label={t("log.exportFiltered", { count: filteredEntries.length })}>{t("log.export")}</button>
@@ -473,11 +475,11 @@ export function GameLogPanel() {
           </div>
 
           {/* Keep Restore's ResizeObserver attached across the dock/stack boundary. */}
-          <div data-log-views="" hidden={!isMobile} role="group" aria-label={t("log.viewLabel")} className={`[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! [@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] shrink-0 gap-1 border-b border-gray-800 px-3 py-1.5 pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(max-height:380px)]:py-0 ${isMobile ? "flex" : "hidden"} ${PEEK_LOG_ROW_SLOT}`}>
+          <div data-log-views="" hidden={!stacked} role="group" aria-label={t("log.viewLabel")} className={`[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! [@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] shrink-0 gap-1 border-b border-gray-800 px-3 py-1.5 pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(max-height:380px)]:py-0 ${stacked ? "flex" : "hidden"} ${PEEK_LOG_ROW_SLOT}`}>
             <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
               <LogViewButtons view={view} onView={setView} className="min-h-11 min-w-11 rounded px-2 text-[10px] font-medium [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" />
             </div>
-            {isMobile && (jump || <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>)}
+            {stacked && (jump || <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>)}
           </div>
 
           {/* Keeps the jump pill at the foot of the panel while the body scrolls. */}
@@ -486,7 +488,7 @@ export function GameLogPanel() {
                 labels can't extend the panel past the list when jumping.
                 Reserve one 37px event plus 8px on each side. */}
             <div ref={bodyRef} onScroll={handleScroll} className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! relative flex min-h-0 flex-1 flex-col overflow-y-auto [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
-              {isMobile ? (
+              {stacked ? (
                 <>
                   {view === "diagnostics" && (
                     <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300">
@@ -522,7 +524,7 @@ export function GameLogPanel() {
                   <span className="shrink-0 text-[10px] tabular-nums text-gray-500">{filterSummary}</span>
                 </div>
               )}
-              {!isMobile && narrowed && (
+              {!stacked && narrowed && (
                 <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-800 px-3 text-[11px] text-gray-300">
                   <span className="min-w-0 truncate">{t("log.filtered")}</span>
                   <button type="button" onClick={clearAndStay} className="min-h-[44px] shrink-0 rounded px-2 text-cyan-300 hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400">{t("log.clearFilters")}</button>
@@ -556,7 +558,7 @@ export function GameLogPanel() {
                 )}
               </div>
             </div>
-            {!isMobile && jump}
+            {!stacked && jump}
           </div>
           <p className="sr-only top-0" aria-live="polite">{copyStatus === "success" ? t("log.copySuccess") : copyStatus === "failure" ? t("log.copyFailure") : filterSummary}</p>
         </aside>
