@@ -380,6 +380,125 @@ fn moonlace_does_not_bypass_protection() {
     }
 }
 
+// CR 115.7f + CR 707.10e: The division is kept and follows each changed target.
+#[test]
+fn divided_damage_follows_the_new_target() {
+    let db = shared_card_db().unwrap();
+    for change in ["Ivy", "Twincast", "Redirect"] {
+        let (mut s, ivy, drake) = board(P0);
+        let spell = s.add_real_card(P0, "Forked Bolt", Zone::Hand, db);
+        let changer = (change != "Ivy").then(|| s.add_real_card(P0, change, Zone::Hand, db));
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut r = s.build();
+        r.cast(spell)
+            .target_object(drake)
+            .distribute_among(&[(TargetRef::Object(drake), 2)])
+            .commit();
+        offer(&mut r, ivy);
+        answer(&mut r, changer.is_none());
+        // The spell whose 2 damage has to land on Ivy.
+        let moved = match (change, changer) {
+            ("Twincast", Some(twincast)) => {
+                r.cast(twincast).target_object(spell).commit();
+                r.resolve_top();
+                let id = extra(&r, drake);
+                r.act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(ivy)),
+                })
+                .unwrap();
+                id
+            }
+            ("Redirect", Some(redirect)) => {
+                r.cast(redirect).target_object(spell).commit();
+                r.resolve_top();
+                answer(&mut r, true);
+                r.act(GameAction::RetargetSpell {
+                    new_targets: vec![Some(TargetRef::Object(ivy))],
+                })
+                .unwrap();
+                spell
+            }
+            _ => copy(&r, ivy, 1),
+        };
+        assert_eq!(targets(&r, moved), [TargetRef::Object(ivy)]);
+        finish(&mut r);
+        assert_eq!(r.state().objects[&ivy].zone, Zone::Graveyard);
+        // Redirect moved the only Forked Bolt, so Wind Drake is untouched.
+        let drake_zone = if change == "Redirect" {
+            Zone::Battlefield
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(r.state().objects[&drake].zone, drake_zone);
+    }
+}
+
+// CR 115.7f + CR 115.3: A share stays put when only another instruction's
+// target changes, even one that named the same creature.
+#[test]
+fn divided_damage_ignores_another_instructions_target() {
+    let db = shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    // Only the Drake and Bears can take damage from P0's spell. P1 can target the Troll.
+    let mask = s.add_real_card(P0, "Ivory Mask", Zone::Battlefield, db);
+    s.add_real_card(P1, "Ivory Mask", Zone::Battlefield, db);
+    let drake = s.add_real_card(P0, "Wind Drake", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let troll = s.add_real_card(P1, "Troll Ascetic", Zone::Battlefield, db);
+    let opus = s.add_real_card(P0, "Magma Opus", Zone::Hand, db);
+    let twincast = s.add_real_card(P1, "Twincast", Zone::Hand, db);
+    for player in [P0, P1] {
+        for _ in 0..2 {
+            s.add_real_card(player, "Grizzly Bears", Zone::Library, db);
+        }
+        s.with_mana_pool(
+            player,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 7],
+        );
+    }
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut r = s.build();
+    r.cast(opus)
+        .target_objects(&[drake, bears, drake, mask])
+        .distribute_among(&[(TargetRef::Object(drake), 1), (TargetRef::Object(bears), 3)])
+        .commit();
+    priority(&mut r, P1);
+    r.cast(twincast).target_object(opus).commit();
+    r.resolve_top();
+    let WaitingFor::CopyRetarget {
+        player: P1,
+        copy_id,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    for _ in 0..2 {
+        r.act(GameAction::ChooseTarget { target: None }).unwrap();
+    }
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(troll)),
+    })
+    .unwrap();
+    r.act(GameAction::KeepAllCopyTargets).unwrap();
+    assert_eq!(
+        targets(&r, copy_id),
+        [drake, bears, troll, mask].map(TargetRef::Object)
+    );
+    finish(&mut r);
+    assert_eq!(r.state().objects[&drake].zone, Zone::Graveyard);
+    let troll = &r.state().objects[&troll];
+    assert!(troll.zone == Zone::Battlefield && troll.tapped);
+    assert_eq!(troll.damage_marked(Reader::Outside), 0);
+}
+
 // CR 303.4 + CR 702.103c + CR 707.10f: The token keeps the selected Aura form.
 #[test]
 fn rancor_and_bestowed_boon_satyr() {

@@ -22468,6 +22468,19 @@ fn validate_target_assignment(
             node.set_target_at(address.slot, new_target.clone(), pin);
         }
     }
+    // CR 115.7f: a divided effect keeps its division; each share follows its target.
+    let moved: Vec<(RetargetSlotAddress, TargetRef, TargetRef)> = written
+        .iter()
+        .zip(new_targets)
+        .filter_map(|(address, pick)| {
+            let new = pick.as_ref()?;
+            let old = crate::game::ability_utils::node_at(pre, &address.path)?
+                .targets
+                .get(address.slot)?;
+            (old != new).then(|| (address.clone(), old.clone(), new.clone()))
+        })
+        .collect();
+    crate::game::ability_utils::move_distribution_shares(&mut mutated, &moved);
     let pool_controller =
         crate::game::effects::change_targets::retarget_pool_controller(state, entry, &mutated);
     // CR 115.7d + CR 115.7e: "the new targets must be legal", judged as a final
