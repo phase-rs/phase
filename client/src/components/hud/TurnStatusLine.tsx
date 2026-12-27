@@ -65,16 +65,16 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
     ? "border-emerald-300/50 bg-emerald-400 text-emerald-950"
     : "border-white/20 bg-slate-900/95";
 
+  // Keep the name out of the markup parsed by Trans.
+  const seatName = canIActNow ? t("player.you") : getOpponentDisplayName(waitingSeatId);
+  const waitingComponents = canIActNow ? undefined : {
+    player: <span style={{ color: waitingSeatColor }}>{seatName}</span>,
+  };
   const statusSentence = canIActNow ? (
     // Declaring attackers is a decision of its own, not a priority window.
     t(reason?.id === "declareAttackers" ? "status.chooseAttackers" : "status.yourPriority")
   ) : (
-    <Trans
-      t={t}
-      i18nKey="status.waitingFor"
-      values={{ player: getOpponentDisplayName(waitingSeatId) }}
-      components={{ player: <span style={{ color: waitingSeatColor }} /> }}
-    />
+    <Trans t={t} i18nKey="status.waitingFor" components={waitingComponents} />
   );
 
   return (
@@ -95,7 +95,7 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
             style={canIActNow ? undefined : { backgroundColor: waitingSeatColor }}
           />
           <span aria-hidden className="truncate">
-            {canIActNow ? t("player.you") : getOpponentDisplayName(waitingSeatId)}
+            {seatName}
           </span>
           <span className="sr-only">{statusSentence}</span>
         </>
@@ -119,8 +119,8 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
             <Trans
               t={t}
               i18nKey="status.waitingForReason"
-              values={{ player: getOpponentDisplayName(waitingSeatId), reason: reasonText }}
-              components={{ player: <span style={{ color: waitingSeatColor }} /> }}
+              values={{ reason: reasonText }}
+              components={waitingComponents}
             />
           )}
         </GameplayTooltip>

@@ -549,9 +549,12 @@ export function AttackTargetPicker({
                               t={t}
                               i18nKey="attackTargetPicker.attackWith"
                               count={selectedAttackers.length}
-                              values={{ label: getTargetLabel(target), count: selectedAttackers.length }}
                               components={{
-                                name: <span className="mx-1 font-bold" style={color ? { color } : undefined} />,
+                                name: (
+                                  <span className="mx-1 font-bold" style={color ? { color } : undefined}>
+                                    {getTargetLabel(target)}
+                                  </span>
+                                ),
                               }}
                             />
                           </button>
