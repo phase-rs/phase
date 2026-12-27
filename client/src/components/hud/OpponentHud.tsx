@@ -1148,7 +1148,6 @@ function OpponentTab({
     <div data-tap-through="" className={`relative ${sizeClass}`}>
       {tab}
       <OpponentTabBadges
-        playerId={playerId}
         opponentName={opponentName}
         badges={companionBadge ? [...badges, companionBadge] : badges}
         tabRef={tabRef}
@@ -1164,14 +1163,12 @@ const TAB_MORE_PX = 17;
 const TAB_GAP_PX = 1;
 
 function OpponentTabBadges({
-  playerId,
   opponentName,
   badges,
   tabRef,
   auraCount,
   muted,
 }: {
-  playerId: PlayerId;
   opponentName: string;
   badges: readonly ReactElement[];
   tabRef: RefObject<HTMLButtonElement | null>;
@@ -1179,8 +1176,6 @@ function OpponentTabBadges({
   muted: boolean;
 }) {
   const { t } = useTranslation("game");
-  // The separate corner Aura badge can also open the picker by keyboard while this list is open.
-  const pickerOpen = useUiStore((s) => auraCount > 0 && s.enchantmentsDialogPlayer === playerId);
   const rowRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -1216,7 +1211,6 @@ function OpponentTabBadges({
       {count > 0 && (
         <MoreBadges
           count={hidden} label={t("badges.moreTitle", { name: opponentName })} testId="tab-more-badges" tabRef={tabRef}
-          pickerOpen={pickerOpen}
           faces={badges.slice(0, visible).map((badge) => (
             <span aria-hidden data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
           ))}

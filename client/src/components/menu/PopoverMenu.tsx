@@ -56,6 +56,8 @@ interface PopoverMenuProps {
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
   ownsActivationKeys?: boolean;
+  /** Ignore Escape from outside the panel, its trigger, and surfaces owned via `isInsidePress`. */
+  escapeFromInsideOnly?: boolean;
   /** Menu panel width in px — the menu is wider than the kebab trigger. */
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
@@ -105,6 +107,7 @@ export function PopoverMenu({
   ariaLabel,
   variant = "menu",
   ownsActivationKeys = false,
+  escapeFromInsideOnly = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
@@ -274,14 +277,19 @@ export function PopoverMenu({
     }
   }, [focusTrigger, open, variant]);
 
+  const isInside = useCallback((target: EventTarget | null) => {
+    if (!(target instanceof Node)) return false;
+    const panel = menuRef.current;
+    if (triggerRef.current?.contains(target) || panel?.contains(target)) return true;
+    return Boolean(isInsidePress && panel && target instanceof Element && isInsidePress(target, panel));
+  }, [isInsidePress]);
+  const acceptsEscape = useCallback((target: EventTarget | null) =>
+    !escapeFromInsideOnly || isInside(target), [escapeFromInsideOnly, isInside]);
+
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node;
-      const panel = menuRef.current;
-      if (triggerRef.current?.contains(target) || panel?.contains(target)) return;
-      if (isInsidePress && panel && target instanceof Element && isInsidePress(target, panel)) return;
-      close();
+      if (!isInside(event.target)) close();
     };
     const closeOnEscape = () => {
       close();
@@ -290,13 +298,13 @@ export function PopoverMenu({
     // Captured for a game menu, so Escape closes it before the table can read it
     // as cancelling an auto-pass or a cast. Tab is left to bubble.
     const onEscapeFirst = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || !acceptsEscape(event.target)) return;
       event.stopPropagation();
       closeOnEscape();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        closeOnEscape();
+        if (acceptsEscape(event.target)) closeOnEscape();
         return;
       }
       if (event.key !== "Tab" || event.defaultPrevented || variant !== "menu" || advancingRef.current) return;
@@ -340,7 +348,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, isInsidePress, ownsActivationKeys, position, variant]);
+  }, [open, acceptsEscape, close, focusTrigger, isInside, ownsActivationKeys, position, variant]);
 
   useEffect(() => {
     const anchor = dismissWhenClipped?.current;
@@ -425,9 +433,11 @@ export function PopoverMenu({
             onPointerDown={(event) => event.stopPropagation()}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={variant === "dialog" ? (event) => {
+              const escape = event.key === "Escape";
+              if (escape && !acceptsEscape(event.target)) return;
               // Keep dialog controls' native defaults without invoking game shortcuts.
               event.stopPropagation();
-              if (event.key === "Escape") close();
+              if (escape) close();
             } : ownsActivationKeys ? keepActivationKeys : undefined}
             style={{
               top: style.top,

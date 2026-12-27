@@ -168,6 +168,30 @@ function pilePrompt(state: BoardState): WaitingFor {
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
 
+  test("Escape declines an arriving takeback without dismissing the open badge list", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const { sockets, takebackResponses } = await openOnlineFixture(page, crowdedState(4, 9), {
+      database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tab = await onScreenTab(page);
+    const row = tab.locator("..").getByTestId("tab-more-badges");
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    await tapRow(page, row);
+    await expect(list).toBeFocused();
+
+    sockets[0].send(JSON.stringify({
+      type: "TakebackRequested",
+      data: { requester: 1, requester_name: "Opponent", voters: [0, 2, 3] },
+    }));
+    const request = page.getByRole("dialog", { name: "Opponent requests a takeback" });
+    await expect(request.getByRole("button", { name: "Decline", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => takebackResponses).toEqual([false]);
+    await expect(request).toBeHidden();
+    await expect(list).toBeVisible();
+    await expect(row).not.toBeFocused();
+  });
+
   test("an arriving prompt takes taps where it overlaps the open badge list", async ({ page }) => {
     const state = crowdedState(4, 9);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -284,6 +308,14 @@ for (const { width, height, seats } of [
       await map.tap();
       await expect(map).toBeVisible();
       await expect(list).toBeVisible();
+      // The map is portaled and has no tab stop; target it directly.
+      await map.dispatchEvent("keydown", { key: "Escape" });
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+
+      await tapRow(page, row);
+      await dungeonButton.tap();
+      await expect(map).toBeVisible();
       await dungeonButton.focus();
       await expect(dungeonButton).toBeFocused();
 
@@ -382,6 +414,7 @@ for (const { width, height, seats } of [
         "the list stays on screen",
       ).toEqual({ left: true, top: true, right: true, bottom: true });
 
+      await expect(dialog).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
 
@@ -394,9 +427,12 @@ for (const { width, height, seats } of [
       await page.keyboard.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
       await expect(picker).toBeVisible();
-      await expect(dialog).toHaveCount(0);
+      await expect(dialog).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(picker).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(row).not.toBeFocused();
+      await row.press("Escape");
       await expect(dialog).toHaveCount(0);
 
       await tapRow(page, row);
