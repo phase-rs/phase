@@ -1584,6 +1584,15 @@ pub struct ResolutionStack {
     /// unstamped frame is `None`, and no handle can carry `None`.
     #[serde(default)]
     last_post_replacement_frame_id: u64,
+    /// Last presentation identity issued for a damage batch in this game.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    last_damage_batch_id: crate::types::display_only::DisplayOnly<Option<u64>>,
+    /// Presentation identity scoped to delivery of a standalone damage result.
+    #[serde(skip)]
+    pub(crate) damage_result_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
 }
 
 /// A dispatch handle bound to the identity of the frame that issued it.
@@ -1690,6 +1699,22 @@ macro_rules! paused_ability {
 }
 
 impl ResolutionStack {
+    pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
+        // Keep the high-water mark for repetition strides. The event wire uses
+        // its low 32 bits as a wrapping identity within one stream.
+        let id = self.last_damage_batch_id().wrapping_add(1);
+        self.restore_last_damage_batch_id(id);
+        id as u32
+    }
+
+    pub(crate) fn last_damage_batch_id(&self) -> u64 {
+        self.last_damage_batch_id.get().unwrap_or_default()
+    }
+
+    pub(crate) fn restore_last_damage_batch_id(&mut self, id: u64) {
+        *self.last_damage_batch_id.get_mut() = (id != 0).then_some(id);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.frames.is_empty()
     }
@@ -5712,6 +5737,32 @@ impl ResolutionStack {
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &ResolutionFrame> {
         self.frames.iter()
+    }
+
+    /// Held deliveries in enclosing-to-nested order. A paused member's
+    /// delivery_events is a view of the batch, not another occurrence.
+    pub(super) fn uncollected_delivery_batches_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut [GameEvent]> {
+        self.frames.iter_mut().filter_map(|frame| match frame {
+            ResolutionFrame::BatchDelivery(batch) => Some(batch.deferred_events.as_mut_slice()),
+            ResolutionFrame::AbilityContinuation(frame) => {
+                let batch = frame
+                    .pending
+                    .chain
+                    .context
+                    .parked_damage_batch
+                    .as_deref_mut()?;
+                Some(
+                    batch
+                        .pending_rider_choices
+                        .as_deref_mut()?
+                        .deferred_events
+                        .as_mut_slice(),
+                )
+            }
+            _ => None,
+        })
     }
 
     pub(crate) fn paused_abilities(&self) -> impl Iterator<Item = &ResolvedAbility> {
@@ -10033,7 +10084,10 @@ pub(crate) fn canonicalize_legacy_resolution_state(
     if let Some(frame) = state.active_mutate_merge_frame() {
         frame.validate(state)?;
     }
-    let mut frames = ResolutionStack::default();
+    let mut frames = ResolutionStack {
+        last_damage_batch_id: state.resolution_stack.last_damage_batch_id,
+        ..Default::default()
+    };
     frames
         .restore_next_draw_sequence_frame_id(state.resolution_stack.next_draw_sequence_frame_id());
     frames.restore_next_discard_frame_id(state.resolution_stack.next_discard_frame_id());
@@ -10064,6 +10118,7 @@ fn project_frames_into_legacy_state(
 ) -> Result<GameState, String> {
     let mut projected = state.clone();
     clear_legacy_resolution_slots(&mut projected);
+    projected.resolution_stack.last_damage_batch_id = frames.last_damage_batch_id;
     projected
         .resolution_stack
         .restore_next_draw_sequence_frame_id(frames.next_draw_sequence_frame_id());
@@ -15124,8 +15179,9 @@ mod tests {
             convoked_creatures: Vec::new(),
         };
         spell.pending_replacement = Some(crate::types::game_state::PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::Destroy {
                 object_id: bear,
                 source: None,

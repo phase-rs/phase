@@ -6,7 +6,8 @@
     "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
   },
   "animation": {
-    "hiddenCard": "Carta nascosta"
+    "hiddenCard": "Carta nascosta",
+    "regenerated": "Rigenerata"
   },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
@@ -1656,6 +1657,8 @@
       "subtitleUpTo_other": "Seleziona fino a {{count}} carte da mettere {{destination}}",
       "subtitleManaValueUpTo_one": "Seleziona fino a {{count}} carta con valore di mana totale di {{value}} o meno da mettere {{destination}}",
       "subtitleManaValueUpTo_other": "Seleziona fino a {{count}} carte con valore di mana totale di {{value}} o meno da mettere {{destination}}",
+      "subtitleMatchUpTo_one": "Scegli fino a {{count}} carta, una per ciascuna descrizione indicata",
+      "subtitleMatchUpTo_other": "Scegli fino a {{count}} carte, una per ciascuna descrizione indicata",
       "destinationTop": "in cima al tuo grimorio",
       "destinationBattlefield": "sul campo di battaglia",
       "destinationHand": "nella tua mano",
@@ -1722,8 +1725,11 @@
     },
     "outsideGame": {
       "title": "Scegli dalla sideboard",
+      "titleRevealed": "Scegli tra le carte rivelate",
       "subtitleExact": "Scegli {{count}}",
-      "subtitleUpTo": "Scegli fino a {{count}}"
+      "subtitleUpTo": "Scegli fino a {{count}}",
+      "subtitleDifferentNames": "Scegli {{count}} con nomi diversi",
+      "subtitleUpToDifferentNames": "Scegli fino a {{count}} con nomi diversi"
     },
     "chooseFromZone": {
       "title": "Scegli carte",
@@ -2089,8 +2095,8 @@
     },
     "revealUntilBottom": {
       "title": "Metti il resto in fondo",
-      "subtitle_one": "Metti {{count}} carta rivelata in fondo al tuo grimorio",
-      "subtitle_other": "Metti {{count}} carte rivelate in fondo al tuo grimorio in qualsiasi ordine",
+      "subtitle_one": "Metti {{count}} carta in fondo al tuo grimorio",
+      "subtitle_other": "Metti {{count}} carte in fondo al tuo grimorio in qualsiasi ordine",
       "hint": "Trascina per riordinare · la posizione 1 va in cima a questa pila"
     },
     "libraryArrangement": {
@@ -2743,6 +2749,12 @@
     "keep": "Non scartare una terra"
   },
   "choicePrompt": {
+    "payQuestion": "Pagare {{cost}}?",
+    "payPlayerQuestion": "Far pagare {{cost}} a {{player}}?",
+    "pay": "Paga {{cost}}",
+    "dontPay": "Non pagare",
+    "payPlayer": "Fai pagare {{cost}} a {{player}}",
+    "declinePlayer": "Fai rifiutare il pagamento a {{player}}",
     "step": {
       "lookAtTop_one": "Guarda {{count}} carta",
       "lookAtTop_few": "Guarda {{count}} carte",
@@ -2923,9 +2935,12 @@
     "title": "Cambia bersaglio",
     "scopeSingle": "Scegli un nuovo bersaglio per la magia",
     "scopeMulti": "Scegli nuovi bersagli per la magia",
+    "scopeNamed": "Scegli un bersaglio da cambiare in {{target}}",
     "subtitle": "{{scope}}. Attuale: {{current}}",
     "confirm": "Conferma",
     "badgeNewTarget": "Nuovo bersaglio",
+    "badgeReplaced": "Diventa {{target}}",
+    "positionLabel": "Bersaglio {{index}}",
     "slotLabel": "Bersaglio {{index}}: {{current}} → {{chosen}}",
     "unselected": "invariato",
     "keep": "Mantieni"
@@ -3038,6 +3053,7 @@
   "outsideGame": {
     "fromExile": "Dall'esilio",
     "fromCompanion": "Dal compagno",
+    "fromBasicLandSupply": "Dalla riserva di terre base",
     "fromSideboard": "Dalla sideboard",
     "fromBoosterPack": "Da una busta {{setCode}}",
     "fromCubeBoosterPack": "Da una busta del cube"

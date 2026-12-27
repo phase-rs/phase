@@ -291,12 +291,16 @@ fn atemsis_reveals_only_its_controllers_hand() {
             vec![]
         };
         assert_eq!(reveals(&events), expected);
-        // Atemsis's "six different mana values" condition is not parsed yet, so P1
-        // loses whether or not the hand is revealed, and P1's cards leave the
-        // game (CR 800.4a). The players still in the game keep their hands.
-        for id in [hands[0], hands[2]] {
+        // One card is one mana value, so nobody loses and every hand stays put,
+        // whether or not the hand is revealed (CR 608.2c).
+        for id in hands {
             assert_eq!(zone(&runner, id), Zone::Hand);
         }
+        assert!(runner
+            .state()
+            .players
+            .iter()
+            .all(|player| !player.is_eliminated));
     }
 }
 

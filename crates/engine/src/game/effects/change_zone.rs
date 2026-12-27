@@ -216,17 +216,35 @@ pub(crate) fn take_paused_pick_attach_host(
     source_id: ObjectId,
 ) -> Option<AttachTarget> {
     let frame = state.ability_continuation_at_top_or_parent_mut()?;
-    let owns_frame = frame
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host.take()
+}
+
+/// CR 303.4i: the host [`take_paused_pick_attach_host`] would take, left in place.
+pub(crate) fn paused_pick_attach_host(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AttachTarget> {
+    let frame = state.ability_continuation_at_top_or_parent()?;
+    if !owns_paused_pick_frame(frame, source_id) {
+        return None;
+    }
+    frame.pending.search_attach_host
+}
+
+fn owns_paused_pick_frame(
+    frame: &crate::types::resolution::AbilityContinuationFrame,
+    source_id: ObjectId,
+) -> bool {
+    frame
         .pending
         .chain
         .context
         .pending_forwarded_zone_result
         .as_ref()
-        .is_some_and(|marker| marker.producer == source_id);
-    if !owns_frame {
-        return None;
-    }
-    frame.pending.search_attach_host.take()
+        .is_some_and(|marker| marker.producer == source_id)
 }
 
 fn forward_result_attach_host_targets(ability: &ResolvedAbility) -> &[TargetRef] {
@@ -1267,7 +1285,8 @@ fn expected_move_origin(
 }
 
 /// The objects a move acts on: the resolver's subject binding plus, for a
-/// returned merged permanent, its component cards.
+/// returned merged permanent, its component cards, less any that fail the
+/// move's own subject gate.
 pub(crate) fn bound_move_members(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1299,12 +1318,17 @@ pub(crate) fn bound_move_members(
     // permanent's survivor, act on the component cards it split into as well, so
     // the whole pile is moved — not just the survivor. Only a referent whose own
     // departure is recorded expands; a fresh choice (one exiled card) does not.
-    crate::game::merge::expand_returned_merge_components(
+    let mut members = crate::game::merge::expand_returned_merge_components(
         state,
         ability,
         targeted_objects,
         target_filter,
-    )
+    );
+    if let Some(gate) = super::move_subject_gate(state, ability, target_filter) {
+        let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        members.retain(|&id| crate::game::filter::matches_target_filter(state, id, gate, &ctx));
+    }
+    members
 }
 
 /// The single per-member test for "this object can no longer undergo the
@@ -1383,23 +1407,25 @@ pub(crate) fn optional_self_move_is_infeasible(
 /// explicit origin), ceased to exist (CR 111.7), or is an emblem (CR 114.5).
 /// Declining keeps an "If you do" rider (Academy Rector's search) from running:
 /// that clause checks whether the player chose the move (CR 118.12), and an
-/// impossible move can't be chosen (CR 608.2d). So is a referent that became a
-/// new object (CR 400.7). Any other empty binding stays feasible: `resolve` then
-/// reaches its untargeted zone-scan path, which this predicate does not model.
+/// impossible move can't be chosen (CR 608.2d). An empty binding is impossible
+/// only when the referent became a new object (CR 400.7); any other empty
+/// binding stays feasible: `resolve` then reaches its untargeted zone-scan path,
+/// which this predicate does not model.
 pub(crate) fn optional_triggering_source_move_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     origin: Option<Zone>,
 ) -> bool {
-    if event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource) {
-        return true;
-    }
+    // CR 730.3c: a merged permanent's other cards stay movable after its top card
+    // became a new object, so the member list decides before findability does.
     let (members, expected_origin) =
         referent_move_members(state, ability, origin, &TargetFilter::TriggeringSource);
-    !members.is_empty()
-        && members
-            .into_iter()
-            .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
+    if members.is_empty() {
+        return event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource);
+    }
+    members
+        .into_iter()
+        .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
 }
 
 /// CR 400.7: the event names an object for this event-subject filter, and it has
@@ -1421,12 +1447,101 @@ fn event_referent_unfindable(
 struct UntargetedZonePool {
     scan_zones: Vec<Zone>,
     eligible: Vec<ObjectId>,
+    /// CR 608.2d: candidates the battlefield-entry gate withheld from `eligible`.
+    withheld: Vec<ObjectId>,
 }
 
 /// CR 608.2c: the zones an untargeted resolution-time move chooses from, and its
-/// eligible objects. `resolve` and `optional_zone_pick_is_infeasible` both read
-/// it, so the offer and the move can't disagree.
+/// eligible objects. `resolve` reads this list and
+/// `optional_zone_pick_is_infeasible` asks [`untargeted_zone_holds`], both
+/// over the same candidates and through the same [`battlefield_pick_gate`], so
+/// the offer and the move can't disagree.
 fn untargeted_zone_pool(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    origin: Option<Zone>,
+    destination: Zone,
+    filter_controller: PlayerId,
+    exile_tracked_set_library_only: bool,
+) -> UntargetedZonePool {
+    let mut pool = untargeted_zone_candidates(
+        state,
+        ability,
+        target_filter,
+        origin,
+        destination,
+        filter_controller,
+        exile_tracked_set_library_only,
+    );
+    if let Some(mut gate) = battlefield_pick_gate(state, ability, destination) {
+        (pool.eligible, pool.withheld) = gate.partition(std::mem::take(&mut pool.eligible));
+    }
+    pool
+}
+
+/// CR 608.2d + CR 303.4g: whether [`untargeted_zone_pool`] holds at least
+/// `needed` objects. Stops as soon as it does, and asks the cards that need no
+/// battlefield projection first.
+fn untargeted_zone_holds(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+    origin: Option<Zone>,
+    destination: Zone,
+    filter_controller: PlayerId,
+    needed: usize,
+) -> bool {
+    let candidates = untargeted_zone_candidates(
+        state,
+        ability,
+        target_filter,
+        origin,
+        destination,
+        filter_controller,
+        false,
+    )
+    .eligible;
+    match battlefield_pick_gate(state, ability, destination) {
+        Some(mut gate) => gate.admits_at_least(&candidates, needed),
+        None => candidates.len() >= needed,
+    }
+}
+
+/// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
+fn battlefield_pick_gate<'a>(
+    state: &'a GameState,
+    ability: &'a ResolvedAbility,
+    destination: Zone,
+) -> Option<crate::game::zone_pipeline::BattlefieldPickGate<'a>> {
+    let Effect::ChangeZone {
+        enters_under,
+        enter_transformed,
+        face_down_profile,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (destination == Zone::Battlefield).then(|| {
+        crate::game::zone_pipeline::BattlefieldPickGate::new(
+            state,
+            resolve_enters_under_player(state, ability, "ChangeZone", enters_under.as_ref())
+                .ok()
+                .flatten(),
+            *enter_transformed,
+            untargeted_pick_attach_host(state, ability),
+        )
+        .with_entry(
+            ability.source_id,
+            face_down_profile.as_ref(),
+            crate::game::effects::with_entry_effect(state, ability),
+        )
+    })
+}
+
+/// The scan zones and candidates of [`untargeted_zone_pool`], before the battlefield-entry gate.
+fn untargeted_zone_candidates(
     state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
@@ -1472,6 +1587,7 @@ fn untargeted_zone_pool(
     UntargetedZonePool {
         scan_zones,
         eligible,
+        withheld: Vec::new(),
     }
 }
 
@@ -1551,16 +1667,17 @@ pub(crate) fn optional_zone_pick_is_infeasible(
     }
     let filter_controller =
         crate::game::effects::controller_for_relative_filter(state, ability, &effective);
-    let pool = untargeted_zone_pool(
-        state,
-        ability,
-        &effective,
-        origin,
-        *destination,
-        filter_controller,
-        false,
-    );
-    resolution_pick_required_min(state, ability).is_some_and(|min| pool.eligible.len() < min)
+    resolution_pick_required_min(state, ability).is_some_and(|min| {
+        !untargeted_zone_holds(
+            state,
+            ability,
+            &effective,
+            origin,
+            *destination,
+            filter_controller,
+            min,
+        )
+    })
 }
 
 /// CR 400.7 + CR 608.2c: the bound members a referent move ("exile it",
@@ -2292,6 +2409,7 @@ pub(super) fn resolve_with_arrivals(
         let UntargetedZonePool {
             scan_zones,
             eligible,
+            withheld,
         } = untargeted_zone_pool(
             state,
             ability,
@@ -2335,6 +2453,14 @@ pub(super) fn resolve_with_arrivals(
         if eligible.is_empty() {
             if !up_to {
                 state.cost_payment_failed_flag = true;
+            }
+            // CR 608.2c + CR 608.2d + CR 609.3: an "at random" pick with no card produces
+            // nothing, so a following "it" has no referent and "you may cast it" is not offered.
+            if matches!(ability.target_selection_mode, TargetSelectionMode::Random)
+                && ability.targets.is_empty()
+            {
+                state.last_parent_target_missing_reason =
+                    Some(ParentTargetMissingReason::ChooseFromZone);
             }
             state.last_effect_count = Some(0);
             events.push(GameEvent::EffectResolved {
@@ -2552,6 +2678,20 @@ pub(super) fn resolve_with_arrivals(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
+        // CR 608.2d + CR 800.4a: the bounds the pick would have had with the withheld cards offered.
+        let entry_withheld = (!withheld.is_empty()).then(|| {
+            let (count, min_count, _) = resolution_choice_cardinality(
+                state,
+                ability,
+                eligible.len() + withheld.len(),
+                up_to,
+            );
+            crate::types::game_state::EntryWithheldPick {
+                cards: withheld,
+                count,
+                min_count,
+            }
+        });
         state.set_waiting_for(WaitingFor::EffectZoneChoice {
             prior_choices: Default::default(),
             player: filter_controller,
@@ -2605,6 +2745,7 @@ pub(super) fn resolve_with_arrivals(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
+            entry_withheld,
         });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
@@ -2774,6 +2915,10 @@ pub(super) fn resolve_with_arrivals(
     let staged_members: Vec<ChangeZoneMemberEntry> = members
         .iter()
         .filter(|member| {
+            // CR 704.5d: a token that has ceased to exist has no object to stage.
+            if !state.objects.contains_key(&member.object_id) {
+                return false;
+            }
             if dest_zone != Zone::Exile {
                 return true;
             }
@@ -3746,6 +3891,7 @@ fn mass_library_order_effect_zone_choice(
         enters_modified_if: None,
         duration,
         privacy_zones: None,
+        entry_withheld: None,
     }
 }
 
@@ -4153,6 +4299,7 @@ fn open_arranger_election(
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
+        outside_game_subset: None,
         suspended_vote: None,
     });
     state.pending_mass_library_order_choice = Some(pending);
@@ -11700,6 +11847,11 @@ mod tests {
             "Hand B".to_string(),
             Zone::Hand,
         );
+        // CR 712.14a: only a double-faced card can be put onto the battlefield transformed.
+        for id in [a, b] {
+            state.objects.get_mut(&id).unwrap().back_face =
+                Some(crate::game::game_object::BackFaceData::default());
+        }
         let ability = ResolvedAbility::new(
             Effect::ChangeZone {
                 actor: crate::types::ability::LibraryInstructionActor::Controller,
@@ -16807,6 +16959,61 @@ mod tests {
         );
     }
 
+    /// CR 608.2c + CR 609.3: only an at-random pick that finds no card records the
+    /// missing referent. A chosen pick from the same empty hand leaves it unset, and so
+    /// does a random pick that exiles a card.
+    #[test]
+    fn only_an_empty_random_pick_records_a_missing_referent() {
+        for (mode, cards, missing) in [
+            (
+                TargetSelectionMode::Random,
+                0,
+                Some(ParentTargetMissingReason::ChooseFromZone),
+            ),
+            (TargetSelectionMode::Chosen, 0, None),
+            (TargetSelectionMode::Random, 1, None),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            for card in 0..cards {
+                create_object(
+                    &mut state,
+                    CardId(9750 + card),
+                    PlayerId(0),
+                    "Hand Card".to_string(),
+                    Zone::Hand,
+                );
+            }
+            let filter = card_leg(
+                Some(ControllerRef::You),
+                vec![FilterProp::InZone { zone: Zone::Hand }],
+            );
+            let mut ability = performer_test_pick_exile(
+                Some(Zone::Hand),
+                filter,
+                PlayerId(0),
+                LibraryInstructionActor::default(),
+            );
+            ability.target_selection_mode = mode;
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("the pick resolves");
+
+            let ctx = format!("{mode:?} from {cards} card(s)");
+            assert_eq!(state.exile.len() as u64, cards, "{ctx}");
+            assert_eq!(state.last_effect_count, Some(cards as i32), "{ctx}");
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::ChangeZone,
+                        ..
+                    }
+                )),
+                "{ctx}"
+            );
+            assert_eq!(state.last_parent_target_missing_reason, missing, "{ctx}");
+        }
+    }
+
     /// CR 701.23b + CR 609.3 + CR 608.2c: after a search that found nothing, an inherited
     /// object's put step (`Any` from no zone or the library, `TrackedSet`) moves nothing and
     /// hands the miss on only to a targetless, not-illegal sub of a put without
@@ -18214,6 +18421,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         // A real `EffectZoneChoice` prompt is raised while the producing

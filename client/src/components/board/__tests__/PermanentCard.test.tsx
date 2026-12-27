@@ -4286,3 +4286,38 @@ describe("PermanentCard running P/T occurrence ownership", () => {
     },
   );
 });
+
+describe("PermanentCard attachment tap posture", () => {
+  afterEach(() => {
+    cleanup();
+    useGameStore.getState().reset();
+  });
+
+  it("still renders a tapped attachment as tapped on a tapped host", () => {
+    // Improvise / Waterbend tap the attachment itself: its own tap flag is
+    // what sets its own angle, on a tapped host too.
+    usePreferencesStore.setState({ tapRotation: "classic" });
+    const gameState = makeState();
+    gameState.objects[1] = { ...gameState.objects[1], tapped: true };
+    gameState.objects[2] = { ...gameState.objects[2], tapped: true };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    const { container } = renderPermanent();
+    const equipment = container.querySelector('[data-permanent-card="2"]') as HTMLElement;
+    expect(equipment).not.toBeNull();
+    expect(equipment.getAttribute("data-tap-angle")).toBe("90");
+  });
+
+  it("renders a tapped attachment as tapped on an untapped host", () => {
+    usePreferencesStore.setState({ tapRotation: "classic" });
+    const gameState = makeState();
+    gameState.objects[2] = { ...gameState.objects[2], tapped: true };
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
+    const { container } = renderPermanent();
+    const peek = container.querySelector("[data-attach-peek]") as HTMLElement;
+    expect(peek).not.toBeNull();
+    expect(peek.style.transform).not.toContain("rotate(");
+    const equipment = container.querySelector('[data-permanent-card="2"]') as HTMLElement;
+    expect(equipment).not.toBeNull();
+    expect(equipment.getAttribute("data-tap-angle")).toBe("90");
+  });
+});

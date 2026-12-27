@@ -60,8 +60,8 @@ use crate::types::card_type::{
 use crate::types::counter::{has_positive_counters, CounterType};
 use crate::types::events::ActivatedAbilityKind;
 use crate::types::game_state::{
-    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, TransientContinuousEffect,
-    TransientContinuousEffectBindings,
+    CopiedCardData, DayNight, GameState, LayersDirty, StaticGateKey, StoredFaceCleanupRules,
+    TransientContinuousEffect, TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ExtraTurnId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, ProtectionTarget};
@@ -1387,7 +1387,11 @@ pub fn prune_affected_object_left_effects(state: &mut GameState, departed_id: Ob
 
 /// CR 611.2b + CR 613.1b: a control swap of the captured source ends the
 /// can't-untap continuous effect permanently; remove the gated def from
-/// base+live so a later swap-back cannot revive it. Runs inside
+/// base+live and from the stored face so a later swap-back cannot revive it
+/// (CR 611.2a; a transformed permanent is the same object, CR 712.18, so its
+/// lock can be in the face that is not up). A replay whose
+/// `StoredFaceCleanupRules` predates the stored-face format keeps the stored
+/// face as it was. Runs inside
 /// `evaluate_layers` after the Layer-2 control board is finalized.
 ///
 /// Read/mutate split: the read pass borrows `&state` to consult the shared gate
@@ -1400,6 +1404,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 
     let mut lapsed: HashSet<(ObjectId, PlayerId)> = HashSet::new();
     let mut hosts: Vec<ObjectId> = Vec::new();
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
 
     // READ pass.
     for (host_id, obj) in state.objects.iter() {
@@ -1418,6 +1423,13 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
         };
         obj.replacement_definitions.iter_all().for_each(&mut scan);
         obj.base_replacement_definitions.iter().for_each(&mut scan);
+        match (stored_face_cleanup, obj.back_face.as_ref()) {
+            (StoredFaceCleanupRules::EndsWithObject, Some(face)) => {
+                face.replacement_definitions.iter_all().for_each(&mut scan);
+            }
+            (StoredFaceCleanupRules::EndsWithObject, None)
+            | (StoredFaceCleanupRules::StaysInStoredFace, _) => {}
+        }
         if host_has_lapsed {
             hosts.push(*host_id);
         }
@@ -1440,14 +1452,23 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
             obj.replacement_definitions.retain(|d| !is_lapsed(d));
             std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                 .retain(|d| !is_lapsed(d));
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        face.replacement_definitions.retain(|d| !is_lapsed(d));
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
+            }
         }
     }
 }
 
 /// CR 611.2b + CR 400.7: the captured source leaving play, OR the host leaving
 /// and re-entering as a new object (same storage ObjectId), ends the can't-untap
-/// continuous effect permanently — drop the gated def from base+live so it
-/// cannot revive on a same-ObjectId re-entry. The same host-left arm also drops
+/// continuous effect permanently — drop the gated def from base+live and from
+/// the stored face so it cannot revive on a same-ObjectId re-entry. The same
+/// host-left arm also drops
 /// the turn-bound die-exile rider and the host-lifetime exile rider
 /// (`UntilHostLeavesPlay`, CR 702.84a): a base-installed rider must NOT revive
 /// when the object re-enters as a new CR 400.7 object reusing the same storage
@@ -1460,6 +1481,12 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
 /// `source == departed_id`, OR case (c) the holding object's own id ==
 /// `departed_id` (host left and may re-enter as a new CR 400.7 object reusing the
 /// same storage key).
+///
+/// `back_face` is swept too, unless the replay's `StoredFaceCleanupRules` predates the
+/// stored-face clean-up format. The engine restores the destination-zone characteristics
+/// before this sweep, which can move the old battlefield face into storage, so an effect
+/// installed on it is in the stored face by now and would come back when the new object
+/// turns over. CR 712.8a and CR 710.4 describe the card after departure.
 pub(crate) fn prune_controller_controls_source_on_leave(
     state: &mut GameState,
     departed_id: ObjectId,
@@ -1490,6 +1517,7 @@ pub(crate) fn prune_controller_controls_source_on_leave(
             || (host_left && is_runtime_target_die_exile_replacement(def))
             || (host_left && is_runtime_host_lifetime_replacement(def))
     };
+    let stored_face_cleanup = state.stored_face_cleanup_rules;
     state.objects.update_where(
         |host_id, obj| {
             let host_left = *host_id == departed_id;
@@ -1500,6 +1528,16 @@ pub(crate) fn prune_controller_controls_source_on_leave(
                     .base_replacement_definitions
                     .iter()
                     .any(|d| drop(host_left, d))
+                || (match stored_face_cleanup {
+                    StoredFaceCleanupRules::EndsWithObject => {
+                        obj.back_face.as_ref().is_some_and(|face| {
+                            face.replacement_definitions
+                                .iter_all()
+                                .any(|d| drop(host_left, d))
+                        })
+                    }
+                    StoredFaceCleanupRules::StaysInStoredFace => false,
+                })
         },
         |host_id, obj| {
             let host_left = *host_id == departed_id;
@@ -1510,6 +1548,16 @@ pub(crate) fn prune_controller_controls_source_on_leave(
             if obj.base_replacement_definitions.iter().any(drop) {
                 std::sync::Arc::make_mut(&mut obj.base_replacement_definitions)
                     .retain(|d| !drop(d));
+            }
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
@@ -2467,6 +2515,7 @@ fn static_condition_uses_object_population(condition: &StaticCondition) -> bool 
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -2642,6 +2691,7 @@ fn static_condition_characteristic_reads_at(
         | StaticCondition::SourceIsSaddled
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceInZone { .. }
         | StaticCondition::EnchantedIsFaceDown
@@ -2787,6 +2837,7 @@ fn entered_object_perturbs_static_condition(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1: reads the controller's LIBRARY top card, never battlefield
@@ -3284,6 +3335,14 @@ fn evaluate_condition_inner(
             .objects
             .get(&source_id)
             .is_some_and(|obj| obj.harnessed),
+        // CR 719.3b + CR 702.169b: True when the source permanent has the solved
+        // designation. Same read as `ActivationRestriction::IsSolved`
+        // (`restrictions::check_activation_restrictions`).
+        StaticCondition::SourceIsSolved => state
+            .objects
+            .get(&source_id)
+            .and_then(|obj| obj.case_state.as_ref())
+            .is_some_and(|case| case.is_solved),
         // CR 301.5 + CR 303.4: True when source Aura/Equipment is attached to a
         // creature. A Player host (CR 303.4 + CR 702.5d) is never a creature, so
         // we filter to Object hosts via `as_object`.
@@ -3805,8 +3864,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
-    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_layer_base_pt();
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
@@ -3973,8 +4031,7 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         object.color = object.base_color.clone();
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
-        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
-        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.reset_layer_base_pt();
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);
@@ -4884,6 +4941,9 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | FilterProp::Cmc { value, .. }
             | FilterProp::PtComparison { value, .. },
         ) => quantity_expr_reads_zone(value, zone),
+        // CR 607.2a + CR 611.3a: the names are read from the linked cards in
+        // exile each time, so exile membership changes can change the answer.
+        FilterGrammarNode::Prop(FilterProp::SameNameAsExiledBySource) => zone == Zone::Exile,
         FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
         // No wildcard: a missed reader leaves a stale board, so a new variant
         // must be classified here. The walker already routes nested filters.
@@ -6094,6 +6154,7 @@ fn static_condition_reads_player_state(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired
@@ -6237,6 +6298,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
         | StaticCondition::SourceIsPaired
@@ -8553,8 +8615,11 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.set_power(Some(form.power));
-        obj.set_toughness(Some(form.toughness));
+        obj.set_power_with_perpetual_bonus(form.power);
+        obj.set_toughness_with_perpetual_bonus(form.toughness);
+        // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+        obj.set_layer_base_power(Some(form.power));
+        obj.set_layer_base_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -8817,6 +8882,18 @@ pub(crate) fn collect_shared_active_continuous_effects(
         OffZoneStaticSources::Scan,
         &mut GatherPass::every(),
     )
+}
+
+/// CR 613.1d + CR 613.1e: whether an active effect sets types or colors of cards in
+/// a graveyard (Biotransference: "creature cards you own that aren't on the
+/// battlefield").
+pub(super) fn type_effect_reaches_graveyard(state: &GameState) -> bool {
+    collect_shared_active_continuous_effects(state)
+        .iter()
+        .any(|effect| {
+            matches!(effect.layer, Layer::Type | Layer::Color)
+                && continuous_effect_reaches_zone(state, &effect.affected_filter, Zone::Graveyard)
+        })
 }
 
 /// The shared gather narrowed to the modifications `keep` accepts, in the same
@@ -15306,13 +15383,13 @@ fn apply_continuous_effect_filtered(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.set_power(Some(*value));
+                obj.set_power_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
                 obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.set_toughness(Some(*value));
+                obj.set_toughness_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base toughness.
                 obj.set_layer_base_toughness(Some(*value));
             }
@@ -15563,7 +15640,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
                     obj.set_layer_base_power(Some(val));
@@ -15571,7 +15648,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
                     obj.set_layer_base_toughness(Some(val));
@@ -15580,7 +15657,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
                     obj.set_layer_base_power(Some(val));
@@ -15589,7 +15666,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
                     obj.set_layer_base_toughness(Some(val));
@@ -16582,6 +16659,18 @@ mod tests {
                 "phase {phase:?} with {begin_combat_starts} BeginCombat start(s)"
             );
         }
+    }
+
+    /// CR 607.2a + CR 611.3a: a filter naming the linked exiled cards reads exile
+    /// membership, and no other zone's.
+    #[test]
+    fn linked_exile_name_filter_reads_exile_membership() {
+        use crate::types::ability::{FilterProp, TargetFilter, TypedFilter};
+        let filter = TargetFilter::Typed(
+            TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
+        );
+        assert!(target_filter_reads_zone(&filter, Zone::Exile));
+        assert!(!target_filter_reads_zone(&filter, Zone::Graveyard));
     }
 
     /// CR 201.5a: the predicate is true exactly for grant bodies that name their granter.
@@ -36315,6 +36404,7 @@ mod tests {
             card_types: state.objects[&source].card_types.clone(),
             power: Some(3),
             toughness: Some(3),
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],
@@ -39578,6 +39668,7 @@ mod tests {
                     card_types: CardType::default(),
                     power: None,
                     toughness: None,
+                    perpetual_base_pt: None,
                     loyalty: None,
                     printed_loyalty: None,
                     keywords: Vec::new(),
@@ -42605,6 +42696,7 @@ mod object_sweep_sharing_tests {
         departed_id: ObjectId,
     ) {
         let mut changed = false;
+        let stored_face_cleanup = state.stored_face_cleanup_rules;
         for (host_id, obj) in state.objects.iter_mut() {
             let host_left = *host_id == departed_id;
             let is_lapsed = |def: &ReplacementDefinition| {
@@ -42628,6 +42720,16 @@ mod object_sweep_sharing_tests {
             let before_base = obj.base_replacement_definitions.len();
             if obj.base_replacement_definitions.iter().any(drop) {
                 Arc::make_mut(&mut obj.base_replacement_definitions).retain(|d| !drop(d));
+            }
+            match stored_face_cleanup {
+                StoredFaceCleanupRules::EndsWithObject => {
+                    if let Some(face) = obj.back_face.as_mut() {
+                        let before_stored = face.replacement_definitions.len();
+                        face.replacement_definitions.retain(|d| !drop(d));
+                        changed |= face.replacement_definitions.len() != before_stored;
+                    }
+                }
+                StoredFaceCleanupRules::StaysInStoredFace => {}
             }
             if obj.replacement_definitions.len() != before_live
                 || obj.base_replacement_definitions.len() != before_base
@@ -42696,8 +42798,70 @@ mod object_sweep_sharing_tests {
         assert_eq!(after.layers_dirty, LayersDirty::Full);
     }
 
+    /// The object's own face as its stored face, with one more replacement in it.
+    fn store_face_with(object: &mut GameObject, def: ReplacementDefinition) {
+        let mut face = crate::game::printed_cards::snapshot_object_base_face(object);
+        face.replacement_definitions.push(def);
+        object.back_face = Some(face);
+    }
+
+    fn stored_replacements(state: &GameState, id: ObjectId) -> Vec<ReplacementDefinition> {
+        let face = state.objects[&id]
+            .back_face
+            .as_ref()
+            .expect("a stored face");
+        face.replacement_definitions.iter_all().cloned().collect()
+    }
+
+    /// CR 400.7: what an effect put on the face that is now stored ends when the host
+    /// leaves: the lock, and the exile clause of CR 702.84a. A replacement without either
+    /// mark, as a printed one is, stays with its face.
+    #[test]
+    fn controls_source_prune_cleans_the_stored_face_of_the_departed_host() {
+        for rider in [
+            controls_source(ObjectId(999)),
+            ReplacementDefinition::new(ReplacementEvent::Moved)
+                .expiry(RestrictionExpiry::UntilHostLeavesPlay),
+        ] {
+            let (mut state, ids) = controls_source_fixture();
+            let departed = ids[4];
+            let printed = ReplacementDefinition::new(ReplacementEvent::Moved);
+            let host = object_mut(&mut state, departed);
+            store_face_with(host, printed.clone());
+            let face = host.back_face.as_mut().unwrap();
+            face.replacement_definitions.push(rider.clone());
+            store_face_with(object_mut(&mut state, ids[1]), rider.clone());
+
+            let (_, after) = run_sweep_targeting(state, departed, |state| {
+                prune_controller_controls_source_on_leave(state, departed)
+            });
+            assert_eq!(stored_replacements(&after, departed), [printed]);
+            assert_eq!(stored_replacements(&after, ids[1]), [rider]);
+            assert_eq!(after.layers_dirty, LayersDirty::Full);
+        }
+    }
+
+    /// CR 611.2b: a lock in the stored face of a permanent that stays ends when its source
+    /// leaves; a lock with another source stays.
+    #[test]
+    fn controls_source_prune_cleans_a_stored_face_when_the_source_leaves() {
+        let (mut state, ids) = controls_source_fixture();
+        let departed = ids[4];
+        store_face_with(object_mut(&mut state, ids[0]), controls_source(departed));
+        store_face_with(object_mut(&mut state, ids[2]), controls_source(ids[3]));
+        let (_, after) = run_sweep_targeting(state, ids[0], |state| {
+            prune_controller_controls_source_on_leave(state, departed)
+        });
+        assert_eq!(stored_replacements(&after, ids[0]), []);
+        assert_eq!(
+            stored_replacements(&after, ids[2]),
+            [controls_source(ids[3])]
+        );
+    }
+
     /// Reference equality, with one object per disjunct of the guard (lapsed
-    /// definition only in the live list; only in the base list), the
+    /// definition only in the live list; only in the base list; only in the
+    /// stored face), the
     /// departing host's own host-lifetime rider, and an unrelated holder.
     /// `layers_dirty` is `serde(skip)`, so it is compared separately, for a
     /// changed and a no-op fixture.
@@ -42720,9 +42884,10 @@ mod object_sweep_sharing_tests {
             .push(host_rider.clone());
         Arc::make_mut(&mut object_mut(&mut state, departed).base_replacement_definitions)
             .push(host_rider);
+        store_face_with(object_mut(&mut state, ids[3]), controls_source(departed));
         let (actual, reference) = assert_sweep_matches_reference(
             &state,
-            &[ids[0], ids[1], departed],
+            &[ids[0], ids[1], ids[3], departed],
             |state| prune_controller_controls_source_on_leave(state, departed),
             |state| reference_prune_controller_controls_source_on_leave(state, departed),
         );

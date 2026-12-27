@@ -6,7 +6,8 @@
     "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
   },
   "animation": {
-    "hiddenCard": "Carta oculta"
+    "hiddenCard": "Carta oculta",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
@@ -1656,6 +1657,8 @@
       "subtitleUpTo_other": "Selecciona hasta {{count}} cartas para poner {{destination}}",
       "subtitleManaValueUpTo_one": "Selecciona hasta {{count}} carta con un valor de maná total de {{value}} o menos para poner {{destination}}",
       "subtitleManaValueUpTo_other": "Selecciona hasta {{count}} cartas con un valor de maná total de {{value}} o menos para poner {{destination}}",
+      "subtitleMatchUpTo_one": "Elige hasta {{count}} carta, una por cada descripción indicada",
+      "subtitleMatchUpTo_other": "Elige hasta {{count}} cartas, una por cada descripción indicada",
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
@@ -1722,8 +1725,11 @@
     },
     "outsideGame": {
       "title": "Elegir del banquillo",
+      "titleRevealed": "Elegir entre cartas reveladas",
       "subtitleExact": "Elige {{count}}",
-      "subtitleUpTo": "Elige hasta {{count}}"
+      "subtitleUpTo": "Elige hasta {{count}}",
+      "subtitleDifferentNames": "Elige {{count}} con nombres diferentes",
+      "subtitleUpToDifferentNames": "Elige hasta {{count}} con nombres diferentes"
     },
     "chooseFromZone": {
       "title": "Elegir cartas",
@@ -2089,8 +2095,8 @@
     },
     "revealUntilBottom": {
       "title": "Pon el resto en el fondo",
-      "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
-      "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
+      "subtitle_one": "Pon {{count}} carta en el fondo de tu biblioteca",
+      "subtitle_other": "Pon {{count}} cartas en el fondo de tu biblioteca en cualquier orden",
       "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
     },
     "libraryArrangement": {
@@ -2743,6 +2749,12 @@
     "keep": "No descartar una tierra"
   },
   "choicePrompt": {
+    "payQuestion": "¿Pagar {{cost}}?",
+    "payPlayerQuestion": "¿Hacer que {{player}} pague {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "No pagar",
+    "payPlayer": "Hacer que {{player}} pague {{cost}}",
+    "declinePlayer": "Hacer que {{player}} rechace el pago",
     "step": {
       "lookAtTop_one": "Mirar {{count}} carta",
       "lookAtTop_few": "Mirar {{count}} cartas",
@@ -2923,9 +2935,12 @@
     "title": "Cambiar objetivo",
     "scopeSingle": "Elige un nuevo objetivo para el hechizo",
     "scopeMulti": "Elige nuevos objetivos para el hechizo",
+    "scopeNamed": "Elige un objetivo para cambiarlo a {{target}}",
     "subtitle": "{{scope}}. Actual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Nuevo objetivo",
+    "badgeReplaced": "Cambia a {{target}}",
+    "positionLabel": "Objetivo {{index}}",
     "slotLabel": "Objetivo {{index}}: {{current}} → {{chosen}}",
     "unselected": "sin cambios",
     "keep": "Conservar"
@@ -3038,6 +3053,7 @@
   "outsideGame": {
     "fromExile": "Desde el exilio",
     "fromCompanion": "Desde el compañero",
+    "fromBasicLandSupply": "De la reserva de tierras básicas",
     "fromSideboard": "Desde el banquillo",
     "fromBoosterPack": "De un sobre de {{setCode}}",
     "fromCubeBoosterPack": "De un sobre del cube"
