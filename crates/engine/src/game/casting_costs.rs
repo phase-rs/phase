@@ -8599,6 +8599,10 @@ fn move_cost_objects(
     ledger: &mut CostMoveLedger,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_at_index).copied(),
+    );
     if start_at_index == 0 {
         ledger.capture_departures(state, chosen);
     }
@@ -8616,7 +8620,7 @@ fn move_cost_objects(
             state,
             ledger.departure_snapshots(),
             object_id,
-            |state| zone_pipeline::move_object(state, request, events),
+            |state| zone_pipeline::move_object_with_prepared_exit_layers(state, request, events),
         ) {
             ZoneMoveResult::Done => {
                 record_untracked_cost_exile(state, completion, object_id, pending.object_id);
