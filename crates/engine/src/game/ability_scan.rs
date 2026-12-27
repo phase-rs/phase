@@ -2358,7 +2358,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::AddPendingEntersModifications { rider } => {
             Axes::CONSERVATIVE.or(scan_pending_enters(rider, mode))
         }
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             let acc = statics.iter().fold(Axes::CONSERVATIVE, |acc, sd| {
                 acc.or(scan_resolved_continuous_static(sd, mode))
             });

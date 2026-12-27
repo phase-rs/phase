@@ -7054,6 +7054,7 @@ mod tests {
         let mut emblem_trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         emblem_trigger.execute = Some(Box::new(conjure_ability("emblem_trigger", Zone::Hand)));
         let emblem = Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![emblem_static],
             triggers: vec![emblem_trigger],
         };
