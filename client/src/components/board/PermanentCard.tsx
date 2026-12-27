@@ -670,8 +670,8 @@ export const PermanentCard = memo(function PermanentCard({
   const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
   const cue = usePhasingCues((cues) => cues.get(objectId));
   const canAnimateTapOrPhase = tapVisible && !reduceMotion && effectPace > 0;
-  const phaseCue = canAnimateTapOrPhase && cue && cue.generation === sessionGeneration && cue.rewind === rewindCount
-    && cue.incarnation === (incarnation ?? 0) && isPhasedOut === (cue.direction === "out") ? cue : undefined;
+  const phaseCue = canAnimateTapOrPhase && cue && cardRef.current && cue.faces.has(cardRef.current)
+    && isPhasedOut === (cue.direction === "out") ? cue : undefined;
   const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.

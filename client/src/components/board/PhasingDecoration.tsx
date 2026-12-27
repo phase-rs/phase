@@ -6,7 +6,7 @@ import "./phasingDecoration.css";
 export function PhasingDecoration({ phasedOut, cue }: { phasedOut: boolean; cue?: PhasingCue }) {
   const running = cue && cue.startedAt !== null ? cue : undefined;
   const startedAt = running?.startedAt ?? null;
-  // Regrouped tiles join the current sweep rather than replaying it.
+  // All faces in the batch share the same clock, even if they commit later.
   const delay = useMemo(() => startedAt === null ? 0 : Math.min(0, startedAt - performance.now()), [startedAt]);
   if (!phasedOut && !cue) return null;
 

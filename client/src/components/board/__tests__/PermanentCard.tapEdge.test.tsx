@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
+import { LANDING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
 import { PHASING_SWEEP_MS } from "../../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { processRemoteUpdate } from "../../../game/dispatch.ts";
@@ -279,6 +280,53 @@ describe("PermanentCard tap edges", () => {
     expect(drawer.querySelector("[data-phasing-sweep]")).toBeNull();
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });
+
+  it("opens a second rendering of a sweeping creature at rest in the drawer", async () => {
+    seedCreatures(false, []);
+    const before = useGameStore.getState().gameState!;
+    const { container } = render(<CrowdedCreatures />);
+    const overviewFace = container.querySelector('[data-permanent-card="7"]')!;
+
+    await act(async () => {
+      await processRemoteUpdate({
+        state: { ...before, objects: { ...before.objects, 7: {
+          ...before.objects[7], phase_status: { status: "PhasedOut", cause: "Directly" },
+        } } },
+        legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      }, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
+    });
+    act(() => vi.advanceTimersByTime(PHASING_SWEEP_MS / 2));
+    expect(overviewFace.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+    const drawerFace = screen.getByRole("dialog").querySelector('[data-permanent-card="7"]');
+    expect(drawerFace?.querySelector("[data-phased-out]")).not.toBeNull();
+    expect(drawerFace?.querySelector("[data-phasing-sweep]")).toBeNull();
+    expect(overviewFace.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
+  });
+
+  it.each([TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE, LANDING_ATTRIBUTE])(
+    "reveals only the resting tint after a face phases out under %s",
+    async (cover) => {
+      const island = useGameStore.getState().gameState!.objects[7];
+      const { container } = render(<PermanentCard objectId={7} />);
+      const card = container.querySelector('[data-permanent-card="7"]')!;
+      card.setAttribute(cover, "");
+
+      await act(async () => {
+        await processRemoteUpdate({
+          state: gameStateFactory.withObjects({
+            ...island, phase_status: { status: "PhasedOut", cause: "Directly" },
+          }).build(),
+          legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+        }, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
+      });
+      act(() => vi.advanceTimersByTime(PHASING_SWEEP_MS / 2));
+      card.removeAttribute(cover);
+      expect(card.querySelector("[data-phased-out]")).not.toBeNull();
+      expect(card.querySelector("[data-phasing-sweep]")).toBeNull();
+    },
+  );
 
   it("sweeps the attachment peek but opens the hidden Aura at rest mid-sweep", async () => {
     const host = gameObjectFactory.land().onBattlefield().withId(7).params({ attachments: [8, 9] }).build();

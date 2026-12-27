@@ -4,20 +4,24 @@ import type { EngineSnapshot, GameEvent, ObjectId } from "../adapter/types.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
+import { LANDING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "./cardTurn.ts";
 import { trackPresentationCue } from "./presentationTail.ts";
 
 export const PHASING_SWEEP_MS = 550;
 
 type Direction = "in" | "out";
+const FACE_VEIL = ".invisible, [data-seat-held], [data-swing-original]";
+// These covers hide the tile's own face, not the faces of its attachment peeks.
+const FACE_COVER = `[${TURNING_ATTRIBUTE}], [${UNPAINTED_ATTRIBUTE}], [${LANDING_ATTRIBUTE}]`;
+
 interface PhaseTarget {
   direction: Direction;
   incarnation: number;
+  faces: WeakSet<Element>;
 }
 
 export interface PhasingCue extends PhaseTarget {
   seq: number;
-  generation: number;
-  rewind: number;
   durationMs: number;
   /** Null while the turn banner owns the beat. */
   startedAt: number | null;
@@ -64,9 +68,11 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
     const isOut = next.phase_status?.status === "PhasedOut";
     if (wasOut === isOut || isOut !== (direction === "out")) continue;
     const incarnation = next.incarnation ?? 0;
-    const face = document.querySelector(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`);
-    if (!face || face.closest(".invisible, [data-seat-held], [data-swing-original]")) continue;
-    targets.set(id, { direction, incarnation });
+    let faces: WeakSet<Element> | undefined;
+    for (const face of document.querySelectorAll(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`)) {
+      if (!face.closest(FACE_VEIL) && !face.matches(FACE_COVER)) (faces ??= new WeakSet()).add(face);
+    }
+    if (faces) targets.set(id, { direction, incarnation, faces });
   }
   if (!targets.size) return;
 
@@ -88,7 +94,7 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
   const banner = turnBannerPaint.getState();
   const cues = new Map<ObjectId, PhasingCue>();
   for (const [id, target] of targets) {
-    cues.set(id, { ...target, seq, generation, rewind, durationMs, startedAt: banner ? null : now });
+    cues.set(id, { ...target, seq, durationMs, startedAt: banner ? null : now });
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;

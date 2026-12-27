@@ -7,7 +7,7 @@ import type { PhasingCue } from "../../../animation/phasingCues.ts";
 import { PhasingDecoration } from "../PhasingDecoration.tsx";
 
 const cue: PhasingCue = {
-  seq: 1, generation: 1, rewind: 0, incarnation: 1, direction: "in",
+  seq: 1, incarnation: 1, direction: "in", faces: new WeakSet(),
   durationMs: 825, startedAt: null,
 };
 
@@ -21,6 +21,17 @@ afterEach(() => {
   cleanup();
   style.remove();
 });
+
+// jsdom does not compute pseudo-element styles. Check the declarations whose
+// selectors match this element's pseudo-element instead.
+function pseudoProperty(element: Element, pseudo: "::before" | "::after", property: string) {
+  return Array.from(style.sheet!.cssRules).reduce((value, rule) => {
+    if (rule.type !== CSSRule.STYLE_RULE) return value;
+    const { selectorText, style } = rule as CSSStyleRule;
+    return selectorText.endsWith(pseudo) && element.matches(selectorText.replaceAll(pseudo, ""))
+      ? style.getPropertyValue(property) || value : value;
+  }, "");
+}
 
 describe("PhasingDecoration", () => {
   it("parks the old tint without a line until phase-in starts, then removes both after it passes", () => {
@@ -59,14 +70,23 @@ describe("PhasingDecoration", () => {
     const picture = card.appendChild(copyTileFace(card));
     const copiedDecoration = picture.firstElementChild!.firstElementChild!;
     expect(getComputedStyle(copiedDecoration).animationName).not.toBe("permanent-phasing-sweep");
-    expect(copiedDecoration).toHaveClass("permanent-phasing-tinted");
+    expect(pseudoProperty(copiedDecoration, "::before", "content")).toBe('""');
+    expect(pseudoProperty(copiedDecoration, "::before", "background")).toContain("var(--color-sky-500)");
+    expect(pseudoProperty(copiedDecoration, "::before", "clip-path")).toBe("");
+    expect(pseudoProperty(copiedDecoration, "::after", "content")).toBe("");
   });
 
-  it("animates the live face with keyframes that move from top to bottom", () => {
+  it.each([
+    ["out", "inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0)"],
+    ["in", "inset(var(--permanent-phasing-progress) 0 0 0)"],
+  ] as const)("moves the line down and clips the tint on phase-%s", (direction, clip) => {
     const { container } = render(<div data-permanent-card="7"><div>
-      <PhasingDecoration phasedOut cue={{ ...cue, direction: "out", startedAt: performance.now() }} />
+      <PhasingDecoration phasedOut={direction === "out"} cue={{ ...cue, direction, startedAt: performance.now() }} />
     </div></div>);
     const sweep = container.querySelector("[data-phasing-sweep]")!;
+    expect(pseudoProperty(sweep, "::before", "clip-path")).toBe(clip);
+    expect(pseudoProperty(sweep, "::after", "content")).toBe('""');
+    expect(pseudoProperty(sweep, "::after", "top")).toBe("var(--permanent-phasing-progress)");
     const name = getComputedStyle(sweep).animationName;
     expect(name).toBe("permanent-phasing-sweep");
     const keyframes = Array.from(style.sheet!.cssRules).find((rule): rule is CSSKeyframesRule =>
