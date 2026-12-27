@@ -321,8 +321,10 @@ fn names_parent_object(filter: &TargetFilter) -> bool {
 /// so a later grant to `SelfRef` cannot take it back (Anzrag's Rampage: "It
 /// gains haste. Return it ..." names the exiled card).
 ///
-/// Only for a chain that is not in a trigger, where the event could be a second
-/// antecedent.
+/// The caller skips printed triggers, whose event could be a second antecedent.
+/// The body of a delayed "whenever ... this turn" ability does reach here: its
+/// "it" is the event's object, which makes the antecedent `Other` (Consuming
+/// Rage).
 pub(super) fn bind_source_antecedent_in_delayed_payload(def: &mut AbilityDefinition) {
     let mut antecedent = Antecedent::Unset;
     let mut next = Some(def);

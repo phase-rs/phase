@@ -5829,8 +5829,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // target head (Tyvar Kell) keeps ParentTarget and no-ops when declined.
     patch_self_ref_head_tap_anaphor(&mut result);
     // CR 608.2c + CR 603.7c: "... Sacrifice it at the beginning of the next end
-    // step" after instructions that name only the source. A trigger's event is a
-    // second possible antecedent, so triggers are left alone.
+    // step" after instructions that name only the source. A printed trigger's
+    // event is a second possible antecedent, so those are left alone.
     if !ir.in_trigger {
         bind_source_antecedent_in_delayed_payload(&mut result);
     }
