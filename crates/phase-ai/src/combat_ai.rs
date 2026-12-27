@@ -2,29 +2,48 @@ use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use engine::ai_support::{adversarial_swarm_witness, SwarmWitnessResult};
+use engine::ai_support::{adversarial_swarm_witness, legal_actions, SwarmWitnessResult};
 use engine::game::combat::{
-    build_declare_attackers_waiting_for, can_block_pair, can_block_pair_with_precomputed,
-    collect_block_restriction_statics, collect_blocker_allowed_statics,
-    collect_blocker_restriction_statics, creatures_not_held_by_defender, AttackTarget,
+    band_members, build_declare_attackers_waiting_for, can_block_pair,
+    can_block_pair_with_precomputed, collect_block_restriction_statics,
+    collect_blocker_allowed_statics, collect_blocker_restriction_statics,
+    creatures_not_held_by_defender, declare_blockers_for_player, has_banding,
+    has_bands_with_other_damage_assignment_group, min_blockers_required_from_precomputed,
+    pending_combat_tax_is_affordable, validate_block_declaration_for_apply, AttackTarget,
     BlockRestrictions, CombatTaxPosture,
 };
 use engine::game::combat_damage::combat_damage_amount;
 use engine::game::commander::commander_lethal_headroom;
 use engine::game::effects::deal_damage::CombatDamageForecast;
+use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::active_trigger_definitions;
 use engine::game::game_object::GameObject;
+use engine::game::haunt::haunted_creature;
+use engine::game::lethal_damage::{combat_lethal_damage_remaining, AssignedThisStep};
 use engine::game::players;
+use engine::game::replacement::{
+    find_applicable_replacements, replace_event, replacement_registry, ReplacementResult,
+};
+use engine::game::triggers::{
+    phase_trigger_scoped_to_turn_of, trigger_definition_functions_in_zone,
+};
 use engine::types::ability::{
-    is_loyalty_ability_cost, AbilityCost, StaticDefinition, TargetFilter, TargetRef,
+    is_loyalty_ability_cost, AbilityCost, DamageKindFilter, OriginConstraint, PlayerFilter,
+    StaticDefinition, TargetFilter, TargetRef, TriggerCondition, TriggerDefinition,
+    ZoneChangeClause,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::format::FormatTopology;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::ProposedEvent;
 use engine::types::statics::StaticMode;
+use engine::types::token_spec::is_aura_subtype;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use engine::util::Deadline;
@@ -2471,7 +2490,922 @@ pub(crate) fn choose_blocker_declaration(
 ) -> GameAction {
     let action =
         choose_blocker_declaration_ungated(state, player, profile, valid_block_targets, features);
-    gate_blocker_declaration(state, player, action)
+    let action = gate_blocker_declaration(state, player, action);
+    drop_idle_gang_blockers(state, player, action)
+}
+
+/// Drop the bodies that a gang on an indestructible attacker without trample does not need.
+/// Lethal damage does not destroy it (CR 702.12b). Under normal combat damage assignment, the
+/// fewest legal blockers already stop its damage from reaching what it attacked (CR 510.1c). The
+/// cheapest ones fill that number, and of the rest the idle ones leave. When the engine refuses a
+/// smaller declaration, because a blocker must block or its partner can't block alone
+/// (CR 509.1b-c), the rest of that gang stays as planned.
+///
+/// Only indestructible in the attacker's `base_keywords` counts. A lord that lends it can
+/// die in this same combat, and then the gang's damage does destroy the attacker. The gang
+/// also stays:
+///
+/// - When a trigger watches the attacker become blocked, because it could give it trample.
+/// - When a delayed trigger is waiting, because it could wait for a body's damage or death
+///   (CR 603.7).
+/// - In front of an attacking band, because its bodies block every creature in the band
+///   (CR 702.22h).
+/// - When "bands with other" lets the defending player divide the attacker's damage.
+///
+/// A single body with banding does that too (CR 702.22j), so the cheapest one stays next to two
+/// or more others, because then one of them can take all the damage. If the gang can take it
+/// all together and survive, or if the engine can't tell, each body that may be able to take a
+/// share of it stays.
+///
+/// A trigger that an opponent controls, such as Stuffy Doll's, can turn the damage of a body
+/// against that opponent. That keeps the body only if it is what makes an opponent lose the game
+/// in this combat, or makes one more of their creatures leave the battlefield. The same goes for
+/// damage that is not all dealt to the attacker, because another creature is dealt it, as with
+/// Palisade Giant (CR 614.9), or something else happens instead, as with Weeping Angel.
+///
+/// A player with a teammate keeps every gang, because the engine may accept a declaration
+/// that the teammate then has to complete (CR 805.10d).
+fn drop_idle_gang_blockers(state: &GameState, player: PlayerId, action: GameAction) -> GameAction {
+    let GameAction::DeclareBlockers { mut assignments } = action else {
+        return action;
+    };
+    let mut attackers: Vec<ObjectId> = assignments.iter().map(|&(_, attacker)| attacker).collect();
+    attackers.sort_unstable();
+    attackers.dedup();
+    attackers.retain(|&id| {
+        let blockers = assignments.iter().filter(|&&(_, target)| target == id);
+        let banded = state.combat.as_ref().is_some_and(|combat| {
+            combat.attackers.iter().any(|info| {
+                info.object_id == id
+                    && info
+                        .band_id
+                        .is_some_and(|band| band_members(combat, band).len() > 1)
+            })
+        });
+        blockers.count() > 1
+            && !banded
+            && state.objects.get(&id).is_some_and(|attacker| {
+                attacker.has_keyword(&Keyword::Indestructible)
+                    && attacker.base_keywords.contains(&Keyword::Indestructible)
+                    && !attacker.has_keyword(&Keyword::Trample)
+            })
+    });
+    if attackers.is_empty()
+        || !state.delayed_triggers.is_empty()
+        || !players::teammates(state, player).is_empty()
+    {
+        return GameAction::DeclareBlockers { assignments };
+    }
+    // The planned blocks, made on a copy: there the engine can answer a trigger's filter that
+    // asks for a blocking creature.
+    let mut planned = state.clone();
+    if declare_blockers_for_player(&mut planned, player, &assignments, &mut Vec::new()).is_err() {
+        return GameAction::DeclareBlockers { assignments };
+    }
+    attackers.retain(|&id| {
+        !functioning_triggers(&planned).any(|(source, trigger)| {
+            matches!(
+                gang_cue(trigger),
+                GangCue::BecomesBlocked | GangCue::BlocksOrBecomesBlocked
+            ) && assignments
+                .iter()
+                .filter(|&&(_, target)| target == id)
+                .any(|&(body, _)| trigger_watches(&planned, source, trigger, id, body))
+        })
+    });
+    let restrictions = BlockRestrictions::from_statics(state);
+    let mut damage = CombatDamageForecast::new(state);
+    // The shares of a gang with banding have their own allowance, so that they don't use up the
+    // combats that `gain_from_block` may need.
+    let mut shares = CombatDamageForecast::new(state);
+    for attacker in attackers {
+        let mut gang: Vec<(ObjectId, f64)> = assignments
+            .iter()
+            .filter(|&&(_, target)| target == attacker)
+            .map(|&(blocker, _)| (blocker, evaluate_creature(state, blocker)))
+            .collect();
+        let bodies: Vec<ObjectId> = gang.iter().map(|&(blocker, _)| blocker).collect();
+        let floor = min_blockers_required_from_precomputed(state, attacker, &restrictions);
+        let excess = gang.len().saturating_sub(floor as usize);
+        if excess == 0 || has_bands_with_other_damage_assignment_group(state, &bodies) {
+            continue;
+        }
+        gang.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let banding = gang
+            .iter()
+            .rev()
+            .map(|&(blocker, _)| blocker)
+            .find(|&id| has_banding(state, id));
+        let sharing = match banding {
+            Some(_) => bodies_that_share_damage(state, &mut shares, &bodies, attacker),
+            None => Vec::new(),
+        };
+        let mut idle: Vec<ObjectId> = gang
+            .into_iter()
+            .take(excess)
+            .map(|(blocker, _)| blocker)
+            .filter(|&id| {
+                !sharing.contains(&id)
+                    && blocker_is_idle(&planned, &mut damage, &assignments, id, attacker)
+            })
+            .collect();
+        if idle.is_empty() {
+            continue;
+        }
+        // The cheapest body with banding is the last one to go.
+        idle.sort_by_key(|&id| Some(id) == banding);
+        // Whether some damage of the gang may not be dealt to the attacker.
+        let diverted = bodies.iter().any(|&body| {
+            combat_damage_recipient(&planned, body, attacker) != Some(TargetRef::Object(attacker))
+        });
+        // What `assignments` gains, if it is known already.
+        let mut gained = None;
+        for blocker in idle {
+            let mut smaller = assignments.clone();
+            smaller.retain(|&pair| pair != (blocker, attacker));
+            let left = smaller.iter().filter(|&&(_, target)| target == attacker);
+            if Some(blocker) == banding && left.count() > 1 {
+                break;
+            }
+            if validate_block_declaration_for_apply(state, player, &smaller).is_err() {
+                break;
+            }
+            let watched = functioning_triggers(&planned).any(|(source, trigger)| {
+                source.controller != player
+                    && !matches!(gang_cue(trigger), GangCue::Later)
+                    && trigger_notices_body(
+                        &planned,
+                        &assignments,
+                        source,
+                        trigger,
+                        blocker,
+                        attacker,
+                    )
+            });
+            let known = gained.take();
+            if watched || diverted {
+                let all = known
+                    .unwrap_or_else(|| gain_from_block(state, &mut damage, player, &assignments));
+                if all > BlockGain::default() {
+                    let fewer = gain_from_block(state, &mut damage, player, &smaller);
+                    gained = Some(all.max(fewer));
+                    if fewer < all {
+                        continue;
+                    }
+                }
+            }
+            assignments = smaller;
+        }
+    }
+    GameAction::DeclareBlockers { assignments }
+}
+
+/// Whether `blocker` is known to add nothing to a gang on an indestructible attacker. It
+/// adds something if its damage is dealt as -1/-1 counters (CR 120.3d) or if it has lifelink
+/// (CR 702.15b). It may also add something if the attacker puts -1/-1 counters on it, because a
+/// trigger could look for them, if any effect prevents or turns into something else the damage it
+/// is dealt, if one with a limit redirects all of it, or if a player would have to choose which
+/// effect applies first to that damage (CR 616.1). An effect that only changes the amount of that
+/// damage, or redirects it without a limit, doesn't count. Effects that prevent, redirect or
+/// replace the damage that the blocker deals aren't read here: [`gain_from_block`] says what comes
+/// of them.
+///
+/// It also counts as adding something if a trigger that its controller controls could notice it.
+/// Such a trigger may still give nothing: its effect, the amount of damage it asks for, how
+/// often it can trigger and most of its conditions aren't read.
+fn blocker_is_idle(
+    planned: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
+    assignments: &[(ObjectId, ObjectId)],
+    blocker: ObjectId,
+    attacker: ObjectId,
+) -> bool {
+    let Some(object) = planned.objects.get(&blocker) else {
+        return false;
+    };
+    if combat_damage_recipient(planned, attacker, blocker).is_none()
+        || object.has_keyword(&Keyword::Lifelink)
+        || damage.results_in_counters(blocker, &TargetRef::Object(attacker), None) != Some(false)
+        || damage.results_in_counters(attacker, &TargetRef::Object(blocker), None) != Some(false)
+    {
+        return false;
+    }
+    !functioning_triggers(planned).any(|(source, trigger)| {
+        source.controller == object.controller
+            && trigger_notices_body(planned, assignments, source, trigger, blocker, attacker)
+    })
+}
+
+/// Whether `trigger` works in this turn and could notice that `blocker` is in a gang on
+/// `attacker`. By its [`GangCue`]:
+///
+/// - `Blocks`, `BlocksOrBecomesBlocked`, `DealsDamage`, `TakesDamage` and `Leaves` do if they
+///   watch this creature. They also do if their source is a declared blocker that they watch,
+///   because its effect could count the others.
+/// - `DealsDamage` and `TakesDamage` also do if they watch the attacker, and `Leaves` if it
+///   watches an Aura attached to this creature (CR 704.5m) that isn't bestowed (CR 702.103f).
+/// - `HauntedDeath` does if this creature is the haunted one and could die, which it can't if it
+///   would go somewhere else (CR 700.4). `Later` always does.
+fn trigger_notices_body(
+    planned: &GameState,
+    assignments: &[(ObjectId, ObjectId)],
+    source: &GameObject,
+    trigger: &TriggerDefinition,
+    blocker: ObjectId,
+    attacker: ObjectId,
+) -> bool {
+    let (controller, active) = (source.controller, planned.active_player);
+    let other_turn = controller != active && trigger.condition.as_ref().is_some_and(needs_own_turn);
+    if other_turn || !phase_trigger_scoped_to_turn_of(planned, trigger, controller, active) {
+        return false;
+    }
+    let watches = |body, opposite| trigger_watches(planned, source, trigger, body, opposite);
+    let noticed = || {
+        watches(blocker, attacker)
+            || assignments
+                .iter()
+                .any(|&(body, opposite)| body == source.id && watches(body, opposite))
+    };
+    match gang_cue(trigger) {
+        // `drop_idle_gang_blockers` keeps the whole gang if one watches the attacker.
+        GangCue::BecomesBlocked | GangCue::Unrelated => false,
+        GangCue::Blocks | GangCue::BlocksOrBecomesBlocked => noticed(),
+        GangCue::DealsDamage | GangCue::TakesDamage => noticed() || watches(attacker, blocker),
+        GangCue::Leaves => {
+            let attached = planned.objects.get(&blocker);
+            let mut auras = attached
+                .into_iter()
+                .flat_map(|object| &object.attachments)
+                .filter(|id| {
+                    planned.objects.get(id).is_some_and(|aura| {
+                        is_aura_subtype(&aura.card_types.subtypes) && aura.bestow_form.is_none()
+                    })
+                });
+            noticed() || auras.any(|&id| watches(id, attacker))
+        }
+        GangCue::HauntedDeath => {
+            haunted_creature(planned, source.id) == Some(blocker)
+                && zone_after_death(planned, blocker).is_none_or(|zone| zone == Zone::Graveyard)
+        }
+        GangCue::Later => true,
+    }
+}
+
+/// The order in which an opponent puts its triggers on the stack (CR 603.3b).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TriggerOrder {
+    /// The first one that the engine offers.
+    First,
+    /// The last one that the engine offers, which is the opposite.
+    Last,
+}
+
+/// What an opponent does with its effects that say "you may".
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OptionalEffects {
+    Accept,
+    Decline,
+}
+
+/// What a declaration of blockers gains in this combat. A gain in the first field is worth more
+/// than any in the second.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct BlockGain {
+    /// How many opponents lose the game (CR 704.5a).
+    opponents_beaten: usize,
+    /// How many of the opponents' creatures leave the battlefield.
+    creatures_removed: usize,
+}
+
+/// What `player` gains in this combat if it declares `assignments`. The engine plays combat out on
+/// a copy for each [`TriggerOrder`] and each choice of [`OptionalEffects`], so it is the engine
+/// that works out who is dealt damage and how much. The lowest gain counts, because the opponents
+/// choose what suits them.
+///
+/// Nothing is gained if `player` loses too, if a copy doesn't get to the end of combat damage, or
+/// if `damage` allows no more copies.
+fn gain_from_block(
+    state: &GameState,
+    damage: &mut CombatDamageForecast<'_>,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> BlockGain {
+    let mut lowest: Option<BlockGain> = None;
+    for order in [TriggerOrder::First, TriggerOrder::Last] {
+        for optional in [OptionalEffects::Accept, OptionalEffects::Decline] {
+            let played = damage
+                .reserve_projection()
+                .and_then(|()| play_out_block(state, player, assignments, order, optional))
+                .filter(|board| players::is_alive(board, player));
+            let Some(board) = played else {
+                return BlockGain::default();
+            };
+            let opponents = players::opponents(state, player);
+            let beaten = opponents
+                .iter()
+                .filter(|&&seat| !players::is_alive(&board, seat));
+            let removed = state.battlefield.iter().filter(|&id| {
+                let creature = state.objects.get(id).is_some_and(|object| {
+                    opponents.contains(&object.controller)
+                        && object.card_types.core_types.contains(&CoreType::Creature)
+                });
+                creature && !board.battlefield.contains(id)
+            });
+            let gain = BlockGain {
+                opponents_beaten: beaten.count(),
+                creatures_removed: removed.count(),
+            };
+            if gain == BlockGain::default() {
+                return gain;
+            }
+            lowest = Some(lowest.map_or(gain, |lowest| lowest.min(gain)));
+        }
+    }
+    lowest.unwrap_or_default()
+}
+
+/// `state` after the combat damage, if `player` declares `assignments` and every player passes
+/// priority (CR 117.4). `player` pays a block tax if it can. The opponents aim at `player` if
+/// they can, and use their triggers as `order` and `optional` say. Nobody aims at itself if it
+/// can aim at something else. Any other prompt gets its first legal answer, so the players that
+/// have yet to declare blockers don't block unless they must.
+fn play_out_block(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    order: TriggerOrder,
+    optional: OptionalEffects,
+) -> Option<GameState> {
+    let damage_is_done = |board: &GameState| match &board.waiting_for {
+        WaitingFor::GameOver { .. } => true,
+        WaitingFor::Priority { .. } => {
+            let combat = board.combat.as_ref();
+            board.stack.is_empty() && combat.is_none_or(|combat| combat.regular_damage_done)
+        }
+        _ => false,
+    };
+    let mut declaration = Some(GameAction::DeclareBlockers {
+        assignments: assignments.to_vec(),
+    });
+    let choose = |board: &GameState, prompt: &WaitingFor| {
+        let chooser = prompt.acting_player();
+        let opposes = chooser != Some(player);
+        let mut answers = legal_actions(board);
+        answers.sort_by_key(|answer| match answer {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(seat)),
+            } if chooser == Some(*seat) => 2,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(seat)),
+            } if *seat == player => 0,
+            GameAction::DecideOptionalEffect { accept } if opposes => {
+                i32::from(*accept != (optional == OptionalEffects::Accept))
+            }
+            _ => 1,
+        });
+        let last = opposes && order == TriggerOrder::Last;
+        if last && matches!(prompt, WaitingFor::OrderTriggers { .. }) {
+            return answers.pop();
+        }
+        answers.into_iter().next()
+    };
+    let answer = |board: &GameState| {
+        declaration.take().or_else(|| match &board.waiting_for {
+            WaitingFor::Priority { .. } => Some(GameAction::PassPriority),
+            WaitingFor::CombatTaxPayment { player: payer, .. } if *payer == player => {
+                Some(GameAction::PayCombatTax {
+                    accept: pending_combat_tax_is_affordable(board),
+                })
+            }
+            prompt => choose(board, prompt),
+        })
+    };
+    manland::settle(state.clone(), damage_is_done, answer)
+}
+
+/// The creatures in `gang` that may be able to take a share of `attacker`'s combat damage, if their
+/// controller can divide it so that all of them survive, or if a [`damage_survived`] is unknown.
+/// None of them if some have to die.
+///
+/// They take it one after another on the same board, so what one of them uses up of a shield is
+/// gone for the others (CR 615.7). The shares of both hits of an attacker with double strike are
+/// added up, without looking at how much of each hit they are.
+fn bodies_that_share_damage(
+    state: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
+    gang: &[ObjectId],
+    attacker: ObjectId,
+) -> Vec<ObjectId> {
+    let needed = combat_hits(state, attacker).map_or(0, |(amount, hits)| amount * hits);
+    let mut board = state.clone();
+    let shares: Vec<(ObjectId, Option<u32>)> = gang
+        .iter()
+        .map(|&id| (id, damage_survived(&mut board, forecast, id, attacker)))
+        .collect();
+    let survived = shares.iter().filter_map(|&(_, share)| share);
+    if survived.fold(0, u32::saturating_add) < needed
+        && shares.iter().all(|(_, share)| share.is_some())
+    {
+        return Vec::new();
+    }
+    let sharing = shares.into_iter().filter(|&(_, share)| share != Some(0));
+    sharing.map(|(id, _)| id).collect()
+}
+
+/// The combat damage that `creature` assigns in one hit, which is its power (CR 510.1a) unless an
+/// effect says otherwise (CR 613.11), and how many hits it has: with double strike it has two
+/// (CR 702.4b).
+fn combat_hits(state: &GameState, creature: ObjectId) -> Option<(u32, u32)> {
+    let object = state.objects.get(&creature)?;
+    let hits = 1 + u32::from(object.has_keyword(&Keyword::DoubleStrike));
+    Some((combat_damage_amount(object), hits))
+}
+
+/// How much of `attacker`'s combat damage `body` can be assigned on `board` and survive. Each hit
+/// gives it the greatest share that it survives after the hits before (CR 702.4b). `board` keeps
+/// what those shares use up of the effects on them, such as part of a shield (CR 615.7), but not
+/// the damage. There is no limit if the body is indestructible. `None` if it depends on a share
+/// that [`damage_after_effects`] doesn't know. An effect that would replace its destruction isn't
+/// read.
+///
+/// It assumes that a greater share isn't dealt less, so each try halves what is left.
+fn damage_survived(
+    board: &mut GameState,
+    forecast: &mut CombatDamageForecast<'_>,
+    body: ObjectId,
+    attacker: ObjectId,
+) -> Option<u32> {
+    let target = board.objects.get(&body)?;
+    let source = board.objects.get(&attacker)?;
+    if target.has_keyword(&Keyword::Indestructible) {
+        return Some(u32::MAX);
+    }
+    let (amount, hits) = combat_hits(board, attacker)?;
+    let deathtouch = source.has_keyword(&Keyword::Deathtouch);
+    let none = AssignedThisStep::default();
+    let mut lethal = combat_lethal_damage_remaining(board, body, deathtouch, none);
+    let mut survived = 0;
+    for _ in 0..hits {
+        // The greatest share that it is known to survive, and the least one that it isn't.
+        let (mut share, mut limit) = (0, amount + 1);
+        // Whether it is known to die from `limit`, or `limit` is more than the attacker assigns.
+        let mut limited = true;
+        let (mut dealt, mut after) = (0, None);
+        let mut next = amount;
+        while next > share {
+            match damage_after_effects(board, forecast, attacker, body, next) {
+                Some(hit) if hit.0 < lethal => {
+                    share = next;
+                    (dealt, after) = hit;
+                }
+                hit => {
+                    limit = next;
+                    limited = hit.is_some();
+                }
+            }
+            next = share + (limit - share) / 2;
+        }
+        if !limited {
+            return None;
+        }
+        survived += share;
+        lethal -= dealt;
+        if let Some(after) = after {
+            *board = after;
+        }
+    }
+    Some(survived)
+}
+
+/// How much of `amount` combat damage from `source` to the creature `target` is left after the
+/// effects that change or prevent it, and the board after them if there are any. Damage that is
+/// redirected whole, as by Palisade Giant, still counts (CR 614.9), but not what an effect with a
+/// limit redirects, such as Harm's Way. `None` if a player would have to choose which effect
+/// applies first (CR 616.1), if one of them also does something else (CR 615.5), as with Test of
+/// Faith, or if `forecast` allows no more probes.
+fn damage_after_effects(
+    board: &GameState,
+    forecast: &mut CombatDamageForecast<'_>,
+    source: ObjectId,
+    target: ObjectId,
+    amount: u32,
+) -> Option<(u32, Option<GameState>)> {
+    let hit = combat_hit(board, source, target, amount);
+    if find_applicable_replacements(board, &hit, replacement_registry()).is_empty() {
+        return Some((amount, None));
+    }
+    forecast.reserve_projection()?;
+    let mut after = board.clone();
+    let left = match replace_event(&mut after, hit, &mut Vec::new()) {
+        ReplacementResult::Execute(ProposedEvent::Damage { amount, .. }) => amount,
+        ReplacementResult::Prevented => 0,
+        ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => return None,
+    };
+    (!after.has_post_replacement_drain()).then_some((left, Some(after)))
+}
+
+/// Who is dealt `source`'s combat damage if it assigns it all to the creature `target`, in
+/// whatever amount. `None` if an effect prevents some of it or turns it into something else, if one
+/// with a limit redirects all of it, or if a player would have to choose which effect applies
+/// first (CR 616.1).
+fn combat_damage_recipient(
+    state: &GameState,
+    source: ObjectId,
+    target: ObjectId,
+) -> Option<TargetRef> {
+    let amount = combat_hits(state, source).map_or(1, |(amount, _)| amount.max(1));
+    let hit = combat_hit(state, source, target, amount);
+    if find_applicable_replacements(state, &hit, replacement_registry()).is_empty() {
+        return Some(TargetRef::Object(target));
+    }
+    let mut events = Vec::new();
+    let result = replace_event(&mut state.clone(), hit, &mut events);
+    let prevented = |event: &GameEvent| matches!(event, GameEvent::DamagePrevented { .. });
+    match result {
+        ReplacementResult::Execute(ProposedEvent::Damage { target, .. })
+            if !events.iter().any(prevented) =>
+        {
+            Some(target)
+        }
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => None,
+    }
+}
+
+/// `source` would deal `amount` combat damage to the creature `target`. Some shields work only
+/// against the source that was chosen for them (CR 609.7a), so it says which object it is.
+fn combat_hit(state: &GameState, source: ObjectId, target: ObjectId, amount: u32) -> ProposedEvent {
+    let incarnation = state.objects.get(&source).map(|object| object.incarnation);
+    ProposedEvent::Damage {
+        source_id: source,
+        target: TargetRef::Object(target),
+        amount,
+        is_combat: true,
+        source_name: None,
+        source_incarnation: incarnation,
+        applied: HashSet::new(),
+    }
+}
+
+/// Whether `condition` holds only in the turn of the trigger's controller.
+fn needs_own_turn(condition: &TriggerCondition) -> bool {
+    match condition {
+        TriggerCondition::DuringPlayersTurn { player } => *player == PlayerFilter::Controller,
+        TriggerCondition::EventTime { condition } => needs_own_turn(condition),
+        _ => false,
+    }
+}
+
+/// How a gang on an indestructible attacker can set off a trigger.
+enum GangCue {
+    /// A creature blocks.
+    Blocks,
+    /// The attacker becomes blocked.
+    BecomesBlocked,
+    /// Either of those two.
+    BlocksOrBecomesBlocked,
+    /// A creature deals damage.
+    DealsDamage,
+    /// A creature is dealt damage, or that damage removes counters from it.
+    TakesDamage,
+    /// A permanent leaves the battlefield.
+    Leaves,
+    /// The creature that the source haunts dies (CR 702.55c).
+    HauntedDeath,
+    /// It triggers at a later time, whatever the gang does, and it could count the creatures
+    /// that died.
+    Later,
+    /// The gang can't set it off, or only through another trigger or a lifelink that is
+    /// judged on its own, or its effect is no reason to keep a body.
+    Unrelated,
+}
+
+/// The [`GangCue`] of a trigger. No arm is a wildcard, so that a new [`TriggerMode`] doesn't
+/// compile until someone decides whether a gang can set it off.
+fn gang_cue(trigger: &TriggerDefinition) -> GangCue {
+    match &trigger.mode {
+        TriggerMode::Blocks | TriggerMode::BlockersDeclared | TriggerMode::AttacksOrBlocks => {
+            GangCue::Blocks
+        }
+        TriggerMode::BecomesBlocked
+        | TriggerMode::AttackerBlocked
+        | TriggerMode::AttackerBlockedOnce
+        | TriggerMode::AttackerBlockedByCreature => GangCue::BecomesBlocked,
+        TriggerMode::BlocksOrBecomesBlocked => GangCue::BlocksOrBecomesBlocked,
+
+        // CR 120.2a: blockers and attackers deal combat damage.
+        TriggerMode::DamageDone
+        | TriggerMode::DamageDoneOnce
+        | TriggerMode::DamageAll
+        | TriggerMode::DamageDealtOnce
+        | TriggerMode::ExcessDamage
+        | TriggerMode::DamageReceived
+        | TriggerMode::DamagePreventedOnce
+        | TriggerMode::ExcessDamageAll
+            if trigger.damage_kind == DamageKindFilter::NoncombatOnly =>
+        {
+            GangCue::Unrelated
+        }
+        TriggerMode::DamageDone
+        | TriggerMode::DamageDoneOnce
+        | TriggerMode::DamageAll
+        | TriggerMode::DamageDealtOnce
+        | TriggerMode::ExcessDamage => GangCue::DealsDamage,
+        TriggerMode::DamageReceived
+        | TriggerMode::DamagePreventedOnce
+        | TriggerMode::ExcessDamageAll => GangCue::TakesDamage,
+        // The engine sets it off only for damage to a player, and one more blocker doesn't
+        // change that.
+        TriggerMode::DamageDoneOnceByController => GangCue::Unrelated,
+
+        // Combat damage puts counters on a blocker only if it is dealt as counters or if an
+        // effect prevents or replaces it, and `blocker_is_idle` keeps the body without this.
+        TriggerMode::CounterAdded
+        | TriggerMode::CounterAddedOnce
+        | TriggerMode::CounterAddedAll
+        | TriggerMode::CounterTypeAddedAll => GangCue::Unrelated,
+        // Damage to a creature removes no other counters: only loyalty, if it is also a
+        // planeswalker (CR 120.3c), and shield counters (CR 122.1c). If an effect prevents the
+        // damage and removes others, such as Protean Hydra's, `blocker_is_idle` keeps the body.
+        TriggerMode::CounterRemoved | TriggerMode::CounterRemovedOnce
+            if trigger.counter_filter.as_ref().is_some_and(|filter| {
+                !matches!(
+                    filter.counter_type,
+                    CounterType::Loyalty | CounterType::Shield
+                )
+            }) =>
+        {
+            GangCue::Unrelated
+        }
+        TriggerMode::CounterRemoved | TriggerMode::CounterRemovedOnce => GangCue::TakesDamage,
+
+        TriggerMode::ChangesZone
+        | TriggerMode::ChangesZoneAll
+        | TriggerMode::LeavesBattlefield
+        | TriggerMode::Destroyed
+        | TriggerMode::Exiled => GangCue::Leaves,
+        TriggerMode::HauntedCreatureDies => GangCue::HauntedDeath,
+
+        // `Immediate` and `Always` match any event.
+        TriggerMode::Phase
+        | TriggerMode::TurnBegin
+        | TriggerMode::Immediate
+        | TriggerMode::Always => GangCue::Later,
+
+        // An Equipment that loses its host this way only destroys or sacrifices that host.
+        TriggerMode::Unattach => GangCue::Unrelated,
+        // A body that dies can end its control of a permanent, which is no gain.
+        TriggerMode::ChangesController { .. } => GangCue::Unrelated,
+        // A state that a dead body can bring about, such as "you control no creatures", only
+        // makes its source be sacrificed.
+        TriggerMode::StateCondition => GangCue::Unrelated,
+        // The engine never sets these off.
+        TriggerMode::AsSetInMotion | TriggerMode::Unknown(_) => GangCue::Unrelated,
+        // Only the half on entering. The engine adds the other as `HauntedCreatureDies`.
+        TriggerMode::EntersOrHauntedCreatureDies => GangCue::Unrelated,
+
+        TriggerMode::SpellCast
+        | TriggerMode::SpellCopy
+        | TriggerMode::SpellCastOrCopy
+        | TriggerMode::AbilityCast
+        | TriggerMode::AbilityResolves
+        | TriggerMode::AbilityTriggered { .. }
+        | TriggerMode::SpellAbilityCast
+        | TriggerMode::SpellAbilityCopy
+        | TriggerMode::Countered
+        | TriggerMode::Attacks
+        | TriggerMode::AttackersDeclared
+        | TriggerMode::YouAttack
+        | TriggerMode::YouAttackUnblocked
+        | TriggerMode::AttackersDeclaredOneTarget
+        | TriggerMode::AttackerUnblocked
+        | TriggerMode::AttackerUnblockedOnce
+        | TriggerMode::CounterPlayerAddedAll
+        | TriggerMode::Sacrificed
+        | TriggerMode::SacrificedOnce
+        | TriggerMode::Taps
+        | TriggerMode::TapsForMana
+        | TriggerMode::TapAll
+        | TriggerMode::Untaps
+        | TriggerMode::UntapAll
+        | TriggerMode::BecomesTarget
+        | TriggerMode::BecomesTargetOnce
+        | TriggerMode::Drawn
+        | TriggerMode::Discarded
+        | TriggerMode::DiscardedAll
+        | TriggerMode::Milled
+        | TriggerMode::MilledOnce
+        | TriggerMode::MilledAll
+        | TriggerMode::Revealed
+        | TriggerMode::Shuffled
+        | TriggerMode::LifeGained
+        | TriggerMode::LifeLost
+        | TriggerMode::LifeLostAll
+        | TriggerMode::LifeChanged
+        | TriggerMode::PayLife
+        | TriggerMode::PayCumulativeUpkeep
+        | TriggerMode::PayEcho
+        | TriggerMode::TokenCreated
+        | TriggerMode::TokenCreatedOnce
+        | TriggerMode::TurnFaceUp
+        | TriggerMode::Transformed
+        | TriggerMode::PhaseIn
+        | TriggerMode::PhaseOut
+        | TriggerMode::PhaseOutAll
+        | TriggerMode::NewGame
+        | TriggerMode::BecomeMonarch
+        | TriggerMode::TakesInitiative
+        | TriggerMode::LosesGame
+        | TriggerMode::Championed
+        | TriggerMode::Exerted
+        | TriggerMode::Crewed
+        | TriggerMode::Crews
+        | TriggerMode::Saddled
+        | TriggerMode::Saddles
+        | TriggerMode::SaddlesOrCrews
+        | TriggerMode::Cycled
+        | TriggerMode::CycledOrDiscarded
+        | TriggerMode::NinjutsuActivated
+        | TriggerMode::KeywordAbilityActivated(_)
+        | TriggerMode::AbilityActivated
+        | TriggerMode::LoyaltyAbilityActivated
+        | TriggerMode::Evolve
+        | TriggerMode::Evolved
+        | TriggerMode::GotchaSaid
+        | TriggerMode::Touched
+        | TriggerMode::Explored { .. }
+        | TriggerMode::Exploited
+        | TriggerMode::Enlisted
+        | TriggerMode::ManaAdded
+        | TriggerMode::ManaAbilityProduced
+        | TriggerMode::ManaExpend
+        | TriggerMode::LandPlayed
+        | TriggerMode::PlayCard
+        | TriggerMode::Attached
+        | TriggerMode::Adapt
+        | TriggerMode::Connives
+        | TriggerMode::Foretell
+        | TriggerMode::Investigated
+        | TriggerMode::DungeonCompleted
+        | TriggerMode::RoomEntered
+        | TriggerMode::PlanarDice
+        | TriggerMode::Planeswalked { .. }
+        | TriggerMode::ChaosEnsues
+        | TriggerMode::RolledDie
+        | TriggerMode::RolledDieOnce
+        | TriggerMode::FlippedCoin
+        | TriggerMode::Clashed
+        | TriggerMode::DayTimeChanges
+        | TriggerMode::ClassLevelGained
+        | TriggerMode::Copied
+        | TriggerMode::ConjureAll
+        | TriggerMode::Vote
+        | TriggerMode::BecomeRenowned
+        | TriggerMode::BecomeMonstrous
+        | TriggerMode::Proliferate
+        | TriggerMode::RingTemptsYou
+        | TriggerMode::Surveil
+        | TriggerMode::Scry
+        | TriggerMode::PlayerPerformedAction
+        | TriggerMode::Fight
+        | TriggerMode::FightOnce
+        | TriggerMode::Abandoned
+        | TriggerMode::CaseSolved
+        | TriggerMode::ClaimPrize
+        | TriggerMode::CollectEvidence
+        | TriggerMode::CommitCrime
+        | TriggerMode::CrankContraption
+        | TriggerMode::Devoured
+        | TriggerMode::Discover
+        | TriggerMode::Forage
+        | TriggerMode::FullyUnlock
+        | TriggerMode::GiveGift
+        | TriggerMode::ManifestDread
+        | TriggerMode::Mentored
+        | TriggerMode::Mutates
+        | TriggerMode::SearchedLibrary
+        | TriggerMode::SeekAll
+        | TriggerMode::SetInMotion
+        | TriggerMode::Specializes
+        | TriggerMode::Stationed
+        | TriggerMode::Trains
+        | TriggerMode::UnlockDoor
+        | TriggerMode::VisitAttraction
+        | TriggerMode::BecomesCrewed
+        | TriggerMode::BecomesPlotted
+        | TriggerMode::BecomesSaddled
+        | TriggerMode::EntersOrAttacks
+        | TriggerMode::Airbend
+        | TriggerMode::Earthbend
+        | TriggerMode::Firebend
+        | TriggerMode::Waterbend
+        | TriggerMode::ElementalBend
+        | TriggerMode::FinalSagaChapterAbility { .. } => GangCue::Unrelated,
+    }
+}
+
+/// Every trigger that functions from the zone its source is in, such as an emblem's (CR 114.4),
+/// and every one of a permanent that is about something leaving the battlefield. The
+/// permanent's own "dies" trigger lists the graveyard as its zone.
+fn functioning_triggers(
+    state: &GameState,
+) -> impl Iterator<Item = (&GameObject, &TriggerDefinition)> {
+    state.objects.values().flat_map(move |source| {
+        active_trigger_definitions(state, source)
+            .map(|active| active.definition)
+            .filter(|trigger| {
+                trigger_definition_functions_in_zone(trigger, source.zone)
+                    || source.zone == Zone::Battlefield
+                        && matches!(gang_cue(trigger), GangCue::Leaves)
+            })
+            .map(move |trigger| (source, trigger))
+    })
+}
+
+/// Whether `trigger` would see `subject` block, become blocked, deal or be dealt damage, or
+/// die, whichever its [`GangCue`] is. `opposite` is the creature that `subject` blocks or is
+/// blocked by. A trigger without a filter counts as one that watches every object. A
+/// face-down creature is judged by its face-down characteristics.
+fn trigger_watches(
+    state: &GameState,
+    source: &GameObject,
+    trigger: &TriggerDefinition,
+    subject: ObjectId,
+    opposite: ObjectId,
+) -> bool {
+    let context = FilterContext::from_source(state, source.id);
+    let fits =
+        |id: ObjectId, filter: &TargetFilter| matches_target_filter(state, id, filter, &context);
+    let card = trigger.valid_card.as_ref();
+    let target = trigger.valid_target.as_ref();
+    match gang_cue(trigger) {
+        // `valid_target` is the creature on the other side of the block. A player there is a
+        // target of the effect.
+        GangCue::Blocks | GangCue::BecomesBlocked | GangCue::BlocksOrBecomesBlocked => {
+            card.is_none_or(|filter| fits(subject, filter))
+                && target.is_none_or(|filter| filter.is_player_scope() || fits(opposite, filter))
+        }
+        // `valid_target` is what is dealt the damage, and that is never a player here.
+        GangCue::DealsDamage => {
+            let dealer = trigger.valid_source.as_ref();
+            dealer.is_none_or(|filter| fits(subject, filter))
+                && target.is_none_or(|filter| !filter.is_player_scope() && fits(opposite, filter))
+        }
+        // Without `valid_card`, `valid_target` is the player that is dealt the damage.
+        GangCue::TakesDamage => {
+            card.map_or_else(|| target.is_none(), |filter| fits(subject, filter))
+        }
+        GangCue::Leaves => {
+            // The engine's `zone_change_origin`, private to that crate, reads the origin like
+            // this. Its default for `LeavesBattlefield` makes no difference here.
+            let scalar = [ZoneChangeClause {
+                origin: match trigger.origin {
+                    _ if !trigger.origin_zones.is_empty() => {
+                        OriginConstraint::OneOf(trigger.origin_zones.clone())
+                    }
+                    Some(zone) => OriginConstraint::Equals(zone),
+                    None => OriginConstraint::Any,
+                },
+                destination: match trigger.mode {
+                    TriggerMode::Exiled => Some(Zone::Exile),
+                    _ => trigger.destination,
+                },
+                destination_constraint: trigger.destination_constraint.clone(),
+                valid_card: trigger.valid_card.clone(),
+            }];
+            let clauses = match trigger.zone_change_clauses.as_slice() {
+                [] => scalar.as_slice(),
+                clauses => clauses,
+            };
+            let functions = trigger_definition_functions_in_zone(trigger, source.zone);
+            (functions || subject == source.id)
+                && clauses.iter().any(|clause| {
+                    let card = clause.valid_card.as_ref();
+                    clause.origin.matches_from(&Some(Zone::Battlefield))
+                        && card.is_none_or(|filter| fits(subject, filter))
+                        && zone_after_death(state, subject).is_none_or(|zone| {
+                            clause
+                                .destination
+                                .is_none_or(|destination| destination == zone)
+                                && clause.destination_constraint.matches_from(&Some(zone))
+                        })
+                })
+        }
+        GangCue::HauntedDeath | GangCue::Later | GangCue::Unrelated => false,
+    }
+}
+
+/// The zone that `permanent` would go to if it died now, such as exile if its owner's
+/// opponent controls Leyline of the Void. `None` if a player would have to choose.
+fn zone_after_death(state: &GameState, permanent: ObjectId) -> Option<Zone> {
+    let death = ProposedEvent::zone_change(permanent, Zone::Battlefield, Zone::Graveyard, None);
+    match replace_event(&mut state.clone(), death, &mut Vec::new()) {
+        ReplacementResult::Execute(ProposedEvent::ZoneChange { to, .. }) => Some(to),
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => None,
+    }
 }
 
 /// CodeRabbit round-4 Q5: the heuristic can propose a declaration the
