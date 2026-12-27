@@ -44,6 +44,9 @@ const PULL_FROM_ETERNITY: &str = "Put target face-up exiled card into its owner'
 const MURDER: &str = "Destroy target creature.";
 const TOLARIAN_WINDS: &str = "Discard all the cards in your hand, then draw that many cards.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
+const PSYCHIC_INTRUSION: &str = "Target opponent reveals their hand. You choose a nonland card from that player's graveyard or hand and exile it. You may cast that card for as long as it remains exiled, and you may spend mana as though it were mana of any color to cast that spell.";
+const BAMBOOZLE: &str = "Target player reveals the top four cards of their library. You choose two of those cards and put them into that player's graveyard. Put the rest on top of their library in any order.";
+const SLIP_OUT_THE_BACK: &str = "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)";
 
 fn three_players() -> GameScenario {
     let mut scenario = GameScenario::new_n_player(3, 7);
@@ -218,6 +221,7 @@ struct Godsend {
     /// Not in combat.
     idle: ObjectId,
     cloudshift: ObjectId,
+    slip_out: ObjectId,
     unsummon: [ObjectId; 3],
     theft: ObjectId,
 }
@@ -226,6 +230,12 @@ struct Godsend {
 /// protection from white, and another attacker by a fourth. Godsend's trigger is
 /// on the stack.
 fn godsend_blocked_by_three() -> Godsend {
+    godsend_blocked_by_three_owned_by([P1; 3])
+}
+
+/// The same board with the bearer's blockers, all controlled by P1, owned by
+/// `owners`.
+fn godsend_blocked_by_three_owned_by(owners: [PlayerId; 3]) -> Godsend {
     let mut scenario = three_players();
     let godsend = scenario
         .add_artifact_from_oracle(P0, "Godsend", GODSEND)
@@ -237,17 +247,25 @@ fn godsend_blocked_by_three() -> Godsend {
     let other_attacker = scenario.add_creature(P0, "Other Attacker", 2, 2).id();
     let idle = scenario.add_creature(P0, "Idle", 1, 1).id();
     let blockers = [
-        scenario.add_creature(P1, "Bear", 1, 1).id(),
         scenario
-            .add_creature(P1, "Protected Bear", 1, 1)
+            .add_creature(owners[0], "Bear", 1, 1)
+            .controlled_by(P1)
+            .id(),
+        scenario
+            .add_creature(owners[1], "Protected Bear", 1, 1)
+            .controlled_by(P1)
             .with_keyword(Keyword::Protection(ProtectionTarget::Color(
                 ManaColor::White,
             )))
             .id(),
-        scenario.add_creature(P1, "Cat", 1, 1).id(),
+        scenario
+            .add_creature(owners[2], "Cat", 1, 1)
+            .controlled_by(P1)
+            .id(),
     ];
     let elsewhere = scenario.add_creature(P1, "Elsewhere", 1, 1).id();
     let cloudshift = instant(&mut scenario, P1, "Cloudshift", CLOUDSHIFT);
+    let slip_out = instant(&mut scenario, P1, "Slip Out the Back", SLIP_OUT_THE_BACK);
     let unsummon = [(); 3].map(|()| instant(&mut scenario, P0, "Unsummon", UNSUMMON));
     let theft = instant(&mut scenario, P0, "Magnetic Theft", MAGNETIC_THEFT);
     let mut runner = scenario.build();
@@ -275,6 +293,7 @@ fn godsend_blocked_by_three() -> Godsend {
         elsewhere,
         idle,
         cloudshift,
+        slip_out,
         unsummon,
         theft,
     }
@@ -453,6 +472,135 @@ fn godsend_offers_nothing_once_every_blocker_left() {
     assert_complete(runner.state());
     assert_eq!(zone(runner, board.bearer), Zone::Battlefield);
     assert!(exiled_with(runner, board.godsend).is_empty());
+}
+
+/// CR 702.26b: a blocker phased out in response is treated as though it doesn't
+/// exist, so it is not offered, though it never left the battlefield.
+#[test]
+fn godsend_does_not_offer_a_phased_out_blocker() {
+    let mut board = godsend_blocked_by_three();
+    let runner = &mut board.runner;
+    let [phased, second, third] = board.blockers;
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner
+        .cast(board.slip_out)
+        .target_objects(&[phased])
+        .commit();
+    runner.resolve_top();
+    assert!(
+        !runner.state().objects[&phased].is_phased_in(),
+        "reach: phased out"
+    );
+    answer_may(runner, true);
+    pick_one(runner, &[second, third], third);
+    assert_eq!(zone(runner, third), Zone::Exile);
+    assert_eq!(zone(runner, second), Zone::Battlefield);
+    assert_eq!(zone(runner, phased), Zone::Battlefield);
+    assert!(!runner.state().objects[&phased].is_phased_in());
+    assert_complete(runner.state());
+}
+
+fn open_pool(runner: &GameRunner) -> Vec<ObjectId> {
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice {
+            player: P0, cards, ..
+        } => sorted(cards.iter().copied()),
+        other => panic!("expected P0's pick, got {other:?}"),
+    }
+}
+
+fn concede(runner: &mut GameRunner, player: PlayerId) {
+    runner
+        .act(GameAction::Concede { player_id: player })
+        .expect("a player may concede at any time");
+}
+
+/// CR 800.4a + CR 608.2d: P2 leaves while the pick is open and takes the blocker
+/// P2 owns along. The pick offers the other blockers, and still works.
+#[test]
+fn godsend_pick_drops_a_blocker_that_left_with_its_owner() {
+    let mut board = godsend_blocked_by_three_owned_by([P2, P1, P1]);
+    let runner = &mut board.runner;
+    let [departed, second, third] = board.blockers;
+    answer_may(runner, true);
+    assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
+    concede(runner, P2);
+    assert_ne!(zone(runner, departed), Zone::Battlefield, "reach");
+    assert!(runner
+        .act(GameAction::SelectCards {
+            cards: vec![departed]
+        })
+        .is_err());
+    pick_one(runner, &[second, third], third);
+    assert_eq!(exiled_with(runner, board.godsend), [third]);
+    assert_eq!(zone(runner, third), Zone::Exile);
+    for id in [second, board.bearer] {
+        assert_eq!(zone(runner, id), Zone::Battlefield);
+    }
+    assert_complete(runner.state());
+}
+
+/// CR 800.4a + CR 608.2d: with one blocker left, the open pick is offered again
+/// with that blocker alone.
+#[test]
+fn godsend_pick_is_reoffered_with_the_only_blocker_left() {
+    let mut board = godsend_blocked_by_three_owned_by([P2, P1, P2]);
+    let runner = &mut board.runner;
+    let left = board.blockers[1];
+    answer_may(runner, true);
+    concede(runner, P2);
+    assert_eq!(open_pool(runner), [left]);
+    runner
+        .act(GameAction::SelectCards { cards: vec![left] })
+        .expect("pick the only one");
+    assert_eq!(exiled_with(runner, board.godsend), [left]);
+    assert_complete(runner.state());
+}
+
+/// CR 800.4a + CR 609.3: P1 leaves with every blocker while the pick is open.
+/// Nothing is exiled, in particular not Godsend or its bearer, and the game goes
+/// on.
+#[test]
+fn godsend_pick_ends_when_every_blocker_left_with_its_owner() {
+    let mut board = godsend_blocked_by_three();
+    let runner = &mut board.runner;
+    answer_may(runner, true);
+    assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
+    concede(runner, P1);
+    for id in board.blockers {
+        assert_ne!(zone(runner, id), Zone::Battlefield, "reach");
+    }
+    assert_complete(runner.state());
+    for id in [board.godsend, board.bearer, board.other_attacker] {
+        assert_eq!(zone(runner, id), Zone::Battlefield);
+    }
+    assert_eq!(
+        runner.state().objects[&board.bearer].attachments,
+        [board.godsend]
+    );
+    assert!(exiled_with(runner, board.godsend).is_empty());
+    pass_until(runner, |r| r.state().active_player == P2);
+}
+
+/// Control: the choosing player leaves. The pick goes with them, nothing is
+/// exiled, and the game goes on.
+#[test]
+fn godsend_pick_ends_when_its_chooser_left() {
+    let mut board = godsend_blocked_by_three();
+    let runner = &mut board.runner;
+    answer_may(runner, true);
+    assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
+    concede(runner, P0);
+    assert_complete(runner.state());
+    for id in board.blockers {
+        assert_eq!(zone(runner, id), Zone::Battlefield);
+    }
+    pass_until(runner, |r| {
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::DeclareAttackers { player: P1, .. }
+        )
+    });
 }
 
 /// S1: a save made with the trigger on the stack, and one made at the open pick,
@@ -1109,6 +1257,76 @@ fn cannibalize_does_not_exile_a_blinked_target() {
     assert_eq!(zone(&runner, b), Zone::Exile);
     assert_eq!(zone(&runner, a), Zone::Battlefield);
     assert_complete(runner.state());
+}
+
+/// CR 800.4a + CR 608.2d + CR 609.3: a player leaves while Cannibalize's pick is
+/// open. With one target left, only it can be exiled, and there is no "other" to
+/// get the counters; with none left, nothing happens.
+#[test]
+fn cannibalize_pick_drops_the_targets_that_left_with_their_owner() {
+    for owners in [[P1, P2], [P2, P2]] {
+        let mut scenario = three_players();
+        let targets = owners.map(|owner| {
+            scenario
+                .add_creature(owner, "Bear", 2, 2)
+                .controlled_by(P1)
+                .id()
+        });
+        let bystander = scenario.add_creature(P0, "Bystander", 2, 2).id();
+        let spell = instant(&mut scenario, P0, "Cannibalize", CANNIBALIZE);
+        let mut runner = scenario.build();
+        runner.cast(spell).target_objects(&targets).commit();
+        pass_until_prompt(&mut runner);
+        assert_eq!(open_pool(&runner), sorted(targets), "reach");
+        concede(&mut runner, P2);
+        if owners[0] == P1 {
+            assert_eq!(open_pool(&runner), [targets[0]]);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![targets[0]],
+                })
+                .expect("exile the one left");
+            assert_eq!(zone(&runner, targets[0]), Zone::Exile);
+        }
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, spell), Zone::Graveyard);
+        assert_eq!(zone(&runner, bystander), Zone::Battlefield);
+        for id in targets.into_iter().chain([bystander]) {
+            let counters = runner.state().objects[&id]
+                .counters(Reader::Outside)
+                .values()
+                .sum::<u32>();
+            assert_eq!(counters, 0, "no other creature gets the counters");
+        }
+    }
+}
+
+/// CR 800.4a + CR 608.2d + CR 609.3: the same for a card chosen from the zones of
+/// a player who leaves. No card is left to exile, to put into a graveyard or on
+/// top of a library, or to cast.
+#[test]
+fn a_pick_from_a_departed_players_cards_ends() {
+    for (name, text) in [
+        ("Psychic Intrusion", PSYCHIC_INTRUSION),
+        ("Bamboozle", BAMBOOZLE),
+    ] {
+        let mut scenario = three_players();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, false, text)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        for card in ["Hand A", "Hand B"] {
+            instant(&mut scenario, P1, card, SHOCK);
+        }
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(P1).commit();
+        pass_until_prompt(&mut runner);
+        assert!(!open_pool(&runner).is_empty(), "reach: {name}");
+        concede(&mut runner, P1);
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, spell), Zone::Graveyard, "{name}");
+        pass_until(&mut runner, |r| r.state().active_player == P2);
+    }
 }
 
 /// Barrow-Blade names a single creature, so nothing is chosen.

@@ -396,7 +396,21 @@ pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
     )
 }
 
-/// CR 608.2d + CR 609.3: the one object a mandatory "one of them" pick has left,
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 608.2d: the one object a mandatory "one of them" pick has left,
 /// with the move it feeds, so that the controller is not asked a question with
 /// one answer. `None` when the choice is real, or when what follows is not a
 /// plain move of the pick: an instruction after the move that reads the parent
@@ -418,18 +432,10 @@ pub(crate) fn forced_parent_target_move<'a>(
     else {
         return None;
     };
-    let mover = ability.sub_ability.as_deref().filter(|sub| {
-        matches!(
-            sub.effect,
-            Effect::ChangeZone {
-                target: TargetFilter::ParentTarget,
-                ..
-            } | Effect::Bounce {
-                target: TargetFilter::ParentTarget,
-                ..
-            }
-        )
-    })?;
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect))?;
     let later = std::iter::successors(mover.sub_ability.as_deref(), |node| {
         node.sub_ability.as_deref()
     });
