@@ -1733,8 +1733,9 @@ fn reject_pre_face_only_coin_recording(
 /// CR 117.5 + CR 117.3b + CR 702.94a: before
 /// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` priority went to the player who answered a
 /// miracle prompt. An accepted or refused reveal now gives it to the player the prompt displaced,
-/// and a refused cast offer to the active player. Those answers are refused where that is another
-/// player. An accepted cast offer is unchanged.
+/// and a refused cast offer to the active player. So does the departure of a player with an open
+/// reveal. Those answers are refused where that is another player. An accepted cast offer is
+/// unchanged.
 fn reject_pre_displaced_priority_miracle_answer(
     format_version: Option<u32>,
     state: &GameState,
@@ -1755,6 +1756,18 @@ fn reject_pre_displaced_priority_miracle_answer(
             GameAction::CastSpellAsMiracle { .. }
             | GameAction::DecideOptionalEffect { accept: false },
         ) => priority_recipient_after_departure(state, Some(*displaced_player)) != *player,
+        // A player who left had their priority pass to the next player.
+        (
+            WaitingFor::MiracleReveal {
+                player,
+                displaced_player,
+                ..
+            },
+            GameAction::Concede { player_id },
+        ) if player_id == player && displaced_player != player => {
+            priority_recipient_after_departure(state, Some(*displaced_player))
+                != players::next_player(state, *player)
+        }
         (
             WaitingFor::CastOffer {
                 player,
@@ -7405,10 +7418,10 @@ mod tests {
 
     /// P0 casts `cantrip`, and the miracle reveal prompt of `drawer`'s Thunderous Wrath is
     /// open.
-    fn at_miracle_reveal(cantrip: &str, text: &str, drawer: PlayerId) -> GameState {
-        let mut scenario = GameScenario::new();
+    fn at_miracle_reveal(seats: u8, cantrip: &str, text: &str, drawer: PlayerId) -> GameState {
+        let mut scenario = GameScenario::new_n_player(seats, 42);
         scenario.at_phase(Phase::PreCombatMain);
-        for seat in [PlayerId(0), PlayerId(1)] {
+        for seat in (0..seats).map(PlayerId) {
             scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
         }
         scenario.add_basic_land(drawer, crate::types::mana::ManaColor::Red);
@@ -7454,7 +7467,7 @@ mod tests {
 
     /// The state at P1's miracle cast offer on P0's turn.
     fn at_miracle_cast_offer() -> GameState {
-        let mut state = at_miracle_reveal("Vision Skeins", VISION_SKEINS, PlayerId(1));
+        let mut state = at_miracle_reveal(2, "Vision Skeins", VISION_SKEINS, PlayerId(1));
         let reveal = miracle_cast(&state);
         apply(&mut state, PlayerId(1), reveal).expect("reveal");
         while let Some((actor, pass)) = next_priority_pass(&state) {
@@ -7478,7 +7491,7 @@ mod tests {
     /// recording gave P1 priority, so it is refused at each of the three answers.
     #[test]
     fn a_format_20_miracle_answer_that_moves_priority_is_refused() {
-        let reveal = at_miracle_reveal("Vision Skeins", VISION_SKEINS, PlayerId(1));
+        let reveal = at_miracle_reveal(2, "Vision Skeins", VISION_SKEINS, PlayerId(1));
         let offer = at_miracle_cast_offer();
         for (start, answer) in [
             (&reveal, miracle_cast(&reveal)),
@@ -7491,10 +7504,34 @@ mod tests {
         }
     }
 
+    /// CR 117.5: on P0's turn, a player with an open reveal concedes. An older recording gave
+    /// priority to the next player, which is P2 after P1 and P0 after P2.
+    #[test]
+    fn a_format_20_concession_at_a_miracle_reveal_is_refused_when_priority_moves() {
+        for (drawer, moves) in [(PlayerId(1), true), (PlayerId(2), false)] {
+            let start = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
+            let concede = GameAction::Concede { player_id: drawer };
+            let (live, log) = record_steps(&start, &[(drawer, concede)]);
+            assert_eq!(
+                live.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(0)
+                }
+            );
+            assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
+            if moves {
+                assert_refused(replay_at(&start, &log, 20), 0);
+            } else {
+                assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+            }
+        }
+    }
+
     /// The answerer is the player who would have had priority anyway, or the offer is taken.
     #[test]
     fn a_format_20_miracle_answer_that_keeps_priority_replays() {
-        let own_draw = at_miracle_reveal("Reach Through Mists", REACH_THROUGH_MISTS, PlayerId(0));
+        let own_draw =
+            at_miracle_reveal(2, "Reach Through Mists", REACH_THROUGH_MISTS, PlayerId(0));
         let offer = at_miracle_cast_offer();
         for (start, actor, answer) in [
             (&own_draw, PlayerId(0), miracle_cast(&own_draw)),

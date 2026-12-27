@@ -2003,6 +2003,16 @@ pub(crate) fn eliminate_players(
                     | WaitingFor::AssignBlockerDamage { .. } => {
                         super::combat_damage::resolve_combat_damage(state, events)
                     }
+                    // CR 117.5 + CR 702.94a: the offer stood in another player's
+                    // priority window, which its holder never had.
+                    WaitingFor::MiracleReveal {
+                        displaced_player, ..
+                    } => Some(WaitingFor::Priority {
+                        player: super::engine_priority::priority_recipient_after_departure(
+                            state,
+                            Some(displaced_player),
+                        ),
+                    }),
                     _ => None,
                 };
                 state.set_waiting_for(owed.unwrap_or(WaitingFor::Priority { player: next }));

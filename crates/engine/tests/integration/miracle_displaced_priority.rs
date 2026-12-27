@@ -232,32 +232,67 @@ fn open_offer_shows_everyone_else_the_displaced_players_priority() {
     );
 }
 
-/// CR 117.5: P1 and then P2 have an offer. The second replaces the window the first one did.
-#[test]
-fn consecutive_offers_keep_the_first_displaced_player() {
+/// P0 resolves Vision Skeins with two opponents, P1 with a miracle card on top and P2 with `second`.
+fn three_player_offer(second: fn(&mut GameScenario) -> ObjectId) -> (GameRunner, [ObjectId; 2]) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     for seat in [P0, P1, P2] {
         scenario.with_library_top(seat, &["Island", "Forest", "Swamp"]);
     }
-    let first = wrath(&mut scenario);
-    let second = scenario
-        .add_spell_to_library_top(P2, "Terminus", false)
-        .from_oracle_text_with_keywords(&["Miracle"], TERMINUS)
-        .id();
+    let cards = [wrath(&mut scenario), second(&mut scenario)];
     let skeins = scenario
         .add_spell_to_hand_from_oracle(P0, "Vision Skeins", true, VISION_SKEINS)
         .id();
     let mut runner = scenario.build();
     resolve(&mut runner, skeins);
+    assert_offered(runner.state(), P1, cards[0]);
+    (runner, cards)
+}
 
-    assert_offered(runner.state(), P1, first);
+fn terminus(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_library_top(P2, "Terminus", false)
+        .from_oracle_text_with_keywords(&["Miracle"], TERMINUS)
+        .id()
+}
+
+fn second_shock(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_library_top(P2, "Shock", true)
+        .from_oracle_text(SHOCK)
+        .id()
+}
+
+/// CR 117.5: P1 and then P2 have an offer. The second replaces the window the first one did.
+#[test]
+fn consecutive_offers_keep_the_first_displaced_player() {
+    let (mut runner, [_, second]) = three_player_offer(terminus);
     decline(&mut runner);
     assert_offered(runner.state(), P2, second);
     assert_eq!(
         filter_state_for_viewer(runner.state(), P1).waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+    decline(&mut runner);
+    assert_priority(runner.state(), P0);
+}
+
+/// CR 117.5: the player who leaves never had priority, so it doesn't pass on from them.
+#[test]
+fn an_offered_player_who_concedes_leaves_the_displaced_player_priority() {
+    let concede = |runner: &mut GameRunner| {
+        runner
+            .act(GameAction::Concede { player_id: P1 })
+            .expect("P1 concedes");
+    };
+
+    let (mut runner, _) = three_player_offer(second_shock);
+    concede(&mut runner);
+    assert_priority(runner.state(), P0);
+
+    let (mut runner, [_, second]) = three_player_offer(terminus);
+    concede(&mut runner);
+    assert_offered(runner.state(), P2, second);
     decline(&mut runner);
     assert_priority(runner.state(), P0);
 }
