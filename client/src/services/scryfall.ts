@@ -903,23 +903,30 @@ async function loadSingletonPrintings() {
   return singletonPrintingsPromise;
 }
 
-/** Read only printing metadata, with permission checked before every new fetch. */
+/** Undefined means there is no resident oracle entry to rule out a speculative read. */
+function residentNormalLayout(oracleId: string): boolean | undefined {
+  const entry = scryfallDataResolved?.[oracleId];
+  return entry === undefined ? undefined : entry.layout === "normal";
+}
+
+/** Read only printing metadata, with permission and layout checked before every new fetch. */
 export function warmCardPrintingMetadata(oracleId: string, canStart: () => boolean): Promise<void> | undefined {
-  if (!canStart()) return;
+  const allowed = () => canStart() && residentNormalLayout(oracleId) !== false;
+  if (!allowed()) return;
   const resident = residentOraclePrintings(oracleId);
   if (resident?.length || (resident && singletonPrintingsResolved)) return;
   return (async () => {
     if (!resident) {
       if (printingsDataPromise) await printingsDataPromise;
-      if (canStart() && !residentOraclePrintings(oracleId)) await readOraclePrintings(oracleId, canStart);
+      if (allowed() && !residentOraclePrintings(oracleId)) await readOraclePrintings(oracleId, allowed);
     }
-    if (canStart() && residentOraclePrintings(oracleId)?.length === 0) await loadSingletonPrintings();
+    if (allowed() && residentOraclePrintings(oracleId)?.length === 0) await loadSingletonPrintings();
   })();
 }
 
 /** Exact English assets for an already-resident, ordinary single-faced printing. Never loads. */
 export function residentNormalPrinting(oracleId: string, normal: string): PrintingEntry | undefined {
-  if (scryfallDataResolved?.[oracleId]?.layout !== "normal") return;
+  if (!residentNormalLayout(oracleId)) return;
   const printing = residentOraclePrintings(oracleId)?.find((entry) => entry.faces[0]?.normal === normal)
     ?? singletonPrinting(singletonPrintingsResolved, oracleId);
   return printing?.faces.length === 1 && printing.faces[0]?.normal === normal ? printing : undefined;

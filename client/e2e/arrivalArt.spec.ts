@@ -27,11 +27,12 @@ const HAND = 10;
 const FRAME_MS = 16;
 const ART_WIDTH = 410;
 const ART_HEIGHT = 299;
+const MARK_HALF = 0.055;
 const LANDMARKS = [
-  { name: "top left", col: 0, row: 0, rgb: [0xb0, 0x20, 0x80] },
-  { name: "top right", col: 1, row: 0, rgb: [0x38, 0xb0, 0x48] },
-  { name: "bottom left", col: 0, row: 1, rgb: [0xe0, 0xb0, 0x30] },
-  { name: "bottom right", col: 1, row: 1, rgb: [0x30, 0xa8, 0xd0] },
+  { name: "top left", x: 0.23, y: 0.26, rgb: [0xd0, 0x60, 0xa8] },
+  { name: "top right", x: 0.77, y: 0.26, rgb: [0x60, 0xd0, 0x68] },
+  { name: "bottom left", x: 0.23, y: 0.74, rgb: [0xe8, 0xc0, 0x60] },
+  { name: "bottom right", x: 0.77, y: 0.74, rgb: [0x60, 0xa8, 0xe0] },
 ];
 
 function state() {
@@ -69,17 +70,18 @@ async function load(page: Page, backend: Backend) {
   await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) =>
     route.fulfill({ json: { object: "list", total_cards: 0, data: [], has_more: false } }));
-  const quadrants = LANDMARKS.map(({ col, row, rgb }) =>
-    `<rect x="${col * ART_WIDTH / 2}" y="${row * ART_HEIGHT / 2}" width="${ART_WIDTH / 2}" height="${ART_HEIGHT / 2}" fill="rgb(${rgb.join(",")})"/>`,
+  const marks = LANDMARKS.map(({ x, y, rgb }) =>
+    `<rect x="${(x - MARK_HALF) * ART_WIDTH}" y="${(y - MARK_HALF) * ART_HEIGHT}" width="${2 * MARK_HALF * ART_WIDTH}" height="${2 * MARK_HALF * ART_HEIGHT}" fill="rgb(${rgb.join(",")})"/>`,
   ).join("");
+  const art = `<rect width="${ART_WIDTH}" height="${ART_HEIGHT}" fill="#283040"/>${marks}`;
   await page.route("https://cards.scryfall.io/**", (route) => {
     const crop = new URL(route.request().url()).pathname.startsWith("/art_crop/");
     const pictureWidth = crop ? ART_WIDTH : 488, pictureHeight = crop ? ART_HEIGHT : 680;
-    const picture = crop ? quadrants
-      : `<rect width="488" height="680" fill="#18355a"/><g transform="translate(39 78)">${quadrants}</g>`;
+    const picture = crop ? art
+      : `<rect width="488" height="680" fill="#18355a"/><g transform="translate(39 78)">${art}</g>`;
     return route.fulfill({
       contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*", "cache-control": "public, max-age=3600" },
-      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${pictureWidth}" height="${pictureHeight}">${picture}</svg>`,
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${pictureWidth}" height="${pictureHeight}" viewBox="0 0 ${pictureWidth} ${pictureHeight}">${picture}</svg>`,
     });
   });
   await page.addInitScript((cardAnimationStyle) => {
@@ -212,31 +214,41 @@ async function observe(page: Page, backend: Backend) {
   }, { backend, hand: HAND });
 }
 
-async function expectArtPixels(page: Page, png: string) {
+function alignsWithArt({ flight, art }: Sample) {
+  // A frame can miss the last 16ms of the press release. On this light land
+  // even at a 2x faster pace that's 4% * 16/40 = 1.6% residual squash.
+  return ([["x", "w"], ["y", "h"]] as const).every(([position, size]) =>
+    Math.abs(flight[size] - art[size]) < 1 + 0.02 * art[size]
+    && Math.abs(flight[position] + flight[size] / 2 - art[position] - art[size] / 2) < 2);
+}
+
+async function expectArtPixels(page: Page, png: string, art: Box) {
+  // Project the destination's object-fit: cover into the flight screenshot in
+  // fractions, so the residual press doesn't change where we sample the art.
+  const cover = Math.max(art.w / ART_WIDTH, art.h / ART_HEIGHT);
+  const landmarks = LANDMARKS.map(({ x, y, ...mark }) => ({
+    ...mark, u: 0.5 + (x - 0.5) * ART_WIDTH * cover / art.w, v: 0.5 + (y - 0.5) * ART_HEIGHT * cover / art.h,
+  }));
   const samples = await page.evaluate(async ({ png, landmarks }) => {
     const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
     const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
     context.drawImage(image, 0, 0);
-    // The press scales the screenshot with the flight. Sample in fractions of
-    // that box, close enough to both seams to catch shifts but clear of their
-    // antialiasing and of the outside edges.
-    const bounds = (size: number, half: number) =>
-      half === 0 ? [Math.ceil(size * 0.2), Math.floor(size * 0.45)] as const
-        : [Math.ceil(size * 0.55), Math.floor(size * 0.8)] as const;
-    const samples = landmarks.map(({ name, col, row, rgb }) => {
-      const [left, right] = bounds(image.width, col);
-      const [top, bottom] = bounds(image.height, row);
-      const { data } = context.getImageData(left, top, right - left, bottom - top);
+    // Halving the span samples 12–13.5% of the art inward from each mark,
+    // outside its 5.5% half-width. Reflections swap distinct colours; a shift
+    // past the mark hits the plain background. Sample 3x3 inside each mark to
+    // leave room for clip rounding and texture filtering.
+    const samples = landmarks.map(({ name, u, v, rgb }) => {
+      const { data } = context.getImageData(Math.floor(u * image.width) - 1, Math.floor(v * image.height) - 1, 3, 3);
       let matching = 0;
       for (let i = 0; i < data.length; i += 4) {
         if (rgb.every((c, channel) => Math.abs(data[i + channel] - c) <= 24)) matching++;
       }
-      return { name, share: matching / (data.length / 4) };
+      return { name, matching };
     });
     image.close();
     return samples;
-  }, { png, landmarks: LANDMARKS });
-  expect(samples.filter(({ share }) => share <= 0.9)).toEqual([]);
+  }, { png, landmarks });
+  expect(samples.filter(({ matching }) => matching < 7)).toEqual([]);
 }
 
 // Chromium needs explicit software WebGL opt-in on GPU-less workers.
@@ -263,7 +275,6 @@ for (const backend of ["classic", "webgl"] as const) {
       const observedWindow: ProbeWindow = window;
       return observedWindow.arrivalProbe!();
     });
-    const axes = ["x", "y", "w", "h"] as const;
     const captured: { last?: Sample; png?: string } = {};
     await expect.poll(async () => {
       // Keep the page between frames during capture. Never accept pixels from
@@ -274,7 +285,7 @@ for (const backend of ["classic", "webgl"] as const) {
       if (released) return true;
       if (!sample) return false;
       let png: string | undefined;
-      if (sample.cropped && axes.every((axis) => Math.abs(sample.flight[axis] - sample.art[axis]) < 2)) {
+      if (sample.cropped && alignsWithArt(sample)) {
         // Clip to the flight's art box, not the tile's: the press scales it.
         const { x, y, w, h } = sample.flight;
         const left = Math.ceil(x), top = Math.ceil(y);
@@ -292,10 +303,8 @@ for (const backend of ["classic", "webgl"] as const) {
     expect(captured.last, `${backend} must paint a frame while the tile is veiled`).toBeDefined();
     const last = captured.last!;
     expect(last.cropped).toBe(true);
-    for (const axis of axes) {
-      expect(Math.abs(last.flight[axis] - last.art[axis]), axis).toBeLessThan(2);
-    }
+    expect(alignsWithArt(last), `last flight and tile art boxes: ${JSON.stringify(last)}`).toBe(true);
     expect(captured.png, "screenshot of the last veiled flight frame").toBeDefined();
-    await expectArtPixels(page, captured.png!);
+    await expectArtPixels(page, captured.png!, last.art);
   });
 }

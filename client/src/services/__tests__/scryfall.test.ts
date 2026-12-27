@@ -116,6 +116,26 @@ function jsonResponse(value: unknown, status = 200): Response {
 }
 
 describe("speculative landing metadata", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["prototype", false], ["transform", false], ["normal", true],
+  ] as const)("warms a printing only when the resident %s layout allows a crop", async (layout, shouldWarm) => {
+    const { loadScryfallData, warmCardPrintingMetadata, printingsShardUrl } = await loadScryfallModule();
+    const oracle = "cccccccc-0000-4000-8000-000000000000";
+    const entry = { ...validCardEntry(), oracle_id: oracle, layout };
+    const shard = printingsShardUrl(printingsShardKey(oracle)!);
+    const fetch = vi.fn(async (url: string) => url === __SCRYFALL_DATA_URL__
+      ? jsonResponse({ [oracle]: entry })
+      : url === shard ? jsonResponse({ [oracle]: [validPrintingEntry()] }) : jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+    expect(await loadScryfallData()).toEqual({ [oracle]: entry });
+    fetch.mockClear();
+
+    await warmCardPrintingMetadata(oracle, () => true);
+    expect(fetch.mock.calls).toEqual(shouldWarm ? [[shard]] : []);
+  });
+
   it("serves both ordinary readers that join immediately after a speculative skip", async () => {
     const { warmCardPrintingMetadata, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
     const oracle = "cccccccc-0000-4000-8000-000000000000";
