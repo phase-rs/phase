@@ -13,6 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::database::card_db::CardDbHandle;
+use crate::game::effects::{
+    object_reads_filter_population, resolving_chain_reads_filter_population,
+};
 use crate::game::filter::filter_requires_card;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::parser::oracle::{
@@ -23441,36 +23444,12 @@ pub(crate) fn has_return_result_metadata(ability: &ResolvedAbility) -> bool {
             .any(|(_, child)| has_return_result_metadata(child))
 }
 
-/// Whether `value` holds a [`super::ability::FilterProp::ConvokedSource`] anywhere, the one
-/// filter that reads which creatures a convoke record names. It reads the serialized form
-/// because effects and definitions share no typed filter walk; a value that cannot be
-/// serialized counts as holding one.
-fn names_convoked_source(value: &impl Serialize) -> bool {
-    fn holds(value: &serde_json::Value, prop: &serde_json::Value) -> bool {
-        value == prop
-            || match value {
-                serde_json::Value::Array(items) => items.iter().any(|item| holds(item, prop)),
-                serde_json::Value::Object(fields) => fields.values().any(|item| holds(item, prop)),
-                serde_json::Value::Null
-                | serde_json::Value::Bool(_)
-                | serde_json::Value::Number(_)
-                | serde_json::Value::String(_) => false,
-            }
-    }
-    let prop = serde_json::to_value(super::ability::FilterProp::ConvokedSource);
-    match (serde_json::to_value(value), prop) {
-        (Ok(value), Ok(prop)) => holds(&value, &prop),
-        _ => true,
-    }
-}
-
-/// [`names_convoked_source`] over the effects of a resolving chain. The ability's latched
-/// source also lists that source's other abilities, which this one does not resolve.
-fn chain_names_convoked_source(ability: &ResolvedAbility) -> bool {
-    names_convoked_source(&ability.effect)
-        || ability
-            .child_links()
-            .any(|(_, child)| chain_names_convoked_source(child))
+/// Whether `filter` names [`super::ability::FilterProp::ConvokedSource`] at any depth, the one
+/// filter that reads which creatures a convoke record names.
+fn names_convoked_source(filter: &super::ability::TargetFilter) -> bool {
+    super::ability::filter_contains_filter_prop(filter, &|prop| {
+        matches!(prop, super::ability::FilterProp::ConvokedSource)
+    })
 }
 
 pub(crate) fn reads_return_result_id(ability: &ResolvedAbility, result_id: ReturnResultId) -> bool {
@@ -28721,10 +28700,11 @@ impl GameState {
                 }
                 _ => None,
             });
-        let mut found = on_stack
-            .chain(being_cast)
-            .chain(entering)
-            .find(|id| self.objects.get(id).is_some_and(names_convoked_source));
+        let mut found = on_stack.chain(being_cast).chain(entering).find(|id| {
+            self.objects.get(id).is_some_and(|object| {
+                object_reads_filter_population(object, &names_convoked_source)
+            })
+        });
 
         // An ability already on its way to resolve reads its latched source or the live one.
         self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
@@ -28736,7 +28716,10 @@ impl GameState {
                     .objects
                     .get(&source_id)
                     .is_some_and(|source| bare(&source.convoked_creatures));
-            if found.is_none() && recorded_bare && chain_names_convoked_source(ability) {
+            if found.is_none()
+                && recorded_bare
+                && resolving_chain_reads_filter_population(ability, &names_convoked_source)
+            {
                 found = Some(source_id);
             }
         });
