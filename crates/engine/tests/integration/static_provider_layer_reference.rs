@@ -2169,7 +2169,7 @@ fn prototype_color_joins_pure_grant_host_late() {
         flush_layers(runner.state_mut());
 
         if prototyped {
-            // CR 718.3b: the prototyped golem is a red 1/1 before the grant
+            // CR 719.3b: the prototyped golem is a red 1/1 before the grant
             // starts in layer 6 (CR 613.6), so it gets +1/+1.
             assert_eq!(power_toughness(&runner, golem), (Some(2), Some(2)));
             assert!(holds_static(&runner, golem, &inner));

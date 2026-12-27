@@ -304,7 +304,7 @@ fn station_activation_score(ctx: &PolicyContext<'_>) -> Option<f64> {
         return Some(-preservation_cost);
     };
 
-    // CR 721.2a-b: Station threshold abilities unlock at N+ charge counters.
+    // CR 722.2a-b: Station threshold abilities unlock at N+ charge counters.
     // Prefer the least sufficient creature for the next threshold instead of
     // spending excess power that has no additional threshold value.
     if contribution >= remaining {
@@ -374,7 +374,7 @@ fn station_trigger_condition_threshold(condition: &TriggerCondition) -> Option<u
             minimum,
             maximum: None,
         } if is_station_charge_counter(counters) => Some(*minimum),
-        // CR 721.2a: the parser reads a station trigger's gate at the event
+        // CR 722.2a: the parser reads a station trigger's gate at the event
         // (`EventTime`), conjoined with any printed condition. Never look
         // under `Or` / `Not`, where a counter test is no station milestone.
         TriggerCondition::EventTime { condition } => station_trigger_condition_threshold(condition),
@@ -731,7 +731,7 @@ mod tests {
                 .modifications(vec![ContinuousModification::AddType {
                     core_type: CoreType::Creature,
                 }])
-                .description(format!("CR 721.2b: Spacecraft unlocks at {threshold}+")),
+                .description(format!("CR 722.2b: Spacecraft unlocks at {threshold}+")),
         );
         id
     }

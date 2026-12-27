@@ -2555,7 +2555,7 @@ fn lower_mode_abilities_with_context(
 ///     CR 700.2 describes. It arrives inline (rather than as its own lines,
 ///     which `collect_mode_asts` handles) whenever a preprocessor has already
 ///     joined the bullet lines into a single body — as the Saga chapter
-///     preprocessor does for a `"{rN} — Choose one —"` chapter (CR 714.2b).
+///     preprocessor does for a `"{rN} — Choose one —"` chapter (CR 715.2b).
 ///   * **`"; or "`-delimited** — `mode one; or mode two`.
 ///
 /// Bullets are tried first because a bulleted body is the printed modal form,
@@ -2626,7 +2626,7 @@ fn split_inline_modal_parts(effect_body: &str) -> Option<(ModalHeaderAst, Vec<Mo
 ///
 /// CR 700.2b: the controller of a modal *triggered* ability chooses the mode(s)
 /// as it is put on the stack. A Saga chapter ability is a triggered ability
-/// (CR 714.2b), so a chapter whose body is `"Choose one — • … • …"` must become
+/// (CR 715.2b), so a chapter whose body is `"Choose one — • … • …"` must become
 /// a real modal ability rather than a sequential chain of every bullet.
 ///
 /// Lowers through the same chokepoints as the trigger modal path
@@ -3210,9 +3210,9 @@ const RULES_LABEL_TERMS: &[&str] = &[
     "survivors",
     // CR 702.159b: "Prize" opens the second paragraph of an Attraction's visit ability.
     "prize",
-    // CR 719.3a: "To solve — [Condition]" is a Case's solve trigger.
+    // CR 720.3a: "To solve — [Condition]" is a Case's solve trigger.
     "to solve",
-    // CR 711.2 + CR 716.2a: the level symbol and a Class's "Level N —".
+    // CR 711.2 + CR 717.2a: the level symbol and a Class's "Level N —".
     "level",
     // CR 700.2 + CR 614.12c: a bullet opens a mode or an anchor-word ability.
     "•",

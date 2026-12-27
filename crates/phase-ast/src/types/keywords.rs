@@ -2771,8 +2771,8 @@ impl Keyword {
     /// keyword added to `Keyword` must also be added here, or token copies of
     /// permanents carrying it re-introduce the inert-reminder display bug.
     ///
-    /// Deliberately excluded: `Prototype` — CR 718.2a makes the alternative
-    /// characteristics part of the object's copiable values and CR 718.3d
+    /// Deliberately excluded: `Prototype` — CR 719.2a makes the alternative
+    /// characteristics part of the object's copiable values and CR 719.3d
     /// treats a copy of a prototyped permanent as itself prototyped, so the
     /// keyword must survive copying.
     pub fn is_spell_casting_only(&self) -> bool {

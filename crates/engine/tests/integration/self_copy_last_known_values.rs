@@ -855,7 +855,7 @@ fn resolved_spell_stack_exit_is_recorded_by_incarnation() {
     );
 }
 
-/// L17-MDFC: a modal double-faced card cast as its back face (CR 712.11b) is
+/// L17-MDFC: a modal double-faced card cast as its back face (CR 712.8b) is
 /// countered; the record holds the back face's values on the stack.
 #[test]
 fn countered_back_face_spell_is_recorded_with_its_cast_face() {

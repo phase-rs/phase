@@ -486,7 +486,7 @@ fn flashback_from_graveyard_is_offered_and_completes() {
     assert_eq!(s.objects[&firebolt].zone, Zone::Exile, "CR 702.34a: exiled");
 }
 
-/// Actor (CR 723.5): P0 controls P1's turn. P1 has an Island, Treasonous Ogre
+/// Actor (CR 724.5): P0 controls P1's turn. P1 has an Island, Treasonous Ogre
 /// and Unsubstantiate; P0 makes P1's choices, and P1 pays the life.
 #[test]
 fn controlled_player_cast_is_offered_and_completes() {

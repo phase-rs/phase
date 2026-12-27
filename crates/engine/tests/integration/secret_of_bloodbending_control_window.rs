@@ -1,10 +1,10 @@
-//! CR 723.2 + CR 723.1 + CR 608.2c: Secret of Bloodbending (TLA #69) — end-to-end
+//! CR 724.2 + CR 724.1 + CR 608.2c: Secret of Bloodbending (TLA #69) — end-to-end
 //! cast-pipeline proof of phase-scoped player control.
 //!
 //! Base leaf: "You control target opponent during their next combat phase."
-//! (CR 723.2 → `ControlWindow::NextCombatPhase`). Paid override: "If this spell's
+//! (CR 724.2 → `ControlWindow::NextCombatPhase`). Paid override: "If this spell's
 //! additional cost was paid, you control that player during their next turn
-//! instead." (CR 723.1 → `ControlWindow::NextTurn`, swapped in via the
+//! instead." (CR 724.1 → `ControlWindow::NextTurn`, swapped in via the
 //! `AdditionalCostPaidInstead` sub-ability when the optional "you may waterbend
 //! {10}" additional cost is paid).
 //!
@@ -125,7 +125,7 @@ fn unpaid_schedules_next_combat_phase_and_pilots_combat() {
         assert_eq!(
             sched[0].window,
             ControlWindow::NextCombatPhase,
-            "CR 723.2: unpaid → next-combat-phase window"
+            "CR 724.2: unpaid → next-combat-phase window"
         );
         assert_eq!(sched[0].target_player, P1);
         assert_eq!(sched[0].controller, P0);
@@ -155,7 +155,7 @@ fn unpaid_schedules_next_combat_phase_and_pilots_combat() {
     assert_eq!(
         turn_decision_maker(runner.state()),
         P0,
-        "CR 723.2 + CR 507: caster pilots the controlled combat phase"
+        "CR 724.2 + CR 507: caster pilots the controlled combat phase"
     );
     // Advance through combat to PostCombatMain: released, owner decides again.
     for _ in 0..8 {
@@ -196,7 +196,7 @@ fn paid_schedules_next_turn_and_self_exiles() {
     assert_eq!(
         sched[0].window,
         ControlWindow::NextTurn,
-        "CR 723.1: paying the additional cost swaps to the full-turn window"
+        "CR 724.1: paying the additional cost swaps to the full-turn window"
     );
     assert_eq!(sched[0].target_player, P1);
     assert_eq!(sched[0].controller, P0);

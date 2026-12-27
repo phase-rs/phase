@@ -151,7 +151,7 @@ fn tchaka_monarch_activation_gated_on_owning_commander() {
     assert_eq!(
         outcome.state().monarch,
         Some(P0),
-        "CR 725.1: resolving BecomeMonarch makes P0 the monarch"
+        "CR 726.1: resolving BecomeMonarch makes P0 the monarch"
     );
     // CR 602.1a: "Exile this card from your graveyard" is part of the activation
     // cost (everything before the colon), so T'Chaka ends up in exile.

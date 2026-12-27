@@ -8,7 +8,7 @@
 //! Case of the Lost Witness print the same sentence behind "Solved — "
 //! (CR 702.169b: "As long as this Case is solved, ..."); each is built from its
 //! verbatim Oracle text with the keyword names production passes, and is solved
-//! through its own "To solve" trigger (CR 719.3a), never by writing the
+//! through its own "To solve" trigger (CR 720.3a), never by writing the
 //! designation. Future Sight is likewise built from its verbatim text. Every
 //! other object is a textless filler.
 
@@ -294,7 +294,7 @@ fn advance_to_p0_next_main(runner: &mut GameRunner, after_turn: u32) {
 }
 
 /// The real solve path: P0's end step begins, the "To solve" trigger is put on
-/// the stack if its condition holds, and it resolves (CR 719.3a).
+/// the stack if its condition holds, and it resolves (CR 720.3a).
 fn pass_to_p0_end_step_and_resolve(runner: &mut GameRunner) {
     runner.advance_to_end_step();
     runner.advance_until_stack_empty();
@@ -615,7 +615,7 @@ fn radha_land_play_waits_for_a_main_phase() {
 /// library any time, and you may play lands and cast creature and enchantment
 /// spells from the top of your library." (CR 702.169b: as long as this Case is
 /// solved.) Unsolved, its controller neither sees nor may play the top land. With
-/// seven lands the Case solves at its controller's end step (CR 719.3a). From then
+/// seven lands the Case solves at its controller's end step (CR 720.3a). From then
 /// on its controller sees the top card; a land is still played only in a main
 /// phase (CR 305.1), so the play comes on their next turn, from the library; a
 /// creature card on top is then cast from the library, and an instant under it —
@@ -674,7 +674,7 @@ fn case_of_the_locked_hothouse_grants_library_plays_only_once_solved() {
     pass_to_p0_end_step_and_resolve(&mut runner);
     assert!(
         is_solved(&runner, case),
-        "REACH-GUARD: seven lands solve the Case at its controller's end step (CR 719.3a)"
+        "REACH-GUARD: seven lands solve the Case at its controller's end step (CR 720.3a)"
     );
     assert_eq!(runner.state().library_of(P0).front(), Some(&top_land));
     assert!(sees(&mut runner, P0, top_land));
@@ -686,7 +686,7 @@ fn case_of_the_locked_hothouse_grants_library_plays_only_once_solved() {
     // P0's next turn. CR 504.1: P0 drew the land that was on top.
     let solved_turn = runner.state().turn_number;
     advance_to_p0_next_main(&mut runner, solved_turn);
-    assert!(is_solved(&runner, case), "CR 719.3b: it stays solved");
+    assert!(is_solved(&runner, case), "CR 720.3b: it stays solved");
     assert_eq!(
         zone_of(&runner, top_land),
         Zone::Hand,
@@ -748,7 +748,7 @@ fn case_of_the_locked_hothouse_grants_library_plays_only_once_solved() {
 /// library any time and you may play lands and cast spells from the top of your
 /// library." Unsolved, its controller neither sees nor may cast the instant on
 /// top. With a legendary Homunculus the Case solves at its controller's end step
-/// (CR 719.3a); the same card is then visible and is cast from the library in
+/// (CR 720.3a); the same card is then visible and is cast from the library in
 /// that end step (CR 117.1a: an instant may be cast any time its player has
 /// priority). On their next turn, after the draw, the land now on top is played
 /// from the library.
@@ -802,7 +802,7 @@ fn case_of_the_lost_witness_grants_library_plays_only_once_solved() {
     pass_to_p0_end_step_and_resolve(&mut runner);
     assert!(
         is_solved(&runner, case),
-        "REACH-GUARD: a legendary Homunculus solves the Case at its controller's end step (CR 719.3a)"
+        "REACH-GUARD: a legendary Homunculus solves the Case at its controller's end step (CR 720.3a)"
     );
     assert_eq!(runner.state().library_of(P0).front(), Some(&top_instant));
     assert!(sees(&mut runner, P0, top_instant));
@@ -829,7 +829,7 @@ fn case_of_the_lost_witness_grants_library_plays_only_once_solved() {
     // land is on top.
     let solved_turn = runner.state().turn_number;
     advance_to_p0_next_main(&mut runner, solved_turn);
-    assert!(is_solved(&runner, case), "CR 719.3b: it stays solved");
+    assert!(is_solved(&runner, case), "CR 720.3b: it stays solved");
     assert_eq!(
         zone_of(&runner, drawn),
         Zone::Hand,

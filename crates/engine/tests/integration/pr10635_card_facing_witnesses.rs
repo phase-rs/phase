@@ -456,7 +456,7 @@ fn genesis_ultimatum_exiles_itself_and_leaves_the_dug_permanent() {
 // Oracle text from the repo's card data export.
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 
-/// CR 730.3c + CR 400.7e: "Exile target creature you control, then return that
+/// CR 731.3c + CR 400.7e: "Exile target creature you control, then return that
 /// card to the battlefield" finds the new objects a merged permanent became when
 /// it left the battlefield, so the same return is taken on each of them: both
 /// cards of the merged permanent come back, as separate permanents. Passes at the

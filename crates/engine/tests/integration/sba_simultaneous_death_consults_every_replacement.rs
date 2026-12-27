@@ -181,7 +181,7 @@ fn consumed_one_shot_approval_does_not_deliver_etching_before_the_bears_choice()
     assert!(runner.state().resolution_stack.is_empty());
 }
 
-/// CR 730.3 + CR 704.5f + CR 704.5g: a real merged permanent
+/// CR 731.3 + CR 704.5f + CR 704.5g: a real merged permanent
 /// departs once, while both real component cards arrive after replacement.
 #[test]
 fn real_mutated_components_settle_sba_deaths_after_restore() {

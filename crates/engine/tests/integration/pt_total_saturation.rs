@@ -345,7 +345,7 @@ fn genesis_of_the_daleks_opponent_loses_the_exact_total_power() {
         "reach guard: every chapter parsed"
     );
 
-    // CR 714.3c + CR 714.2b: after P0's draw step, the fourth lore counter
+    // CR 715.3c + CR 715.2b: after P0's draw step, the fourth lore counter
     // triggers chapter IV.
     runner
         .state_mut()
@@ -696,7 +696,7 @@ fn station_places_the_exact_adjusted_contribution() {
     station_with(&mut runner, dawnsire, bill);
     assert_eq!(counter_count(&runner, dawnsire, &charge), 4 + 2_147_483_649);
 
-    // CR 721.2b: at 20+ charge counters Dawnsire is an artifact creature.
+    // CR 722.2b: at 20+ charge counters Dawnsire is an artifact creature.
     mark_layers_full(runner.state_mut());
     flush_layers(runner.state_mut());
     assert!(runner.state().objects[&dawnsire]

@@ -161,7 +161,7 @@ fn restored_token_commander_choice_resumes_sba_cleanup() {
         .expect("the active player must be able to act after stale choice recovery");
 }
 
-/// CR 723.3 + CR 723.5: restoring an impossible command-zone prompt during a
+/// CR 724.3 + CR 724.5: restoring an impossible command-zone prompt during a
 /// controlled turn preserves the controlled seat as the semantic priority
 /// holder while assigning action authority to the turn controller.
 #[test]
@@ -217,10 +217,10 @@ fn restored_token_commander_choice_respects_turn_control_priority_authority() {
     );
     assert!(
         engine::game::engine::apply(&mut restored, P0, GameAction::PassPriority).is_err(),
-        "CR 723.5: the controlled seat cannot submit its own priority action"
+        "CR 724.5: the controlled seat cannot submit its own priority action"
     );
     engine::game::engine::apply(&mut restored, P1, GameAction::PassPriority)
-        .expect("CR 723.5: the turn controller must be able to submit priority actions");
+        .expect("CR 724.5: the turn controller must be able to submit priority actions");
 }
 
 /// CR 903.3 + CR 903.9a: restore must preserve a legitimate card-backed

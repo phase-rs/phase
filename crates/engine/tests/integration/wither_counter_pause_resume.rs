@@ -1128,7 +1128,7 @@ fn animate_gideon(runner: &mut GameRunner, gideon: ObjectId) {
     );
 }
 
-/// P1 casts Stomp (adventure face, CR 715.3a) at P0: the 2 damage is the
+/// P1 casts Stomp (adventure face, CR 716.3a) at P0: the 2 damage is the
 /// reach-guard that the cast resolved, and CR 615.12 turns Gideon's
 /// prevention shield off so the wither leg below actually applies.
 fn cast_stomp_off(runner: &mut GameRunner, giant: ObjectId) {
@@ -1620,11 +1620,11 @@ fn loyalty_cost_under_doubling_season_and_vorinclex_compounds_to_seven() {
 }
 
 /// Elspeth Conquers Death's VERBATIM Oracle text (card-data export; Saga).
-/// No Oracle clause places lore counters — lore arrives via the CR 714
+/// No Oracle clause places lore counters — lore arrives via the CR 715
 /// turn-based action, cited instead of Oracle (em dashes as \u{2014}).
 const ELSPETH_CONQUERS_DEATH_ORACLE: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} Exile target permanent an opponent controls with mana value 3 or greater.\nII \u{2014} Noncreature spells your opponents cast cost {2} more to cast until your next turn.\nIII \u{2014} Return target creature or planeswalker card from your graveyard to the battlefield. Put a +1/+1 counter or a loyalty counter on it.";
 
-/// CR 714.3c + CR 614.16 (V5): advancing into the precombat main with a Saga
+/// CR 715.3c + CR 614.16 (V5): advancing into the precombat main with a Saga
 /// under Doubling Season places exactly 1 lore counter — the turn-based
 /// action is not "an effect", so the effect-worded doubler must not apply.
 /// The Vorinclex sibling pins the cause-blind actor wording (same advance →
@@ -1742,7 +1742,7 @@ fn saga_lore_turn_based_action_is_not_doubled() {
                 .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
                 .unwrap_or(0),
             expected,
-            "{label}: the CR 714.3c turn-based action must place exactly 1 lore (2 under cause-blind Vorinclex), got {:?}",
+            "{label}: the CR 715.3c turn-based action must place exactly 1 lore (2 under cause-blind Vorinclex), got {:?}",
             runner.state().objects.get(&saga).and_then(|o| o.counters(Reader::Outside).get(&CounterType::Lore).copied())
         );
     }

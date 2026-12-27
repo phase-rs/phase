@@ -1757,7 +1757,7 @@ mod tests {
         s.waiting_for = WaitingFor::Priority { player: P0 };
     }
 
-    /// CR 724.1b: Time Stop exiles the pending activation, and Stalking
+    /// CR 725.1b: Time Stop exiles the pending activation, and Stalking
     /// Stones' animation lasts indefinitely, so only a repeat resolved first
     /// leaves a creature.
     #[test]

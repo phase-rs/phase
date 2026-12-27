@@ -132,7 +132,7 @@ impl NextTurnWindowPossessor {
 /// reached through the POSITIONAL wrappers (`strip_leading_duration` /
 /// `strip_trailing_duration`), which peel a duration phrase off ANY clause, so a
 /// phrase added here is taken away from every other clause-level grammar that
-/// owns it. "during their next turn" is owned by the CR 723.1 control-next-turn
+/// owns it. "during their next turn" is owned by the CR 724.1 control-next-turn
 /// grammar (`try_parse_control_next_turn_suffix` — Mindslaver, Construct a
 /// Cosmic Cube's "you control target opponent during their next turn"), where
 /// the window is part of the effect rather than a separable duration. Accepting

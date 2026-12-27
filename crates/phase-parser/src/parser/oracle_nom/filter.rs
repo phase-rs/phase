@@ -1109,7 +1109,7 @@ mod tests {
 
     #[test]
     fn test_parse_property_filter_transformed() {
-        // CR 701.27g: "transformed permanent" selector (Mutagen Connoisseur).
+        // CR 701.27h: "transformed permanent" selector (Mutagen Connoisseur).
         let (rest, p) = parse_property_filter("transformed permanent").unwrap();
         assert_eq!(p, FilterProp::Transformed);
         assert_eq!(rest, " permanent");

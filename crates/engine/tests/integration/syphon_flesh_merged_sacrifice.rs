@@ -1,9 +1,9 @@
-//! CR 730.3 + CR 701.21a: a merged permanent is one permanent, so sacrificing
+//! CR 731.3 + CR 701.21a: a merged permanent is one permanent, so sacrificing
 //! it is one sacrifice, however many components it leaves behind.
 //!
 //! Syphon Flesh counts "each creature sacrificed this way" through the tracked
 //! set its sacrifice published. A merged creature's component cards go to the
-//! graveyard with the survivor (CR 730.3) and are found with it (CR 730.3c),
+//! graveyard with the survivor (CR 731.3) and are found with it (CR 731.3c),
 //! but a count reads the raw members (the D3 aggregate): one permanent was
 //! sacrificed, so one Zombie is created.
 
@@ -112,6 +112,6 @@ fn one_merged_creature_sacrificed_creates_one_zombie() {
     assert_eq!(
         zombie_count(&runner),
         1,
-        "CR 730.3 + CR 701.21a: one permanent was sacrificed, so one Zombie"
+        "CR 731.3 + CR 701.21a: one permanent was sacrificed, so one Zombie"
     );
 }

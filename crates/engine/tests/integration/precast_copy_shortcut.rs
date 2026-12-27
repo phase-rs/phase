@@ -298,7 +298,7 @@ fn precast_shortcut_response_state() -> GameState {
     state
 }
 
-/// CR 732.2b: the responder is issued the accept and one shorten per breakpoint issued to it, and
+/// CR 733.2b: the responder is issued the accept and one shorten per breakpoint issued to it, and
 /// nothing else; which one it answers with is the chooser's decision.
 #[test]
 fn precast_responder_is_issued_accept_and_each_of_its_breakpoints() {
@@ -351,7 +351,7 @@ fn precast_offer_uses_nonactive_casters_semantic_priority_after_cast_triggers() 
     assert_eq!(runner.state().priority_player, P0);
 }
 
-/// CR 117.3c + CR 723.5: P1 submits P0's controlled cast, but the semantic
+/// CR 117.3c + CR 724.5: P1 submits P0's controlled cast, but the semantic
 /// offer owner remains P0.
 #[test]
 fn precast_offer_keeps_controlled_caster_as_semantic_owner() {
@@ -448,7 +448,7 @@ fn protocol_action(epoch: u64, response: PrecastCopyShortcutResponse) -> GameAct
     GameAction::PrecastCopyShortcut { epoch, response }
 }
 
-/// CR 723.5: submitter authorization is settled at the action boundary, so the
+/// CR 724.5: submitter authorization is settled at the action boundary, so the
 /// protocol handler resolves the response against the prompt it answers and the
 /// owner-derived boundary form reaches it under control.
 #[test]
@@ -539,7 +539,7 @@ fn a_controlled_offer_still_refuses_an_unauthorized_submitter_and_a_stale_route(
     .expect("the same board accepts the authorized submitter's live-route proposal");
 }
 
-/// CR 732.2b-c: every responder answers after a shorten and the selected
+/// CR 733.2b-c: every responder answers after a shorten and the selected
 /// prefix replays exactly once at the end. P1 holds a printed Lightning Bolt
 /// ("Lightning Bolt deals 3 damage to any target.") and a Mountain, so it has a
 /// different game choice to name; P2 holds nothing and only accepts.
@@ -656,7 +656,7 @@ fn assert_refused_for_no_different_choice<T>(result: Result<T, EngineError>, con
     }
 }
 
-/// CR 732.2b: P1 holds a payable Lightning Bolt ("Lightning Bolt deals 3 damage
+/// CR 733.2b: P1 holds a payable Lightning Bolt ("Lightning Bolt deals 3 damage
 /// to any target.") and a Mountain; P2 holds nothing. P1 shortens, P2 has only a
 /// pass at its own breakpoint so its Shorten is refused and its answer stays
 /// open, then P2's Accept takes P1's earlier prefix. Removing or loosening the
@@ -736,7 +736,7 @@ fn precast_a_refused_shorten_leaves_an_earlier_shorten_standing() {
     assert!(!runner.state().priority_passes.contains(&P1));
     assert!(
         runner.act(GameAction::PassPriority).is_err(),
-        "P1 still owes a different choice (CR 732.2c)"
+        "P1 still owes a different choice (CR 733.2c)"
     );
 }
 
@@ -910,13 +910,13 @@ fn tap_mountain(runner: &mut GameRunner, seat: PlayerId) -> Result<(), EngineErr
         .map(|_| ())
 }
 
-/// CR 732.2b: a responder may shorten a proposal only "by naming a place where
+/// CR 733.2b: a responder may shorten a proposal only "by naming a place where
 /// they will make a game choice that's different than what's been proposed".
-/// CR 732.2c then makes them "make a different game choice". Chain of Smog
+/// CR 733.2c then makes them "make a different game choice". Chain of Smog
 /// ("Target player discards two cards. That player may copy this spell and may
 /// choose a new target for that copy.") with Witherbloom Apprentice's Magecraft
 /// is proposed. A responder may shorten when it has any legal action other than
-/// the pass (CR 732.1: a game choice is "either taking an action or passing
+/// the pass (CR 733.1: a game choice is "either taking an action or passing
 /// priority"), and that includes a mana ability (CR 605.3a: a player may
 /// activate one whenever they have priority): a printed Mountain ("({T}: Add
 /// {R}.)") that is untapped, alone or with a Lightning Bolt ("Lightning Bolt
@@ -970,7 +970,7 @@ fn precast_shorten_is_admitted_exactly_where_the_responder_has_a_legal_action() 
                     );
                     assert!(
                         runner.act(GameAction::PassPriority).is_err(),
-                        "{context}: the responder must make a different choice (CR 732.2c)"
+                        "{context}: the responder must make a different choice (CR 733.2c)"
                     );
                 } else {
                     assert_refused_for_no_different_choice(result, &context);
@@ -988,13 +988,13 @@ fn precast_shorten_is_admitted_exactly_where_the_responder_has_a_legal_action() 
     }
 }
 
-/// CR 732.1 + CR 605.3a + CR 117.1d: Chain of Smog ("Target player discards two
+/// CR 733.1 + CR 605.3a + CR 117.1d: Chain of Smog ("Target player discards two
 /// cards. That player may copy this spell and may choose a new target for that
 /// copy.") with Witherbloom Apprentice's Magecraft ("Whenever you cast or copy an
 /// instant or sorcery spell, each opponent loses 1 life and you gain 1 life.") is
 /// proposed, and the responder holds only an untapped Mountain ("({T}: Add {R}.)").
 /// Tapping it is an action, so naming its place is a different game choice
-/// (CR 732.2b): Shorten is accepted, the tap discharges CR 732.2c's requirement,
+/// (CR 733.2b): Shorten is accepted, the tap discharges CR 733.2c's requirement,
 /// and the pass after it is the engine's ordinary flow for the shortened prefix.
 /// Reverting the counted mana reading refuses the Shorten, so the first step fails.
 #[test]
@@ -1045,7 +1045,7 @@ fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
         );
         assert!(
             runner.act(GameAction::PassPriority).is_err(),
-            "{seats} seats: CR 732.2c withholds the pass before a different choice"
+            "{seats} seats: CR 733.2c withholds the pass before a different choice"
         );
         let (flat, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
         assert!(
@@ -1079,7 +1079,7 @@ fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
     }
 }
 
-/// CR 732.2b: with no legal action but the pass there is no different choice to
+/// CR 733.2b: with no legal action but the pass there is no different choice to
 /// name. A tapped Mountain ("({T}: Add {R}.)") alone, a Lightning Bolt ("Lightning
 /// Bolt deals 3 damage to any target.") with no land, and an empty hand are each
 /// refused with the no-different-choice reason and no state change, at every seat
@@ -1150,7 +1150,7 @@ fn precast_shorten_is_refused_with_no_usable_mana_source_and_no_other_action() {
     }
 }
 
-/// CR 732.2b: P1's zero place on the route is the breakpoint the offer issued it. Lightning Bolt
+/// CR 733.2b: P1's zero place on the route is the breakpoint the offer issued it. Lightning Bolt
 /// ("Lightning Bolt deals 3 damage to any target.") on Witherbloom Apprentice defuses the route
 /// once it resolves; at the place, with the Apprentice alive and Chain of Smog on the stack, it is
 /// not defused.
@@ -1269,7 +1269,7 @@ fn precast_exact_choices(
     (opportunity.interaction_id.clone(), offered)
 }
 
-/// CR 732.2b: the responder's exact-choice projection offers Shorten exactly when the reducer
+/// CR 733.2b: the responder's exact-choice projection offers Shorten exactly when the reducer
 /// accepts it, so the client is never shown a button the reducer refuses. Boards: an empty hand,
 /// a Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") with no land, a tapped
 /// Mountain ("({T}: Add {R}.)"), an untapped Mountain, and the Bolt with the Mountain; the first
@@ -1367,7 +1367,7 @@ fn precast_exact_choices_offer_shorten_exactly_when_the_reducer_accepts_it() {
     }
 }
 
-/// CR 732.2b + hidden information: the responder's result is private to the responder. Two boards
+/// CR 733.2b + hidden information: the responder's result is private to the responder. Two boards
 /// differ only in whether the responder's Mountain ("({T}: Add {R}.)") is tapped, which decides
 /// whether a Shorten is admitted; every other seat's view of the response window, its typed
 /// projection, and its legal actions are identical across the two boards. The boards differ in a
@@ -1501,7 +1501,7 @@ fn precast_counts_a_mana_ability_and_the_loop_reading_does_not() {
     let state = runner.state();
     assert!(
         engine::ai_support::has_different_game_choice(state, P1),
-        "CR 732.1 + CR 605.3a: the tap is a different game choice"
+        "CR 733.1 + CR 605.3a: the tap is a different game choice"
     );
     assert!(
         !engine::ai_support::has_different_priority_choice(state, P1),
@@ -1521,7 +1521,7 @@ fn precast_counts_a_mana_ability_and_the_loop_reading_does_not() {
 
 /// The same split for a mana ability that is not on the battlefield: a responder holding only
 /// Elvish Spirit Guide ("Exile this card from your hand: Add {G}.") is a different game choice for
-/// the pre-cast family (CR 732.2b: the flat list offers the hand-zone activation, CR 113.6b) and
+/// the pre-cast family (CR 733.2b: the flat list offers the hand-zone activation, CR 113.6b) and
 /// not for the loop family's reading, at the response window and at the committed shortened
 /// boundary. A Mountain does not pin this half: its tap is found by the board-map term, so only a
 /// board whose sole choice is in the flat list shows that the loop reading ignores the flat list.
@@ -1544,7 +1544,7 @@ fn precast_counts_a_hand_zone_mana_ability_and_the_loop_reading_does_not() {
         let state = runner.state();
         assert!(
             engine::ai_support::has_different_game_choice(state, responder),
-            "{context}: CR 732.2b: the Guide's activation is a different game choice"
+            "{context}: CR 733.2b: the Guide's activation is a different game choice"
         );
         assert!(
             !engine::ai_support::has_different_priority_choice(state, responder),
@@ -1624,7 +1624,7 @@ fn precast_route_with_no_responder_answer_is_taken_whole() {
     }
 }
 
-/// CR 732.2c + CR 117.3d: manual and auto passes remain blocked until a real,
+/// CR 733.2c + CR 117.3d: manual and auto passes remain blocked until a real,
 /// different action is accepted by the normal reducer.
 #[test]
 fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
@@ -1712,7 +1712,7 @@ fn precast_shorten_requires_meaningful_divergence_before_manual_or_auto_pass() {
         .expect("the owner may pass after a meaningful divergence");
 }
 
-/// CR 732.2c + CR 117.3d: control for the accepted route. The same accepted route
+/// CR 733.2c + CR 117.3d: control for the accepted route. The same accepted route
 /// is played with and without a standing Auto-pass responder and ends in the same
 /// game. It does NOT prove the replay hold (the end state is identical with or
 /// without it); that is asserted by
@@ -1771,7 +1771,7 @@ fn accepting_the_route_is_the_same_game_with_an_auto_pass_responder() {
     );
 }
 
-/// CR 732.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's
+/// CR 733.2c + CR 117.3d: a standing Auto-pass never passes a shortened shortcut's
 /// boundary. P1's Auto-pass is seeded BEFORE the shortcut is shortened (selecting a
 /// mode is a preference action and never runs the auto-pass runner), so the runner
 /// really decides the shortened boundary: P1 keeps its window and is not recorded
@@ -1852,7 +1852,7 @@ fn a_standing_auto_pass_waits_for_a_meaningful_divergence_at_a_shortened_boundar
     );
 }
 
-/// CR 732.2c + CR 117.4: the engine offers a pass only where the pass is legal.
+/// CR 733.2c + CR 117.4: the engine offers a pass only where the pass is legal.
 /// After a shortened shortcut the player who now has priority must make a
 /// different game choice, so no pass destination and no pass submission is
 /// published for them; a fresh offer appears with the next window where passing
@@ -1912,7 +1912,7 @@ fn a_shortened_shortcut_withholds_the_pass_offer_until_a_different_choice() {
     assert_eq!(withheld.pass_destination, None, "no destination for P1");
     assert_eq!(withheld.pass_submission, None, "no pass submission for P1");
 
-    // CR 732.2c + CR 733.1: a different choice that is started and then
+    // CR 733.2c + CR 734.1: a different choice that is started and then
     // reversed is not made. Cancelling the Bolt at target selection leaves the
     // requirement armed: still no offer, and a bare pass is still rejected.
     let card_id = runner.state().objects[&bolt].card_id;
@@ -1976,7 +1976,7 @@ fn a_shortened_shortcut_withholds_the_pass_offer_until_a_different_choice() {
     );
 }
 
-/// CR 732.2c + CR 702.37e + CR 733.1: turning a creature face up is a special
+/// CR 733.2c + CR 702.37e + CR 734.1: turning a creature face up is a special
 /// action whose cost is chosen in a prompt. Starting it and backing out
 /// reverses the whole action, so it is not the different choice a shortened
 /// shortcut requires; paying the cost and turning the creature face up is.
@@ -2470,7 +2470,7 @@ fn pass_until(runner: &mut GameRunner, reached: impl Fn(&GameState) -> bool) {
 }
 
 /// P0's next turn after P1's, with Chain of Smog drawn into an otherwise empty hand; under
-/// `worst_fears`, P1 cast Worst Fears at P0 on its own turn and controls that turn (CR 723.1).
+/// `worst_fears`, P1 cast Worst Fears at P0 on its own turn and controls that turn (CR 724.1).
 fn chain_turn(worst_fears: bool) -> (GameRunner, ObjectId) {
     let db = crate::support::shared_card_db().expect("the committed integration card fixture");
     let mut scenario = GameScenario::new_n_player(3, 4_242);
@@ -2490,7 +2490,7 @@ fn chain_turn(worst_fears: bool) -> (GameRunner, ObjectId) {
     for _ in 0..8 {
         scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
     }
-    // P1's different choice at its breakpoint (CR 732.2b): a printed Lightning Bolt ("Lightning Bolt
+    // P1's different choice at its breakpoint (CR 733.2b): a printed Lightning Bolt ("Lightning Bolt
     // deals 3 damage to any target.") and a Red basic, added after the Swamps that pay for Worst Fears.
     scenario.add_basic_land(P1, engine::types::mana::ManaColor::Red);
     scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
@@ -2507,7 +2507,7 @@ fn chain_turn(worst_fears: bool) -> (GameRunner, ObjectId) {
     (runner, chain)
 }
 
-/// CR 723.5 + CR 732.2a: under P1's Worst Fears, P0's Chain of Smog shortcut is proposed, P1
+/// CR 724.5 + CR 733.2a: under P1's Worst Fears, P0's Chain of Smog shortcut is proposed, P1
 /// shortens it at its own breakpoint and P2 accepts; the shortened prefix is replayed with P0's
 /// choices submitted by P1, reaching P1's priority exactly as on an uncontrolled turn.
 #[test]
@@ -2565,7 +2565,7 @@ fn a_shortened_precast_route_materializes_during_a_controlled_turn() {
     }
 }
 
-/// CR 723.5 + CR 723.5a + CR 732.2b + CR 732.2c: Worst Fears lets P0 answer
+/// CR 724.5 + CR 724.5a + CR 733.2b + CR 733.2c: Worst Fears lets P0 answer
 /// for P1, not spend P0's resources for P1. Quicken draws P0's Chain of Smog
 /// and lets P0 cast it on P1's turn. P1's only different choice is the Bolt.
 #[test]
@@ -2678,7 +2678,7 @@ fn a_controlled_precast_responder_can_shorten_and_cast_its_bolt() {
         .expect("P0 can pass P1's priority after the Bolt");
 }
 
-/// CR 732.2c: the viewer's published end-of-turn refusal follows the public
+/// CR 733.2c: the viewer's published end-of-turn refusal follows the public
 /// shortening sequence the reducer enforces, and clears once the holder takes a
 /// different action.
 #[test]
@@ -2775,7 +2775,7 @@ fn precast_shorten_publishes_the_end_of_turn_refusal_until_the_holder_diverges()
     assert!(armed.priority_passes.contains(&P1), "arming passes for P1");
 }
 
-/// CR 723.5 + CR 732.2c: the same refusal on a turn controlled through Worst
+/// CR 724.5 + CR 733.2c: the same refusal on a turn controlled through Worst
 /// Fears (P1 controls P0). Whoever shortens owes the different action: it is
 /// published to that player and to nobody else, whether that is the turn
 /// controller or the third player.
@@ -2803,7 +2803,7 @@ fn a_shortened_route_on_a_controlled_turn_refuses_only_the_player_who_shortened(
             scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
         }
         let fears = scenario.add_real_card(P1, "Worst Fears", Zone::Hand, db);
-        // Each possible shortener holds a payable instant (CR 732.2b): a real
+        // Each possible shortener holds a payable instant (CR 733.2b): a real
         // Lightning Bolt and a Mountain, added after the Swamps that pay for
         // Worst Fears.
         let bolts = [P1, P2].map(|seat| {
@@ -3161,14 +3161,14 @@ fn setup_bane_board(seats: u8, spare_swamp: bool, session: &str) -> (GameRunner,
     (runner, chain)
 }
 
-/// CR 732.1 + CR 605.3a + CR 605.1a: a responder whose only different choice is a mana ability
+/// CR 733.1 + CR 605.3a + CR 605.1a: a responder whose only different choice is a mana ability
 /// activated from a zone other than the battlefield. Chain of Smog ("Target player discards two
 /// cards. That player may copy this spell and may choose a new target for that copy.") with
 /// Witherbloom Apprentice ("Magecraft — Whenever you cast or copy an instant or sorcery spell, each
 /// opponent loses 1 life and you gain 1 life.") is proposed, and the responder holds only Elvish
 /// Spirit Guide ("Exile this card from your hand: Add {G}.") or Simian Spirit Guide ("Exile this
 /// card from your hand: Add {R}."). The pre-cast generator offers the activation (CR 113.6b: it
-/// functions from the hand), so naming its place is a different game choice (CR 732.2b). Through the
+/// functions from the hand), so naming its place is a different game choice (CR 733.2b). Through the
 /// public actions: Shorten is offered and accepted, the Guide's mana ability is executed (it uses
 /// no stack, CR 605.3b), and then the responder passes. Reverting the flat-list reading refuses
 /// the Shorten, so the first step fails.
@@ -3219,7 +3219,7 @@ fn precast_shorten_by_a_spirit_guide_only_responder_then_exile_then_pass_runs_in
             );
             assert!(
                 runner.act(GameAction::PassPriority).is_err(),
-                "{context}: CR 732.2c withholds the pass before a different choice"
+                "{context}: CR 733.2c withholds the pass before a different choice"
             );
             let (flat, _, _) = engine::ai_support::legal_actions_full(runner.state());
             assert!(
@@ -3274,7 +3274,7 @@ fn precast_shorten_by_a_spirit_guide_only_responder_then_exile_then_pass_runs_in
     }
 }
 
-/// CR 732.2b + CR 113.6b + CR 605.1a: which off-battlefield holdings are a different choice for the
+/// CR 733.2b + CR 113.6b + CR 605.1a: which off-battlefield holdings are a different choice for the
 /// responder of the Chain of Smog / Witherbloom Apprentice proposal, at 2, 3 and 4 seats, for the
 /// first and the last responder. Admitted: Elvish Spirit Guide ("Exile this card from your hand:
 /// Add {G}.") or Simian Spirit Guide ("Exile this card from your hand: Add {R}.") in the hand
@@ -3387,7 +3387,7 @@ fn precast_shorten_is_admitted_exactly_where_an_off_battlefield_mana_ability_is_
     }
 }
 
-/// CR 107.3d + CR 702.37e + CR 732.2c: a responder whose only other action is turning a face-down
+/// CR 107.3d + CR 702.37e + CR 733.2c: a responder whose only other action is turning a face-down
 /// Bane of the Living ("Morph {X}{B}{B} (You may cast this card face down as a 2/2 creature for
 /// {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, all
 /// creatures get -X/-X until end of turn.") face up. Starting and withdrawing the
@@ -3616,7 +3616,7 @@ fn precast_shorten_refuses_an_unpayable_x_morph_and_allows_a_land_beside_a_payab
         );
         assert!(
             runner.act(GameAction::PassPriority).is_err(),
-            "{context}: CR 732.2c withholds the pass before a different choice"
+            "{context}: CR 733.2c withholds the pass before a different choice"
         );
         let land = tap_an_untapped_land(&mut runner);
         assert!(runner.state().objects[&land].tapped, "{context}");
@@ -3688,7 +3688,7 @@ fn counted_window(hand: Hand, session: &str) -> (GameRunner, u64, u64) {
     (runner, epoch, breakpoint)
 }
 
-/// CR 732.2b: the responder's admission verdict is computed once per rules-state revision and
+/// CR 733.2b: the responder's admission verdict is computed once per rules-state revision and
 /// shared by every reader of the live state. P1's only land is a tapped Mountain ("({T}: Add
 /// {R}.)"), so the Shorten is refused. The typed projection, flat list, and raw
 /// submissions all reuse one verdict across refusals, including when the first
@@ -3793,7 +3793,7 @@ fn precast_a_clone_starts_without_the_live_verdict_and_leaves_it_alone() {
     );
 }
 
-/// CR 732.2b: Accept never asks admission. The responder is the last seat to answer, so its Accept
+/// CR 733.2b: Accept never asks admission. The responder is the last seat to answer, so its Accept
 /// takes the route and opens no later window. With the state's revision set below the breakpoint's
 /// (a stale breakpoint, which makes admission fail with an error rather than a refusal), a Shorten
 /// is refused as a mismatch, not as no-different-choice, and an Accept still succeeds having

@@ -660,7 +660,7 @@ pub(crate) struct OracleDocBuilder {
     /// line multi-category emissions are common (casting_option+trigger,
     /// static+replacement, `push_same_is_true_*` static+ability, multi-keyword
     /// lines, a Saga ETB replacement on the chapter-1 line, a multi-numeral Saga
-    /// chapter line — CR 714.2c). A per-site counter cannot see cross-category or
+    /// chapter line — CR 715.2c). A per-site counter cannot see cross-category or
     /// cross-stage siblings and would make those collisions a latent parse failure,
     /// so every emitter that holds `&mut self` draws its ordinal from this ONE map
     /// via `next_ordinal_for_line`: pre-loop scans (strive, the Saga ETB

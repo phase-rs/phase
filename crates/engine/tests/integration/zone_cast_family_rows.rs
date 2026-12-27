@@ -662,7 +662,7 @@ fn copy_births(from: &GameState, to: &GameState) -> Vec<ResolvedCopyCreationComm
     })
 }
 
-/// CR 722.3c: each repetition creates one prepared Seething Song copy in exile, journaled as its
+/// CR 723.3c: each repetition creates one prepared Seething Song copy in exile, journaled as its
 /// birth and re-applied with it.
 #[test]
 fn each_firesinger_repetition_journals_its_copy_birth() {
@@ -1132,7 +1132,7 @@ fn class_boards() -> Vec<(&'static str, GameState)> {
     ]
 }
 
-/// CR 732.2a: every captured repetition of each class board re-applies from its own start.
+/// CR 733.2a: every captured repetition of each class board re-applies from its own start.
 #[test]
 fn every_class_repetition_reapplies() {
     for (label, offer) in class_boards() {
@@ -1248,7 +1248,7 @@ fn assault_offer() -> GameState {
     panic!("the Assault period was never offered");
 }
 
-/// CR 701.21a + CR 732.2a: the Assault period's Treasure sacrifices leave no residual; each
+/// CR 701.21a + CR 733.2a: the Assault period's Treasure sacrifices leave no residual; each
 /// repetition leaves one more pending additional phase (CR 500.8), so condition 1 refuses.
 #[test]
 fn the_assault_residual_holds_no_sacrifice() {
@@ -1398,7 +1398,7 @@ fn an_exile_cast_round_trips_its_rebound_owner() {
     }
 }
 
-/// CR 701.67a + CR 733.1: Geyser Leaper's "Waterbend {4}: Draw a card, then discard a card."
+/// CR 701.67a + CR 734.1: Geyser Leaper's "Waterbend {4}: Draw a card, then discard a card."
 /// cancelled after a Grizzly Bears tap: the activation has no cast reversal, so its marker leaves
 /// the pool as a journaled loss, re-applied with the Bears untapped.
 #[test]
@@ -1440,7 +1440,7 @@ fn a_cancelled_waterbend_activation_loses_its_marker() {
     assert!(!replay.objects[&bears].tapped);
 }
 
-/// CR 730.3 + CR 400.7: Gemrazer cast for its mutate cost under Grizzly Bears; when the pile
+/// CR 731.3 + CR 400.7: Gemrazer cast for its mutate cost under Grizzly Bears; when the pile
 /// dies, the Gemrazer card reaches the graveyard as a new object with no record of its cast.
 #[test]
 fn a_mutated_pile_component_forgets_its_cast_as_it_dies() {

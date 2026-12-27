@@ -76,7 +76,7 @@ pub(crate) fn takes_free_reveal(state: &GameState, entry: &MulliganDecisionEntry
 }
 
 /// Returns the alternative face only for modal double-faced cards. Other
-/// double-faced layouts cannot be played as either face from a hand (CR 712.12).
+/// double-faced layouts cannot be played as either face from a hand (CR 712.9).
 pub(super) fn modal_back_face(
     object: &engine::game::game_object::GameObject,
 ) -> Option<&engine::game::game_object::BackFaceData> {
@@ -88,7 +88,7 @@ pub(super) fn modal_back_face(
 
 /// Whether this hand card can be played as a land. MDFCs are one card, so an
 /// alternative land face contributes one land source even while its spell face
-/// remains available to the rest of mulligan evaluation (CR 712.12).
+/// remains available to the rest of mulligan evaluation (CR 712.9).
 pub(crate) fn is_land_source(object: &engine::game::game_object::GameObject) -> bool {
     object.card_types.core_types.contains(&CoreType::Land)
         || modal_back_face(object)
@@ -283,7 +283,7 @@ impl HandProjection {
     }
 
     /// The same projection with card `id` showing its other modal face, so the
-    /// engine's payer reads the face that will be on the stack (CR 712.11c).
+    /// engine's payer reads the face that will be on the stack (CR 712.8c).
     pub(super) fn with_face_swapped(&self, id: ObjectId, use_back: bool) -> Self {
         let mut fitted = self.state.clone();
         if use_back {
@@ -463,7 +463,7 @@ fn project_hand_card(
             applied_entry_counters.push((counter_type, amount));
         }
     }
-    // CR 714.2b + CR 603.3: a Saga's chapter ability triggers when its entry
+    // CR 715.2b + CR 603.3: a Saga's chapter ability triggers when its entry
     // lore counter is added and resolves after it is put on the stack, which
     // can grant the land a mana ability (Urza's Saga's first chapter). The
     // forecast credits that mana ability after chapter I resolves, applying

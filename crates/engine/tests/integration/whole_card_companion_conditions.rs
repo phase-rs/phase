@@ -1,5 +1,5 @@
 //! Companion conditions read the whole card a deck entry names (CR 702.139a), whichever
-//! face's name the deck listed. CR 715.4: "In every zone except the stack, and while on
+//! face's name the deck listed. CR 716.4: "In every zone except the stack, and while on
 //! the stack not as an Adventure, an adventurer card has only its normal
 //! characteristics." The entry keeps the named face as its identity; its types,
 //! abilities, keywords and statics come from the recorded front face
@@ -40,7 +40,7 @@ fn with_forests(card: &str) -> Vec<String> {
     deck
 }
 
-/// CR 702.139a + CR 715.4: Giant Killer has an activated ability whether the deck
+/// CR 702.139a + CR 716.4: Giant Killer has an activated ability whether the deck
 /// names it or its Adventure, Chop Down; Bonecrusher Giant has none under either name.
 /// Forest's intrinsic mana ability (CR 305.6) keeps the lands eligible.
 #[test]
@@ -61,7 +61,7 @@ fn zirda_reads_an_adventurer_cards_front_face_whichever_face_the_deck_names() {
     }
 }
 
-/// CR 702.139a + CR 715.4: Kaheera reads the whole card's creature types — Lovestruck
+/// CR 702.139a + CR 716.4: Kaheera reads the whole card's creature types — Lovestruck
 /// Beast is a Beast under either name, Bonecrusher Giant a Giant under either name.
 #[test]
 fn kaheera_reads_an_adventurer_cards_creature_types_whichever_face_the_deck_names() {

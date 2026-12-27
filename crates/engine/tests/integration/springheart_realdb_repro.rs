@@ -2480,7 +2480,7 @@ fn mirror_mockery_copies_merged_donor_after_murder() {
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-    // CR 702.140a + CR 730.2a: cast for mutate and put Octopus on top.
+    // CR 702.140a + CR 731.2a: cast for mutate and put Octopus on top.
     fund(&mut runner, P0, &[ManaType::Colorless, ManaType::Blue]);
     let mutate = runner
         .cast(octopus)
@@ -2523,7 +2523,7 @@ fn mirror_mockery_copies_merged_donor_after_murder() {
         assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
     }
 
-    // CR 608.2h + CR 707.2 + CR 730.2a: use the merged permanent's
+    // CR 608.2h + CR 707.2 + CR 731.2a: use the merged permanent's
     // copiable values before it split into separate graveyard cards.
     answer_mirror_copy(&mut runner, mirror, true);
     let token = only_battlefield_token(&runner);

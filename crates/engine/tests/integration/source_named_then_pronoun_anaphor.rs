@@ -229,9 +229,9 @@ fn hikari_accept_returns_at_next_end_step() {
     assert_eq!(zone(&runner, reach_through_mists), Zone::Graveyard);
 }
 
-/// CR 730.3c + CR 603.7e: when the exiled source is a merged permanent, "return
+/// CR 731.3c + CR 603.7e: when the exiled source is a merged permanent, "return
 /// it" finds every object that permanent became in exile, so the mutate rider
-/// returns with Hikari, as a separate, unmerged object (CR 730.3).
+/// returns with Hikari, as a separate, unmerged object (CR 731.3).
 #[test]
 fn hikari_merged_returns_every_component() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -354,7 +354,7 @@ fn drain_answering(
     panic!("the stack never emptied");
 }
 
-/// CR 730.3c + CR 603.7c: Djinn of the Fountain's exile mode ("Exile this
+/// CR 731.3c + CR 603.7c: Djinn of the Fountain's exile mode ("Exile this
 /// creature. Return it … at the beginning of the next end step") returns
 /// through the set its exile tracked. With Gemrazer mutated under it, that
 /// return finds every object the merged permanent became.
@@ -393,7 +393,7 @@ fn djinn_of_the_fountain_merged_exile_mode_returns_every_component() {
     }
 }
 
-/// CR 730.3c + CR 609.3 + CR 400.7: Riftsweeper shuffles the exiled Hikari into
+/// CR 731.3c + CR 609.3 + CR 400.7: Riftsweeper shuffles the exiled Hikari into
 /// its owner's library before the end step. Hikari is a new object there, so
 /// the return leaves it. Gemrazer never left exile and is still an object the
 /// merged permanent became, so it returns.

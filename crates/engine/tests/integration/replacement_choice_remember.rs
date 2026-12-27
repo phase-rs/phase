@@ -186,7 +186,7 @@ fn assert_owner_preferences_suspend_under_control(optional: bool) {
     set_turn_controller(&mut runner, Some(P1));
     assert_eq!(authorized_submitter_for_player(runner.state(), P0), P1);
     runner.cast(spells[1]).resolve();
-    // CR 723.5b: control grants game decisions, not the owner's saved preferences.
+    // CR 724.5b: control grants game decisions, not the owner's saved preferences.
     assert_prompt(runner.state(), kind, false);
     assert_eq!(runner.state().replacement_auto_choices, saved);
     let action = if optional {
@@ -196,7 +196,7 @@ fn assert_owner_preferences_suspend_under_control(optional: bool) {
     };
     assert_delegated_remember_rejected(&mut runner, action);
 
-    // CR 723.5: the controller still makes ordinary replacement decisions.
+    // CR 724.5: the controller still makes ordinary replacement decisions.
     if optional {
         apply(
             runner.state_mut(),
@@ -333,7 +333,7 @@ fn obstinate_familiar_suspends_the_owners_skip_under_delegated_control() {
     } if candidates.len() == 2)
     );
     assert_eq!(runner.state().replacement_auto_choices, saved);
-    // CR 723.5b: the controller cannot change the owner's saved preferences.
+    // CR 724.5b: the controller cannot change the owner's saved preferences.
     assert_delegated_remember_rejected(&mut runner, remember_optional(1));
     apply(
         runner.state_mut(),

@@ -167,7 +167,7 @@ pub fn eligible_ai_decision(
     })
 }
 
-/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat records its
+/// CR 733.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat records its
 /// whole turn and never another's, so it holds its key scoped to its own turns (CR 102.1 +
 /// CR 805.4a: every member of the active team) and the engine opens and closes the window at each
 /// turn boundary. The lowest seat not yet holding so goes first.
@@ -330,7 +330,7 @@ pub fn run_ai_action(
             }),
         };
     }
-    // CR 723.5: The controller makes the controlled player's decisions, so the
+    // CR 724.5: The controller makes the controlled player's decisions, so the
     // authorized submitter, not the semantic owner, selects the AI config.
     let Some((semantic_owner, actor)) = eligible_ai_decision(state, ai_players) else {
         return std::ops::ControlFlow::Break(AiActionsStop::NoEligibleAiActor);
@@ -1039,7 +1039,7 @@ mod tests {
         );
     }
 
-    /// CR 117.3b + CR 117.4 + CR 732.2b: P0's verified pass and P1's standing
+    /// CR 117.3b + CR 117.4 + CR 733.2b: P0's verified pass and P1's standing
     /// pass over its own triggers (`priority::standing_priority_pass`) authorize
     /// every skipped window over P1's run, so the declined trigger run resolves
     /// as one proven inert batch.

@@ -606,7 +606,7 @@ fn turbulent_land_own_lands_do_not_count() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 614.12 + CR 712.14a: a transformed battlefield entry consults the back
+// CR 614.12 + CR 712.11a: a transformed battlefield entry consults the back
 // face's own replacement definitions, not the stored front face's. Effect
 // route (`ChangeZone { enter_transformed: true }`) — real cards from the
 // committed integration fixture.
@@ -661,7 +661,7 @@ fn resolve_transformed_entry(runner: &mut GameRunner, object_id: ObjectId) {
     resolve_transformed_entry_under(runner, object_id, None);
 }
 
-/// (CR 614.12 + CR 712.14a): a back face's own mandatory as-enters counter
+/// (CR 614.12 + CR 712.11a): a back face's own mandatory as-enters counter
 /// replacement applies on the effect route — Ral, Monsoon Mage returned
 /// transformed enters with its back face's loyalty bonus on top of printed
 /// loyalty, not the front face's (nonexistent) replacement.
@@ -710,14 +710,14 @@ fn ral_returned_transformed_applies_back_face_loyalty_replacement() {
     assert_eq!(
         obj.zone,
         Zone::Battlefield,
-        "CR 614.12 + CR 712.14a: the transformed entry must deliver Ral to the battlefield"
+        "CR 614.12 + CR 712.11a: the transformed entry must deliver Ral to the battlefield"
     );
     assert_eq!(
         obj.counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(3),
-        "CR 614.12 + CR 712.14a: printed loyalty 2 plus the back face's own \
+        "CR 614.12 + CR 712.11a: printed loyalty 2 plus the back face's own \
          replacement (+1 for the instant cast this turn)"
     );
 }
@@ -784,7 +784,7 @@ fn ral_returned_transformed_under_non_owner_counts_entering_controllers_spells()
     assert_eq!(
         obj.zone,
         Zone::Battlefield,
-        "CR 614.12 + CR 712.14a: the transformed entry must deliver Ral to the battlefield"
+        "CR 614.12 + CR 712.11a: the transformed entry must deliver Ral to the battlefield"
     );
     assert_eq!(obj.owner, P1);
     assert_eq!(
@@ -1074,7 +1074,7 @@ fn two_entry_controller_replacements_are_ordered_before_the_counter_replacement(
     assert_eq!(loyalty, Some(3));
 }
 
-/// (CR 614.12 + CR 714.3a): a back-face Saga entering transformed gets
+/// (CR 614.12 + CR 715.3a): a back-face Saga entering transformed gets
 /// exactly one lore counter, from its own replacement applied through the
 /// CR 614.12 transformed-entry projection; the transformed-entry seeding
 /// (`intrinsic_face_entry_counters`) adds no lore counter of its own.
@@ -1117,7 +1117,7 @@ fn sheoldred_returns_true_scriptures_with_one_lore_counter() {
             .get(&CounterType::Lore)
             .copied(),
         Some(1),
-        "CR 714.3a + CR 614.12: exactly one lore counter, from the back \
+        "CR 715.3a + CR 614.12: exactly one lore counter, from the back \
          face's own replacement"
     );
 }

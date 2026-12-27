@@ -617,7 +617,7 @@ fn erasure_on_a_split_card_locks_both_halves() {
     }
 }
 
-/// CR 715.4: an adventurer card in exile has only its creature name, so its
+/// CR 716.4: an adventurer card in exile has only its creature name, so its
 /// Adventure stays castable.
 #[test]
 fn erasure_on_an_adventurer_card_leaves_the_adventure_castable() {

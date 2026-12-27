@@ -1,14 +1,14 @@
 //! AI projection dispatched the decision *seat* as the authenticated actor, so
-//! every projection under a CR 723 player-control effect bailed with
+//! every projection under a CR 724 player-control effect bailed with
 //! `EngineRejected(WrongPlayer)`.
 //!
-//! CR 723.5: while controlling another player, the controller makes all that
+//! CR 724.5: while controlling another player, the controller makes all that
 //! player's choices — so the seat holding a decision and the player authorized
 //! to submit it are different players. `project_to` forwarded its one `actor`
 //! into both the authenticated-actor and semantic-owner slots of the action
-//! boundary, and `check_actor_authorization` refused the seat. CR 723.3 keeps
+//! boundary, and `check_actor_authorization` refused the seat. CR 724.3 keeps
 //! the seat's objects its own, so the seat must stay the semantic owner rather
-//! than be remapped. CR 723.9 (self-control) must remain a no-op.
+//! than be remapped. CR 724.9 (self-control) must remain a no-op.
 
 use engine::game::engine::apply_for_simulation;
 use engine::game::public_state::sync_waiting_for;
@@ -59,7 +59,7 @@ fn load_4p_capture() -> GameState {
     load_saved_game_state(&raw).expect("the turn-25 capture deserializes and restores")
 }
 
-/// Install turn control the way the engine's CR 723 regression tests do.
+/// Install turn control the way the engine's CR 724 regression tests do.
 ///
 /// The `priority_player`/`turn_decision_controller` pairing is load-bearing,
 /// not cosmetic: the reducer's `lands_tapped_for_mana` insert keys on
@@ -82,7 +82,7 @@ fn with_turn_control(base: &GameState, controller: PlayerId) -> GameState {
 fn assert_control_is_discriminating(state: &GameState, seat: PlayerId, controller: PlayerId) {
     assert_ne!(
         controller, seat,
-        "a controller equal to the seat is CR 723.9 self-control, not the redirecting case"
+        "a controller equal to the seat is CR 724.9 self-control, not the redirecting case"
     );
     assert_eq!(
         state.active_player, seat,
@@ -190,12 +190,12 @@ fn the_submitter_mapping_redirects_only_the_controlled_seat() {
     assert_eq!(
         authorized_submitter_for_player(&controlled, seat),
         controller,
-        "CR 723.5: the controlled seat's decisions go to the controller"
+        "CR 724.5: the controlled seat's decisions go to the controller"
     );
     assert_eq!(
         authorized_submitter_for_player(&controlled, bystander),
         bystander,
-        "CR 723.5 scopes control to the controlled player, so an uncontrolled \
+        "CR 724.5 scopes control to the controlled player, so an uncontrolled \
          bystander still submits for itself"
     );
     assert_eq!(
@@ -205,7 +205,7 @@ fn the_submitter_mapping_redirects_only_the_controlled_seat() {
     );
 }
 
-/// Row 3. CR 723.9: an effect may give a player control of themselves, and then
+/// Row 3. CR 724.9: an effect may give a player control of themselves, and then
 /// that player makes their own decisions — the split must collapse back to a
 /// no-op rather than reject.
 #[test]
@@ -220,7 +220,7 @@ fn self_control_leaves_the_seat_as_its_own_submitter() {
     assert_eq!(
         authorized_submitter_for_player(&controlled, SEAT),
         SEAT,
-        "CR 723.9: a player controlling themselves submits their own decisions"
+        "CR 724.9: a player controlling themselves submits their own decisions"
     );
 
     assert_projected_past_the_turn_boundary(&base, &controlled, "self-controlled");
@@ -233,7 +233,7 @@ const TEST_TUTOR: &str =
     "Search your library for a card, put that card into your hand, then shuffle.";
 
 /// A board halted on the searcher's own library search, optionally under an
-/// Opposition Agent. CR 723.2 latches the search decision onto the agent's
+/// Opposition Agent. CR 724.2 latches the search decision onto the agent's
 /// controller without ever setting `turn_decision_controller`.
 fn opposition_agent_search_state(with_agent: bool) -> (GameState, ObjectId) {
     let mut scenario = GameScenario::new();
@@ -284,7 +284,7 @@ fn agent_permission_granted_to(state: &GameState, found: ObjectId, grantee: Play
         })
 }
 
-/// Row 4. The second CR 723 redirect source. `turn_decision_controller` is
+/// Row 4. The second CR 724 redirect source. `turn_decision_controller` is
 /// unset here, so a projection that only handled that field would dispatch the
 /// searcher as its own submitter and be refused.
 #[test]
@@ -327,7 +327,7 @@ fn projection_advances_over_a_search_control_latch() {
     assert_eq!(
         projection.state.objects[&found].zone,
         Zone::Exile,
-        "CR 723.3: the found card follows the searcher's own replaced destination"
+        "CR 724.3: the found card follows the searcher's own replaced destination"
     );
     assert!(
         agent_permission_granted_to(&projection.state, found, CONTROLLER),

@@ -1,7 +1,7 @@
 //! Issue #11667 — a Saga with no chapter abilities gets no precombat-main lore counter.
 //!
-//! CR 505.4 + CR 714.3c: as the precombat main phase begins, the active player puts a lore
-//! counter on each Saga they control *with one or more chapter abilities*. CR 714.4 likewise
+//! CR 505.4 + CR 715.3c: as the precombat main phase begins, the active player puts a lore
+//! counter on each Saga they control *with one or more chapter abilities*. CR 715.4 likewise
 //! sacrifices only a Saga with one or more chapter abilities.
 //!
 //! CR 305.7: Blood Moon sets Urza's Saga's land subtype to Mountain, so it loses all abilities
@@ -14,7 +14,7 @@
 //! not gain a lore counter at the beginning of its controller's first main phase.
 //!
 //! Every lore assertion measures the delta across the precombat-main entry, so whether the
-//! scenario's battlefield entry applied the CR 714.3a entry counter does not matter.
+//! scenario's battlefield entry applied the CR 715.3a entry counter does not matter.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::object_reads::Reader;
@@ -88,7 +88,7 @@ fn has_stack_entry_from(runner: &GameRunner, source: ObjectId) -> bool {
         .any(|entry| entry.source_id == source)
 }
 
-/// V1 — CR 505.4 + CR 714.3c + CR 305.7: Urza's Saga under Blood Moon has no chapter
+/// V1 — CR 505.4 + CR 715.3c + CR 305.7: Urza's Saga under Blood Moon has no chapter
 /// abilities, so the precombat-main turn-based action puts no lore counter on it, while a
 /// normal Saga in the same action still gets one.
 #[test]
@@ -111,11 +111,11 @@ fn blood_moon_urzas_saga_gets_no_lore_counter() {
     assert_eq!(
         lore(&runner, benalia),
         benalia_before + 1,
-        "reach guard: CR 714.3c ran this phase and put a lore counter on History of Benalia"
+        "reach guard: CR 715.3c ran this phase and put a lore counter on History of Benalia"
     );
     assert!(
         has_stack_entry_from(&runner, benalia),
-        "reach guard: History of Benalia's chapter ability triggered (CR 714.2b)"
+        "reach guard: History of Benalia's chapter ability triggered (CR 715.2b)"
     );
     let urza_obj = &runner.state().objects[&urza];
     let subtypes = &urza_obj.card_types.subtypes;
@@ -135,12 +135,12 @@ fn blood_moon_urzas_saga_gets_no_lore_counter() {
     assert_eq!(
         urza_obj.zone,
         Zone::Battlefield,
-        "CR 714.4: a Saga with no chapter abilities is not sacrificed"
+        "CR 715.4: a Saga with no chapter abilities is not sacrificed"
     );
     assert_eq!(
         lore(&runner, urza),
         urza_before,
-        "CR 714.3c: a Saga with no chapter abilities gets no lore counter"
+        "CR 715.3c: a Saga with no chapter abilities gets no lore counter"
     );
     assert!(
         !has_stack_entry_from(&runner, urza),
@@ -148,7 +148,7 @@ fn blood_moon_urzas_saga_gets_no_lore_counter() {
     );
 }
 
-/// V2 — CR 505.4 + CR 714.3c + CR 613.1f: a Saga creature under Humility has lost its chapter
+/// V2 — CR 505.4 + CR 715.3c + CR 613.1f: a Saga creature under Humility has lost its chapter
 /// abilities, so it gets no lore counter, while a noncreature Saga still gets one.
 #[test]
 fn humility_saga_creature_gets_no_lore_counter() {
@@ -170,11 +170,11 @@ fn humility_saga_creature_gets_no_lore_counter() {
     assert_eq!(
         lore(&runner, benalia),
         benalia_before + 1,
-        "reach guard: CR 714.3c ran this phase and put a lore counter on History of Benalia"
+        "reach guard: CR 715.3c ran this phase and put a lore counter on History of Benalia"
     );
     assert!(
         has_stack_entry_from(&runner, benalia),
-        "reach guard: History of Benalia's chapter ability triggered (CR 714.2b)"
+        "reach guard: History of Benalia's chapter ability triggered (CR 715.2b)"
     );
     let fenrir_obj = &runner.state().objects[&fenrir];
     assert_eq!(
@@ -185,16 +185,16 @@ fn humility_saga_creature_gets_no_lore_counter() {
     assert_eq!(
         fenrir_obj.zone,
         Zone::Battlefield,
-        "CR 714.4: a Saga with no chapter abilities is not sacrificed"
+        "CR 715.4: a Saga with no chapter abilities is not sacrificed"
     );
     assert_eq!(
         lore(&runner, fenrir),
         fenrir_before,
-        "CR 714.3c: a Saga creature that lost its chapter abilities gets no lore counter"
+        "CR 715.3c: a Saga creature that lost its chapter abilities gets no lore counter"
     );
 }
 
-/// V3 — CR 714.4 + CR 704.5s: Urza's Saga under Blood Moon with lore counters at or past its
+/// V3 — CR 715.4 + CR 704.5s: Urza's Saga under Blood Moon with lore counters at or past its
 /// printed final chapter is not sacrificed, because it has no chapter abilities.
 #[test]
 fn blood_moon_urzas_saga_past_its_printed_final_chapter_is_not_sacrificed() {
@@ -222,12 +222,12 @@ fn blood_moon_urzas_saga_past_its_printed_final_chapter_is_not_sacrificed() {
     );
     assert!(
         runner.state().battlefield.contains(&urza),
-        "CR 714.4 + CR 704.5s: a Saga with no chapter abilities is not sacrificed"
+        "CR 715.4 + CR 704.5s: a Saga with no chapter abilities is not sacrificed"
     );
 }
 
 /// V3b — positive control for V3: the same board without Blood Moon sacrifices Urza's Saga
-/// (CR 714.4 + CR 704.5s), so V3's survival is Blood Moon's doing.
+/// (CR 715.4 + CR 704.5s), so V3's survival is Blood Moon's doing.
 #[test]
 fn urzas_saga_past_its_final_chapter_is_sacrificed_without_blood_moon() {
     let db = load_db().expect("card db");
@@ -242,16 +242,16 @@ fn urzas_saga_past_its_final_chapter_is_sacrificed_without_blood_moon() {
 
     assert!(
         !runner.state().battlefield.contains(&urza),
-        "CR 714.4 + CR 704.5s: a Saga with lore counters at its final chapter is sacrificed"
+        "CR 715.4 + CR 704.5s: a Saga with lore counters at its final chapter is sacrificed"
     );
     assert!(
         runner.state().players[0].graveyard.contains(&urza),
-        "CR 714.4: the sacrificed Urza's Saga is in its owner's graveyard"
+        "CR 715.4: the sacrificed Urza's Saga is in its owner's graveyard"
     );
 }
 
-/// V4 — CR 505.4 + CR 714.3c unchanged: without Blood Moon, Urza's Saga gets its lore counter
-/// and its chapter ability triggers (CR 714.2b).
+/// V4 — CR 505.4 + CR 715.3c unchanged: without Blood Moon, Urza's Saga gets its lore counter
+/// and its chapter ability triggers (CR 715.2b).
 #[test]
 fn urzas_saga_gets_its_lore_counter_without_blood_moon() {
     let db = load_db().expect("card db");
@@ -267,10 +267,10 @@ fn urzas_saga_gets_its_lore_counter_without_blood_moon() {
     assert_eq!(
         lore(&runner, urza),
         urza_before + 1,
-        "CR 714.3c: a Saga with chapter abilities gets a lore counter"
+        "CR 715.3c: a Saga with chapter abilities gets a lore counter"
     );
     assert!(
         has_stack_entry_from(&runner, urza),
-        "CR 714.2b: Urza's Saga's chapter ability triggered"
+        "CR 715.2b: Urza's Saga's chapter ability triggered"
     );
 }

@@ -1193,7 +1193,7 @@ fn tamiyo_real_chapter_repeats_only_for_shared_pair() {
             .copied()
             .unwrap_or(0);
         runner.advance_to_phase(Phase::PreCombatMain);
-        // CR 714.3c: the precombat-main turn action adds lore and dispatches
+        // CR 715.3c: the precombat-main turn action adds lore and dispatches
         // the next real chapter. Normal draw is separate from chapter output.
         assert_eq!(runner.state().phase, Phase::PreCombatMain);
         assert_eq!(

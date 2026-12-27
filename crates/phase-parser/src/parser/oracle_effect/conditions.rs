@@ -114,7 +114,7 @@ pub(crate) fn source_saddled_filter() -> TargetFilter {
     })
 }
 
-/// CR 722.3a: The runtime filter matching the prepared designation. Shared by
+/// CR 723.3a: The runtime filter matching the prepared designation. Shared by
 /// the `parse_source_is_prepared` leaf (oracle_nom/condition.rs) and the
 /// trigger-side bridge, so both compose the same `SourceMatchesFilter {
 /// Typed([Prepared]) }` shape.
@@ -8737,7 +8737,7 @@ pub(crate) fn static_condition_to_ability_condition(
                 variant: *variant,
             })
         }
-        // CR 725.1 + CR 109.5: only the controller-scoped monarch gate has an
+        // CR 726.1 + CR 109.5: only the controller-scoped monarch gate has an
         // `AbilityCondition` counterpart. `AbilityCondition` has no player axis,
         // so a scoped monarch gate must NOT be lowered — dropping the scope here
         // would silently rebind "that player is the monarch" to the ability's
@@ -9062,7 +9062,7 @@ pub(crate) fn static_condition_to_ability_condition(
         // (via `TriggerCondition::SourceIsHarnessed` / Layer 6), never an
         // effect-resolution-time `AbilityCondition` — mirror `SourceIsMonstrous`.
         | StaticCondition::SourceIsHarnessed
-        // CR 719.3b: the solved designation gates a Case's Solved static ability
+        // CR 720.3b: the solved designation gates a Case's Solved static ability
         // (CR 702.169b); it has no effect-resolution (`AbilityCondition`) form.
         | StaticCondition::SourceIsSolved
         | StaticCondition::UnlessPay { .. }
@@ -9077,7 +9077,7 @@ pub(crate) fn static_condition_to_ability_condition(
         // CR 702.166a: Bargain payment is a cost-determination predicate with no
         // effect-resolution (`AbilityCondition`) equivalent.
         | StaticCondition::AdditionalCostPaid
-        // CR 725.1: "there is no monarch" is a trigger-only intervening-if; no
+        // CR 726.1: "there is no monarch" is a trigger-only intervening-if; no
         // `AbilityCondition` monarch variant beyond `IsMonarch` exists.
         | StaticCondition::NoMonarch
         // CR 702.11b + CR 120.3: "has dealt damage since entering" is a static-only
@@ -10155,7 +10155,7 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
-    // CR 702.145d + CR 731.1: "it's neither day nor night" — Daybound/Nightbound ETB initialization.
+    // CR 702.145d + CR 732.1: "it's neither day nor night" — Daybound/Nightbound ETB initialization.
     if tag::<_, _, OracleError<'_>>("it's neither day nor night")
         .parse(lower.as_str())
         .is_ok()

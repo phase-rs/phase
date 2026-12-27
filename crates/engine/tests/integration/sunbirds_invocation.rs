@@ -270,7 +270,7 @@ fn both_declines_randomize_the_whole_batch() {
     }
 }
 
-// CR 733.1 + CR 608.2c: the uncast Bolt is the entire rest of the reveal.
+// CR 734.1 + CR 608.2c: the uncast Bolt is the entire rest of the reveal.
 #[test]
 fn cancelling_the_only_revealed_card_bottoms_it() {
     let db = shared_card_db().unwrap();

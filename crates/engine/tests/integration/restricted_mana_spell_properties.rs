@@ -1150,7 +1150,7 @@ fn elfhame_druid_kicked_stamp_does_not_leak_to_unkicked_recast() {
     );
 }
 
-/// CR 733.1 + CR 702.33d: cancelling after declaring a kicker reverses the
+/// CR 734.1 + CR 702.33d: cancelling after declaring a kicker reverses the
 /// declaration stamp as well as the incomplete cast.
 #[test]
 fn canceled_kicked_cast_clears_declaration_stamp() {
@@ -1219,7 +1219,7 @@ fn canceled_kicked_cast_clears_declaration_stamp() {
     assert_eq!(runner.state().objects[&vines].zone, Zone::Hand);
     assert!(
         runner.state().objects[&vines].kickers_paid.is_empty(),
-        "CR 733.1: cancel must reverse the kicker declaration stamp"
+        "CR 734.1: cancel must reverse the kicker declaration stamp"
     );
     assert_eq!(
         runner.state().players[0].mana_pool.total(),

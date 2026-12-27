@@ -310,7 +310,7 @@ fn static_condition_to_restriction_condition(
         }),
         // Player-state leaves with an exact restriction evaluator.
         StaticCondition::HasCityBlessing => Some(ParsedCondition::HasCityBlessing),
-        // CR 725.1 + CR 109.5: "if you're the monarch" reads the activating
+        // CR 726.1 + CR 109.5: "if you're the monarch" reads the activating
         // player's designation. Crown of Gondor's equip discount uses this
         // condition in an activation instruction (CR 602.1b) applied during
         // total cost determination (CR 602.2b + CR 601.2f). Only the

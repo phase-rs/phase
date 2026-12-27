@@ -262,7 +262,7 @@ fn run_waiting_on_another_seat_publishes_no_pause() {
 
 /// P1 casts Worst Fears at P0 ("You control target player during that
 /// player's next turn"), and play passes into P0's turn, which P1 controls
-/// (CR 723.1). P0 has two Mountains and two Shocks; every seat has a library.
+/// (CR 724.1). P0 has two Mountains and two Shocks; every seat has a library.
 fn controlled_turn_board(seats: u8) -> (GameRunner, [ObjectId; 2]) {
     let mut scenario = GameScenario::new_n_player(seats, 7);
     scenario.at_phase(Phase::PreCombatMain);
@@ -291,7 +291,7 @@ fn controlled_turn_board(seats: u8) -> (GameRunner, [ObjectId; 2]) {
     assert_eq!(
         authorized_submitters(runner.state()),
         vec![P1],
-        "reach guard: CR 723.1 control is live and routes away from P0"
+        "reach guard: CR 724.1 control is live and routes away from P0"
     );
     assert_eq!(turn_decision_maker(runner.state()), P1);
     (runner, shocks)
@@ -333,7 +333,7 @@ fn main_phase_of(seat: PlayerId) -> impl Fn(&GameState) -> bool {
     }
 }
 
-/// CR 723.5: under Worst Fears, P1 makes P0's decisions and P1's own Full
+/// CR 724.5: under Worst Fears, P1 makes P0's decisions and P1's own Full
 /// Control answers P0's windows. P1 casts P0's two Shocks and begins Resolve
 /// All for P0. The run belongs to P0's seat, and P1's snapshot keeps only P1's
 /// own overlay, so P1 sees no run and no pause: P1 gets the ordinary Resolve,
@@ -424,7 +424,7 @@ fn full_control_owner_run_parked_at_another_seat_publishes_no_pause() {
     assert_eq!(holder.pass_destination, Some(PassDestination::Resolve));
 }
 
-/// CR 723.5 + CR 117.1: the controller's own run is paused at every window it
+/// CR 724.5 + CR 117.1: the controller's own run is paused at every window it
 /// answers, its own and the controlled seat's. Worst Fears is still in force
 /// (P1 makes P0's decisions), P1 has P0 cast its two Shocks and passes for P0;
 /// the stack then waits on P1's own window. P1 begins its own Resolve All
@@ -555,7 +555,7 @@ fn controller_run_pauses_at_every_window_it_answers(
 
 const P3: PlayerId = PlayerId(3);
 
-/// CR 805.8 + CR 723.5: in Two-Headed Giant, P0 casts Worst Fears at its own
+/// CR 805.8 + CR 724.5: in Two-Headed Giant, P0 casts Worst Fears at its own
 /// teammate P1, so during P1's next turn, the team's next turn, P0 controls
 /// P1's team: itself and P1. P0, the team's representative, is on Full Control
 /// and begins its own Resolve All over two Shocks. After P0's own pass the
@@ -574,7 +574,7 @@ fn controller_run_on_a_controlled_teammate_pauses_at_the_teammates_window() {
 }
 
 /// A bare pass by the controller must also leave every controlled teammate
-/// window and finish the run (CR 723.5 + CR 805.5b).
+/// window and finish the run (CR 724.5 + CR 805.5b).
 #[test]
 fn controller_run_on_a_controlled_teammate_finishes_through_bare_passes() {
     let mut runner = controlled_teammate_board();
@@ -586,7 +586,7 @@ fn controller_run_on_a_controlled_teammate_finishes_through_bare_passes() {
 }
 
 /// The pass the engine publishes to the controller's client at each window it
-/// answers, the teammate's included, must finish the run (CR 723.5 + CR 805.5b).
+/// answers, the teammate's included, must finish the run (CR 724.5 + CR 805.5b).
 #[test]
 fn controller_run_on_a_controlled_teammate_finishes_through_published_passes() {
     let mut runner = controlled_teammate_board();
@@ -854,7 +854,7 @@ fn drive_controlled_team_run(
             let (seat_state, view) = viewer_snapshot(runner, seat);
             assert!(!sees_own_run(&seat_state, seat), "{seat:?} has no run");
             assert_eq!(view.stack_run_pause, None, "{seat:?} owns no run");
-            // CR 805.5a + CR 723.5: a seat is offered a pass exactly when it
+            // CR 805.5a + CR 724.5: a seat is offered a pass exactly when it
             // answers a pending decision here: a teammate of an uncontrolled
             // holder answers its own seat, a controlled seat answers nothing.
             let answers = engine::game::turn_control::pending_decision_bindings(runner.state())
@@ -892,7 +892,7 @@ fn drive_controlled_team_run(
     windows
 }
 
-/// CR 805.8 + CR 723.5: in Two-Headed Giant, opponent P2 casts Worst Fears at
+/// CR 805.8 + CR 724.5: in Two-Headed Giant, opponent P2 casts Worst Fears at
 /// P1, so during the P0/P1 team's next turn P2 controls that whole team (both
 /// pending team seats bind to P2). P2 casts P0's two Shocks, submits a bare
 /// pass for the team, and begins its own Full Control Resolve All at its own

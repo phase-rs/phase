@@ -1,8 +1,8 @@
 //! Regressions: priority passing and interactive choices under turn control.
 //!
-//! CR 723 ("Controlling Another Player", e.g. Mindslaver) makes one player the
-//! decision-maker for another's turn: per CR 723.5 the controller makes the
-//! controlled player's choices, and per CR 723.8 still makes their own. The
+//! CR 724 ("Controlling Another Player", e.g. Mindslaver) makes one player the
+//! decision-maker for another's turn: per CR 724.5 the controller makes the
+//! controlled player's choices, and per CR 724.8 still makes their own. The
 //! engine models this by re-deriving `priority_player` (the *authorized
 //! submitter*) from `waiting_for`, so during the controlled player's turn it
 //! collapses onto the controller for BOTH seats.
@@ -17,7 +17,7 @@
 //! control P1's turn; every PassPriority returned `Priority { player: P1 }` with
 //! the stack frozen.
 //!
-//! The same ownership rule decides standing preferences (CR 723.5): on a
+//! The same ownership rule decides standing preferences (CR 724.5): on a
 //! controlled window Auto-pass follows the controller's mode, over a live response.
 
 use std::collections::BTreeSet;
@@ -144,7 +144,7 @@ fn pyromancer_response_on_a_mindslaver_turn(mode_seat: PlayerId) -> GameRunner {
     runner
 }
 
-/// CR 723.5 + CR 117.3d + CR 117.4: on a controlled turn the controller's
+/// CR 724.5 + CR 117.3d + CR 117.4: on a controlled turn the controller's
 /// Auto-pass passes the controlled player's window over a live activated ability,
 /// and the controlled player's own Auto-pass does not.
 #[test]
@@ -184,7 +184,7 @@ fn auto_pass_on_a_mindslaver_turn_follows_the_controller_over_a_live_activation(
         }]
     );
     assert_eq!(runner.stack_names(), ["Prodigal Pyromancer"]);
-    // CR 723.5: P0 makes P1's pass.
+    // CR 724.5: P0 makes P1's pass.
     pass(&mut runner, P0);
     assert_eq!(passes(&runner), BTreeSet::from([P3, P0, P1]));
     assert_priority(&runner, P2);
@@ -276,7 +276,7 @@ fn stored_yield_matches_top(state: &GameState, owner: PlayerId) -> bool {
     probe.is_priority_yielded(owner, top)
 }
 
-/// CR 723.5 + CR 117.3d: a priority yield is a standing preference, so on a
+/// CR 724.5 + CR 117.3d: a priority yield is a standing preference, so on a
 /// controlled turn it belongs to the player who makes the decision, as Full
 /// Control, the passing mode and phase stops already do. P1's yield to Howling
 /// Mine's trigger must not pass P1's window for P0, and P0's yield must.
@@ -360,7 +360,7 @@ fn turn_control_empty_stack_priority_advances_phase() {
     };
     {
         let state = runner.state_mut();
-        // CR 723: P0 controls P1's turn.
+        // CR 724: P0 controls P1's turn.
         state.active_player = P1;
         state.turn_decision_controller = Some(P0);
         state.priority_passes.clear();
@@ -408,7 +408,7 @@ impl AuraHostChoice {
         else {
             panic!("expected the entering Confiscate copy's host prompt");
         };
-        // CR 303.4f + CR 723.3: host choice does not change the entrant's controller.
+        // CR 303.4f + CR 724.3: host choice does not change the entrant's controller.
         assert_eq!(*player, P1);
         assert_eq!(*source_id, self.copy);
         assert_eq!(*returned_id, self.copy);
@@ -441,7 +441,7 @@ impl AuraHostChoice {
         assert_eq!(copy.zone, Zone::Battlefield);
         assert_eq!(copy.name, "Confiscate");
         assert_eq!(copy.attached_to, Some(AttachTarget::Object(self.curse)));
-        // CR 723.3: controlling P1's decisions does not give P0 P1's Aura or its host.
+        // CR 724.3: controlling P1's decisions does not give P0 P1's Aura or its host.
         assert_eq!(copy.owner, P1);
         assert_eq!(copy.controller, P1);
         self.assert_existing_attachments(state);
@@ -466,7 +466,7 @@ impl AuraHostChoice {
 }
 
 fn tap_aura_fixture_lands(runner: &mut GameRunner, actor: PlayerId, lands: &[ObjectId]) {
-    // CR 601.2h + CR 723.5a: pay costs with the spell/ability controller's own lands.
+    // CR 601.2h + CR 724.5a: pay costs with the spell/ability controller's own lands.
     for &source_id in lands {
         apply(
             runner.state_mut(),
@@ -596,7 +596,7 @@ fn aura_host_choice(turn_controller: Option<PlayerId>) -> AuraHostChoice {
 #[test]
 fn mindslaver_controller_attaches_copy_enchantment_to_player_attached_curse() {
     let mut fixture = aura_host_choice(Some(P0));
-    // CR 723.5: AI candidates carry the submitter separately from the semantic owner.
+    // CR 724.5: AI candidates carry the submitter separately from the semantic owner.
     let candidates = engine::ai_support::validated_candidate_actions(fixture.runner.state());
     let host = candidates
         .iter()

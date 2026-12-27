@@ -792,7 +792,7 @@ fn cast_has_relevant_payoff(
         .get(&caster)
         .map_or(0, |spells| spells.len());
 
-    // CR 502.2a + CR 731.2a + CR 731.2b: with shared team turns, Day/Night reads the most
+    // CR 502.2a + CR 732.2a + CR 732.2b: with shared team turns, Day/Night reads the most
     // spells any one member of the active team cast (`day_night::record_previous_turn`).
     // Whether this cast moves that across a threshold depends on the caster's team and the
     // teammates' own counts, which this narrow check does not model, so a cast by a player

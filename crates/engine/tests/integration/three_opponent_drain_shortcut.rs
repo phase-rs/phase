@@ -1,6 +1,6 @@
 //! Exquisite Blood ("Whenever an opponent loses life, you gain that much life.") with Enduring
 //! Tenacity ("Whenever you gain life, target opponent loses that much life.") in a four-player
-//! game. Each repetition costs its target 3, so the CR 732.2a count on any offer board is the sum
+//! game. Each repetition costs its target 3, so the CR 733.2a count on any offer board is the sum
 //! over the living opponents of ceil(life / 3), the trigger already on the stack (CR 603.3d)
 //! being one of its seat's hits.
 //!
@@ -187,7 +187,7 @@ fn in_flight(state: &GameState) -> Option<PlayerId> {
         })
 }
 
-/// CR 732.2a: the repetitions that eliminate every living opponent.
+/// CR 733.2a: the repetitions that eliminate every living opponent.
 fn card_count(state: &GameState) -> u32 {
     state
         .players
@@ -360,7 +360,7 @@ fn submit(
     )
 }
 
-/// Apply P0's declaration; every opponent's CR 732.2c window is answered by `respond`.
+/// Apply P0's declaration; every opponent's CR 733.2c window is answered by `respond`.
 fn take(
     state: &mut GameState,
     action: GameAction,
@@ -496,7 +496,7 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// CR 732.2a: on every answer pattern the offer states the card count exactly, refuses one more,
+/// CR 733.2a: on every answer pattern the offer states the card count exactly, refuses one more,
 /// and the suggestion, the candidate-order declaration and the AI candidate each end the game.
 #[test]
 fn every_answer_pattern_offers_the_card_count_and_each_take_eliminates_every_opponent() {
@@ -683,7 +683,7 @@ fn accepting_the_suggestion_eliminates_every_opponent() {
     assert_game_over(&accept_suggested(&load_fc()), "AcceptSuggested");
 }
 
-/// CR 732.2a + CR 603.3d + CR 601.2c: an authored order is admitted at the card count wherever each
+/// CR 733.2a + CR 603.3d + CR 601.2c: an authored order is admitted at the card count wherever each
 /// aim is announced at a seat still in the game, refused one repetition past it and wherever an aim
 /// outlives its seat.
 #[test]
@@ -787,7 +787,7 @@ fn the_ai_declares_the_suggestion_and_ends_the_game() {
     assert_game_over(&state, "AI");
 }
 
-/// CR 732.2b: P1 shortening to five ends the drive at its own departure.
+/// CR 733.2b: P1 shortening to five ends the drive at its own departure.
 #[test]
 fn a_responder_shortening_the_eliminating_order_stops_at_its_iteration() {
     let mut state = load_fc();

@@ -1,4 +1,4 @@
-//! CR 722.3c + CR 704.5e: the copy of a prepare spell that a prepared
+//! CR 723.3c + CR 704.5e: the copy of a prepare spell that a prepared
 //! permanent's controller creates in exile remains there for as long as the
 //! prepared permanent remains on the battlefield and has the prepared
 //! designation. That is an explicit exception to the CR 704.5e cease-to-exist
@@ -180,7 +180,7 @@ fn prepared_pair() -> PreparedPair {
         assert_eq!(
             linked.len(),
             1,
-            "CR 722.3c: prepared {source:?} must keep exactly one linked copy in exile, found {linked:?}"
+            "CR 723.3c: prepared {source:?} must keep exactly one linked copy in exile, found {linked:?}"
         );
         let copy = linked[0];
         let object = &state.objects[&copy];
@@ -486,7 +486,7 @@ fn linked_copy_is_castable_only_through_cast_prepared_copy() {
     });
     assert!(
         forged.is_err(),
-        "CR 722.3c: a forged generic CastSpell of the linked copy must be rejected"
+        "CR 723.3c: a forged generic CastSpell of the linked copy must be rejected"
     );
     assert!(runner.state().objects[&a].prepared.is_some());
     assert_copy_present(runner.state(), copy_a, a);
@@ -540,7 +540,7 @@ fn persisted_linked_copy_is_the_one_cast_and_no_second_copy_appears() {
         assert_eq!(state.objects[&copy_a].zone, Zone::Stack);
         assert!(
             state.objects[&a].prepared.is_none(),
-            "CR 722.3c + CR 601.2i: casting the copy unprepares its permanent"
+            "CR 723.3c + CR 601.2i: casting the copy unprepares its permanent"
         );
         assert!(
             !state
@@ -569,13 +569,13 @@ fn single_linked_copy(state: &GameState, source: ObjectId) -> ObjectId {
     assert_eq!(
         linked.len(),
         1,
-        "CR 722.3c: prepared {source:?} must keep exactly one linked copy, found {linked:?}"
+        "CR 723.3c: prepared {source:?} must keep exactly one linked copy, found {linked:?}"
     );
     assert_copy_present(state, linked[0], source);
     linked[0]
 }
 
-/// CR 722.3c + CR 707.2 + CR 110.5: the copy has only the characteristics of
+/// CR 723.3c + CR 707.2 + CR 110.5: the copy has only the characteristics of
 /// the prepare spell. None of the permanent's counters, marked damage,
 /// attachments, statuses or battlefield designations reach it, while the
 /// permanent itself keeps all of them.
@@ -654,7 +654,7 @@ fn linked_copy_carries_none_of_the_permanents_battlefield_state() {
     assert!(source.goaded_by.contains(&P1));
 }
 
-/// CR 903.3 + CR 903.9a + CR 722.3c: the commander designation is an attribute
+/// CR 903.3 + CR 903.9a + CR 723.3c: the commander designation is an attribute
 /// of the card, not of the copy, so preparing a commander never offers to move
 /// its prepare-spell copy to the command zone, while the copy is waiting in
 /// exile or after it is cast and resolves.

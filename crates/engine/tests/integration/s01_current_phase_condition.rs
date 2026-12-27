@@ -222,7 +222,7 @@ fn mandate_scenario(
     (runner, attacker, witness, mandate)
 }
 
-/// CR 724.2: "a combat phase" includes another player's, so the caster is
+/// CR 725.2: "a combat phase" includes another player's, so the caster is
 /// offered the chance to end it.
 #[test]
 fn merciful_mandate_in_an_opponents_combat_may_end_it() {

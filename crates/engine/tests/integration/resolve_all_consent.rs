@@ -1755,7 +1755,7 @@ fn transport_surfaces_only_each_grantors_own_revoke_and_uses_exact_consent_choic
     let InteractionOpportunityResponse::ExactChoices { choices } =
         &p0_view.opportunities[0].response
     else {
-        panic!("off-prompt revoke must use an exact choice, not the CR 732 reply schema");
+        panic!("off-prompt revoke must use an exact choice, not the CR 733 reply schema");
     };
     let choice_id = choices
         .first()
@@ -2968,7 +2968,7 @@ pub(crate) fn assert_parity_without_epoch(
         let mut value = crate::support::state_modulo_journal_ordinals(state);
         let object = value.as_object_mut().expect("state is an object");
         object.remove("next_resolve_all_consent_epoch");
-        // CR 732.2c: a skipped priority window mints no interaction, so the serial and the
+        // CR 733.2c: a skipped priority window mints no interaction, so the serial and the
         // live slot's id count prompts; the slot's owner and kind are still compared.
         object.remove("next_interaction_serial");
         for slot in object
@@ -3131,7 +3131,7 @@ fn a_bulk_commits_the_members_before_a_departing_one_and_play_goes_on_one_at_a_t
     assert_parity_without_epoch("B3c", &(bulk, bulk_events), &(one_at_a_time, one_events));
 }
 
-/// CR 732.2a: the consent epoch only numbers a Resolve All request. From the two end states of the
+/// CR 733.2a: the consent epoch only numbers a Resolve All request. From the two end states of the
 /// departure row, one counter apart, a further Resolve All over a second Secure the Wastes for
 /// X = 1 is prompted with each state's own counter and granted with that epoch, and the two end
 /// states are again equal with the counter masked.
@@ -3167,7 +3167,7 @@ fn the_consent_epoch_numbers_each_request_and_changes_nothing_else() {
     assert_parity_without_epoch("B3e", &legs[1], &legs[0]);
 }
 
-/// CR 732.2c: a skipped priority window mints no interaction, so the serial and the live slot's
+/// CR 733.2c: a skipped priority window mints no interaction, so the serial and the live slot's
 /// id only number prompts. With interaction authority bound, the departure row's two end states
 /// carry different ids for P0's priority; each state's own id answers P0's pass there and only
 /// there, and the two end states are again equal under the mask.

@@ -1,5 +1,5 @@
-//! CR 732.2a: the play trace records every play and answer of the step, keyed by ability, and
-//! names the candidate periods a shortcut may repeat (CR 104.4b, CR 732.1b).
+//! CR 733.2a: the play trace records every play and answer of the step, keyed by ability, and
+//! names the candidate periods a shortcut may repeat (CR 104.4b, CR 733.1b).
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
@@ -649,7 +649,7 @@ fn play_trace_names_each_members_period_food_chain_c1_c2() {
                 "{member:?}: each cycle names its own period"
             );
             previous_end = span.end;
-            // CR 732.2a: an offered cycle is declined, which restarts the trace.
+            // CR 733.2a: an offered cycle is declined, which restarts the trace.
             if decline_offer(&mut board.runner, &|_| 0).is_some() {
                 previous_end = 0;
             }
@@ -944,7 +944,7 @@ fn play_trace_names_each_members_period_food_chain_griffin_scourge() {
     assert_eq!(
         view.offered,
         Some(*span),
-        "CR 732.2a: the cycle is offered at its window"
+        "CR 733.2a: the cycle is offered at its window"
     );
 }
 
@@ -1031,7 +1031,7 @@ fn play_trace_names_the_mandatory_recurrence_for_worldgorger_animate_dead() {
     );
     assert!(
         !view.named.is_empty(),
-        "CR 732.4: a loop of mandatory nodes names its recurrence"
+        "CR 733.4: a loop of mandatory nodes names its recurrence"
     );
     for span in &view.named {
         assert_eq!(span.cause, NamingCause::MandatoryRecurrence, "{span:?}");
@@ -1138,7 +1138,7 @@ fn drive_niv_board(mut runner: GameRunner, firemind: ObjectId) -> NivWindows {
         let state = runner.state();
         match state.waiting_for {
             WaitingFor::GameOver { .. } => break,
-            // CR 732.2a: the offer replaced the proposer's priority window, so each seat's verdict
+            // CR 733.2a: the offer replaced the proposer's priority window, so each seat's verdict
             // is read on that window's frame.
             WaitingFor::LoopShortcut { .. } => {
                 for seat in [P0, P1] {
@@ -1233,7 +1233,7 @@ fn play_trace_names_a_stored_accept_period_trigger_top_not_mandatory() {
         seen.asked > 0,
         "reach: a remembered answer names the trigger that asked it"
     );
-    // CR 732.2a: the remembered answer is P0's choice, so the period is P0's alone.
+    // CR 733.2a: the remembered answer is P0's choice, so the period is P0's alone.
     assert_eq!(
         seen.foreign,
         Some(Err(OfferRefusal::ForeignSeat { seat: P0 }))
@@ -1735,7 +1735,7 @@ fn play_trace_records_only_the_outermost_apply() {
         run.nested_applies > 0,
         "reach: the finish re-enters the action boundary: {run:?}"
     );
-    // CR 732.2a: the drive's one shortcut decline is a negotiation, which the trace never records.
+    // CR 733.2a: the drive's one shortcut decline is a negotiation, which the trace never records.
     assert_eq!(
         run.actions_recorded + 1,
         run.boundary_entries,
@@ -2332,7 +2332,7 @@ fn random_modal_trigger_keeps_its_provenance() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// CR 733.1 — a reversed play leaves the trace with its reversal
+// CR 734.1 — a reversed play leaves the trace with its reversal
 // ---------------------------------------------------------------------------------------------
 
 /// Grizzly Bears in P0's hand and two Forests, sampled interactively.
@@ -3136,7 +3136,7 @@ fn play_trace_names_a_trigger_repeated_across_land_drops() {
     );
 }
 
-/// CR 732.2a + CR 603.3d + CR 601.2c: the recorded Niv-Mizzet loop at a multiplayer table. Each
+/// CR 733.2a + CR 603.3d + CR 601.2c: the recorded Niv-Mizzet loop at a multiplayer table. Each
 /// repetition the Firemind's draw triggers both Niv-Mizzets' "deals 1 damage to any target" and
 /// Curiosity's "may draw" on the Firemind's ping at an opponent.
 mod recorded_niv_table {
@@ -3350,7 +3350,7 @@ mod recorded_niv_table {
         )
     }
 
-    /// CR 732.2a + CR 120.3a + CR 104.2a: the suggestion is performed before it is published, so
+    /// CR 733.2a + CR 120.3a + CR 104.2a: the suggestion is performed before it is published, so
     /// the offer states the count it reaches — every opponent's life over two pings a repetition —
     /// and its take ends the game; the own declaration, performed alike, reaches 15, the repetition
     /// its seat leaves in (CR 800.4a).
@@ -3411,7 +3411,7 @@ mod recorded_niv_table {
         );
     }
 
-    /// CR 732.2a + CR 120.3a + CR 104.2a: at two seats the suggestion reaches the lone
+    /// CR 733.2a + CR 120.3a + CR 104.2a: at two seats the suggestion reaches the lone
     /// opponent's 29 life over two pings a repetition, 15, and its take ends the game.
     #[test]
     fn a_two_seat_recorded_niv_table_offers_and_takes_fifteen() {
@@ -3554,7 +3554,7 @@ mod recorded_niv_table {
             .expect("reach: the offer is published as a shortcut schema")
     }
 
-    /// CR 732.2a + CR 608.2b: the human ingress answers the declare seam's question, so a
+    /// CR 733.2a + CR 608.2b: the human ingress answers the declare seam's question, so a
     /// declaration whose performance does not reach its count is this entry's
     /// `ConstraintUnsatisfied`, and one that does is dispatched.
     #[test]
@@ -3596,7 +3596,7 @@ mod recorded_niv_table {
     }
 
     /// The preview reads only what the offer measured, so a re-aimed declaration it never
-    /// recorded is confirmable there without a repetition performed. CR 732.2a + CR 608.2b: its
+    /// recorded is confirmable there without a repetition performed. CR 733.2a + CR 608.2b: its
     /// submission through the ingress performs it, falls short of 14, and is refused before any
     /// state write, so the window stays open and the proposer answers again with 13.
     #[test]
@@ -3704,7 +3704,7 @@ mod recorded_niv_table {
         ));
     }
 
-    /// CR 732.2a: one offer window performs novel declarations only within its budget; past it,
+    /// CR 733.2a: one offer window performs novel declarations only within its budget; past it,
     /// a novel declaration is refused unperformed while the suggestion and performed declarations
     /// stay declarable.
     #[test]
@@ -3857,7 +3857,7 @@ mod recorded_niv_table {
         ));
     }
 
-    /// CR 732.2a: the suggestion of a period whose drain resolves before its pings is
+    /// CR 733.2a: the suggestion of a period whose drain resolves before its pings is
     /// confirmable at the ingress and taken through it to the count the offer published.
     #[test]
     fn the_ingress_previews_and_takes_the_published_suggestion() {
@@ -4055,7 +4055,7 @@ mod recorded_niv_table {
         }
     }
 
-    /// CR 732.2a + CR 402.3: P0's reversed hand is no part of the position, so the refused 14
+    /// CR 733.2a + CR 402.3: P0's reversed hand is no part of the position, so the refused 14
     /// stands at no cost; no performance reads P2's stops, so 14 stands through them too.
     #[test]
     fn a_declared_receipt_survives_a_preference() {
@@ -4096,7 +4096,7 @@ mod recorded_niv_table {
         );
     }
 
-    /// CR 732.2a + CR 732.2c + CR 603.5: P0's stored Accept of Curiosity's "may" is its choice in
+    /// CR 733.2a + CR 733.2c + CR 603.5: P0's stored Accept of Curiosity's "may" is its choice in
     /// every repetition of the offer, so a clear made while the offer is open changes no
     /// repetition: the suggestion's take ends the game, and the store stays cleared after it.
     /// Once P0 declines the offer, the same clear is accepted too.
@@ -4175,7 +4175,7 @@ mod recorded_niv_table {
         }
     }
 
-    /// CR 732.2a: preferences toggled by the proposer, a responder and back change no performance,
+    /// CR 733.2a: preferences toggled by the proposer, a responder and back change no performance,
     /// so the refused 14 stands at no cost through every toggle and its reach admits 13 unperformed.
     #[test]
     fn refused_declarations_between_preferences_perform_once() {
@@ -4214,7 +4214,7 @@ mod recorded_niv_table {
         ));
     }
 
-    /// CR 732.2a + CR 603.5: P0's stored Accept answers every repetition a declaration performs
+    /// CR 733.2a + CR 603.5: P0's stored Accept answers every repetition a declaration performs
     /// (the certificate holds it), so a clear made while the offer is open moves no declaration's
     /// reach, before or after the first refusal: 14 aimed at P2 is refused and 13 admitted. A
     /// preference toggled after the refusal leaves its receipt standing.
@@ -4258,7 +4258,7 @@ mod recorded_niv_table {
         ));
     }
 
-    /// CR 732.2a + CR 104.3a: P3's concession moves the position while the offer stays open; the
+    /// CR 733.2a + CR 104.3a: P3's concession moves the position while the offer stays open; the
     /// declarations performed before it still count against the offer's one budget, so a spent
     /// budget refuses 14 and a novel declaration unperformed after it.
     #[test]
@@ -4315,7 +4315,7 @@ mod recorded_niv_table {
         );
     }
 
-    /// CR 732.2a: a debug edit inside the offer is no carrier, so a declaration refused before it is
+    /// CR 733.2a: a debug edit inside the offer is no carrier, so a declaration refused before it is
     /// answered after it as on a fresh offer with the same edit: detaching Curiosity, or turning
     /// P0's infinite mana back off.
     #[test]
@@ -4384,7 +4384,7 @@ mod recorded_niv_table {
         assert_eq!(mana_off_14(true), fresh);
     }
 
-    /// CR 732.2a: a declaration the offer never performed is performed once when submitted, as
+    /// CR 733.2a: a declaration the offer never performed is performed once when submitted, as
     /// often through either ingress entry as when applied directly.
     #[test]
     fn an_unrecorded_declaration_is_performed_once_when_submitted() {
@@ -4472,7 +4472,7 @@ mod recorded_niv_table {
         );
     }
 
-    /// CR 732.2a: a count past the offer's capacity or the count cap is handed back before the
+    /// CR 733.2a: a count past the offer's capacity or the count cap is handed back before the
     /// declaration is performed, so it performs nothing.
     #[test]
     fn a_declaration_the_commit_refuses_first_performs_nothing() {
@@ -4509,7 +4509,7 @@ mod recorded_niv_table {
         }
     }
 
-    /// CR 117.3d + CR 732.2c: P2's interruption latch after a take of three is the one the same
+    /// CR 117.3d + CR 733.2c: P2's interruption latch after a take of three is the one the same
     /// three repetitions leave in live play. Curiosity's trigger ("Whenever enchanted creature
     /// deals damage to an opponent, you may draw a card.") is an opponent's stack object, which
     /// stops no seat in `AutoPass`, so P2 is latched in no leg, whether its mode was set before

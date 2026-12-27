@@ -1,5 +1,5 @@
 //! USER-CAPTURE ROWS — the user's own 4-player Dina / Bloodthirsty Conqueror capture, driven
-//! through the production `apply()` beat policy, asserting where the CR 732.2a bounded offer does
+//! through the production `apply()` beat policy, asserting where the CR 733.2a bounded offer does
 //! and does not appear.
 //!
 //! **These are TRACKED acceptance rows and run on every CI run.** They were env-gated diagnostics
@@ -71,7 +71,7 @@ fn wf_label(w: &WaitingFor) -> String {
 /// production restore chokepoint (`reject_legacy_raw_prompt_authority`,
 /// `decode_persisted_resolution_state`) that both the server's
 /// `from_persisted` and WASM's `decode_restored_game_state` funnel through. The dump was captured
-/// with the detector OFF and every row here is about the CR 732.2a interactive offer, so the mode
+/// with the detector OFF and every row here is about the CR 733.2a interactive offer, so the mode
 /// is set at load — the same thing the user's own toggle does.
 fn load_dina_raw() -> GameState {
     use std::io::Read;
@@ -114,7 +114,7 @@ fn dina_drive_one_beat(state: &mut GameState) -> Result<String, String> {
     // CR 117.3d: at a priority window this policy always passes, so dispatch the pass instead of
     // enumerating the whole per-viewer candidate set to find it. This reproduces both halves of the
     // enumerator's hatch — its structural predicate and the submitter identity it authorizes
-    // (CR 723.5) — so this arm stays inside the subset that hatch asserts equivalent to a
+    // (CR 724.5) — so this arm stays inside the subset that hatch asserts equivalent to a
     // simulated pass; every other shape falls through to the enumerating path below.
     if let WaitingFor::Priority { player } = state.waiting_for {
         if engine::game::priority::pass_priority_structurally_legal(state, player) {
@@ -276,7 +276,7 @@ fn the_user_captures_offer_is_reached_with_its_driving_period_cleared() {
 ///
 /// **THE FIX BAR, on the user's own capture.** The drive must reach the SAME offer the trace-free
 /// control reaches, at the same beat, with the same life vector: a play
-/// another seat made describes no sequence this proposer takes (CR 732.2a), so it is inert.
+/// another seat made describes no sequence this proposer takes (CR 733.2a), so it is inert.
 #[test]
 fn the_user_captures_offer_is_reached_with_its_own_foreign_period_live() {
     let mut state = load_dina_raw();
@@ -316,7 +316,7 @@ fn the_user_captures_offer_is_reached_with_its_own_foreign_period_live() {
     assert_eq!(
         (proposer, offer_signature(&state, fired)),
         (control_proposer, offer_signature(&control, control_fired)),
-        "CR 732.2a THE FIX BAR: with an opponent's activation in the window's trace, the \
+        "CR 733.2a THE FIX BAR: with an opponent's activation in the window's trace, the \
          proposer's own bounded offer must be reached at the same beat, with the same life \
          vector, as the trace-free control"
     );

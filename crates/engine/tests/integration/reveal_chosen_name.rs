@@ -464,7 +464,7 @@ fn isperia_reveals_returned_clone() {
     }
 }
 
-// CR 709.4a + CR 712.8a: both split names exist in hand, but only
+// CR 709.4a + CR 712.6a: both split names exist in hand, but only
 // the front name of a double-faced card does.
 #[test]
 fn isperia_reveals_split_and_double_faced_cards() {
@@ -684,7 +684,7 @@ fn cursed_scroll_forgets_the_previous_name() {
     }
 }
 
-// CR 709.4a + CR 712.8a: a split card in hand has both names, a double-faced
+// CR 709.4a + CR 712.6a: a split card in hand has both names, a double-faced
 // card only its front one.
 #[test]
 fn cursed_scroll_reads_split_and_double_faced_names() {

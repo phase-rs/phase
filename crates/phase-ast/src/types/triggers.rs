@@ -114,7 +114,7 @@ pub enum TriggerEventKey {
     /// CR 705 (flipping a coin) + CR 706 (rolling a die): A die was rolled or
     /// a coin was flipped.
     DieOrCoin,
-    /// CR 725 (Monarch) + CR 726 (Initiative): Designation changed hands.
+    /// CR 726 (Monarch) + CR 727 (Initiative): Designation changed hands.
     MonarchOrInitiative,
     /// CR 701.52a + CR 702.159a: An Attraction was visited after rolling to visit.
     VisitAttraction,
@@ -126,9 +126,9 @@ pub enum TriggerEventKey {
     Clashed,
     /// CR 701.38: A vote was cast or resolved.
     Voted,
-    /// CR 731: Day/Night designation flipped.
+    /// CR 732: Day/Night designation flipped.
     DayNightChanged,
-    /// CR 309 (Dungeon) + CR 716 (Class) + CR 719 (Case): Dungeon/Class/Case
+    /// CR 309 (Dungeon) + CR 717 (Class) + CR 720 (Case): Dungeon/Class/Case
     /// state change (room entered, class level gained, case solved, dungeon
     /// completed).
     DungeonOrClassOrCase,
@@ -304,13 +304,13 @@ pub enum AttackTargetFilter {
     /// `PlayerOrPlaneswalker`, which excludes battles. Control of the defended
     /// planeswalker/battle is compared per CR 109.4.
     PlayerOrPermanents,
-    /// CR 508.1a + CR 725.1: "attacks the monarch" — a Player-type attack whose
+    /// CR 508.1a + CR 726.1: "attacks the monarch" — a Player-type attack whose
     /// defending player must currently hold the monarch designation
     /// (`state.monarch`). The monarch is a single dynamic player identity, so
     /// unlike the other scope variants this cannot be evaluated by the pure type
     /// matcher — it is resolved in the stateful `attack_target_matches` against
     /// `state.monarch` (The Spear of Bashenga). If there is no monarch
-    /// (CR 725.1 — no monarch until an effect creates one), it never matches.
+    /// (CR 726.1 — no monarch until an effect creates one), it never matches.
     Monarch,
     /// CR 508.1c + CR 508.6: "a player it has already attacked this turn" — the
     /// self-referential attack restriction that lets a creature untap into an
@@ -637,9 +637,9 @@ pub enum TriggerMode {
     NewGame,
 
     // Monarch / initiative
-    /// CR 725: Triggers when a player becomes the monarch.
+    /// CR 726: Triggers when a player becomes the monarch.
     BecomeMonarch,
-    /// CR 726.2: Triggers when a player takes the initiative.
+    /// CR 727.2: Triggers when a player takes the initiative.
     TakesInitiative,
 
     // Game state
@@ -772,8 +772,8 @@ pub enum TriggerMode {
     FlippedCoin,
     Clashed,
 
-    // Day/night — CR 731 (Day and Night)
-    /// CR 731.1 + CR 731.1a: Triggers when it becomes day or night.
+    // Day/night — CR 732 (Day and Night)
+    /// CR 732.1 + CR 732.1a: Triggers when it becomes day or night.
     DayTimeChanges,
 
     // Class
@@ -883,17 +883,17 @@ pub enum TriggerMode {
     /// `game::haunt::match_haunted_creature_dies`.
     HauntedCreatureDies,
 
-    /// CR 714.2e: a meta-trigger on another permanent's FINAL chapter ability —
+    /// CR 715.2e: a meta-trigger on another permanent's FINAL chapter ability —
     /// "whenever the final chapter ability of a Saga you control resolves"
     /// (Narci, Fable Singer; Tom Bombadil) / "… triggers" (Historian's Boon).
-    /// CR 714.2e defines a Saga's final chapter ability as the chapter ability
-    /// whose chapter symbol carries its final chapter number (CR 714.2d).
+    /// CR 715.2e defines a Saga's final chapter ability as the chapter ability
+    /// whose chapter symbol carries its final chapter number (CR 715.2d).
     ///
     /// `lifecycle` is the one axis the printed class actually varies over. It is
     /// deliberately NOT parameterized on *which* chapter ability is observed:
     /// all three printed cards say "the final chapter ability", and an
     /// unqualified "a chapter ability" observer could not be modeled correctly
-    /// here anyway. CR 714.2b makes each chapter symbol its own triggered
+    /// here anyway. CR 715.2b makes each chapter symbol its own triggered
     /// ability, so one lore-counter addition that crosses several chapter
     /// numbers triggers that many chapter abilities — an observer of all of them
     /// must fire once per crossed ability, which an event-keyed matcher reading
@@ -926,7 +926,7 @@ impl TriggerMode {
     /// trigger condition is put on the stack in.
     pub fn placement_part(&self) -> TriggerPlacementPart {
         match self {
-            // CR 603.3b: another ability triggering (Historian's Boon's final chapter ability "triggers", CR 714.2e).
+            // CR 603.3b: another ability triggering (Historian's Boon's final chapter ability "triggers", CR 715.2e).
             TriggerMode::AbilityTriggered { .. }
             | TriggerMode::FinalSagaChapterAbility {
                 lifecycle: AbilityLifecyclePoint::Triggered,

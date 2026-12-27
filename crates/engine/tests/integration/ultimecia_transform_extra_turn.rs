@@ -1,7 +1,7 @@
 //! phase-rs/phase#6772 — Ultimecia, Time Sorceress // Ultimecia, Omnipotent.
 //!
 //! Her end-step payment stops to ask which eight cards to exile, and she
-//! transforms only after that answer. CR 701.27e + CR 603.2 + CR 603.3: the
+//! transforms only after that answer. CR 701.27f + CR 603.2 + CR 603.3: the
 //! back face's "transforms into" ability must still trigger from the resumed
 //! resolution and give its controller the extra turn (CR 500.7).
 
@@ -142,7 +142,7 @@ fn pass_to_next_turn(runner: &mut GameRunner) {
     panic!("the next turn never started");
 }
 
-/// CR 118.12 + CR 701.27e + CR 500.7: accepting pays the mana, exiles the eight
+/// CR 118.12 + CR 701.27f + CR 500.7: accepting pays the mana, exiles the eight
 /// chosen cards and transforms her; the "transforms into" trigger resolves and
 /// P0 takes the next turn, then P1.
 #[test]

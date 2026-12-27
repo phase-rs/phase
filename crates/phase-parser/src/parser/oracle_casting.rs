@@ -40,7 +40,7 @@ const THIS_SPELL_ADDITIONAL_COST_PREFIX: &str = "as an additional cost to cast t
 /// line, or `None` when the line is not one. A label before a cost on this
 /// spell is read past only when it is an ability word or flavor word
 /// (CR 207.2c, CR 207.2d): `label_names_rules_term` finds no keyword term in
-/// it, and the line is not a Saga chapter line (CR 714.2b).
+/// it, and the line is not a Saga chapter line (CR 715.2b).
 /// The label is not word-capped: the remainder is re-validated by the
 /// additional-cost opener itself, which is what tells a label from an
 /// ordinary em-dash sentence (see `FLAVOR_WORD_COST_LABEL_MAX_WORDS`).
@@ -53,7 +53,7 @@ pub fn additional_cost_line_text(line: &str) -> Option<&str> {
     // CR 118.8: after a label, only a cost on this spell is read; a labeled line that imposes a
     // cost on other spells is left to the later line parsers.
     // CR 207.2c + CR 207.2d: only an ability word or flavor word is read past. A label that
-    // names a rules term, or a Saga chapter (CR 714.2b), keeps the line on its own route.
+    // names a rules term, or a Saga chapter (CR 715.2b), keeps the line on its own route.
     (lower_starts_with(&rest.to_lowercase(), THIS_SPELL_ADDITIONAL_COST_PREFIX)
         && !is_saga_chapter(line)
         && !label_names_rules_term(&label.to_lowercase()))

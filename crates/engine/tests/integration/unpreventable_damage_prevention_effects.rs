@@ -463,7 +463,7 @@ fn assert_shielded_once(runner: &GameRunner, champion: ObjectId) {
     assert_eq!(plus_counters(runner, champion), 0);
 }
 
-/// CR 604.2 + CR 725.1: Jared Carthalion, True Heir: "If damage would be dealt to Jared Carthalion
+/// CR 604.2 + CR 726.1: Jared Carthalion, True Heir: "If damage would be dealt to Jared Carthalion
 /// while you're the monarch, prevent that damage and put that many +1/+1 counters on it." With no
 /// monarch, or another player the monarch, Shock deals its 2 and Jared gains nothing.
 #[test]

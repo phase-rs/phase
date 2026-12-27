@@ -8628,7 +8628,7 @@ mod tests {
         }
     }
 
-    /// CR 701.27g: "for each transformed permanent you control" counts
+    /// CR 701.27h: "for each transformed permanent you control" counts
     /// transformed permanents through the shared typed-filter grammar. Reverting
     /// the `FilterProp::Transformed` adjective support drops the property and
     /// collapses Mutagen Connoisseur's static to a flat modifier.

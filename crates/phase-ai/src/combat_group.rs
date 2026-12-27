@@ -7,7 +7,7 @@
 //! attacker. [`price_attack`] prices any attack the same way, so that free-for-all
 //! attacks at different players can be compared. [`held_to_guard_crown`] is the other
 //! direction: it only keeps attackers home, to stop an opponent from taking the
-//! monarchy (CR 725.2).
+//! monarchy (CR 726.2).
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,7 +40,7 @@ use crate::eval::{evaluate_creature, evaluate_creature_intrinsic};
 /// blockers.
 const GROUP_WORK_LIMIT: usize = 65_536;
 
-/// CR 725.2: the monarch draws a card at their end step. In `evaluate_creature`
+/// CR 726.2: the monarch draws a card at their end step. In `evaluate_creature`
 /// units, where a plain card's body (Grizzly Bears) is worth 2 x 1.5 + 2.
 pub(crate) const MONARCH_CARD_VALUE: f64 = 5.0;
 
@@ -109,7 +109,7 @@ pub(crate) struct AttackPrice {
     /// Damage dealt whatever is blocked: the largest attackers count as stopped, as many
     /// as the blockers have room for. Evasion, trample and menace would only add to it.
     sure_damage: i32,
-    /// CR 725.2: a creature connects with the monarch whatever is blocked.
+    /// CR 726.2: a creature connects with the monarch whatever is blocked.
     pub(crate) takes_crown: bool,
 }
 
@@ -566,7 +566,7 @@ impl BlockPairs {
             opposing_losses,
             lost_damage,
             sure_damage: open.iter().skip(stoppable).sum(),
-            // CR 725.2: whoever's creature deals combat damage to the monarch takes the
+            // CR 726.2: whoever's creature deals combat damage to the monarch takes the
             // crown.
             takes_crown: self.defends_crown
                 && one_must_connect(
@@ -617,7 +617,7 @@ fn one_must_connect<'a>(
     attackers > summed_capacity(blockers.into_iter().map(capacity))
 }
 
-/// CR 725.2: attackers to keep home so that no opposing creature connects next turn
+/// CR 726.2: attackers to keep home so that no opposing creature connects next turn
 /// and takes the crown from `player`. Empty when home is guarded anyway, can't be, or
 /// when the attack may win or is worth more than the card. The attackers in `added`, which
 /// the group step sent, are held before the others. Also empty above the work
@@ -1005,7 +1005,7 @@ mod tests {
         );
     }
 
-    /// CR 725.2: the Hill Giant is the one guard against the Bears.
+    /// CR 726.2: the Hill Giant is the one guard against the Bears.
     #[test]
     fn the_work_limit_and_the_deadline_hold_no_guard() {
         let held = |raiders: usize, deadline: Deadline| {

@@ -20,14 +20,14 @@
 //!   - CR 309.4c: room abilities are triggered abilities that go on the stack.
 //!   - CR 603.2: a triggered ability triggers when its event occurs.
 //!   - CR 701.49: venture into the dungeon (move marker / enter new dungeon).
-//!   - CR 726.2 / CR 726.5: taking the initiative ventures into Undercity;
+//!   - CR 727.2 / CR 727.5: taking the initiative ventures into Undercity;
 //!     re-taking still triggers a venture.
 //!
 //! Test (a) covers the orphan-state regression: cast Seasoned Dungeoneer,
 //! its ETB resolves, the room trigger must either be on the stack or have
 //! opened a follow-on prompt — never orphaned in `pending_trigger`.
 //!
-//! Test (b) covers the re-take path (CR 726.5): with initiative + Undercity
+//! Test (b) covers the re-take path (CR 727.5): with initiative + Undercity
 //! already on P0, casting Seasoned Dungeoneer ventures from room 0 to a
 //! branch point (rooms 1/2). `queue_room_trigger` is not reached in this
 //! flow, so `pending_trigger` must remain `None`.
@@ -69,14 +69,14 @@ fn seasoned_dungeoneer_initiative_dispatches_room_trigger() {
 
     let state = outcome.state();
 
-    // CR 726.3: initiative is set on the controller.
+    // CR 727.3: initiative is set on the controller.
     assert_eq!(
         state.initiative,
         Some(P0),
-        "CR 726.3: P0 must hold the initiative after the ETB resolves"
+        "CR 727.3: P0 must hold the initiative after the ETB resolves"
     );
 
-    // CR 726.2 + CR 701.49: P0 enters Undercity at room 0.
+    // CR 727.2 + CR 701.49: P0 enters Undercity at room 0.
     let progress = state
         .dungeon_progress
         .get(&P0)
@@ -117,7 +117,7 @@ fn seasoned_dungeoneer_initiative_dispatches_room_trigger() {
 
 /// (b) Re-take path: P0 already holds initiative and is in Undercity at
 /// room 0 (a branch point: {1, 2}). Casting Seasoned Dungeoneer still
-/// ventures (CR 726.5), but lands on the branch-choice prompt before
+/// ventures (CR 727.5), but lands on the branch-choice prompt before
 /// `queue_room_trigger` runs — so `pending_trigger` must remain `None`.
 #[test]
 fn seasoned_dungeoneer_initiative_retake_lands_on_room_choice() {
@@ -146,7 +146,7 @@ fn seasoned_dungeoneer_initiative_retake_lands_on_room_choice() {
 
     let state = outcome.state();
 
-    // CR 726.5: re-taking initiative still ventures. Undercity room 0
+    // CR 727.5: re-taking initiative still ventures. Undercity room 0
     // branches to rooms 1 and 2, so we land on ChooseDungeonRoom.
     match &state.waiting_for {
         WaitingFor::ChooseDungeonRoom {
