@@ -16,8 +16,14 @@ for (const viewport of [smallViewport, { width: 1366, height: 768 }, desktop]) {
     const row = page.locator(creatureRow);
     await row.locator("[data-permanent-card='1058'] > [data-attach-peek]").waitFor();
     await expect(row).toHaveAttribute("data-rail-padded", "dock");
+    const padding = () => row.evaluate((element) => parseFloat(getComputedStyle(element).paddingRight));
+    const before = await padding();
+    expect(before).toBeGreaterThan(0);
     // Include main's delayed rail remeasure and the card fit's settle pass.
     await page.waitForTimeout(1600);
+    // The gutter is still there, unchanged, once everything has settled.
+    await expect(row).toHaveAttribute("data-rail-padded", "dock");
+    expect(await padding()).toBe(before);
     const widths = await row.locator("[data-permanent-card]").evaluateAll((cards) => cards
       .filter((card) => !card.parentElement?.closest("[data-permanent-card]"))
       .map((card) => card.getBoundingClientRect().width).filter((width) => width > 0));
