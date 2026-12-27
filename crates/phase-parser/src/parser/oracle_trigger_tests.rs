@@ -53435,7 +53435,140 @@ fn batched_damage_opponent_scope_requires_an_admitted_player_recipient() {
             expected_scope,
             "{head}"
         );
+        // Only a head that fires once for all of its opponents introduces them together.
+        assert_eq!(
+            plural_opponent_antecedent_for_condition(&parsed).is_some(),
+            grouping == WholeBatch,
+            "{head}"
+        );
     }
+}
+
+/// CR 603.2c + CR 608.2c: "each of those opponents" names the opponents the
+/// "one or more ... deal damage to your opponents" head introduces, so the exile
+/// fans out over the triggering players and "those cards" are the cards it exiled.
+#[test]
+fn breeches_exiles_from_each_opponent_its_trigger_head_introduced() {
+    // Verbatim MTGJSON Oracle text from data/mtgjson/AtomicCards.json.
+    const BODY: &str = "Exile the top card of each of those opponents' libraries. You may play \
+those cards this turn, and you may spend mana as though it were mana of any color to cast those spells.";
+    const BREECHES: &str = "Menace\nWhenever one or more Pirates you control deal damage to your \
+opponents, exile the top card of each of those opponents' libraries. You may play those cards this \
+turn, and you may spend mana as though it were mana of any color to cast those spells.\nPartner \
+(You can have two commanders if both have partner.)";
+    let is_library_fallback =
+        |warning: &OracleDiagnostic| matches!(warning, OracleDiagnostic::TargetFallback { .. });
+    let grants_the_exiled_cards = |def: &AbilityDefinition| {
+        matches!(
+            def.effect.as_ref(),
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    duration: Duration::UntilEndOfTurn,
+                    mana_spend_permission: Some(ManaSpendPermission::AnyColor),
+                    ..
+                },
+                target: TargetFilter::TrackedSet { .. },
+                ..
+            }
+        )
+    };
+
+    let parsed = parse_oracle_text(
+        BREECHES,
+        "Breeches, Brazen Plunderer",
+        &["Menace".into(), "Partner".into()],
+        &["Creature".into()],
+        &["Goblin".into(), "Pirate".into()],
+    );
+    assert_eq!(parsed.triggers.len(), 1);
+    let body = parsed.triggers[0].execute.as_deref().expect("trigger body");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 1 },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+    assert_eq!(body.player_scope, Some(PlayerFilter::TriggeringPlayer));
+    let grant = body.sub_ability.as_deref().expect("the play permission");
+    assert!(grants_the_exiled_cards(grant), "{grant:?}");
+    assert_eq!(grant.sub_link, SubAbilityLink::SequentialSibling);
+    assert_eq!(grant.player_scope, None, "one grant, to the controller");
+    assert!(!parsed.parse_warnings.iter().any(is_library_fallback));
+
+    // No printed card has these sentences without such a head; Breeches, Brazen
+    // Plunderer is the nearest. With no head to introduce "those opponents" they bind
+    // nobody: the exile keeps its reported fallback, and the grant clause still parses.
+    let headless = parse_oracle_text(BODY, "Headless", &[], &["Sorcery".into()], &[]);
+    let [spell] = headless.abilities.as_slice() else {
+        panic!("expected one spell ability, got {:?}", headless.abilities);
+    };
+    assert!(
+        matches!(
+            spell.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        ),
+        "{spell:?}"
+    );
+    assert_eq!(spell.player_scope, None);
+    assert!(headless.parse_warnings.iter().any(is_library_fallback));
+    assert!(spell
+        .sub_ability
+        .as_deref()
+        .is_some_and(grants_the_exiled_cards));
+
+    // No printed card has this two-card form; Breeches, Brazen Plunderer is the
+    // nearest. The count comes through the same library-owner row.
+    let two = parse_oracle_text(
+        "Whenever one or more Pirates you control deal damage to your opponents, exile the top \
+two cards of each of those opponents' libraries.",
+        "Plunderer",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let [trigger] = two.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", two.triggers);
+    };
+    let body = trigger.execute.as_deref().expect("the trigger body");
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 2 },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+    assert_eq!(body.player_scope, Some(PlayerFilter::TriggeringPlayer));
+}
+
+/// CR 603.2c: the mode and the recipient each gate the plural antecedent. No
+/// printed head has these two shapes; Breeches, Brazen Plunderer is the nearest.
+#[test]
+fn plural_opponent_antecedent_needs_the_batched_mode_and_an_opponent_recipient() {
+    let (_, head) = parse_trigger_condition(
+        "whenever one or more pirates you control deal damage to your opponents",
+        &mut ParseContext::default(),
+    );
+    assert!(plural_opponent_antecedent_for_condition(&head).is_some());
+
+    let mut other_mode = head.clone();
+    other_mode.mode = TriggerMode::DamageDone;
+    assert!(plural_opponent_antecedent_for_condition(&other_mode).is_none());
+
+    let mut any_player = head;
+    any_player.valid_target = Some(TargetFilter::Player);
+    assert!(plural_opponent_antecedent_for_condition(&any_player).is_none());
 }
 
 #[test]

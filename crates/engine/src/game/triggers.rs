@@ -22990,8 +22990,8 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
     // Two distinctions come from the READERS, not the variant names.
     // `ControllerRef::TriggeringPlayer` is NON-divergent because `quantity::triggering_event_player`
     // falls back to the detection-time thread-local, while `PlayerFilter::TriggeringPlayer` and
-    // `FilterProp::CouldBeTargetedByTriggeringSpell` DO diverge — their readers consult
-    // `state.current_trigger_event` alone, so at fire time they see `None` and answer `false` for
+    // `FilterProp::CouldBeTargetedByTriggeringSpell` DO diverge — their readers answer only when
+    // `state.current_trigger_event` is set, so at fire time they see `None` and answer `false` for
     // every candidate. A choice PERSISTED on the source (`chosen_attributes`, the chosen creature
     // type) is non-divergent — `TriggerSourceContext` carries it on both legs — while a choice
     // published into GLOBAL state by a resolution (`state.last_named_choice`) is not.

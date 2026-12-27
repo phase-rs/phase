@@ -12039,11 +12039,15 @@ pub(crate) fn player_count_matching_ids(
                             },
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single-authority predicate in
                     // `matches_player_scope`.
@@ -12217,28 +12221,21 @@ fn resolve_event_context_player_count(
     controller: PlayerId,
     source_id: ObjectId,
 ) -> i32 {
-    let mut players = HashSet::new();
-    let mut record_player = |event: &crate::types::events::GameEvent| {
-        if let Some(player) = crate::game::targeting::extract_player_from_event(event, state) {
-            if crate::game::effects::matches_player_scope(
-                state, player, filter, controller, source_id,
-            ) {
-                players.insert(player);
-            }
-        }
-    };
-
-    if state.current_trigger_events.is_empty() {
-        if let Some(event) = &state.current_trigger_event {
-            record_player(event);
-        }
+    let events = if state.current_trigger_events.is_empty() {
+        state.current_trigger_event.as_slice()
     } else {
-        for event in &state.current_trigger_events {
-            record_player(event);
-        }
-    }
+        state.current_trigger_events.as_slice()
+    };
+    let players = crate::game::targeting::distinct_event_players(state, events)
+        .into_iter()
+        .filter(|player| {
+            crate::game::effects::matches_player_scope(
+                state, *player, filter, controller, source_id,
+            )
+        })
+        .count();
 
-    usize_to_i32_saturating(players.len())
+    usize_to_i32_saturating(players)
 }
 
 #[cfg(test)]
@@ -20688,6 +20685,57 @@ mod tests {
             },
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1)), 2);
+    }
+
+    /// CR 603.2c + CR 608.2c: `PlayerCount { TriggeringPlayer }` counts every player
+    /// of the triggering event batch. `EventContextPlayerCount` reads the same batch,
+    /// and still reads it when no representative event is bound, where
+    /// `TriggeringPlayer` names nobody.
+    ///
+    /// The events are hand-built. Malcolm, Keen-Eyed Navigator reaches
+    /// `EventContextPlayerCount` with a several-player batch; no printed card
+    /// reaches `PlayerCount { TriggeringPlayer }` with one, and Malcolm is the
+    /// nearest.
+    #[test]
+    fn triggering_player_counts_cover_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let counts = |state: &GameState| {
+            [
+                QuantityRef::PlayerCount {
+                    filter: PlayerFilter::TriggeringPlayer,
+                },
+                QuantityRef::EventContextPlayerCount {
+                    filter: PlayerFilter::Opponent,
+                },
+            ]
+            .map(|qty| {
+                resolve_quantity(state, &QuantityExpr::Ref { qty }, PlayerId(0), ObjectId(1))
+            })
+        };
+        let mut state = GameState::new(FormatConfig::commander(), 4, 42);
+        state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+
+        state.current_trigger_event = Some(occurrence(1));
+        assert_eq!(counts(&state), [2, 2], "both damaged opponents");
+
+        state.current_trigger_event = Some(occurrence(3));
+        assert_eq!(
+            counts(&state),
+            [1, 2],
+            "a representative outside the batch is the one triggering player"
+        );
+
+        state.current_trigger_event = None;
+        assert_eq!(counts(&state), [0, 2], "no representative event");
+
+        state.current_trigger_event = Some(occurrence(1));
+        state.current_trigger_events.clear();
+        assert_eq!(counts(&state), [1, 1], "the representative alone");
     }
 
     /// CR 120.1 + CR 510.1: Resolving `PlayerCount { OpponentDealtDamage }`
