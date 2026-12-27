@@ -71,7 +71,7 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
   const riffleSelector = `${pileSelector} > [data-library-riffle]`;
   // Arm before Confirm so slow test-driver round trips cannot miss the live frames.
   const observation = await page.evaluateHandle((selector) => {
-    const proof = { appeared: false, ended: false, duration: 0, moved: false, hitsPile: false };
+    const proof = { appeared: false, ended: false, duration: 0, moved: false, hitsPile: false, intercepts: false };
     let wrapper: Element | null = null;
     let initialTransform: string | undefined;
     const deadline = performance.now() + 30_000;
@@ -90,8 +90,12 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
         initialTransform ??= transform;
         proof.moved ||= transform !== initialTransform;
         const { x, y, width, height } = pile.getBoundingClientRect();
-        const hit = document.elementFromPoint(x + width / 2, y + height / 2);
-        proof.hitsPile ||= hit?.closest("[data-library-pile]") === pile && !hit.closest("[data-library-riffle]");
+        // The answered dialog host still sits above the board until commit.
+        const hits = document.elementsFromPoint(x + width / 2, y + height / 2);
+        proof.hitsPile ||= hits.some((hit) => hit.closest("[data-library-top-cast]")?.parentElement === pile);
+        proof.intercepts ||= hits.some((hit) => hit.closest("[data-library-riffle]") != null)
+          || getComputedStyle(wrapper).pointerEvents !== "none"
+          || Array.from(wrapper.querySelectorAll("*")).some((node) => getComputedStyle(node).pointerEvents !== "none");
       }
       if (performance.now() < deadline) requestAnimationFrame(sample);
     };
@@ -106,7 +110,7 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
     timeout: 5_000, message: "The riffle should leave the pile after playing",
   }).toBe(true);
   const proof = await observation.jsonValue();
-  expect(proof).toMatchObject({ moved: true, hitsPile: true });
+  expect(proof).toMatchObject({ moved: true, hitsPile: true, intercepts: false });
   expect(proof.duration).toBeGreaterThanOrEqual(0.6);
   await expect(page.locator(`${pileSelector} [data-pile-count]`)).toHaveText("3");
   await expect(page.locator(riffleSelector)).toHaveCount(0);
