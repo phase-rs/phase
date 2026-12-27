@@ -89,14 +89,16 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
     database, playerCount: state.players.length, preferences: { ...railPreferences, animationSpeedMultiplier: 1, ...preferences },
     viewerInteraction,
   });
-  await waitForRailBoard(page);
+  await waitForRailBoard(page, preferences.logPanelLastChoice !== "closed");
   return fixture;
 }
 
 export async function openRailAttachmentBoard(page: Page, host: number, count: number) {
   const cards = Array.from({ length: count }, (_, i) => aura.withId(firstExtraId + i).build());
   const ids = cards.map((card) => card.id);
-  const state = railBoardFactory(crowdedCreatures(8), cards).withAttachments(host, ...ids).build();
+  const state = railBoardFactory(crowdedCreatures(8), cards).build();
+  state.objects[host] = { ...state.objects[host], attachments: ids };
+  for (const card of cards) state.objects[card.id] = { ...card, attached_to: { type: "Object", data: host } };
   await openRailBoard(page, state, { dismissedFlowHelpNudge: true }, {
     waitingForKind: { code: "choose", terminal: false, simultaneous: null },
     authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [], attachmentFans: {},
@@ -105,10 +107,10 @@ export async function openRailAttachmentBoard(page: Page, host: number, count: n
   });
 }
 
-async function waitForRailBoard(page: Page) {
+async function waitForRailBoard(page: Page, logOpen = true) {
   await expect(page.locator(`${creatureRow} [data-permanent-card]`).first()).toBeVisible();
   await expect(page.locator(railSelector)).toBeVisible();
-  await expect(page.locator("[data-log-open]")).toBeAttached();
+  await expect(page.locator("[data-game-board-column][data-log-open]")).toHaveCount(logOpen ? 1 : 0);
 }
 
 export async function loadRailBoard(page: Page, state: GameState) {

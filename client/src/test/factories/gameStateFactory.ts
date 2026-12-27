@@ -1294,14 +1294,6 @@ export class GameStateFactory extends Factory<GameState> {
     return this.params({ command_zone: ids });
   }
 
-  /** Link battlefield objects already supplied to withObjects in both directions. */
-  withAttachments(host: ObjectId, ...ids: ObjectId[]) {
-    return this.afterBuild((state) => {
-      state.objects[host] = { ...state.objects[host], attachments: ids };
-      for (const id of ids) state.objects[id] = { ...state.objects[id], attached_to: { type: "Object", data: host } };
-    });
-  }
-
   /** Put the supplied exile objects in the shared zone and publish their source links. */
   withTrackedExiles(source: ObjectId, ...ids: ObjectId[]) {
     return this.afterBuild((state) => {

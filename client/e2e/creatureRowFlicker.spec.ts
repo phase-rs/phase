@@ -49,6 +49,16 @@ async function recordCreatureLayout(page: Page) {
       const lane = row?.querySelector("[data-battlefield-row='creatures']") ?? row;
       const faces = Array.from(row?.querySelectorAll<HTMLElement>("[data-permanent-card]") ?? [])
         .filter((face) => face.offsetWidth > 0 && !face.parentElement?.closest("[data-permanent-card]"));
+      const sampledAt = performance.now();
+      const signal = rail && faces.length && trace.signal ? row?.querySelector(trace.signal) : null;
+      if (signal) {
+        trace.firstSignalAt ||= sampledAt;
+        trace.signalFrames++;
+      }
+      if (trace.firstSignalAt && (!signal || !visibleBox(signal))) {
+        const lost = `missing or clipped: ${trace.signal}`;
+        if (!trace.overlaps.includes(lost)) trace.overlaps.push(lost);
+      }
       if (!rail || !row || !faces.length) return;
       const lines: { top: number; bottom: number; ids: string[] }[] = [];
       for (const face of faces) {
@@ -69,7 +79,7 @@ async function recordCreatureLayout(page: Page) {
         lines: lines.map(({ ids }) => ids.join(",")).join("/"),
       };
       trace.sawHint ||= rail.querySelector("[data-rail-nudge]") !== null;
-      trace.sampledAt = performance.now();
+      trace.sampledAt = sampledAt;
       if (JSON.stringify(layout) !== JSON.stringify(trace.layouts.at(-1))) {
         trace.changedAt = trace.sampledAt;
         trace.layouts.push(layout);
@@ -92,15 +102,6 @@ async function recordCreatureLayout(page: Page) {
           if (!trace.overlaps.includes(overlap)) trace.overlaps.push(overlap);
         }
       });
-      const signal = trace.signal && row.querySelector(trace.signal);
-      if (signal) {
-        trace.firstSignalAt ||= trace.sampledAt;
-        trace.signalFrames++;
-      }
-      if (trace.firstSignalAt && (!signal || !visibleBox(signal))) {
-        const lost = `missing or clipped: ${trace.signal}`;
-        if (!trace.overlaps.includes(lost)) trace.overlaps.push(lost);
-      }
     };
     next();
   }, { creatureRow, railSelector });
@@ -196,6 +197,52 @@ test("four staggered creature piles include their offsets and stay clear of the 
   await expect(page.locator(budget)).toHaveAttribute("data-rail-line-width", String(singleWidth + 4 * 3 * 20));
   await expect(page.locator(docked)).toBeVisible();
   await expectSteady(page, { signal: true });
+});
+
+test("staggered faces need the gutter even when the base line fits beside the rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1344, height: 1080 });
+  const { deliver } = await openRailBoard(page, staggeredBoard(1), {
+    dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+    logPanelLastChoice: "closed", tapRotation: "mtga",
+  });
+  const line = page.locator(budget);
+  const gutter = page.locator(docked);
+  const rail = page.locator(railSelector);
+  const panelSelector = `${railSelector} [data-action-button-panel]`;
+  const panel = page.locator(panelSelector);
+  await expect(line).toHaveAttribute("data-rail-line-width", /^\d+$/);
+  const base = Number(await line.getAttribute("data-rail-line-width"));
+
+  // Lift the real dock into the creatures' band without changing its horizontal reach.
+  await expect(panel).toBeVisible();
+  const single = (await page.locator(card(1062)).boundingBox())!;
+  const controls = (await panel.boundingBox())!;
+  const bottom = await rail.evaluate((element) => parseFloat(getComputedStyle(element).bottom));
+  const lift = controls.y + controls.height / 2 - (single.y + single.height / 2);
+  await page.addStyleTag({ content: `${railSelector} { bottom: ${bottom + lift}px !important; }` });
+  await expect(gutter).toHaveCount(0);
+
+  deliver({ ...staggeredBoard(4) }, []);
+  await expect(gutter).toHaveCount(1);
+  const lastFace = page.locator(card(1065));
+  const contact = () => lastFace.evaluate((face, selector) => {
+    const card = face.getBoundingClientRect();
+    const rail = document.querySelector(selector)!.getBoundingClientRect();
+    return {
+      gap: rail.left - card.right,
+      overlapX: Math.min(card.right, rail.right) - Math.max(card.left, rail.left),
+      overlapY: Math.min(card.bottom, rail.bottom) - Math.max(card.top, rail.top),
+    };
+  }, panelSelector);
+  await expect.poll(async () => (await contact()).gap).toBeGreaterThan(2);
+
+  // Keep the piles and dock fixed, but feed the reserve the width without offsets.
+  await line.evaluate((element, width) => element.setAttribute("data-rail-line-width", String(width)), base);
+  await expect(gutter).toHaveCount(0);
+  await expect.poll(async () => {
+    const { overlapX, overlapY } = await contact();
+    return Math.min(overlapX, overlapY);
+  }).toBeGreaterThan(2);
 });
 
 test("a creature and its attachments stay clear when their fan opens", async ({ page }) => {
