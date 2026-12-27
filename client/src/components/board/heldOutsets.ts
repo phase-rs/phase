@@ -11,7 +11,9 @@ export const NO_OUTSETS: Outsets = { left: 0, right: 0, top: 0, bottom: 0 };
 /** Inline room fanned attachments paint: each card's reserve at the decoration scale its margin is laid out at. */
 export function fanRoom(cards: Iterable<HTMLElement>): number {
   let room = 0;
-  for (const card of cards) room += Number(card.dataset.fanReserve || 0) * decorationScale(card);
+  for (const card of cards) {
+    if (card.dataset.fanReserve && card.dataset.fanDown === undefined) room += Number(card.dataset.fanReserve) * decorationScale(card);
+  }
   return room;
 }
 

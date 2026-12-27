@@ -218,12 +218,12 @@ export function BattlefieldRow({
     const row = containerRef.current;
     if (!row) return;
     const read = () => {
-      const reserved = Array.from(row.querySelectorAll<HTMLElement>("[data-fan-reserve]"), (card) => Number(card.dataset.fanReserve)).reduce((sum, px) => sum + px, 0);
+      const reserved = Array.from(row.querySelectorAll<HTMLElement>("[data-fan-reserve]:not([data-fan-down])"), (card) => Number(card.dataset.fanReserve)).reduce((sum, px) => sum + px, 0);
       setFanPx(reserved > 0 ? reserved * decorationScale(row) : 0);
     };
     read();
     const observer = new MutationObserver(read);
-    observer.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-fan-reserve"] });
+    observer.observe(row, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-fan-reserve", "data-fan-down"] });
     for (const scaled of [row.closest("[data-opponent-paint-row]"), document.documentElement]) {
       if (scaled) observer.observe(scaled, { attributes: true, attributeFilter: ["style"] });
     }
@@ -837,7 +837,7 @@ function useGroupOutsets(probe: React.RefObject<HTMLSpanElement | null>, entries
     const bind = () => { rebind = true; schedule(); };
     bind();
     const changes = new MutationObserver(bind);
-    changes.observe(cell, { subtree: true, childList: true, attributeFilter: ["data-tap-angle", "data-fan-reserve"] });
+    changes.observe(cell, { subtree: true, childList: true, attributeFilter: ["data-tap-angle", "data-fan-reserve", "data-fan-down"] });
     cell.addEventListener("transitionend", schedule);
     cell.addEventListener("pointerout", schedule);
     cell.addEventListener("focusout", schedule);
