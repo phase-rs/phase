@@ -138,6 +138,8 @@ export const presentBoardFlight = (
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
+      // A pile's arriving representative appears as quietly as its covered siblings.
+      if (pileArrival && surface.dataset.groupedIds?.trim().includes(" ")) return;
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
@@ -157,8 +159,7 @@ export const presentBoardFlight = (
         }
         const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
           && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
-        const sharedSurface = pileArrival && surface.hasAttribute("data-grouped-ids");
-        const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
+        const artAim = alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
         launch(() => viewportCardPose(surface), artAim);
       }

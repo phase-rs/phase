@@ -1769,8 +1769,11 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
-  it.each([["group", 1, false], ["summary", 2, false], ["summary", 1, true]] as const)(
-    "shows a tileless pile arrival in a %s without flight, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
+  it.each([
+    ["group", 1, false], ["summary", 2, false], ["summary", 1, true],
+    ["arriving representative", 1, false], ["arriving representative", 1, true],
+  ] as const)(
+    "shows a shared pile arrival (%s) without flight, press, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const ids = [40, 41, 42];
@@ -1795,12 +1798,22 @@ describe("commit-owned spell landing", () => {
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: events });
     const group = releasedElement();
-    if (kind === "summary") group.dataset.creaturePileLauncher = "";
-    else group.dataset.permanentCard = "43";
-    group.dataset.groupedIds = "43 41";
+    group.animate = vi.fn<HTMLElement["animate"]>();
+    if (kind === "arriving representative") {
+      group.dataset.permanentCard = "41";
+      group.dataset.groupedIds = "41 43";
+      takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, group);
+      expect(group.animate).not.toHaveBeenCalled();
+      expect(group.querySelector("[data-arrival-flash]")).toBeNull();
+    } else {
+      if (kind === "summary") group.dataset.creaturePileLauncher = "";
+      else group.dataset.permanentCard = "43";
+      group.dataset.groupedIds = "43 41";
+    }
     for (const id of [40, 42]) {
       const tile = releasedElement();
       tile.dataset.permanentCard = String(id);
+      if (id === 40) tile.dataset.groupedIds = String(id);
       takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, tile);
       if (reduceMotion) expect(tile.querySelector("[data-arrival-flash]")).not.toBeNull();
     }
