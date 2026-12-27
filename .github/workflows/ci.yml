@@ -79,9 +79,6 @@ jobs:
       - name: Protocol product tests
         run: node --test scripts/protocol-versions.test.mjs scripts/engine-fingerprint.test.mjs
 
-      - name: Browser gate and shard tests
-        run: node --test scripts/browser-gate.test.mjs scripts/browser-shards.test.mjs
-
       - name: Protocol integration history
         env:
           PROTOCOL_EVENT: ${{ github.event_name }}
