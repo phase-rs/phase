@@ -1020,6 +1020,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: engine::types::ability::RedirectionLifetime::Continuous,
                     },
                 );
                 let mut object = make_object();

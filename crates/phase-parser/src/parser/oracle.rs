@@ -9185,6 +9185,7 @@ fn parse_normalized_oracle_ir(
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: Some(TargetFilter::Typed(source_filter)),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             ))
             .description(line.to_string());

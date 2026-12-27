@@ -15456,6 +15456,7 @@ mod tests {
                         ],
                     }),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
                 true,
                 None,

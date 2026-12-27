@@ -6,7 +6,7 @@ use crate::game::static_abilities::{
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, FilterProp, ResolvedAbility, TargetChoiceTiming, TargetFilter,
-    TargetRef, TypeFilter, TypedFilter,
+    TargetRef, TriggerCondition, TypeFilter, TypedFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -3810,23 +3810,42 @@ fn attack_batch_target_refs(
     (!targets.is_empty()).then_some(targets)
 }
 
-/// CR 603.2c + CR 608.2c: "one of those permanents" on a spell-cast trigger
-/// (Orvar, the All-Form) inherits the triggering spell's committed object
-/// targets while the `SpellCast` event is still in scope.
+/// CR 608.2c: "one of those permanents" on a spell-cast trigger (Orvar, the
+/// All-Form) inherits the triggering spell's committed object targets while the
+/// `SpellCast` event is still in scope. After "if it targets [filter]", "those"
+/// are only the targets that fit the filter.
 fn parent_target_refs_from_spell_cast_event(
     state: &GameState,
+    ability: &ResolvedAbility,
     event: Option<&GameEvent>,
 ) -> Option<Vec<TargetRef>> {
     let spell_id = match event? {
         GameEvent::SpellCast { object_id, .. } => *object_id,
         _ => return None,
     };
-    let targets = super::restrictions::triggering_spell_targets(state, spell_id)?;
-    let object_targets: Vec<TargetRef> = targets
-        .into_iter()
-        .filter(|target| matches!(target, TargetRef::Object(_)))
-        .collect();
-    (!object_targets.is_empty()).then_some(object_targets)
+    let mut targets = super::restrictions::triggering_spell_targets(state, spell_id)?;
+    targets.retain(|target| matches!(target, TargetRef::Object(_)));
+    if let Some(StackEntryKind::TriggeredAbility {
+        ability: root,
+        condition: Some(TriggerCondition::TriggeringSpellTargetsFilter { filter }),
+        ..
+    }) = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == ability.source_id)
+        .map(|entry| &entry.kind)
+    {
+        let context = root.trigger_source.as_ref().map_or_else(
+            || super::filter::FilterContext::from_source(state, spell_id),
+            super::filter::FilterContext::from_trigger_source,
+        );
+        targets.retain(|target| {
+            super::restrictions::target_ref_matches_spell_targets_filter(
+                state, target, filter, &context,
+            )
+        });
+    }
+    (!targets.is_empty()).then_some(targets)
 }
 
 /// CR 608.2c: the referents an untargeted `ParentTarget` / `None` anaphor with
@@ -3869,7 +3888,7 @@ fn inferred_anaphor_referents_for(
         if let Some(targets) = attack_batch_target_refs(event, batch) {
             return Some(targets);
         }
-        if let Some(targets) = parent_target_refs_from_spell_cast_event(state, event) {
+        if let Some(targets) = parent_target_refs_from_spell_cast_event(state, ability, event) {
             return Some(targets);
         }
         // CR 400.7 + CR 608.2k: an affected event referent that became a new
