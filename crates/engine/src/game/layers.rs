@@ -33831,15 +33831,16 @@ mod tests {
             assert_eq!((few_previews, many_previews), (previews, previews));
             many - few
         };
-        // n lands take n * n previews. Each has two effects, the animation, which
-        // Ashaya waits for, and "It's still a land", so there are 2n steps before
-        // Ashaya's, and each previews the animations still pending.
-        let two_lands = extra_scans(2, 4);
+        // n lands take n * (n + 1) / 2 previews. Each has one effect, the
+        // animation (its "It's still a land" is part of it), which Ashaya waits
+        // for, so there are n steps before Ashaya's, and each previews the
+        // animations still pending.
+        let two_lands = extra_scans(2, 3);
         assert!(
             two_lands > 0,
             "the ordinary scans do grow with the battlefield"
         );
-        assert_eq!(extra_scans(6, 36), two_lands);
+        assert_eq!(extra_scans(6, 21), two_lands);
     }
 
     /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted

@@ -30810,7 +30810,10 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
     // Healing Salve) is a player-chosen target slot over creatures, planeswalkers,
     // and players. When `damage_source_filter` is present (Awe Strike, Maze of Ith),
     // the target slot is carried by the source filter and `Any` is an untargeted
-    // broadcast recipient that must not mint a slot. When `amount` is `All`
+    // broadcast recipient that must not mint a slot. A `ChosenDamageSource` is chosen as
+    // the effect is created (CR 609.7a), not targeted, so in "the next time a source of your
+    // choice would deal damage to any target" (Martyr's Cause) the recipient is the target.
+    // Otherwise, when `amount` is `All`
     // (Fog, Sewers of Estark), it is an untargeted mass prevention effect that must
     // not mint a slot.
     if effect.target_filter() == Some(&TargetFilter::Any)
@@ -30828,6 +30831,12 @@ pub fn extract_target_filter_from_effect(effect: &Effect) -> Option<&TargetFilte
                     recipient_scope: EffectScope::Single,
                     damage_source_filter: None,
                     amount_dynamic: Some(_),
+                    ..
+                }
+                | Effect::PreventDamage {
+                    recipient_scope: EffectScope::Single,
+                    damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+                    lifetime: RedirectionLifetime::OneOpportunity,
                     ..
                 }
         )
@@ -45428,8 +45437,10 @@ pub enum TriggerCondition {
     WasPlayed,
     /// CR 603.4 + CR 702.33d-f: Intervening-if for "if it was kicked" /
     /// "if it was kicked with its [A] kicker" / "if it was kicked twice".
-    /// Evaluates the triggering zone-change object when present, otherwise the
-    /// trigger source, using `GameObject::kickers_paid` recorded at cast time.
+    /// Evaluates the object the trigger event names when it is not the trigger
+    /// source itself (the zone-change object, or the cast spell of "if that
+    /// spell was kicked / bargained"), otherwise the trigger source, using the
+    /// payments recorded at cast time.
     AdditionalCostPaid {
         #[serde(default, skip_serializing_if = "AdditionalCostPaymentSource::is_any")]
         source: AdditionalCostPaymentSource,

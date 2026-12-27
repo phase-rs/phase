@@ -1809,8 +1809,14 @@ pub enum GameEvent {
     },
     PermanentTapped {
         object_id: ObjectId,
-        /// The source that caused the tap, if tapped by an external effect.
-        /// `None` for self-initiated taps (mana abilities, attacking, crew, costs).
+        /// CR 701.26a: the player who tapped it: whoever carries out the effect
+        /// (CR 608.2c), pays the cost (CR 118.1) or declares the attack
+        /// (CR 508.1f). `None` when it was not recorded: a legacy event, or a tap
+        /// resumed from a replacement choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<PlayerId>,
+        /// The source of the effect that tapped it, never the player who did.
+        /// `None` for costs, mana abilities and attacks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caused_by: Option<ObjectId>,
         /// CR 400.7 + CR 608.2h: the incarnation of the permanent that became
@@ -3315,10 +3321,12 @@ impl GameEvent {
     pub(crate) fn permanent_tapped(
         state: &super::game_state::GameState,
         object_id: ObjectId,
+        player: Option<PlayerId>,
         caused_by: Option<ObjectId>,
     ) -> Self {
         GameEvent::PermanentTapped {
             object_id,
+            player,
             caused_by,
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
         }
@@ -3362,6 +3370,25 @@ pub(crate) fn source_was_not_co_departed_into_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tap event saved before the tapping player was recorded names no player,
+    /// and a recorded player survives a round trip.
+    #[test]
+    fn permanent_tapped_decodes_with_and_without_a_player() {
+        let legacy = r#"{"type":"PermanentTapped","data":{"object_id":7}}"#;
+        let mut event: GameEvent = serde_json::from_str(legacy).unwrap();
+        let GameEvent::PermanentTapped { player, .. } = &mut event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(*player, None);
+        *player = Some(PlayerId(1));
+        let recorded = event.clone();
+        let json = serde_json::to_string(&recorded).unwrap();
+        assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), recorded);
+
+        let unrecorded: GameEvent = serde_json::from_str(legacy).unwrap();
+        assert_eq!(serde_json::to_string(&unrecorded).unwrap(), legacy);
+    }
 
     /// CR 601.2i + CR 607.2a: Reconstruct the cast event from its exact
     /// completed occurrence after the card's exile link has been removed.

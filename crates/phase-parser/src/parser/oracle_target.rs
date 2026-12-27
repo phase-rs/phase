@@ -12610,7 +12610,7 @@ fn parse_historic_relative_clause_suffix(
     Some((vec![prop], consumed))
 }
 
-fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
+pub(crate) fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, first) = nom_filter::parse_color_predicate_atom(input)?;
     if !matches!(first, FilterProp::HasColor { .. }) {
         return Ok((rest, first));
