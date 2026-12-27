@@ -4,15 +4,15 @@
 //! the normal engine reducer without making any choice that can change whether
 //! the attack is lethal. An attack is lethal only when every bounded legal block
 //! declaration ends the game with the attacking player as the winner (CR 104.2a);
-//! a defending player at 0 or less life whom an effect says can't lose the game
-//! is still in it (CR 101.2). The witness makes only the attacking player's
+//! a defending player at 0 or less life whom an effect keeps in the game is still
+//! in it (CR 101.2). The witness makes only the attacking player's
 //! CR 510.1c division among blockers in the last combat damage step. That damage
 //! is dealt simultaneously (CR 510.2), none of it reaches the defending player,
 //! and state-based actions check the defending player before any ability it
 //! triggers is put on the stack (CR 117.5, CR 704.5a). The division can change
 //! which blockers leave the battlefield in that check (CR 704.5f, CR 704.5g,
-//! CR 704.5h), so the witness declines it while an effect says the defending
-//! player can't lose the game: a blocker that leaves can end that protection
+//! CR 704.5h), so the witness declines it while an effect keeps the
+//! defending player in the game at 0 life: a blocker that leaves can end that protection
 //! before the next check (CR 704.3). Every omitted combat branch the replay
 //! reaches returns [`SwarmWitnessResult::Indeterminate`], as does a replay the
 //! caller's search deadline cuts short. The replay stops at the first block
@@ -28,7 +28,7 @@ use crate::game::engine::apply_as_current_for_simulation;
 use crate::game::functioning_abilities::active_static_definitions;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::{find_applicable_replacements, replacement_registry};
-use crate::game::sba::player_has_cant_lose;
+use crate::game::sba::player_survives_zero_life;
 use crate::types::ability::TargetRef;
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
@@ -141,7 +141,7 @@ pub struct SwarmWitnessCounters {
 /// players, player-only attack targets, no extra-block capacity, no
 /// triggered/replacement continuation, no trample, as-though-unblocked,
 /// banding-division, or first-strike-step-division damage assignment, and no
-/// division while the defending player can't lose the game.
+/// division while the defending player survives having 0 life.
 /// Those exclusions are soundness boundaries, not heuristic shortcuts.
 pub fn adversarial_swarm_witness(
     state: &GameState,
@@ -678,12 +678,13 @@ fn attacker_damage_division(
     {
         return None;
     }
-    // CR 101.2 + CR 704.5f + CR 704.5g + CR 704.5h: while an effect says the
-    // defending player can't lose the game, the division can decide whether a
-    // blocker that is that effect's source leaves the battlefield (Platinum Angel:
-    // "You can't lose the game and your opponents can't win the game."), and so
-    // whether the game ends, so it stays a choice.
-    if player_has_cant_lose(state, defending_player) {
+    // CR 101.2 + CR 704.5a + CR 704.5f + CR 704.5g + CR 704.5h: while an effect
+    // keeps the defending player in the game at 0 life, the division can decide
+    // whether a blocker that is that effect's source (Platinum Angel: "You can't
+    // lose the game and your opponents can't win the game.") or holds it (Pact
+    // Weapon) leaves the battlefield, and so whether the game ends, so it stays a
+    // choice.
+    if player_survives_zero_life(state, defending_player) {
         return None;
     }
     let split = lethal_first_split(*total_damage, blockers, ExcessRoute::ToBlockers);

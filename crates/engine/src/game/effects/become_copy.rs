@@ -11,10 +11,10 @@ use crate::game::layers::{remove_subtype_set, subtype_matches_core_types};
 use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
-    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
-    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetChoiceTiming, TargetFilter,
-    TargetRef, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef,
-    TriggerPrintedOrigin,
+    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient,
+    CostPaidObjectSnapshot, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
+    StaticDefinition, TargetChoiceTiming, TargetFilter, TargetRef, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
@@ -26,6 +26,32 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
+
+/// CR 400.7j + CR 608.2c: "that card" in a copy that follows a move is the one
+/// object the move put there. It becomes the copy step's own target, so an
+/// event referent can't stand in for it.
+pub(crate) fn bind_moved_pick(
+    chain: &mut ResolvedAbility,
+    source_id: ObjectId,
+    moved: &CostPaidObjectSnapshot,
+) {
+    if chain.source_id != source_id
+        || !chain.targets.is_empty()
+        || !matches!(
+            chain.effect,
+            Effect::BecomeCopy {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    {
+        return;
+    }
+    chain.replace_target_occurrences(vec![(
+        TargetRef::Object(moved.object_id),
+        Some(ObjectIncarnationRef::of(moved.object_id, moved.incarnation)),
+    )]);
+}
 
 /// CR 607.2a + CR 115.10a: "a card exiled with it" is an untargeted
 /// choice for the controller's optional self-copy. Once accepted, the

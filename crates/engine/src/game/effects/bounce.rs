@@ -8,8 +8,8 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BatchCompletion, CastingVariant, GameState, PausedZonePublication, PendingPlayerScopeChoice,
-    StackEntryKind, WaitingFor,
+    BatchCompletion, CastingVariant, GameState, ParkedBatchOwner, PausedZonePublication,
+    PendingPlayerScopeChoice, StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -458,25 +458,7 @@ pub fn resolve(
         match zone_pipeline::move_objects_simultaneously(state, reqs, events) {
             SimultaneousMoveResult::Done => {}
             SimultaneousMoveResult::NeedsChoice(owner) => {
-                // CR 608.2c + CR 616.1: The paused batch drains the events of
-                // targets already moved, so the producer's "this way" outcome
-                // must be published from the settled member records once every
-                // target has finished, before the following instruction reads it.
-                zone_pipeline::defer_completion_on_paused_move(
-                    state,
-                    PausedMoveOwner::Batch(owner),
-                    BatchCompletion::PublishPausedZoneResult {
-                        publication: if super::resolution_next_needs_tracked_set(state, ability) {
-                            PausedZonePublication::TrackedSet {
-                                effect_kind: EffectKind::from(&ability.effect),
-                                destination,
-                            }
-                        } else {
-                            PausedZonePublication::LedgerOnly { destination }
-                        },
-                        settled_records: None,
-                    },
-                );
+                publish_paused_return(state, owner, ability, destination);
                 return Ok(());
             }
         }
@@ -489,6 +471,34 @@ pub fn resolve(
     });
 
     Ok(())
+}
+
+/// CR 608.2c + CR 616.1: The paused batch drains the events of members already
+/// moved, so the return's "this way" outcome must be published from the settled
+/// member records once every member has finished, before the following
+/// instruction reads it.
+fn publish_paused_return(
+    state: &mut GameState,
+    owner: ParkedBatchOwner,
+    ability: &ResolvedAbility,
+    destination: Zone,
+) {
+    let publication = if super::resolution_next_needs_tracked_set(state, ability) {
+        PausedZonePublication::TrackedSet {
+            effect_kind: EffectKind::from(&ability.effect),
+            destination,
+        }
+    } else {
+        PausedZonePublication::LedgerOnly { destination }
+    };
+    zone_pipeline::defer_completion_on_paused_move(
+        state,
+        PausedMoveOwner::Batch(owner),
+        BatchCompletion::PublishPausedZoneResult {
+            publication,
+            settled_records: None,
+        },
+    );
 }
 
 /// CR 101.4 + CR 608.2d: whether a `player_scope` fan-out of `ability` is an
@@ -1060,28 +1070,29 @@ pub fn resolve_all(
         .iter()
         .map(|&obj_id| ZoneMoveRequest::effect(obj_id, destination, ability.source_id))
         .collect();
-    let completion =
-        if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(result_id)) =
-            ability.declares_return_result
-        {
-            Some(
-                crate::types::game_state::BatchCompletion::RecordInstructionZoneResult {
-                    occurrence_id: state.active_return_result_occurrence.ok_or_else(|| {
-                        EffectError::MissingParam("return result occurrence".to_string())
-                    })?,
-                    result_id,
-                    settled_records: None,
-                },
-            )
-        } else {
-            None
-        };
-    if let BatchMoveResult::NeedsChoice =
-        zone_pipeline::move_objects_simultaneously_then(state, reqs, completion, events)
+    // CR 616.1: a redirect choice can pause mid-batch; the prompt is parked and
+    // the tail stashed. Both arms bail before `EffectResolved` so it is not
+    // emitted over the parked prompt; the resume path finishes the batch.
+    if let Some(crate::types::ability::InstructionResultDeclaration::ZoneChanges(result_id)) =
+        ability.declares_return_result
     {
-        // CR 616.1: a redirect ordering choice paused mid-batch; the prompt is
-        // parked and the tail stashed. Bail before `EffectResolved` so it is not
-        // emitted over the parked prompt; the resume path finishes the batch.
+        let completion = BatchCompletion::RecordInstructionZoneResult {
+            occurrence_id: state
+                .active_return_result_occurrence
+                .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?,
+            result_id,
+            settled_records: None,
+        };
+        if let BatchMoveResult::NeedsChoice =
+            zone_pipeline::move_objects_simultaneously_then(state, reqs, Some(completion), events)
+        {
+            return Ok(());
+        }
+    } else if let SimultaneousMoveResult::NeedsChoice(owner) =
+        zone_pipeline::move_objects_simultaneously(state, reqs, events)
+    {
+        // CR 608.2c + CR 903.9b: publish the whole return once it has settled.
+        publish_paused_return(state, owner, ability, destination);
         return Ok(());
     }
 

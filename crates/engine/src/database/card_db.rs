@@ -83,6 +83,9 @@ pub(crate) struct RawFace {
     // Validation sees the full grammar before discarding it. Deferred test
     // loaders conservatively leave every record eligible for indexing.
     may_read_damage: bool,
+    /// CR 709.4a: Combined off-stack half names for `LayoutKind::Split` cards,
+    /// stamped at load/decode time without eagerly typing `face`.
+    off_stack_names: Vec<String>,
     face: OnceLock<Box<CardFace>>,
 }
 
@@ -94,7 +97,7 @@ impl FaceSlot {
             // this panic is an invariant violation. Under the test-only `OnFirstRead` it is the
             // deferred input error.
             FaceSlot::Raw(raw) => raw.face.get_or_init(|| {
-                Box::new(with_bound_spellbook(
+                let mut face = with_bound_spellbook(
                     serde_json::from_str::<CardExportEntry>(&raw.text[raw.record.clone()])
                         .unwrap_or_else(|error| {
                             panic!(
@@ -103,8 +106,25 @@ impl FaceSlot {
                             )
                         })
                         .face,
-                ))
+                );
+                if !raw.off_stack_names.is_empty() {
+                    face.metadata.off_stack_names = raw.off_stack_names.clone();
+                }
+                Box::new(face)
             }),
+        }
+    }
+
+    pub(crate) fn set_off_stack_names(&mut self, names: Vec<String>) {
+        match self {
+            FaceSlot::Typed(face) => face.metadata.off_stack_names = names,
+            FaceSlot::Raw(raw) => {
+                debug_assert!(
+                    raw.face.get().is_none(),
+                    "off_stack_names must be stamped before lazy init"
+                );
+                raw.off_stack_names = names;
+            }
         }
     }
 
@@ -113,6 +133,44 @@ impl FaceSlot {
         match self {
             FaceSlot::Typed(face) => FaceHeaderView::of_face(face),
             FaceSlot::Raw(raw) => raw.header.view(),
+        }
+    }
+}
+
+/// CR 709.4a: Stamp every `LayoutKind::Split` card's combined half names (in
+/// face order, e.g. `["Fire", "Ice"]`) onto each of its `FaceSlot`s without
+/// eagerly typing lazy `RawFace`s.
+pub(crate) fn stamp_split_off_stack_names(
+    face_index: &mut HashMap<String, FaceSlot>,
+    oracle_id_index: &HashMap<String, Vec<String>>,
+    layout_index: &HashMap<String, LayoutKind>,
+) {
+    for (oracle_id, layout_kind) in layout_index {
+        if *layout_kind != LayoutKind::Split {
+            continue;
+        }
+        let Some(keys) = oracle_id_index.get(oracle_id) else {
+            continue;
+        };
+        let mut names: Vec<String> = Vec::with_capacity(keys.len());
+        for key in keys {
+            let Some(slot) = face_index.get(key) else {
+                continue;
+            };
+            let name = slot.header().name;
+            if !names
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                names.push(name.to_string());
+            }
+        }
+        if names.len() > 1 {
+            for key in keys {
+                if let Some(slot) = face_index.get_mut(key) {
+                    slot.set_off_stack_names(names.clone());
+                }
+            }
         }
     }
 }
@@ -424,6 +482,7 @@ impl CardDatabase {
                                     &entry.face,
                                 ),
                             header: FaceHeader::from_face(entry.face),
+                            off_stack_names: Vec::new(),
                             face: OnceLock::new(),
                         })),
                         legalities: entry.legalities,
@@ -449,6 +508,7 @@ impl CardDatabase {
                             record: range,
                             header,
                             may_read_damage: true,
+                            off_stack_names: Vec::new(),
                             face: OnceLock::new(),
                         })),
                         legalities: aux.legalities,
@@ -538,6 +598,7 @@ impl CardDatabase {
                 face_order(a).cmp(&face_order(b)).then_with(|| a.cmp(b))
             });
         }
+        stamp_split_off_stack_names(&mut face_index, &oracle_id_index, &layout_index);
         let face_index = FaceIndex(face_index);
         let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
         let name_alias_index = build_name_alias_index(face_index.keys());
@@ -3825,5 +3886,83 @@ mod tests {
         let axes = sig.axes();
         assert!(axes.contains(&BracketAxis::EfficientTutors));
         assert!(axes.contains(&BracketAxis::GameChangers));
+    }
+
+    /// CR 709.4a: Loading a split card (`Fire // Ice`) lazily must stamp
+    /// `metadata.off_stack_names = ["Fire", "Ice"]` onto both halves without
+    /// eagerly typing `RawFace`s, while single-faced cards keep it empty.
+    #[test]
+    fn split_card_stamps_off_stack_names_without_eager_typing() {
+        let json = r#"{
+            "fire": {
+                "name": "Fire",
+                "mana_cost": { "type": "Cost", "shards": ["Red"], "generic": 1 },
+                "card_type": { "supertypes": [], "core_types": ["Instant"], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": "Fire deals 2 damage divided as you choose among one or two targets.",
+                "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "keywords": [],
+                "scryfall_oracle_id": "ae92942b-919c-4ea9-b693-85fcef765d5a",
+                "layout": "split",
+                "face_index": 0
+            },
+            "ice": {
+                "name": "Ice",
+                "mana_cost": { "type": "Cost", "shards": ["Blue"], "generic": 1 },
+                "card_type": { "supertypes": [], "core_types": ["Instant"], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": "Tap target permanent.\nDraw a card.",
+                "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "keywords": [],
+                "scryfall_oracle_id": "ae92942b-919c-4ea9-b693-85fcef765d5a",
+                "layout": "split",
+                "face_index": 1
+            },
+            "grizzly bears": {
+                "name": "Grizzly Bears",
+                "mana_cost": { "type": "Cost", "shards": ["Green"], "generic": 1 },
+                "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": ["Bear"] },
+                "power": { "type": "Fixed", "value": 2 },
+                "toughness": { "type": "Fixed", "value": 2 },
+                "loyalty": null, "defense": null,
+                "oracle_text": "",
+                "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "keywords": [],
+                "scryfall_oracle_id": "2c8b0f0a-1111-2222-3333-444455556666",
+                "layout": "normal",
+                "face_index": 0
+            }
+        }"#;
+        let db = CardDatabase::from_export_bytes(json.as_bytes().to_vec())
+            .expect("lazy split fixture must load");
+        assert_eq!(
+            db.typed_face_count(),
+            0,
+            "stamping split off_stack_names must not eagerly type RawFace slots"
+        );
+        let fire = db.get_face_by_name("Fire").expect("Fire must exist");
+        let ice = db.get_face_by_name("Ice").expect("Ice must exist");
+        let bears = db
+            .get_face_by_name("Grizzly Bears")
+            .expect("Grizzly Bears must exist");
+        assert_eq!(
+            fire.metadata.off_stack_names,
+            vec!["Fire".to_string(), "Ice".to_string()]
+        );
+        assert_eq!(
+            ice.metadata.off_stack_names,
+            vec!["Fire".to_string(), "Ice".to_string()]
+        );
+        assert!(bears.metadata.off_stack_names.is_empty());
+
+        let eager = CardDatabase::from_json_str(json).expect("eager split fixture must load");
+        assert_eq!(
+            eager
+                .get_face_by_name("Fire")
+                .expect("Fire must exist")
+                .metadata
+                .off_stack_names,
+            vec!["Fire".to_string(), "Ice".to_string()]
+        );
     }
 }
