@@ -8068,7 +8068,8 @@ fn discard_ownership_axes(filter: &TargetFilter) -> Option<Vec<&ControllerRef>> 
 /// An unconstrained card filter (`Any` or bare `TypedFilter::card()`, with or
 /// without an ownership axis) checks no characteristics, so every settled
 /// discard it admits counts — the discarding player owns the card (CR 701.9a),
-/// including a card redirected to a hidden zone without being revealed (e.g. Library of Leng).
+/// including a card redirected to a hidden zone without being revealed
+/// (e.g. Library of Leng).
 /// Any characteristic-bearing filter skips hidden discards (`public_departure:
 /// None`) because CR 701.9c leaves their characteristics undefined.
 /// A player-scope seat leg passes `Some(seat)` so it reads only that seat's
