@@ -1,7 +1,9 @@
 /// <reference lib="dom" />
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { openSave, sceneState } from "./phoneLayoutState";
+import type { DungeonRoomView } from "../src/adapter/types";
+import { openOnlineFixture } from "./onlineGameFixture";
+import { database, openSave, sceneState } from "./phoneLayoutState";
 
 // Focused-layout phone opponent tabs: badges hang in a row under the tab over
 // the board. Tapping the row opens all badges, including those hidden by "+N".
@@ -121,12 +123,6 @@ for (const { width, height, seats, poison, poisonFace } of [
       await expect(row.locator("[data-hud-badge]")).toHaveCount(1);
       await expect(row).not.toHaveText(/\+\d+/);
 
-      const board = page.locator("[data-board-grid]");
-      const reconnectClasses = ["pointer-events-none", "[--tap-through-events:none]"];
-      await board.evaluate((node, classes) => node.classList.add(...classes), reconnectClasses);
-      await expect(tab).toHaveCSS("pointer-events", "none");
-      await expect(row).toHaveCSS("pointer-events", "none");
-      await board.evaluate((node, classes) => node.classList.remove(...classes), reconnectClasses);
       await expectRowHits(row, tab);
       await tapRow(page, row);
       const list = page.getByRole("dialog", { name, exact: true });
@@ -134,26 +130,61 @@ for (const { width, height, seats, poison, poisonFace } of [
       await expect(list.getByText("The Monarch — draws an extra card at end of turn")).toBeVisible();
     });
 
-    test("the dungeon explanation fits and a map tap keeps the badge list open", async ({ page }) => {
+    test("the dungeon map keeps the badge list open until reconnect gates both", async ({ page }) => {
       const state = bareState(seats);
-      state.dungeon_progress = Object.fromEntries(opponentIds(seats).map((id) => [
-        id, { current_dungeon: "DungeonOfTheMadMage", current_room: 1, completed: [] },
-      ]));
-      await openSave(page, JSON.stringify(state));
+      const room = { index: 0, name: "Trapped Entry", text: "Each player loses 1 life." };
+      const dungeon: DungeonRoomView = {
+        dungeon: "TombOfAnnihilation",
+        dungeon_name: "Tomb of Annihilation",
+        room,
+        room_count: 5,
+        card: {
+          oracle_id: "d2ea2605-0ca0-4782-851d-e706bd0114e4",
+          scryfall_id: "70b284bd-7a8f-4b60-8238-f746bdc5b236",
+          face_name: "Tomb of Annihilation",
+        },
+        rooms: [{ ...room, next_rooms: [1, 2], marker: { x_permille: 500, y_permille: 220 } }],
+      };
+      state.derived = { dungeon_rooms: Object.fromEntries(opponentIds(seats).map((id) => [id, dungeon])) };
+      const { promise: back, resolve: resume } = Promise.withResolvers<void>();
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const { sockets } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, resume: back, preferences: { multiplayerBoardLayout: "focused" },
+      });
       const tab = await onScreenTab(page);
       const row = tab.locator("..").getByTestId("tab-more-badges");
       const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
       await expect(row).toBeVisible();
       await tapRow(page, row);
 
-      const dungeonName = /^Venturing in Dungeon of the Mad Mage, /;
-      const explanation = list.getByText("Venturing in Dungeon of the Mad Mage", { exact: true });
+      const dungeonName = /^Venturing in Tomb of Annihilation, /;
+      const explanation = list.getByText("Venturing in Tomb of Annihilation", { exact: true });
       await expect(explanation).toBeInViewport({ ratio: 1 });
       expect((await explanation.boundingBox())!.width).toBeGreaterThan(100);
       await list.getByRole("button", { name: dungeonName }).tap();
       const map = page.getByRole("dialog", { name: dungeonName });
       await map.tap();
       await expect(map).toBeVisible();
+      await expect(list).toBeVisible();
+
+      await sockets[0].close();
+      const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
+      await expect(reconnecting).toBeVisible();
+      await expect(row).toBeDisabled();
+      await expect(row).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+      await row.press("Enter");
+      await row.press("Space");
+      await expect(row).not.toBeFocused();
+      await expect(list).toHaveCount(0);
+
+      resume();
+      await expect(reconnecting).toBeHidden();
+      await expect(row).toBeEnabled();
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+      await row.press("Enter");
       await expect(list).toBeVisible();
     });
 
@@ -188,13 +219,31 @@ for (const { width, height, seats, poison, poisonFace } of [
       const faceBox = (await face.boundingBox())!;
       expect(faceBox.x).toBeGreaterThanOrEqual(chipBox.x);
       expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(chipBox.x + chipBox.width);
+      if (poison <= 99) {
+        const glyph = poisonChip.getByText("☠", { exact: true });
+        await expect(glyph).toBeVisible();
+        const glyphBox = (await glyph.boundingBox())!;
+        expect(glyphBox.x).toBeGreaterThanOrEqual(chipBox.x);
+        expect(glyphBox.x + glyphBox.width).toBeLessThanOrEqual(faceBox.x);
+      }
 
+      const expectedBadges = [
+        [new RegExp(`^${poison} poison counters`), new RegExp(`^Poison counters: ${poison}\\s+A player with 200 or more`)],
+        ["City's Blessing", /controls ten or more permanents \(Ascend\)/],
+        ["Enduring Story", /gained by controlling a Storied permanent/],
+        ["The Ring tempts you (level 2), Ring-bearer: none", /Ring-bearer is legendary/],
+        ["14 energy counters", /Energy counters: 14\s+Energy counters are a player-held resource/],
+        ["12 rad counters", /Rad counters: 12\s+At the beginning of that player's precombat main phase/],
+        ["13 experience counters", /Experience counters: 13\s+Experience counters are player counters/],
+        ["Speed 2", /Speed: 2\s+Speed tracks Start your engines progress/],
+      ] as const;
+      const isSeatOne = await tab.getAttribute("data-player-hud") === "1";
+      const fixtureTotal = expectedBadges.length + (isSeatOne ? 2 : 0);
       await expect(tab.getByTestId("tab-more-badges"), "the row is outside the tab button").toHaveCount(0);
       await expect(row.locator("button, [role=button]")).toHaveCount(0);
-      const moreText = (await row.locator("[data-tab-badge-count]").textContent())?.trim() ?? "";
-      expect(moreText).toMatch(/^\+\d+$/);
-      const hidden = Number(moreText.slice(1));
+      const hidden = fixtureTotal - await shown.count();
       expect(hidden).toBeGreaterThan(0);
+      await expect(row.locator("[data-tab-badge-count]")).toHaveText(`+${hidden}`);
       const name = await badgeListName(tab);
       await expect(row).toHaveAccessibleName(`${name} +${hidden}`);
       await expectRowHits(row, tab);
@@ -202,28 +251,17 @@ for (const { width, height, seats, poison, poisonFace } of [
       await tapRow(page, row);
       const dialog = page.getByRole("dialog", { name, exact: true });
       await expect(dialog, "one badge list opens").toHaveCount(1);
-      const expectedBadges = [
-        [new RegExp(`^${poison} poison counters`), new RegExp(`^Poison counters: ${poison} A player with 200 or more`)],
-        ["City's Blessing", /controls ten or more permanents \(Ascend\)/],
-        ["Enduring Story", /gained by controlling a Storied permanent/],
-        ["The Ring tempts you (level 2), Ring-bearer: none", /Ring-bearer is legendary/],
-        ["14 energy counters", /Energy counters: 14 Energy counters are a player-held resource/],
-        ["12 rad counters", /Rad counters: 12 At the beginning of that player's precombat main phase/],
-        ["13 experience counters", /Experience counters: 13 Experience counters are player counters/],
-        ["Speed 2", /Speed: 2 Speed tracks Start your engines progress/],
-      ] as const;
       for (const [badgeName, explanation] of expectedBadges) {
         await expect(dialog.getByRole("img", { name: badgeName })).toBeVisible();
         await expect(dialog.getByText(explanation)).toBeVisible();
       }
-      const isSeatOne = await tab.getAttribute("data-player-hud") === "1";
       if (isSeatOne) {
         await expect(dialog.getByRole("img", { name: "Monarch" })).toBeVisible();
         await expect(dialog.getByText(/draws an extra card at end of turn/)).toBeVisible();
         await expect(dialog.getByRole("img", { name: "Initiative" })).toBeVisible();
         await expect(dialog.getByText(/ventures into Undercity at start of upkeep/)).toBeVisible();
       }
-      await expect(dialog.locator("[data-hud-badge]")).toHaveCount(expectedBadges.length + (isSeatOne ? 2 : 0));
+      await expect(dialog.locator("[data-hud-badge]")).toHaveCount(fixtureTotal);
       const listBox = (await dialog.boundingBox())!;
       expect(
         { left: listBox.x >= 0, top: listBox.y >= 0, right: listBox.x + listBox.width <= width, bottom: listBox.y + listBox.height <= height },

@@ -3357,7 +3357,16 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   white-space: nowrap;
 }
 [data-hud-tab-badges] [role="img"] > .inline-flex { display: block; }
-[data-hud-tab-badges] [role="img"] > .inline-flex img { display: inline-block; width: 7px; height: 7px; }
+/* A 16px face fits a 6px glyph and two 8px monospace digits (~9.6px). */
+.tab-counter-glyph {
+  display: inline-flex;
+  flex: 0 0 6px;
+  width: 6px;
+  align-items: center;
+  justify-content: center;
+  font: 6px/1 var(--font-sans);
+}
+.tab-counter-glyph > img:not(.hidden) { width: 6px; height: 6px; }
 [data-hud-tab-badges] [data-tab-badge-count] {
   pointer-events: none;
   min-width: var(--tab-more-size);

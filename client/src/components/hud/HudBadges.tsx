@@ -374,11 +374,14 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
 
 function CounterBadgeValue({ value, glyph }: { value: number; glyph: ReactNode }) {
   const mode = useContext(BadgeDisplayContext);
-  // The 16px face fits two digits without the glyph, or three fixed-width characters at 8px.
-  if (mode === "face" && value >= 10) {
-    return <span className="font-mono">{value > 99 ? "99+" : value}</span>;
-  }
-  return <>{glyph}{value}</>;
+  if (mode !== "face") return <>{glyph}{value}</>;
+
+  return (
+    <span className="inline-flex items-center whitespace-nowrap font-mono">
+      {value <= 99 && <span aria-hidden className="tab-counter-glyph">{glyph}</span>}
+      <span>{value > 99 ? "99+" : value}</span>
+    </span>
+  );
 }
 
 const POISON_LOSS_KEY = {

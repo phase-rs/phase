@@ -1,8 +1,9 @@
-import { useRef, type ReactNode, type RefObject } from "react";
+import { useContext, useRef, type ReactNode, type RefObject } from "react";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { BoardInputGatedContext } from "../board/BoardInteractionContext.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { BadgeDisplayContext } from "./HudBadges.tsx";
 
@@ -24,6 +25,8 @@ interface MoreBadgesProps {
 }
 
 export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
+  const boardInputGated = useContext(BoardInputGatedContext);
+  const inputGated = !!tabRef && boardInputGated;
   const pickerBeforeClick = useRef<PlayerId | null>(null);
 
   return (
@@ -34,6 +37,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       ownsActivationKeys
       matchTriggerScale
       fadeOnClose
+      dismissed={inputGated}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
       returnFocus={tabRef ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
@@ -41,6 +45,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
         <button
           ref={ref}
           type="button"
+          disabled={inputGated}
           data-testid={testId}
           aria-label={count > 0 ? `${label} +${count}` : label}
           aria-expanded={open}
