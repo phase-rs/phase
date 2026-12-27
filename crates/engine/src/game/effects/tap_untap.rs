@@ -467,6 +467,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     true
 }
@@ -899,6 +900,7 @@ mod tests {
                 ..Default::default()
             });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,

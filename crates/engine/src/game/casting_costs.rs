@@ -29781,10 +29781,13 @@ pub(super) fn maybe_pause_for_phyrexian_choice(
     }) {
         // A manual Suspend confirmation may spend the pool the player assembled.
     } else if payment_context.is_none() && excluded_sources.is_empty() {
+        let tap_cost = super::casting::tap_cost_with_symbols_left_to_life(
+            state, player, source_id, cost, None,
+        );
         auto_tap_mana_sources_with_context_and_resume(
             &mut preview,
             player,
-            cost,
+            tap_cost.as_ref().unwrap_or(cost),
             &mut preview_events,
             Some(source_id),
             None,
