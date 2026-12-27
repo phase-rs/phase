@@ -12,7 +12,7 @@ import { useLiveAnnouncement } from "./useLiveAnnouncement";
 
 import type { DraftCardInstance, DraftPoolGroups, PoolListingGroup } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
-import type { InspectedCardInfo } from "./CardInspector";
+import type { CardHoverInfo } from "../../card/CardPreview";
 import { CardPoolColumn, CardPoolColumnHeader } from "./CardPoolColumn";
 import type { DeckTypeCountsProps } from "./DeckTypeCounts";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
@@ -152,7 +152,7 @@ export interface CardPoolBoardProps extends BoardMoveProps {
    */
   onResort?(next: Partial<DraftBoardPreferences>): Promise<boolean>;
   /** Told which card the pointer or focus is on, as an inspector shows it; null when it leaves. */
-  onCardHover?(card: InspectedCardInfo | null): void;
+  onCardHover?(card: CardHoverInfo | null): void;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
@@ -671,7 +671,7 @@ export function CardPoolBoard({
 
   const hoverCard = (card: WorkspaceCardEntryModel | null) => {
     setPreviewCard(card);
-    onCardHover?.(card === null ? null : { ...card.preview, printing: card.image.printing });
+    onCardHover?.(card?.preview ?? null);
   };
   const renderColumn = (column: WorkspaceBoardModel["columns"][number]) => (
     <CardPoolColumn

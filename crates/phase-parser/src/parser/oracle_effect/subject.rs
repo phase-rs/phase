@@ -22,11 +22,12 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    AbilityDefinition, AbilityKind, ChooseOneOfKind, ChosenSubtypeKind, ColorChangeMode,
-    ContinuousEffectOnset, ContinuousModification, ControllerRef, CopyRecipient, DamageSource,
-    Duration, EachDamageRecipient, Effect, EffectScope, FilterProp, MultiTargetSpec, ObjectScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PtValue, QuantityExpr, SharedQuality,
-    StaticCondition, StaticDefinition, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
+    filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
+    ChosenSubtypeKind, ColorChangeMode, ContinuousEffectOnset, ContinuousModification,
+    ControllerRef, CopyRecipient, DamageSource, Duration, EachDamageRecipient, Effect, EffectScope,
+    FilterProp, MultiTargetSpec, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtValue,
+    QuantityExpr, SharedQuality, StaticCondition, StaticDefinition, TargetFilter, ThisWayCause,
+    TypeFilter, TypedFilter,
 };
 use crate::types::game_state_kinds::DayNight;
 use crate::types::identifiers::TrackedSetId;
@@ -52,8 +53,10 @@ use super::super::oracle_static::{
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
     parse_continuous_modifications, parse_continuous_subject_filter,
-    parse_replacement_type_with_quoted_ability, parse_static_line, parse_static_line_multi,
-    parse_targeting_bypass_tail, peel_compound_all_quantified_conjuncts,
+    parse_recipient_qualified_grants, parse_replacement_type_with_quoted_ability,
+    parse_static_line, parse_static_line_multi, parse_targeting_bypass_tail,
+    peel_compound_all_quantified_conjuncts, recipient_qualified_definitions,
+    source_cant_be_blocked_by_population,
 };
 use super::super::oracle_target::{
     bare_pronoun_names_ability_source, exclude_parent_target_from_others,
@@ -484,7 +487,9 @@ pub(super) fn try_parse_subject_predicate_ast(
         // permanent; see `SubjectPhraseAst::affected`. This is the arm that
         // matters — `ImperativeFallback` is the only predicate kind that applies
         // the subject filter, so it is the one that fails closed on `None`.
-        let mut application = parse_subject_application(&subject_text, ctx);
+        let mut application =
+            parse_attachment_host_possessor_sacrifice(&subject_text, &stripped, ctx)
+                .or_else(|| parse_subject_application(&subject_text, ctx));
         // CR 608.2d + CR 115.1: "target opponent may <action>" and the causative
         // "target opponent may have <you | ~> …" both make this clause optional
         // for the announced target opponent (CR 608.2d). The subject text alone
@@ -517,6 +522,52 @@ pub(super) fn try_parse_subject_predicate_ast(
     }
 
     None
+}
+
+/// CR 303.4b + CR 301.5f: "enchanted/equipped <type>'s controller sacrifices
+/// it". The host is the attached permanent, which is no target (CR 115.10a);
+/// its controller acts on it. Every other predicate declines.
+fn parse_attachment_host_possessor_sacrifice(
+    subject: &str,
+    predicate: &str,
+    ctx: &ParseContext,
+) -> Option<SubjectApplication> {
+    let predicate_lower = predicate.to_lowercase();
+    all_consuming((
+        alt((tag::<_, _, OracleError<'_>>("sacrifices"), tag("sacrifice"))),
+        tag(" "),
+        nom_primitives::parse_object_recipient_pronoun,
+        opt(tag(".")),
+    ))
+    .parse(predicate_lower.as_str())
+    .ok()?;
+    // The noun is split off first: `parse_target` reads "enchanted permanent's
+    // controller" whole, as a player.
+    let lower = subject.to_lowercase();
+    let (_, noun) = all_consuming(alt((
+        terminated(
+            take_until::<_, _, OracleError<'_>>("'s controller"),
+            tag("'s controller"),
+        ),
+        terminated(
+            take_until("\u{2019}s controller"),
+            tag("\u{2019}s controller"),
+        ),
+    )))
+    .parse(lower.as_str())
+    .ok()?;
+    let (host, remainder) =
+        parse_target_with_ctx(subject.get(..noun.len())?, &mut ctx.clone_throwaway());
+    (remainder.trim().is_empty() && host.contains_source_attachment_host()).then_some(
+        SubjectApplication {
+            affected: TargetFilter::ParentTargetController,
+            target: Some(host),
+            multi_target: None,
+            inherits_parent: false,
+            is_optional: false,
+            player_anaphor: None,
+        },
+    )
 }
 
 fn subject_predicate_ast_from_clause<F>(
@@ -3374,15 +3425,10 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 /// self-reference currency check the `SelfRef` arm of that same function
 /// applies. Pinning a possessive subject whose runtime referent degrades to
 /// that rung therefore converts a CR 400.7-correct no-op into an action on a
-/// source that left and returned under the same storage id. Measured: Reality
-/// Acid's "enchanted permanent's controller sacrifices it" reaches
-/// `ParentTargetController` through `parse_target`'s verbatim attached-host
-/// recognizer and the generic `subject_filter_application`, which stamp no
-/// discriminant, and its leaves-the-battlefield trigger pins nothing — so
-/// pinning it made an Aura blinked back in response get sacrificed, where the
-/// printed `SelfRef` subject had correctly found nothing. It is left on that
-/// guarded referent (an unchanged, pre-existing misparse) rather than moved
-/// onto an unguarded one. Basalt Golem is unaffected either way: its DELAYED
+/// source that left and returned under the same storage id. An attachment-host
+/// possessor ("enchanted permanent's controller sacrifices it") carries the host
+/// filter as its `target` instead of the discriminant; the host is bound and
+/// pinned at resolution, so it is admitted. Basalt Golem's DELAYED
 /// ability snapshots the blocker into `ability.targets`, so its referent is
 /// pin-checked against `ResolvedAbility::target_incarnations` — for a
 /// single-object pin the early return at `effects/sacrifice.rs`'s
@@ -3424,7 +3470,7 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 ///   predicate reads one variant instead of enumerating the rest.
 /// * Three routes print a possessor, or none, while stamping no discriminant,
 ///   and are excluded with it: the generic `subject_filter_application` route a
-///   `parse_target`-recognized possessor takes (Reality Acid, above), the
+///   `parse_target`-recognized possessor takes, the
 ///   "`<noun>'s controller or that player`" disjunct (Acorn Catapult), and the
 ///   attacking-player anaphor, which prints no possessor and reaches
 ///   `ParentTargetController` whenever no nearer player scope is live. The one
@@ -3463,6 +3509,15 @@ pub(super) fn subject_possessive_object_antecedent(
     }
     if subject.multi_target.is_some() {
         return None;
+    }
+    // CR 303.4b: a host possessor names the attached permanent itself.
+    if subject.affected == Some(TargetFilter::ParentTargetController)
+        && subject
+            .target
+            .as_ref()
+            .is_some_and(TargetFilter::contains_source_attachment_host)
+    {
+        return Some(TargetFilter::ParentTarget);
     }
     if !matches!(subject.player_anaphor, Some(PlayerAnaphor::ItsController)) {
         return None;
@@ -4090,7 +4145,18 @@ fn parse_subject_application_for(
         {
             return None;
         }
+        // CR 608.2c: "each creature you control other than the chosen creature"
+        // (Loki, Lord of Misrule) leaves out the object the chain already chose.
+        let excludes_chosen = ctx.chain_declared_object_target.is_some()
+            && parse_other_than_the_chosen_object(&rest.to_lowercase()).is_ok();
         let mut filter = merge_partial_type_phrase_filter(filter, rest);
+        if excludes_chosen {
+            if let TargetFilter::Typed(typed) = &mut filter {
+                typed.properties.push(FilterProp::DistinctFrom {
+                    reference: Box::new(TargetFilter::ParentTarget),
+                });
+            }
+        }
         // CR 608.2c: an instant or sorcery is never a member of a population of
         // permanents, so its "each other <X>" excludes the object the chain
         // already targeted, not the spell ("Target creature you control gets
@@ -5730,8 +5796,8 @@ fn resolve_they_pronoun(ctx: &mut ParseContext, consumer: AnaphorConsumer) -> Ta
 /// declines every form the existing single-referent `parse_other_than_exclusion`
 /// path already consumes (P1–P7: "other than ~", "other than enchanted
 /// creature") and the target/all/each bases with their own grammar (Loki's
-/// "each creature you control other than the chosen creature" keeps its
-/// existing path), because the list `all_consuming` parse refuses any item that
+/// "each creature you control other than the chosen creature" is read by the
+/// "all "/"each " arm, [`parse_other_than_the_chosen_object`]), because the list `all_consuming` parse refuses any item that
 /// is not a self-reference or a chosen-object reader.
 fn try_parse_exclusion_list_subject(
     lower: &str,
@@ -5882,12 +5948,31 @@ pub(super) fn prepared_designation_subject(
         None => {}
     }
     let affected = &application.affected;
-    let scope = if !affected.is_context_ref() && affected.names_enumerable_population() {
+    (affected.clone(), population_scope(affected))
+}
+
+/// CR 115.10a: the scope an untargeted noun phrase earns. `All` only for a
+/// filter that names an enumerable population; a context reference or an
+/// attachment host ("enchanted creature", CR 303.4b) names one object.
+pub(super) fn population_scope(filter: &TargetFilter) -> EffectScope {
+    if !filter.is_context_ref()
+        && filter.names_enumerable_population()
+        && !filter.contains_source_attachment_host()
+    {
         EffectScope::All
     } else {
         EffectScope::Single
-    };
-    (affected.clone(), scope)
+    }
+}
+
+/// CR 115.10a: a leading "each" / "all" quantifier. "each of ..." distributes
+/// over objects named elsewhere, so it is not a population.
+pub(super) fn population_quantifier(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        not(tag::<_, _, OracleError<'_>>("each of ")),
+        alt((tag("each "), tag("all "))),
+    )
+    .parse(input)
 }
 
 /// CR 707.2 + CR 115.1 + CR 611.2c: map a parsed "<subject> become[s] a copy /
@@ -5973,6 +6058,19 @@ fn copy_recipient_for_application(
 /// recipient would again shift the copy source onto a slot that does not exist.
 fn copy_source_claims_a_declared_slot(copy_source: &TargetFilter) -> bool {
     !matches!(copy_source, TargetFilter::Any) && !copy_source.is_context_ref()
+}
+
+/// CR 608.2c: the whole suffix "other than the chosen <object>", which names the
+/// object an earlier instruction of the chain chose.
+fn parse_other_than_the_chosen_object(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("other than the chosen "),
+            alt((tag("creature"), tag("permanent"), tag("token"))),
+        )),
+    )
+    .parse(input)
 }
 
 fn merge_partial_type_phrase_filter(filter: TargetFilter, remainder: &str) -> TargetFilter {
@@ -6242,6 +6340,28 @@ fn clause_names_deferred_parser(clause: &str) -> bool {
     let masked = nom_primitives::mask_double_quoted_spans_preserving_len(clause);
     nom_primitives::scan_contains(&masked, "perpetual")
         || nom_primitives::scan_contains(&masked, "emblem")
+}
+
+/// CR 611.2a: true when a resolving clause sets characteristics: it removes all abilities,
+/// replaces card types, sets base power or toughness, or grants every creature type. With no
+/// stated duration such an effect lasts until the end of the game.
+///
+/// Keyword and rule-restriction grants are left out on purpose. Some of those clauses still
+/// reach here with a printed window the parser dropped (Lockjaw, Slobbering Teleporter:
+/// "can't be blocked this turn"), and the resolver's end-of-turn fallback is what ends them.
+fn modifications_set_characteristics(modifications: &[ContinuousModification]) -> bool {
+    modifications.iter().any(|m| {
+        matches!(
+            m,
+            ContinuousModification::RemoveAllAbilities
+                | ContinuousModification::SetCardTypes { .. }
+                | ContinuousModification::AddAllCreatureTypes
+                | ContinuousModification::SetPower { .. }
+                | ContinuousModification::SetToughness { .. }
+                | ContinuousModification::SetPowerDynamic { .. }
+                | ContinuousModification::SetToughnessDynamic { .. }
+        )
+    })
 }
 
 /// CR 611.2a precedence for keyword/protection-choice grants: an inline
@@ -6629,9 +6749,68 @@ fn build_pt_choice_clause(
     })
 }
 
-/// Continuous-clause builder. Unstated durations default to Permanent at four
-/// keyword-driven arms: Suspend, in-addition-to-types, Licid attachable
-/// subtypes, and pure `GrantTrigger` grants (CR 611.2a).
+/// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
+/// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
+/// filter.
+///
+/// CR 608.2h + CR 611.2c: each recipient's qualities are read once, as the ability
+/// resolves, and the set of objects each definition affects is fixed then.
+///
+/// Declines a chosen target or a pronoun subject: those name one object, where the
+/// quality is a condition on the ability rather than a population filter.
+fn build_recipient_qualified_grant_clause(
+    application: &SubjectApplication,
+    predicate: &str,
+) -> Option<ParsedEffectClause> {
+    if application.target.is_some()
+        || application.inherits_parent
+        || !matches!(application.affected, TargetFilter::Typed(_))
+    {
+        return None;
+    }
+    let lower = predicate.to_lowercase();
+    let (_, grants) = all_consuming(preceded(
+        alt((
+            tag::<_, _, OracleError<'_>>("get "),
+            tag("have "),
+            tag("gain "),
+        )),
+        terminated(parse_recipient_qualified_grants, opt(tag("."))),
+    ))
+    .parse(lower.trim())
+    .ok()?;
+    Some(ParsedEffectClause {
+        history: Vec::new(),
+        damage_source_subject: None,
+        head_text: None,
+        optional_targeting: false,
+        unlowered_guard: None,
+        linked_exile_return: None,
+        effect: Effect::GenericEffect {
+            static_abilities: recipient_qualified_definitions(
+                &application.affected,
+                grants,
+                predicate,
+            ),
+            duration: None,
+            target: None,
+            end_cost: None,
+        },
+        duration: None,
+        sub_ability: None,
+        distribute: None,
+        multi_target: None,
+        condition: None,
+        optional: false,
+        unless_pay: None,
+        entry_onset: ContinuousEffectOnset::WhenFollowed,
+    })
+}
+
+/// Continuous-clause builder. Unstated durations default to Permanent for
+/// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
+/// clauses that set characteristics (`modifications_set_characteristics`), and
+/// pure `GrantTrigger` grants (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -6654,6 +6833,10 @@ fn build_continuous_clause(
         .is_ok()
     {
         return None;
+    }
+
+    if let Some(clause) = build_recipient_qualified_grant_clause(&application, &normalized) {
+        return Some(clause);
     }
 
     // Try the full predicate first (simple pump with no compound).
@@ -6829,13 +7012,18 @@ fn build_continuous_clause(
     // whose `Some(Permanent)` sentinel treatment is documented in `ast.rs` —
     // and the flag preserves the emblem/perpetual-fallback shapes
     // byte-identically until their follow-up lands.
+    //
+    // A clause that sets characteristics (Oko, Thief of Crowns) is permanent as a
+    // whole, under the same guards: its conjuncts share one sentence and one
+    // (absent) duration.
     let duration = if duration.is_none()
         && ctx.stated_clause_duration.is_none()
         && !names_deferred
-        && !modifications.is_empty()
-        && modifications
-            .iter()
-            .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))
+        && (modifications_set_characteristics(&modifications)
+            || (!modifications.is_empty()
+                && modifications
+                    .iter()
+                    .all(|m| matches!(m, ContinuousModification::GrantTrigger { .. }))))
     {
         Some(Duration::Permanent)
     } else {
@@ -8641,10 +8829,19 @@ fn build_restriction_clause(
     // the transient continuous effect system can enforce it.
     let has_next_untap = normalized.to_lowercase().contains("next untap step")
         || predicate.to_lowercase().contains("next untap step");
+    let affected = static_affected_for_application(&application);
     let duration = if has_next_untap && modes.iter().any(|m| matches!(m, StaticMode::CantUntap)) {
+        // CR 502.3 + CR 611.2a: over a population the declared player controls
+        // ("creatures and lands target opponent controls"), "their" / "that
+        // player's" names that player, so the untap step is theirs.
+        let player = if filter_references_target_player(&affected) {
+            PlayerScope::Target
+        } else {
+            PlayerScope::Controller
+        };
         Some(Duration::UntilNextStepOf {
             step: Phase::Untap,
-            player: PlayerScope::Controller,
+            player,
         })
     } else {
         duration
@@ -8673,7 +8870,6 @@ fn build_restriction_clause(
             return None;
         }
     }
-    let affected = static_affected_for_application(&application);
     // CR 119.7 + CR 119.8 + CR 104.2b + CR 104.3b + CR 305.1: Player-scoped
     // life, game-state, and land-play restriction modes (Everybody Lives!:
     // "Players can't lose life this turn and players can't lose the game or
@@ -8711,8 +8907,14 @@ fn build_restriction_clause(
     let static_abilities = modes
         .into_iter()
         .map(|mode| {
+            // CR 509.1b + CR 611.2c: a population that can't block the source is
+            // carried by the source, so later creatures are covered.
+            let (mode, affected) = match source_cant_be_blocked_by_population(&mode, &affected) {
+                Some(dual) => (dual, TargetFilter::SelfRef),
+                None => (mode, affected.clone()),
+            };
             let mut def = StaticDefinition::new(mode.clone())
-                .affected(affected.clone())
+                .affected(affected)
                 .description(predicate.to_string());
             // CR 613.2 layer 6 + CR 509.1b (issue #327): Combat/untap restriction
             // modes granted to a target need AddStaticMode so the layer system
@@ -8975,12 +9177,12 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
     alt((
         // CR 508.1d: attack restriction.
         value(vec![StaticMode::CantAttack], tag("attack")),
-        // CR 509.1a: "block this creature" / "block ~" / "block it" —
-        // source-referential variant used by activated abilities; the mode
-        // applies to the subject (the would-be blocker), so the object is
-        // not encoded. Must precede the bare "block" atom.
+        // CR 509.1b: "block this creature" / "block ~" / "block it" restricts
+        // the subject against one attacker, the source. `SelfRef` is the source
+        // of the ability; `snapshot_transient_modifications` pins it at
+        // resolution. Must precede the bare "block" atom.
         value(
-            vec![StaticMode::CantBlock],
+            vec![cant_block_object_mode(TargetFilter::SelfRef)],
             (
                 tag("block "),
                 alt((tag("this creature"), tag("~"), tag("it"))),
@@ -9045,10 +9247,10 @@ fn parse_restriction_list_atom(input: &str) -> OracleResult<'_, Vec<StaticMode>>
 /// CR 509.1b: the "can't block <object>" predicate — negation, then the object
 /// read by the single block-object authority. Self-object forms ("block
 /// ~/this creature/it") are owned by [`parse_restriction_list_atom`], which
-/// runs first; the object authority leaves self-object rejection to its
-/// callers and currently returns `Err` for each of these forms, which
-/// `parse_restriction_modes_cant_block_object_declines` pins. A trailing
-/// rider is left for the caller's all_consuming.
+/// runs first and lowers them to `Not(SelfRef)`; the object authority leaves
+/// self-object rejection to its callers and currently returns `Err` for each of
+/// these forms, which `parse_restriction_modes_cant_block_object_declines` pins.
+/// A trailing rider is left for the caller's all_consuming.
 fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilter> {
     preceded(
         alt((tag("can't block "), tag("cannot block "))),
@@ -11076,23 +11278,12 @@ mod tests {
     /// a referent that carries a currency guard. It enforces that by requiring
     /// `PlayerAnaphor::ItsController`, which is a PROXY: the real property is
     /// "this possessor's runtime referent is pinned, not the unguarded
-    /// source-fallback rung of `targeting::resolved_targets`". The proxy holds
-    /// today because the one printed possessor whose referent is unpinned —
-    /// Reality Acid's attached-host "enchanted permanent's controller", whose
-    /// leaves-the-battlefield trigger pins nothing — reaches
-    /// `ParentTargetController` through `oracle_target`'s verbatim
-    /// `"enchanted permanent's controller"` match and the generic
-    /// `subject_filter_application`, neither of which stamps the discriminant.
+    /// source-fallback rung of `targeting::resolved_targets`".
     ///
-    /// That coupling is the hazard this test exists to catch. CLAUDE.md
-    /// prohibits that verbatim match, so a later round is LIKELY to replace it
-    /// with a composable parse; if the replacement routes through the
-    /// `[the|that] <noun>'s controller` subject arm, which DOES stamp
-    /// `ItsController`, Reality Acid becomes pinnable and its sacrifice silently
-    /// reacquires the CR 400.7 violation this predicate was written to remove —
-    /// an Aura destroyed, blinked back in response, and then sacrificed as a new
-    /// object. If this row goes red, the predicate needs the real property
-    /// (a pinned referent), not a wider proxy.
+    /// An attachment host is admitted separately, because it is carried as the
+    /// subject's `target` and pinned at resolution (Reality Acid). The bare
+    /// attached-host route (Strangling Grasp) carries no host and stamps no
+    /// discriminant, so it must stay unpinnable.
     ///
     /// Asserted over PARSED phrases, not hand-built fixtures, because the
     /// coupling lives in which arm claims each phrase.
@@ -11106,7 +11297,7 @@ mod tests {
             ("their controller", true),
             ("that creature's controller", true),
             ("the permanent's controller", true),
-            // Reality Acid: prints a possessor, but its referent is UNPINNED.
+            // Prints a possessor, but this route carries no host to pin.
             ("enchanted permanent's controller", false),
             // Bare player anaphors: print no possessor at all.
             ("that player", false),
@@ -11144,6 +11335,17 @@ mod tests {
                 assert_eq!(antecedent, Some(TargetFilter::ParentTarget));
             }
         }
+        // With the host carried as the subject's object, the possessor is pinnable.
+        let host = parse_attachment_host_possessor_sacrifice(
+            "enchanted permanent's controller",
+            "sacrifice it",
+            &ParseContext::default(),
+        )
+        .expect("an attachment-host possessor");
+        assert_eq!(
+            subject_possessive_object_antecedent(&subject_phrase_ast(Some(host))),
+            Some(TargetFilter::ParentTarget)
+        );
     }
 
     /// CR 608.2c + CR 608.2k: the possessor of a PRINTED-possessive
@@ -11152,7 +11354,7 @@ mod tests {
     /// none; a multi-target subject names no single object; and a subject that
     /// resolves to the same actor filter WITHOUT printing the possessive
     /// anaphor is refused, which is what keeps the pin off referents that carry
-    /// no CR 400.7 currency guard (Reality Acid's attached-host route).
+    /// no CR 400.7 currency guard (the bare attached-host route, Strangling Grasp).
     #[test]
     fn a_parent_target_possessive_subject_names_its_possessor() {
         for actor in [
@@ -11213,11 +11415,8 @@ mod tests {
         // CR 400.7: a subject that reaches the actor filter without printing
         // the possessive anaphor is refused. `parse_target`'s attached-host
         // recognizer and the "`<noun>'s controller or that player`" disjunct
-        // both land here, and Reality Acid is the measured reason: its
-        // leaves-the-battlefield trigger pins no target, so a `ParentTarget`
-        // pin would degrade to the unguarded source-fallback rung of
-        // `targeting::resolved_targets` and sacrifice an Aura blinked back in
-        // response, where its printed `SelfRef` subject correctly finds nothing.
+        // both land here without a host, so a `ParentTarget` pin could degrade
+        // to the unguarded source-fallback rung of `targeting::resolved_targets`.
         assert_eq!(
             subject_possessive_object_antecedent(&SubjectPhraseAst {
                 player_anaphor: None,
@@ -13249,6 +13448,65 @@ mod tests {
         ));
     }
 
+    /// CR 502.3 + CR 611.2a: whose next untap step ends the restriction. A
+    /// population the declared player controls names that player; every other
+    /// subject keeps the controller-relative deadline.
+    #[test]
+    fn next_untap_step_duration_names_the_player_whose_permanents_are_held() {
+        for (text, player) in [
+            // Exhaustion
+            (
+                "Creatures and lands target opponent controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Mana Vapors
+            (
+                "Lands target player controls don't untap during their next untap step.",
+                PlayerScope::Target,
+            ),
+            // Misstep
+            (
+                "Creatures target player controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Icebreaker Kraken
+            (
+                "artifacts and creatures target opponent controls don't untap during that player's next untap step.",
+                PlayerScope::Target,
+            ),
+            // Bontu's Last Reckoning
+            (
+                "Lands you control don't untap during your next untap step.",
+                PlayerScope::Controller,
+            ),
+            // Chandra's Revolution
+            (
+                "That land doesn't untap during its controller's next untap step.",
+                PlayerScope::Controller,
+            ),
+        ] {
+            let clause =
+                try_parse_subject_restriction_clause(text, &mut ParseContext::default())
+                    .unwrap_or_else(|| panic!("should parse: {text}"));
+            let expected = Some(Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player,
+            });
+            assert_eq!(clause.duration, expected, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                ..
+            } = clause.effect
+            else {
+                panic!("expected GenericEffect for {text}, got {:?}", clause.effect);
+            };
+            assert_eq!(duration, expected, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}");
+            assert_eq!(static_abilities[0].mode, StaticMode::CantUntap, "{text}");
+        }
+    }
+
     #[test]
     fn chosen_creature_doesnt_untap_builds_cant_untap_restriction() {
         let mut ctx = ParseContext::default();
@@ -14621,23 +14879,15 @@ mod tests {
     /// decline comes from the asserted cause, not a dead arm.
     #[test]
     fn parse_restriction_modes_cant_block_object_declines() {
-        let has_block_restriction = |modes: &Option<Vec<StaticMode>>| {
-            modes.as_ref().is_some_and(|modes| {
-                modes
-                    .iter()
-                    .any(|mode| matches!(mode, StaticMode::BlockRestriction { .. }))
-            })
-        };
-
         // (a) Self-object. "can't block this creature" is printed (Screeching
         // Griffin, Kozilek's Pathfinder: "Target creature can't block this
         // creature this turn."). "can't block it" is printed too (Battering
         // Wurm: "Creatures with power less than this creature's power can't
         // block it."). "can't block ~" is not printed anywhere (nearest printed
         // card: Screeching Griffin); kept because `parse_restriction_list_atom`
-        // already owns these forms, and this pins that the new arm does not
-        // take them. Their existing `CantBlock`
-        // lowering is NOT asserted correct here.
+        // already owns these forms, and this pins that the object arm does not
+        // take them. CR 509.1b: the atom restricts the subject against the
+        // source alone, never against every attacker.
         assert!(
             parse_cant_block_object_predicate("can't block detectives").is_ok(),
             "reach guard: the combinator is live"
@@ -14651,11 +14901,17 @@ mod tests {
                 parse_cant_block_object_predicate(self_object).is_err(),
                 "{self_object:?}: a self-object is not a block object"
             );
-            assert!(
-                !has_block_restriction(&parse_restriction_modes(self_object)),
-                "{self_object:?}: the new arm must not reach a self-object"
+            assert_eq!(
+                parse_restriction_modes(self_object),
+                cant_block(TargetFilter::SelfRef),
+                "{self_object:?}: only the source is excluded"
             );
         }
+        // Control: with no object the prohibition is still unqualified.
+        assert_eq!(
+            parse_restriction_modes("can't block"),
+            Some(vec![StaticMode::CantBlock])
+        );
 
         // (b) Rider, Heat Wave's verbatim rider lowercased ("Nonblue creatures
         // can't block creatures you control unless their controller pays 1 life
@@ -14687,6 +14943,107 @@ mod tests {
             cant_block(TargetFilter::Typed(TypedFilter::creature().with_type(
                 TypeFilter::Non(Box::new(TypeFilter::Subtype("Spirit".to_string())))
             )))
+        );
+    }
+
+    /// The one `GenericEffect` of a creature's only activated ability.
+    fn activated_restriction(
+        oracle: &str,
+        name: &str,
+    ) -> (StaticDefinition, Option<TargetFilter>, Option<Duration>) {
+        let parsed =
+            crate::parser::oracle::parse_oracle_text(oracle, name, &[], &["Creature".into()], &[]);
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+        };
+        let Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            ..
+        } = ability.effect.as_ref()
+        else {
+            panic!(
+                "{name}: expected a granted static, got {:?}",
+                ability.effect
+            );
+        };
+        let [definition] = static_abilities.as_slice() else {
+            panic!("{name}: expected one static, got {static_abilities:?}");
+        };
+        (definition.clone(), target.clone(), duration.clone())
+    }
+
+    /// CR 509.1b (SHAPE): Spin Engine's target carries a restriction against the
+    /// source alone.
+    #[test]
+    fn targeted_cant_block_this_creature_restricts_the_target_against_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "{R}: Target creature can't block this creature this turn.",
+            "Spin Engine",
+        );
+        let mode = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::ParentTarget));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, Some(TargetFilter::Typed(TypedFilter::creature())));
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b + CR 611.2c (SHAPE): Sabertooth Alley Cat's population is read
+    /// from the source, so nothing is chosen or enumerated at resolution.
+    #[test]
+    fn population_cant_block_this_creature_is_carried_by_the_source() {
+        let (definition, target, duration) = activated_restriction(
+            "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+            "Sabertooth Alley Cat",
+        );
+        let mode = StaticMode::CantBeBlockedBy {
+            filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                FilterProp::WithoutKeyword {
+                    value: Keyword::Defender,
+                },
+            ])),
+        };
+        assert_eq!(definition.mode, mode);
+        assert_eq!(definition.affected, Some(TargetFilter::SelfRef));
+        assert_eq!(
+            definition.modifications,
+            vec![ContinuousModification::AddStaticMode { mode }]
+        );
+        assert_eq!(target, None);
+        assert_eq!(duration, Some(Duration::UntilEndOfTurn));
+    }
+
+    /// CR 509.1b: only a population restricted against the source has the
+    /// attacker-side reading.
+    #[test]
+    fn source_cant_be_blocked_by_population_needs_a_population_and_the_source() {
+        let population = TargetFilter::Typed(TypedFilter::creature());
+        let against_source = cant_block_object_mode(TargetFilter::SelfRef);
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &population),
+            Some(StaticMode::CantBeBlockedBy {
+                filter: population.clone()
+            })
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&against_source, &TargetFilter::ParentTarget),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(
+                &cant_block_object_mode(detective_filter()),
+                &population
+            ),
+            None
+        );
+        assert_eq!(
+            source_cant_be_blocked_by_population(&StaticMode::CantBlock, &population),
+            None
         );
     }
 
@@ -15935,8 +16292,10 @@ mod tests {
     /// must produce an honest `Effect::Unimplemented`, NEVER a filter that
     /// matches every permanent.
     ///
-    /// Fixture is By Elspeth's Command mode 2, VERBATIM. `"It perpetually"` is
-    /// the real stranded-adverb shape: `find_predicate_start` splits at the verb
+    /// Fixture is the second sentence of By Elspeth's Command mode 2, parsed
+    /// without the preceding "Choose a Soldier card in your hand." that binds "it"
+    /// on the card, so here it has no antecedent. `"It perpetually"` is the real
+    /// stranded-adverb shape: `find_predicate_start` splits at the verb
     /// `gets`, leaving the Alchemy permanence marker on the subject side, which
     /// no subject arm binds. Before the fix this clause emitted a static with
     /// `affected: TargetFilter::Any` — the grant landed on every permanent.

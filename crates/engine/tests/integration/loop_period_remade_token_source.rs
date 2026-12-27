@@ -29,7 +29,8 @@ use engine::types::actions::{DebugAction, DebugTokenRequest, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, LossReason};
 use engine::types::game_state::{
-    ActionResult, CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, WaitingFor,
+    ActionResult, CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, PersistedGameState,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -45,6 +46,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
+use crate::mandatory_loop_draws::damage_rows;
 use crate::support::shared_card_db;
 
 /// Bounds a runaway drive; no assertion reads it.
@@ -2063,7 +2065,20 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
         });
     };
     let (mana, damage, life) = moved(&live);
-    for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3, TAKEN], hand_period, &context) {
+    let saved_damage_batch_mark = |state: &GameState| {
+        let snapshot = PersistedGameState::capture(state.clone());
+        serde_json::to_value(snapshot).expect("state saves")["state"]["resolution_frames"]
+            ["last_damage_batch_id"]
+            .as_u64()
+            .expect("Smaug has taken damage")
+    };
+    for (count, taken, hand) in taken_and_hand_driven(&live, &[1, 3, TAKEN], hand_period, &context)
+    {
+        assert_eq!(
+            saved_damage_batch_mark(&taken),
+            saved_damage_batch_mark(&hand),
+            "{context}, {count} cycles"
+        );
         let cycles = count as i32;
         assert_eq!(
             moved(&taken),
@@ -3391,12 +3406,15 @@ fn a_taken_loops_counter_events_name_the_finks_of_their_own_repetition() {
 
 /// CR 732.2b + CR 732.2c: P1, who can activate Relic of Progenitus, shortens a take of 9 to 8. The
 /// engine performed the loop to that place to check the answer, and the take publishes that run's
-/// recorded events instead of performing again.
+/// recorded events instead of performing again. The run's damage count comes with it.
 #[test]
 fn a_shortened_loops_counter_events_name_the_finks_of_their_own_repetition() {
     let (mut state, finks) = finks_offer();
     crate::loop_shortcut::arm_responders(&mut state);
     let (mana, life, opposing) = finks_totals(&state);
+    let dealt = |state: &GameState| u32::try_from(200 - state.players[1].life).expect("no gain");
+    let before = dealt(&state);
+    assert_eq!(damage_rows(&state), [(P0, "All Will Be One", before)]);
     act(
         &mut state,
         GameAction::DeclareShortcut {
@@ -3435,5 +3453,7 @@ fn a_shortened_loops_counter_events_name_the_finks_of_their_own_repetition() {
     );
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
     assert_eq!(finks_totals(&state), (mana + 8, life + 16, opposing - 16));
+    assert_eq!(dealt(&state), before + 16);
+    assert_eq!(damage_rows(&state), [(P0, "All Will Be One", before + 16)]);
     assert_counters_name_their_own_finks(&events, &state, finks);
 }

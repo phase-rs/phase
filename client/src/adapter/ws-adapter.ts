@@ -1,5 +1,6 @@
 import type { DeckListData } from "../multiplayer/seatTypes";
 import { PROTOCOL_VERSION, LOBBY_PROTOCOL_VERSION, MIN_SUPPORTED_LOBBY_PROTOCOL as MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL } from "../generated/protocol-versions";
+import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { initializeLanCapabilities, isLanEndpoint } from "../services/lan";
 import { observeSocketDiagnostics, type SocketDiagnosticObserver } from "../services/socketDiagnostics";
 import { completeSocketDiagnostics, DIAGNOSTIC_HISTORY_LIMIT, type SocketReconnectOutcome } from "../services/troubleshooting";
@@ -140,6 +141,29 @@ function terminalReplyDelivery(data: unknown): FullTerminalDelivery | null {
     throw new Error("Malformed terminal delivery");
   }
   return delivery;
+}
+
+/**
+ * The awaited-seat list a follow-up frame carries, total over JSON input:
+ * `null` when any entry is malformed, so a bad list never replaces the last one.
+ */
+function awaitedSeats(value: unknown): { playerId: PlayerId; graceSeconds: number }[] | null {
+  if (!Array.isArray(value)) return null;
+  const seats: { playerId: PlayerId; graceSeconds: number }[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const player = "player" in entry ? entry.player : undefined;
+    const grace = "grace_seconds" in entry ? entry.grace_seconds : undefined;
+    if (
+      typeof player !== "number" || !Number.isInteger(player)
+      || player < 0 || player >= SPECTATOR_PLAYER_ID
+    ) return null;
+    // The server sends a u32, and one deadline per seat.
+    if (typeof grace !== "number" || !Number.isInteger(grace) || grace < 0 || grace > 0xffff_ffff) return null;
+    if (seats.some((seat) => seat.playerId === player)) return null;
+    seats.push({ playerId: player, graceSeconds: grace });
+  }
+  return seats;
 }
 
 export async function bootstrapFullTerminalDelivery(
@@ -1628,8 +1652,9 @@ export type WsAdapterEvent =
   | { type: "passwordRequired"; gameCode: string }
   | { type: "waitingForOpponent" }
   | { type: "opponentJoined"; opponentName?: string }
-  | { type: "opponentDisconnected"; graceSeconds: number }
+  | { type: "opponentDisconnected" }
   | { type: "opponentReconnected" }
+  | { type: "awaitedSeats"; seats: { playerId: PlayerId; graceSeconds: number }[] }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
   | { type: "gamePaused"; disconnectedPlayer: PlayerId; timeoutSeconds: number }
@@ -5060,13 +5085,19 @@ export class WebSocketAdapter implements EngineAdapter {
         break;
       }
 
-      case "OpponentDisconnected": {
-        const data = msg.data as { grace_seconds: number; full_key?: FullSessionKey };
+      case "AwaitedSeats": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey; seats?: unknown };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
-        this.emit({
-          type: "opponentDisconnected",
-          graceSeconds: data.grace_seconds,
-        });
+        const seats = awaitedSeats(data.seats);
+        if (seats === null) break;
+        this.emit({ type: "awaitedSeats", seats });
+        break;
+      }
+
+      case "OpponentDisconnected": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey };
+        if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
+        this.emit({ type: "opponentDisconnected" });
         break;
       }
 

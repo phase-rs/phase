@@ -1,0 +1,40 @@
+{
+  "addable_cards": [
+    "Island"
+  ],
+  "pool": [
+    {
+      "cmc": 0,
+      "collector_number": "4",
+      "colors": [],
+      "instance_id": "cube-1-0-0",
+      "land_kind": "basic",
+      "name": "Snow-Covered Wastes",
+      "rarity": "cube",
+      "set_code": "CUBE",
+      "type_line": "Land"
+    },
+    {
+      "cmc": 0,
+      "collector_number": "2",
+      "colors": [],
+      "instance_id": "cube-0-0-1",
+      "land_kind": "basic",
+      "name": "Barry's Land",
+      "rarity": "cube",
+      "set_code": "CUBE",
+      "type_line": "Land — Cloud"
+    },
+    {
+      "cmc": 0,
+      "collector_number": "5",
+      "colors": [],
+      "instance_id": "cube-1-0-1",
+      "land_kind": "nonbasic",
+      "name": "Savannah",
+      "rarity": "cube",
+      "set_code": "CUBE",
+      "type_line": "Land — Forest Plains"
+    }
+  ]
+}

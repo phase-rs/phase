@@ -112,7 +112,7 @@ function renderOverflow(options: {
   const state = makeState(objects);
   const waitingFor = options.waitingFor ?? state.waiting_for;
   useGameStore.setState({ gameState: { ...state, waiting_for: waitingFor }, waitingFor });
-  return render(
+  const view = (nextGroups: GroupedPermanentType[] = groups) => (
     <BoardInteractionContext.Provider
       value={{
         activatableObjectIds: options.activatableObjectIds ?? new Set(),
@@ -131,7 +131,7 @@ function renderOverflow(options: {
       }}
     >
       <BattlefieldZoneOverflow
-        groups={groups}
+        groups={nextGroups}
         zone={options.zone ?? "lands"}
         side="left"
         multiplayerOpponent={options.multiplayerOpponent}
@@ -139,8 +139,14 @@ function renderOverflow(options: {
         splitOverview={options.splitOverview}
       />
       {options.includePreview ? <GameCardPreview /> : null}
-    </BoardInteractionContext.Provider>,
+    </BoardInteractionContext.Provider>
   );
+  const rendered = render(view());
+  return {
+    ...rendered,
+    regroup: (nextGroups: GroupedPermanentType[]) =>
+      rendered.rerender(view(nextGroups)),
+  };
 }
 
 describe("BattlefieldZoneOverflow", () => {
@@ -232,6 +238,30 @@ describe("BattlefieldZoneOverflow", () => {
     renderOverflow({ groups: makeGroups(9) });
 
     expect(screen.getByRole("button", { name: /open lands drawer/i })).toBeInTheDocument();
+  });
+
+  it("holds a collapsed row collapsed across small group-count jitter near the threshold", () => {
+    // Group counts jitter ±1 as cards tap/untap or take damage; without
+    // hysteresis a crowded row flips between inline cards and the summary
+    // tile on every such regroup. Collapse at 9 (over the desktop threshold
+    // of 8), then merge one stack away: the row must stay collapsed. Only a
+    // real clear-out re-expands it.
+    usePreferencesStore.setState({ collapseLands: "auto" });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1400 });
+    const view = renderOverflow({ groups: makeGroups(9) });
+    expect(screen.getByRole("button", { name: /open lands drawer/i })).toBeInTheDocument();
+
+    view.regroup(makeGroups(8));
+    expect(
+      screen.getByRole("button", { name: /open lands drawer/i }),
+      "one merged stack must not flip a collapsed row back inline",
+    ).toBeInTheDocument();
+
+    view.regroup(makeGroups(6));
+    expect(
+      screen.queryByRole("button", { name: /open lands drawer/i }),
+      "a real clear-out re-expands the row",
+    ).toBeNull();
   });
 
   it("summarizes available land mana with counted pips", () => {

@@ -438,7 +438,8 @@ fn chong_board() -> ChongBoard {
 fn attack_with_chong_to_mode_one_target_prompt(board: &mut ChongBoard) -> Vec<TargetSelectionSlot> {
     let chong = board.chong;
     let runner = &mut board.runner;
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(chong, AttackTarget::Player(P1))],
@@ -1267,7 +1268,8 @@ fn trygon_board() -> TrygonBoard {
     let bear2 = scenario.add_creature(P0, "Attacking Bear Two", 2, 2).id();
     scenario.add_creature(P1, "Opp Blocker", 2, 2);
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
@@ -2330,7 +2332,8 @@ fn spiked_ripsaw_trample_stays_on_the_attacker() {
                 .attachments
                 .push(ripsaw);
         }
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         runner
             .act(GameAction::DeclareAttackers {
                 attacks: vec![

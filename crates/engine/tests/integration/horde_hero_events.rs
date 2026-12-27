@@ -706,23 +706,27 @@ fn baxter_banks_then_fires_on_the_next_wave_card() {
     );
     let rampage_damage: Vec<_> = events
         .iter()
-        .filter(|event| {
-            matches!(
-                event,
-                GameEvent::DamageDealt {
-                    source_id,
-                    target: TargetRef::Object(id),
-                    amount: 2,
-                    is_combat: false,
-                    ..
-                } if *source_id == rampage && *id == bear
-            )
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(id),
+                amount: 2,
+                is_combat: false,
+                damage_batch_id,
+                ..
+            } if *source_id == rampage && *id == bear => Some(*damage_batch_id.get()),
+            _ => None,
         })
         .collect();
     assert_eq!(
         rampage_damage.len(),
         2,
         "Rampage resolved twice (2 + 2) under the fired Baxter"
+    );
+    assert!(rampage_damage.iter().all(Option::is_some));
+    assert_ne!(
+        rampage_damage[0], rampage_damage[1],
+        "the copy is a separate batch"
     );
     assert!(
         in_pile(st, HORDE, baxter, Zone::Graveyard),

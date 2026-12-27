@@ -343,7 +343,7 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     match filter {
         TargetFilter::Typed(mut tf) => {
             for prop in &mut tf.properties {
-                remap_shares_quality_imprint_reference(prop);
+                bind_shares_quality_to_linked_exile(prop);
             }
             TargetFilter::Typed(tf)
         }
@@ -357,7 +357,11 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     }
 }
 
-fn remap_shares_quality_imprint_reference(prop: &mut FilterProp) {
+/// CR 607.2a: rebind a shared-quality "the exiled card" reference from the
+/// same-resolution `TrackedSet` to the source's linked exile pile. Only for
+/// positions where nothing earlier in the same resolution can have exiled a
+/// card; every other reference is left unchanged.
+pub(crate) fn bind_shares_quality_to_linked_exile(prop: &mut FilterProp) {
     if let FilterProp::SharesQuality { reference, .. } = prop {
         if matches!(reference.as_deref(), Some(TargetFilter::TrackedSet { .. })) {
             *reference = Some(Box::new(TargetFilter::ExiledBySource));
@@ -500,7 +504,11 @@ pub(crate) fn try_parse_impose_additional_cost(
         None
     };
 
-    let target_cost_filter = parse_cost_modifier_target_filter(lower)?;
+    let CostModifierTargetClause::Restricts(target_cost_filter) =
+        parse_cost_modifier_target_clause(lower)
+    else {
+        return None;
+    };
     let spell_filter = Some(target_cost_filter);
 
     let is_self_scoped = nom_primitives::scan_contains(lower, "of this land")
@@ -572,6 +580,12 @@ pub(crate) fn try_parse_cost_modification(
     let text = cost_text.original;
     let lower = cost_text.lower;
 
+    // CR 601.2f: two conjoined modifiers are two statics, which
+    // `parse_static_line_multi` returns. One static would drop the second.
+    if parse_conjoined_self_spell_cost_clauses(lower).is_ok() {
+        return None;
+    }
+
     let is_raise = nom_primitives::scan_contains(lower, "more to cast")
         || nom_primitives::scan_contains(lower, "more to activate");
     let is_reduce = nom_primitives::scan_contains(lower, "less to cast")
@@ -632,7 +646,12 @@ pub(crate) fn try_parse_cost_modification(
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
-    let target_cost_filter = parse_cost_modifier_target_filter(lower);
+    // CR 601.2f + CR 115.9b: an unread target clause fails closed.
+    let target_cost_filter = match parse_cost_modifier_target_clause(lower) {
+        CostModifierTargetClause::Absent => None,
+        CostModifierTargetClause::Restricts(filter) => Some(filter),
+        CostModifierTargetClause::Unparsed => return None,
+    };
 
     // Extract "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]
@@ -1186,13 +1205,16 @@ fn parse_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
-            tag("less to cast"),
-            tag("more to cast"),
-            tag("less to activate"),
-            tag("more to activate"),
+            parse_cast_cost_modifier_verb,
+            value((), alt((tag("less to activate"), tag("more to activate")))),
         )),
     )
     .parse(input)
+}
+
+/// The cost verb of a spell's cost modifier.
+pub(crate) fn parse_cast_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("less to cast"), tag("more to cast")))).parse(input)
 }
 
 /// CR 601.2f: Find the gate after the FIRST cost verb ("less/more to
@@ -2009,6 +2031,7 @@ fn rebind_scoped_designation_anaphor(condition: &mut StaticCondition, antecedent
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }

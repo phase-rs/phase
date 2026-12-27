@@ -1007,6 +1007,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             target,
             ..
         }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
     }
@@ -1039,7 +1043,8 @@ pub struct CostPaidObjectSnapshot {
     pub incarnation: u64,
     /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
     /// object without moving it. A battlefield choice reads the bound
-    /// incarnation at resolution; a hand reveal uses the captured information.
+    /// incarnation at resolution; a hand reveal is read live while that card stays
+    /// in hand, otherwise from the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
     /// CR 608.2k: the declaration whose payment bound the object.
@@ -2005,6 +2010,9 @@ pub struct PendingForwardedZoneResult {
     pub producer_effect: Option<EffectKind>,
     pub selected: Option<Vec<ObjectIncarnationRef>>,
     pub group: Option<crate::types::identifiers::LogicalZoneChangeGroupId>,
+    /// Present for a bare tracked-set move, so settlement can drop members whose return was replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_set: Option<crate::types::identifiers::TrackedSetId>,
 }
 
 /// CR 608.2f + CR 700.1: what a printed damage guard read when its simultaneous batch
@@ -2642,6 +2650,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Display identity retained by this node while its damage batch is paused.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
     /// instruction whose noncombat damage batch is still in flight. This is
     /// carried with a parked/resumed node instead of being re-derived from a
@@ -3042,6 +3056,31 @@ impl SpellContext {
         }
     }
 
+    /// CR 702.33e + CR 702.33g: whether a cost an "instead" instruction can
+    /// name was paid. Casualty, offspring, squad, replicate and conspire link
+    /// only to their own keyword's ability.
+    pub fn replacing_cost_paid(&self) -> bool {
+        self.additional_cost_paid
+            && (!self.kickers_paid.is_empty()
+                // A record with no per-instance payments can't be narrowed.
+                || self.additional_cost_payments.is_empty()
+                || self.additional_cost_payments.iter().any(|payment| {
+                    match payment.origin {
+                        AdditionalCostOrigin::Casualty
+                        | AdditionalCostOrigin::Offspring
+                        | AdditionalCostOrigin::Squad
+                        | AdditionalCostOrigin::Replicate
+                        | AdditionalCostOrigin::Conspire => false,
+                        AdditionalCostOrigin::Kicker
+                        | AdditionalCostOrigin::Bargain
+                        | AdditionalCostOrigin::Teamwork
+                        | AdditionalCostOrigin::Gift
+                        | AdditionalCostOrigin::Printed
+                        | AdditionalCostOrigin::Other => true,
+                    }
+                }))
+    }
+
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {
         if payment.count == 0 {
             return;
@@ -3429,7 +3468,8 @@ pub enum ParentTargetMissingReason {
     /// separate placement step. Thassa's Oracle now parses the placement
     /// into `Dig` itself.
     Dig,
-    /// CR 609.3: A `ChooseFromZone` had no cards to choose from. Consumers
+    /// CR 609.3: A `ChooseFromZone` had no cards to choose from, or a
+    /// single-card at-random `ChangeZone` zone pick had none. Consumers
     /// that name the missing choice through `ParentTarget` (e.g. a chained
     /// perpetual rider, `perpetual.rs`) must no-op instead of using the
     /// shared source fallback.
@@ -4282,8 +4322,11 @@ pub struct ResolvedAbility {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_player_target_slots: Vec<DeclaredPlayerTargetSlot>,
     pub controller: PlayerId,
-    /// CR 109.5: Controller captured for source observations, including
-    /// the trigger source's controller on a copied triggered ability.
+    /// CR 109.5: "You" of this ability, its controller, recorded where
+    /// `controller` can be rebound to the player acting on an instruction. When
+    /// it is `None`, readers fall back to `controller`. A step that changes who
+    /// controls the ability moves this too
+    /// (`set_ability_controller_recursive`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_controller: Option<PlayerId>,
     /// CR 115.10 + CR 608.2c: Runtime-only current player for an "each
@@ -7670,6 +7713,21 @@ impl ResolvedAbility {
         self.controller = player;
         for (_, child) in self.child_links_mut() {
             child.set_controller_recursive(player);
+        }
+    }
+
+    /// CR 109.5 + CR 113.8: Make `player` the controller of this ability, across
+    /// every sub/else branch. A copy is controlled by the player who put it on the
+    /// stack (CR 707.10), and a delayed triggered ability by the player who
+    /// controlled its creator (CR 603.7d + CR 603.7e). Unlike
+    /// `set_controller_recursive`, which rebinds only the acting player, "you"
+    /// moves with it: a recorded `original_controller` names `player` afterwards.
+    pub(crate) fn set_ability_controller_recursive(&mut self, player: PlayerId) {
+        self.context.resolving_controller = None;
+        self.controller = player;
+        self.original_controller = self.original_controller.map(|_| player);
+        for (_, child) in self.child_links_mut() {
+            child.set_ability_controller_recursive(player);
         }
     }
 

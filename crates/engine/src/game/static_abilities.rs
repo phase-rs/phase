@@ -291,6 +291,22 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
         },
         handle_rule_mod,
     );
+    // CR 704.5a / CR 704.5b: RuleModExemption { action: ZeroLife } and
+    // { action: EmptyLibraryDraw } — affected players skip that one loss.
+    // Runtime enforcement is in sba.rs::player_survives_zero_life() and
+    // sba.rs::collect_draw_from_empty_losers().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        },
+        handle_rule_mod,
+    );
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -409,7 +425,7 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
     registry.insert(StaticMode::EmblemStatic, handle_rule_mod);
     // CR 701.38d: GrantsExtraVote — "While voting, you may vote an additional time."
     // Runtime enforcement is in game/effects/vote.rs::votes_per_session_for(), which
-    // scans active_static_definitions at vote-session start. No continuous-effect
+    // scans active_static_definitions for votes_due(). No continuous-effect
     // plumbing needed; registered here so coverage marks the card as supported.
     registry.insert(StaticMode::GrantsExtraVote, handle_rule_mod);
     // CR 701.55c: GrantsExtraVillainousChoice — "If an opponent would face a
@@ -3341,6 +3357,25 @@ pub fn additional_land_drops(state: &GameState, player: PlayerId) -> u8 {
     total
 }
 
+/// CR 305.2a + CR 305.2b + CR 805.4c: whether `player` has played every land
+/// their allowance permits this turn. Shared team turns count each player's own
+/// plays. Otherwise only the active player plays lands, on the single counter.
+pub(crate) fn land_allowance_reached(state: &GameState, player: PlayerId) -> bool {
+    let limit = state
+        .max_lands_per_turn
+        .saturating_add(additional_land_drops(state, player));
+    let played = if state.format_config.topology().has_shared_team_turns() {
+        state
+            .players
+            .iter()
+            .find(|p| p.id == player)
+            .map_or(0, |p| p.lands_played_this_turn)
+    } else {
+        state.lands_played_this_turn
+    };
+    played >= limit
+}
+
 /// CR 305.2 + CR 611.2c: Sum the additional land drops a player is granted by
 /// transient continuous effects (e.g. Escape to the Wilds' "play an additional
 /// land this turn"). The typed-summing twin of
@@ -3399,28 +3434,33 @@ mod tests {
         GameState::new_two_player(42)
     }
 
-    /// CR 704.5j / CR 704.5i: the static registry must register both concrete
-    /// `RuleModExemption` actions under the shared rule-modification handler,
-    /// each reporting its preserved legacy display name.
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the static registry must
+    /// register every concrete `RuleModExemption` action under the shared
+    /// rule-modification handler, each reporting its display name.
     #[test]
-    fn rule_mod_exemption_registry_registers_both_actions() {
+    fn rule_mod_exemption_registry_registers_every_action() {
         let registry = build_static_registry();
         let state = setup();
-        for (action, legacy_name) in [
+        for (action, name) in [
             (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
             (
                 RuleModExemptionAction::ZeroLoyalty,
                 "ZeroLoyaltyGraveyardExemption",
             ),
+            (RuleModExemptionAction::ZeroLife, "ZeroLifeLossExemption"),
+            (
+                RuleModExemptionAction::EmptyLibraryDraw,
+                "EmptyLibraryDrawLossExemption",
+            ),
         ] {
             let mode = StaticMode::RuleModExemption { action };
             let handler = registry
                 .get(&mode)
-                .unwrap_or_else(|| panic!("missing registry entry for {legacy_name}"));
+                .unwrap_or_else(|| panic!("missing registry entry for {name}"));
             assert_eq!(
                 handler(&state, &mode, ObjectId(1)),
                 vec![StaticEffect::RuleModification {
-                    mode: legacy_name.to_string(),
+                    mode: name.to_string(),
                 }]
             );
         }

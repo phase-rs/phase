@@ -12,7 +12,7 @@ use nom::combinator::{
     all_consuming, consumed, eof, map, map_opt, map_res, not, opt, peek, value, verify,
 };
 use nom::multi::{many0, many1, separated_list1};
-use nom::sequence::{pair, preceded, terminated};
+use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::condition::{parse_apostrophe, parse_apostrophe_s};
@@ -47,10 +47,10 @@ use crate::types::ability::{
     AggregateFunction, AttachmentReferent, BlockPairDirection, CardTypeSetSource,
     CastManaObjectScope, CastManaSpentMetric, CombatRelation, CombatRelationSubject, Comparator,
     ControllerRef, CountBinding, CountScope, DamageChannel, DamageKindFilter, DevotionColors,
-    DieResultFilter, FilterProp, LetterQuery, NameStickerSet, ObjectProperty, ObjectScope, Parity,
-    PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, QuantityExpr,
-    QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter, ThisWayCause,
-    TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
+    DieResultFilter, DieResultTally, FilterProp, LetterQuery, NameStickerSet, ObjectProperty,
+    ObjectScope, Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat,
+    QuantityExpr, QuantityRef, RoundingMode, SharedQuality, SubtypeExclusion, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TurnJournalKind, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::SubtypeSet;
 use crate::types::counter::{CounterMatch, CounterType};
@@ -3729,6 +3729,8 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::NotHistoric
         | FilterProp::HasSupertype { .. }
         | FilterProp::NotSupertype { .. }
+        // CR 105.2: the number of colors is a characteristic a card has in any zone.
+        | FilterProp::ColorCount { .. }
         | FilterProp::Cmc {
             value: QuantityExpr::Fixed { .. },
             ..
@@ -3783,7 +3785,6 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::OtherThanTriggerObject
         | FilterProp::HasColor { .. }
         | FilterProp::PowerGTSource
-        | FilterProp::ColorCount { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::IsChosenCreatureType { .. }
@@ -4024,10 +4025,14 @@ fn parse_zone_card_population<'a>(
         let admissible = if matches!(context, ZoneCardPopulationContext::WhereX(_)) {
             quantity_filter_has_meaningful_content(&filter)
         } else {
+            // CR 105.2c + CR 109.2a: "a colorless creature card in your graveyard"
+            // describes a card in that zone by its number of colors.
             matches!(&filter, TargetFilter::Typed(TypedFilter { properties, .. })
                 if is_admissible_zone_card_count_filter(&filter)
                     && properties.iter().any(|property| matches!(property,
-                        FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. })))
+                        FilterProp::HasSupertype { .. }
+                            | FilterProp::NotSupertype { .. }
+                            | FilterProp::ColorCount { .. })))
         };
         if !remainder.trim().is_empty() || !admissible {
             return Err(oracle_err(input));
@@ -6820,23 +6825,35 @@ fn parse_for_each_card_drawn_this_way(input: &str) -> OracleResult<'_, QuantityR
 /// CR 706.4: "for each even result" / "for each odd result" — the instruction
 /// that rolled the dice says how to use their results (Luck Bobblehead, Clown
 /// Car, Attempted Murder). Counts the individual results of the most recent
-/// completed roll in this resolution with that parity. The word-boundary guard
-/// rejects "results" and other longer words.
+/// completed roll in this resolution with that parity. "For each different
+/// result" (Circuits Act) counts every result, equal results once. The
+/// word-boundary guard rejects "results" and other longer words.
 fn parse_for_each_die_result(input: &str) -> OracleResult<'_, QuantityRef> {
     map(
         terminated(
             alt((
-                value(Parity::Even, tag("even")),
-                value(Parity::Odd, tag("odd")),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Even)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("even"),
+                ),
+                value(
+                    (
+                        Some(DieResultFilter::Parity(Parity::Odd)),
+                        DieResultTally::EveryResult,
+                    ),
+                    tag("odd"),
+                ),
+                value((None, DieResultTally::DifferentResults), tag("different")),
             )),
             terminated(
                 tag(" result"),
                 peek(alt((eof, tag(" "), tag(","), tag(".")))),
             ),
         ),
-        |parity| QuantityRef::DieResultCount {
-            filter: DieResultFilter::Parity(parity),
-        },
+        |(filter, tally)| QuantityRef::DieResultCount { filter, tally },
     )
     .parse(input)
 }
@@ -8135,14 +8152,14 @@ fn parse_number_of_object_name_words_tail(input: &str) -> OracleResult<'_, Quant
     Ok((rest, QuantityRef::ObjectNameWordCount { scope }))
 }
 
+/// CR 105.2 + CR 608.2c: "the number of colors of <object>" / "the number of
+/// colors <object> is" (Mana Cannons "that spell is", Jared Carthalion "it is").
+/// Present tense only: Bound's "that creature was" names a sacrificed object,
+/// which the color resolver does not read yet.
 fn parse_number_of_object_colors_tail(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, scope) = alt((
-        value(ObjectScope::EventSource, tag("colors that spell is")),
-        |i| {
-            let (rest, _) = tag("colors of ").parse(i)?;
-            let (rest, scope) = parse_object_prepositional_scope(rest)?;
-            Ok((rest, scope))
-        },
+        preceded(tag("colors of "), parse_object_prepositional_scope),
+        delimited(tag("colors "), parse_object_prepositional_scope, tag(" is")),
     ))
     .parse(input)?;
     Ok((rest, QuantityRef::ObjectColorCount { scope }))
@@ -13030,6 +13047,18 @@ mod tests {
             }
         );
         assert_eq!(rest, "");
+
+        let (rest, q) = parse_quantity_ref("the number of colors it is").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::ObjectColorCount {
+                scope: crate::types::ability::ObjectScope::Recipient
+            }
+        );
+        assert_eq!(rest, "");
+
+        // Past tense (Bound) is not read.
+        assert!(parse_number_of_object_colors_tail("colors that creature was").is_err());
     }
 
     #[test]
@@ -13975,6 +14004,41 @@ mod tests {
         assert_eq!(rest, " and");
     }
 
+    /// CR 105.2 + CR 109.2a: a card in a zone can be described by its number of
+    /// colors. A battlefield status ("tapped") stays rejected.
+    #[test]
+    fn zone_card_count_reads_color_count_qualifiers() {
+        for (phrase, comparator, count) in [
+            (
+                "colorless creature card in your graveyard",
+                Comparator::EQ,
+                0,
+            ),
+            (
+                "multicolored creature cards in your graveyard",
+                Comparator::GE,
+                2,
+            ),
+        ] {
+            let (rest, quantity) = parse_zone_card_count(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            assert_eq!(
+                quantity,
+                QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types: Vec::new(),
+                    scope: CountScope::Controller,
+                    filter: Some(TargetFilter::Typed(
+                        TypedFilter::creature()
+                            .properties(vec![FilterProp::ColorCount { comparator, count }]),
+                    )),
+                },
+                "{phrase}"
+            );
+        }
+        assert!(parse_zone_card_count("tapped creature cards in your graveyard").is_err());
+    }
+
     #[test]
     fn relative_zone_card_count_cannot_declare_a_player_target() {
         for phrase in [
@@ -14686,7 +14750,8 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Even)
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, "");
@@ -14694,14 +14759,32 @@ mod tests {
         assert_eq!(
             q,
             QuantityRef::DieResultCount {
-                filter: DieResultFilter::Parity(Parity::Odd)
+                filter: Some(DieResultFilter::Parity(Parity::Odd)),
+                tally: DieResultTally::EveryResult,
             }
         );
         assert_eq!(rest, ", create a token");
-        // Negatives: no parity, plural, and a longer word never bind.
+        // "for each different result" counts every result, equal results once.
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let (rest, q) = parse_for_each_clause_ref("different result").unwrap();
+        assert_eq!((rest, &q), ("", &different));
+        let (rest, q) = parse_for_each_clause_ref("different result, create a token").unwrap();
+        assert_eq!((rest, &q), (", create a token", &different));
+        // Negatives: no qualifier, plural, and a longer word never bind.
         assert!(parse_for_each_die_result("result").is_err());
         assert!(parse_for_each_die_result("even results").is_err());
         assert!(parse_for_each_die_result("even resultx").is_err());
+        assert!(parse_for_each_die_result("different results").is_err());
+        assert!(parse_for_each_die_result("different resultx").is_err());
+        // Golden Ratio's "for each different power among creatures you control"
+        // still reaches its own arm.
+        let (rest, q) =
+            parse_for_each_clause_ref("different power among creatures you control").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(distinct_qualities(&q), vec![SharedQuality::Power]);
     }
 
     #[test]

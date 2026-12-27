@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
+use engine::game::scenario::GameScenario;
 use engine::game::zones::create_object;
 use engine::types::ability::StaticDefinition;
 use engine::types::ability::TargetFilter;
@@ -13,6 +14,7 @@ use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::{CrewAction, CrewContributionKind, StaticMode};
 use engine::types::zones::Zone;
@@ -252,6 +254,34 @@ fn opponent_creatures_do_not_crew() {
     let (obj, card) = vehicle_in_hand(&mut st, 2);
     let (_, reason) = verdict_for(&st, obj, card, 0.8);
     assert_eq!(reason.kind, "vehicle_deployment_uncrewable");
+}
+
+#[test]
+fn phased_out_creature_does_not_crew() {
+    // CR 702.26b: a phased-out permanent is treated as though it does not exist.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(AI, "Grizzly Bears", 2, 2).id();
+    let ripple = scenario
+        .add_spell_to_hand_from_oracle(
+            AI,
+            "Reality Ripple",
+            true,
+            "Target artifact, creature, or land phases out. (While it's phased out, it's treated as though it doesn't exist. It phases in before its controller untaps during their next untap step.)",
+        )
+        .id();
+    let mut runner = scenario.build();
+    let (obj, card) = vehicle_in_hand(runner.state_mut(), 1);
+
+    let (delta, reason) = verdict_for(runner.state(), obj, card, 0.8);
+    assert_eq!(reason.kind, "vehicle_deployment_crewable");
+    assert!(delta > 0.0, "expected positive credit, got {delta}");
+
+    runner.cast(ripple).target_object(bears).resolve();
+    assert!(runner.state().objects[&bears].is_phased_out_permanent());
+    let (delta, reason) = verdict_for(runner.state(), obj, card, 0.8);
+    assert_eq!(reason.kind, "vehicle_deployment_uncrewable");
+    assert_eq!(delta, 0.0);
 }
 
 #[test]
