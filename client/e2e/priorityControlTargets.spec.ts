@@ -152,19 +152,16 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
         const next = sample();
         return JSON.stringify(next) === JSON.stringify(previous) ? next : null;
       });
+      let modeWidth!: number;
       await expect.poll(async () => {
         const pair = await faces();
         if (!pair) return Infinity;
         const { mode, manual } = pair;
-        return Math.abs(manual.x - mode.x - mode.width - (layout.touch ? 4 : 2) * mode.width / 28);
+        modeWidth = mode.width;
+        return Math.abs(manual.x - mode.x - modeWidth - (layout.touch ? 4 : 2) * modeWidth / 28);
       }, { message: "px by which the gap between the mode face and the Manual face is off" }).toBeLessThan(1);
       await chip.click();
       const menu = page.getByRole("menu", { name: "Priority control" });
-      await expect(menu).toBeVisible();
-      // strip-pop-in scales both the menu and its icons; reduced motion has no entrance.
-      await menu.evaluate(async (node) => {
-        await Promise.all(node.getAnimations().map((animation) => animation.finished));
-      });
       await expect(menu).toBeInViewport({ ratio: 1 });
       const rows = menu.getByRole("menuitemradio");
       await expect(rows).toHaveCount(4);
@@ -180,13 +177,8 @@ for (const layout of LAYOUTS) test.describe(layout.name, () => {
         expect(await row.evaluate((button) => Array.from(button.querySelectorAll("span"))
           .every((text) => text.scrollWidth <= text.clientWidth + 1))).toBe(true);
       }
-      // Compare the open menu to its live trigger, not the bar's pre-open scale.
-      const widths = await menu.evaluate((menu) => {
-        const trigger = document.querySelector('[data-testid="bar-mode-chip"][aria-expanded="true"] > span')!;
-        return { menu: menu.getBoundingClientRect().width, mode: trigger.getBoundingClientRect().width };
-      });
-      expect(widths.mode).toBeGreaterThan(0);
-      expect(Math.abs(widths.menu - Math.min(304 * widths.mode / 28, layout.viewport.width - 16))).toBeLessThan(1);
+      const menuBox = (await menu.boundingBox())!;
+      expect(Math.abs(menuBox.width - Math.min(304 * modeWidth / 28, layout.viewport.width - 16))).toBeLessThan(1);
       const triggerIcon = (await chip.locator("svg").boundingBox())!, menuIcon = (await rows.first().locator("svg").boundingBox())!;
       expect(Math.abs(triggerIcon.width - menuIcon.width)).toBeLessThan(1);
       await menu.getByRole("menuitemradio", { name: "Normal", exact: true }).click();

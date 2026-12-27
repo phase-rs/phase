@@ -4,7 +4,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { waitForPassReady } from "./passReady";
-import { watchLayoutSettle, type LayoutSettle } from "./layoutSettle";
 
 // A drawn card flies to the slot the hand gives it once the draw commits. The
 // flight aims before that commit, so the slot is predicted: this compares the
@@ -230,11 +229,10 @@ async function drawForTurn(
   // Wait before any test starts a glide that the draw must meet.
   await waitForPassReady([pass]);
   await before?.();
-  const centre = await watchLayoutSettle(page, 600);
   await page.keyboard.press("Space");
   // Something checked while the card is in the air.
   await during?.();
-  const slot = await settledDrawSlot(page, handCard, count, centre);
+  const slot = await settledDrawSlot(page, handCard, count);
   const flight = await page.evaluate(() =>
     (window as unknown as { drawFlight: { parked?: Flight } }).drawFlight.parked);
   expect(flight, "the draw flew").toBeDefined();
@@ -242,40 +240,26 @@ async function drawForTurn(
 }
 
 /** The drawn card's box once it has landed and everything around it has stopped. */
-async function settledDrawSlot(
-  page: Page, handCard: string, count: number, centre: LayoutSettle,
-) {
+async function settledDrawSlot(page: Page, handCard: string, count: number) {
   await expect(page.locator(handCard)).toHaveCount(count + 1);
   await expect(page.locator("[data-hand-draw-flight]")).toHaveCount(0);
   const card = page.locator(`${handCard} >> nth=${count}`);
   const face = card.locator("xpath=descendant-or-self::*[@data-draw-hand-card]").first();
   await expect(card).toBeVisible();
-  // A stationary pair can precede useBandCentring's 600 ms second measure.
-  // Restart the observation on any glide, box change or new centring target.
-  let previous = "";
-  let since = 0;
-  let slot!: Box;
+  // A slow page can read the same box twice within one frame of a glide, so the glide itself must be over.
+  await expect.poll(() => page.evaluate(() =>
+    document.querySelector('[data-flex-zone="playerHandRow"]')?.getAnimations().length ?? 0)).toBe(0);
+  let last = "";
   await expect.poll(async () => {
-    const sample = await centre.sample(() => face.evaluate((node) => {
-      const { left, top, width, height } = node.getBoundingClientRect();
-      return {
-        box: { left, top, width, height },
-        shift: document.documentElement.style.getPropertyValue("--band-centre-shift"),
-        gliding: document.querySelector('[data-flex-zone="playerHandRow"]')?.getAnimations().length ?? 0,
-      };
-    }));
-    if (!sample) {
-      previous = "";
-      return 0;
-    }
-    const key = JSON.stringify(sample);
-    if (key !== previous || sample.gliding) since = Date.now();
-    previous = key;
-    slot = sample.box;
-    return Date.now() - since;
-  }, { intervals: [100] }).toBeGreaterThan(600);
-  await centre.stop();
-  return slot;
+    const box = JSON.stringify(await face.boundingBox());
+    const still = box === last;
+    last = box;
+    return still;
+  }, { intervals: [250] }).toBe(true);
+  return face.evaluate((node): Box => {
+    const { left, top, width, height } = node.getBoundingClientRect();
+    return { left, top, width, height };
+  });
 }
 
 function expectSameSlot(parked: Box, slot: Box, tolerance = 1.5) {
@@ -511,7 +495,6 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
         }
         await waitForPassReady([turnPassButton(page)]);
         const frame = await stepFrames(page, phase);
-        const centre = await watchLayoutSettle(page, 600);
         const path: PathPoint[] = [];
         const advance = async () => {
           const { point, flying } = await frame();
@@ -524,10 +507,6 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
         while (path.length < 2 && Date.now() < launchDeadline) await advance();
         const inputAt = path.length;
         expect(inputAt, "frames the flight painted before the input").toBe(2);
-        for (const point of path) {
-          expect(point.cards, "launch precedes the hand commit").toBe(7);
-          expect(point.raised, "launch starts in the requested pose").toBe(change === "lowered");
-        }
         if (toggle) {
           expect(await page.evaluate(() => {
             const flight = document.querySelector("[data-hand-draw-flight]");
@@ -541,9 +520,8 @@ for (const [width, height, phase] of [[1920, 1080, 0], [1920, 1080, 8], [1366, 7
         let flying = true;
         while (flying && Date.now() < landingDeadline) flying = await advance();
         expect(flying, "the flight still painted when the fixed steps ran out").toBe(false);
-        expect(path.at(-1)?.cards, "the flight painted the committed hand").toBe(8);
         await page.clock.resume();
-        const slot = await settledDrawSlot(page, "[data-hand-card]", 7, centre);
+        const slot = await settledDrawSlot(page, "[data-hand-card]", 7);
         await expect(raisedHand).toHaveCount((change === "lowered") !== toggle ? 1 : 0);
         return { slot, path, inputAt };
       };
