@@ -349,6 +349,8 @@
     "title": "{{action}}失败",
     "skipTarget": "跳过目标",
     "genericAction": "操作",
+    "stopUnconfirmed": "无法确认“停止让过”",
+    "stopAgain": "如果重新连接后自动让过仍处于启用状态，请再次按下“停止让过”。",
     "unknownEngineError": "未知引擎错误"
   },
   "troubleshooting": {
