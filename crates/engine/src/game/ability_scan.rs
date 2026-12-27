@@ -1004,7 +1004,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::Regenerate { target } => {
+        Effect::Regenerate { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1402,9 +1402,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
-            // `ChooseFromZoneConstraint` (distinct card types / total mana value /
-            // shared-quality relation) is a leaf selection constraint, no AST.
-            constraint: _,
+            // Of the constraints only `MatchEachFilter` carries AST (its slot
+            // filters); the rest are leaf values.
+            constraint,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1421,6 +1421,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             // Entry counters read what their counts read (mirrors ChangeZone).
             for (_counter_type, qty) in enter_with_counters {
                 acc = acc.or(scan_quantity_expr(qty, mode));
@@ -2028,10 +2036,28 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             reveal: _,
             destination: _,
             source_pool: _,
+            selection_constraint,
+            opponent_choice: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
             acc = acc.or(scan_quantity_expr(count, mode));
+            match selection_constraint {
+                SearchSelectionConstraint::MatchEachFilter { filters } => {
+                    for f in filters {
+                        acc = acc.or(scan_target_filter(f, target_ctx, mode));
+                    }
+                }
+                SearchSelectionConstraint::None
+                | SearchSelectionConstraint::SharesQualities {
+                    qualities: _,
+                    relation: _,
+                }
+                | SearchSelectionConstraint::TotalManaValue {
+                    comparator: _,
+                    value: _,
+                } => {}
+            }
             acc
         }
         // CR 400.11b: identical scan shape to `SearchOutsideGame` — the only
@@ -2425,6 +2451,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             // matched per damage event), so it stays in the relaxed group like
             // `ForceAttack`.
             recipient_scope: _,
+            lifetime: _,
         } => {
             let mut acc = Axes::NONE;
             if let Some(x) = amount_dynamic {
@@ -2641,6 +2668,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
                 qualities, relation: _,
             }) if qualities.iter().any(|quality| matches!(
@@ -6889,6 +6924,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsEnchanted => Axes::NONE,
         StaticCondition::SourceIsMonstrous => Axes::NONE,
         StaticCondition::SourceIsHarnessed => Axes::NONE,
+        StaticCondition::SourceIsSolved => Axes::NONE,
         StaticCondition::SourceAttachedToCreature => Axes::NONE,
         StaticCondition::SourceMatchesFilter { filter } => {
             let mut acc = Axes::NONE;
@@ -10514,6 +10550,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         card_types: _,
         power: _,
         toughness: _,
+        perpetual_base_pt: _,
         loyalty: _,
         printed_loyalty: _,
         trigger_printed_origins: _,
@@ -11056,6 +11093,11 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // anaphoric target, relaxed in the single-object group below. Among
         // reads the same battlefield population as All.
         | Effect::RemoveCounter { scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration (scope:All) reads the battlefield
+        // population (`regenerate::resolve` through
+        // `resolved_battlefield_population_ids`) and shields every member ⇒ census.
+        // scope:Single relaxes in the single-object group below.
+        | Effect::Regenerate { scope: EffectScope::All, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
         // all phased-in/-out permanents) and applies the effect to EVERY matching
@@ -11153,7 +11195,10 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::Pump { .. }
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
-        | Effect::Regenerate { .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
         | Effect::RemoveAllDamage { .. }
         | Effect::Counter { .. }
         | Effect::Token { .. }
@@ -11512,6 +11557,12 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::RemoveCounter {
             scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among,
             ..
+        }
+        // CR 701.19a + CR 115.10a: mass regeneration (scope:All) enumerates the
+        // battlefield population; parity with the effect_target_ctx member.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            ..
         } => CensusRole::Census,
 
         // -- SetTapState (scope-DESTRUCTURED, exhaustive over EffectScope): scope:All is
@@ -11599,7 +11650,10 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::Pump { .. }
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
-        | Effect::Regenerate { .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
         | Effect::RemoveAllDamage { .. }
         | Effect::Counter { .. }
         | Effect::Token { .. }
@@ -12121,6 +12175,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
@@ -13624,6 +13679,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             }),
             "the prevention reader reads the recipient"
         );
@@ -15412,6 +15468,9 @@ mod tests {
             "GoadAll",
             "PumpAll",
             "PutCounterAll",
+            // CR 701.19a + CR 115.10a: mass regeneration, scope-gated on
+            // `EffectScope::All`.
+            "Regenerate",
             // CR 122.1 + CR 115.10a: mass counter removal (scope:All) enumerates the
             // battlefield population (`counters::counter_removal_targets` via
             // `resolved_battlefield_population_ids`). Scope-gated on `EffectScope::All`
@@ -15458,7 +15517,7 @@ mod tests {
             got, want,
             "census tag set drifted from the enumeration-derived mass-population set"
         );
-        assert_eq!(got.len(), 35, "exactly 35 mass-population census tags");
+        assert_eq!(got.len(), 36, "exactly 36 mass-population census tags");
     }
 
     /// With `SnapshotOrEvent` the DEFAULT, the obligation-(ii)-PROVEN census-role
@@ -15654,7 +15713,7 @@ mod tests {
             etc_census, ecr_census,
             "effect_census_role Census set diverged from effect_target_ctx"
         );
-        assert_eq!(ecr_census.len(), 35, "exactly 35 census members");
+        assert_eq!(ecr_census.len(), 36, "exactly 36 census members");
 
         // -- Behavioral: the two oracles agree on the Census/Relax boundary for every
         // discriminator. `census(e, true)` requires BOTH `effect_census_role == Census`
@@ -15778,6 +15837,20 @@ mod tests {
         );
         census(
             &removal(crate::types::ability::CounterRemovalScope::Single),
+            false,
+        );
+        census(
+            &Effect::Regenerate {
+                target: f(),
+                scope: EffectScope::All,
+            },
+            true,
+        );
+        census(
+            &Effect::Regenerate {
+                target: f(),
+                scope: EffectScope::Single,
+            },
             false,
         );
         assert_eq!(
@@ -18839,6 +18912,7 @@ mod comparator_query_tests {
             },
             power: None,
             toughness: None,
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],
