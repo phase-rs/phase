@@ -131063,217 +131063,6 @@ fn manabond_moves_lands_out_of_the_revealed_hand() {
     );
 }
 
-/// CR 608.2c (SHAPE): the put reads "from it" as the revealed hand of one player.
-/// The reveal subjects are synthetic; the nearest printed card is Manabond.
-#[test]
-fn put_all_from_it_reads_the_revealed_hand_owner() {
-    let put = |text: &str, reveal: Option<TargetFilter>| {
-        let ctx = ParseContext {
-            chain_prior_hand_reveal_target: reveal,
-            ..ParseContext::default()
-        };
-        let lower = text.to_lowercase();
-        try_parse_put_zone_change_parts(&lower, text, &ctx).map(|parts| parts.effect)
-    };
-    let typed_legs = |effect: Effect| {
-        let Effect::ChangeZoneAll { origin, target, .. } = effect else {
-            panic!("expected a mass move: {effect:?}");
-        };
-        assert_eq!(origin, Some(Zone::Hand));
-        match target {
-            TargetFilter::Or { filters } => filters,
-            single => vec![single],
-        }
-    };
-    let assert_scoped = |legs: &[TargetFilter], owner: ControllerRef| {
-        for leg in legs {
-            let TargetFilter::Typed(typed) = leg else {
-                panic!("expected a typed leg: {leg:?}");
-            };
-            assert_eq!(typed.controller, Some(owner.clone()), "{typed:?}");
-            assert!(
-                typed
-                    .properties
-                    .contains(&FilterProp::InZone { zone: Zone::Hand }),
-                "{typed:?}"
-            );
-        }
-    };
-    const LANDS: &str = "put all land cards from it onto the battlefield";
-
-    for (reveal, owner) in [
-        (TargetFilter::Controller, ControllerRef::You),
-        (TargetFilter::Player, ControllerRef::TargetPlayer),
-    ] {
-        let legs = typed_legs(put(LANDS, Some(reveal)).expect("the put parses"));
-        assert_eq!(legs.len(), 1);
-        assert_scoped(&legs, owner);
-    }
-
-    let union = typed_legs(
-        put(
-            "put all artifact and creature cards from it onto the battlefield",
-            Some(TargetFilter::Controller),
-        )
-        .expect("the put parses"),
-    );
-    assert_eq!(union.len(), 2, "{union:?}");
-    assert_scoped(&union, ControllerRef::You);
-
-    assert_eq!(put(LANDS, None), None);
-    assert_eq!(
-        put(
-            LANDS,
-            Some(TargetFilter::Typed(
-                TypedFilter::default().controller(ControllerRef::Opponent)
-            ))
-        ),
-        None
-    );
-}
-
-/// CR 109.5 + CR 701.20a (SHAPE): "reveal your hand" names the controller. A
-/// reveal that is a cost, and a reveal with a fused choice, are unchanged.
-#[test]
-fn reveal_your_hand_names_the_controller() {
-    for (name, text, types) in [
-        (
-            "Atemsis, All-Seeing",
-            "Flying\n{2}{U}, {T}: Draw two cards, then discard a card.\nWhenever Atemsis deals damage to an opponent, you may reveal your hand. If cards with at least six different mana values are revealed this way, that player loses the game.",
-            "Creature",
-        ),
-        (
-            "Hedron Alignment",
-            "Hexproof\nAt the beginning of your upkeep, you may reveal your hand. If you do, you win the game if you own a card named Hedron Alignment in exile, in your hand, in your graveyard, and on the battlefield.\n{1}{U}: Scry 1.",
-            "Enchantment",
-        ),
-        (
-            "Liar's Pendulum",
-            "{2}, {T}: Choose a card name. Target opponent guesses whether a card with that name is in your hand. You may reveal your hand. If you do and your opponent guessed wrong, draw a card.",
-            "Artifact",
-        ),
-        (
-            "Rakdos Augermage",
-            "First strike\n{T}: Reveal your hand and discard a card of target opponent's choice. Then that player reveals their hand and discards a card of your choice. Activate only as a sorcery.",
-            "Creature",
-        ),
-    ] {
-        let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
-        let first = all_card_defs(&parsed)
-            .into_iter()
-            .find_map(|d| match &*d.effect {
-                Effect::RevealHand { target, .. } => Some(target),
-                _ => None,
-            });
-        assert_eq!(first, Some(&TargetFilter::Controller), "{name}: {parsed:#?}");
-    }
-
-    let grant = sorcery_defs(
-        "Land Grant",
-        "If you have no land cards in hand, you may reveal your hand rather than pay this spell's mana cost.\nSearch your library for a Forest card, reveal that card, put it into your hand, then shuffle.",
-    );
-    assert!(
-        matches!(
-            grant.casting_options.first().and_then(|o| o.cost.as_ref()),
-            Some(crate::types::ability::AbilityCost::EffectCost { effect })
-                if matches!(
-                    **effect,
-                    Effect::RevealHand {
-                        target: TargetFilter::SelfRef,
-                        ..
-                    }
-                )
-        ),
-        "{grant:#?}"
-    );
-
-    let ninja = parse_oracle_text(
-        "Ninjutsu {2}{B}\nThis creature enters with a menace counter on it.\nWhenever this creature deals combat damage to a player, you may remove a menace counter from it. When you do, that player reveals their hand and you choose a nonland card from it. Exile that card.",
-        "Biting-Palm Ninja",
-        &["Ninjutsu".to_string()],
-        &["Creature".to_string()],
-        &[],
-    );
-    assert!(
-        all_card_defs(&ninja).iter().any(|d| matches!(
-            &*d.effect,
-            Effect::RevealHand {
-                card_filter: TargetFilter::Typed(_),
-                ..
-            }
-        )),
-        "{ninja:#?}"
-    );
-}
-
-/// phase-rs/phase#12729, CR 608.2c + CR 701.20a: Atemsis's "if" gates the loss
-/// on the cards the optional reveal showed. It is not an intervening "if"
-/// (CR 603.4), so the trigger itself has no condition.
-#[test]
-fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
-    let parsed = parse_oracle_text(
-        "Flying\n{2}{U}, {T}: Draw two cards, then discard a card.\nWhenever Atemsis deals damage to an opponent, you may reveal your hand. If cards with at least six different mana values are revealed this way, that player loses the game.",
-        "Atemsis, All-Seeing",
-        &["Flying".to_string()],
-        &["Creature".to_string()],
-        &["Sphinx".to_string()],
-    );
-    let [trigger] = parsed.triggers.as_slice() else {
-        panic!("expected one trigger: {parsed:#?}");
-    };
-    assert!(trigger.condition.is_none(), "{trigger:#?}");
-    let reveal = trigger.execute.as_deref().expect("trigger body");
-    assert!(reveal.optional, "{reveal:#?}");
-    assert!(
-        matches!(
-            &*reveal.effect,
-            Effect::RevealHand {
-                target: TargetFilter::Controller,
-                ..
-            }
-        ),
-        "{reveal:#?}"
-    );
-    let lose = reveal.sub_ability.as_deref().expect("the loss step");
-    assert!(
-        matches!(
-            &*lose.effect,
-            Effect::LoseTheGame {
-                target: Some(TargetFilter::TriggeringPlayer)
-            }
-        ),
-        "{lose:#?}"
-    );
-    assert_eq!(
-        lose.condition,
-        Some(AbilityCondition::QuantityCheck {
-            lhs: QuantityExpr::Ref {
-                qty: QuantityRef::ObjectCountDistinct {
-                    filter: TargetFilter::TrackedSet {
-                        id: TrackedSetId(0)
-                    },
-                    qualities: vec![SharedQuality::ManaValue],
-                },
-            },
-            comparator: Comparator::GE,
-            rhs: QuantityExpr::Fixed { value: 6 },
-        })
-    );
-    assert!(
-        !parsed.parse_warnings.iter().any(|warning| matches!(
-            warning,
-            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_If"
-        )),
-        "{:?}",
-        parsed.parse_warnings
-    );
-    let effects: Vec<&Effect> = all_card_defs(&parsed)
-        .into_iter()
-        .map(|def| &*def.effect)
-        .collect();
-    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
-}
-
 const COMET_STORM: &str = "Multikicker {1} (You may pay an additional {1} any number of times as you cast this spell.)\nChoose any target, then choose another target for each time this spell was kicked. Comet Storm deals X damage to each of them.";
 const HERETICS_PUNISHMENT: &str = "{3}{R}: Choose any target, then mill three cards. This enchantment deals damage to that permanent or player equal to the greatest mana value among the milled cards.";
 const BLAST_OF_GENIUS: &str = "Choose any target. Draw three cards, then discard a card. Blast of Genius deals damage equal to the discarded card's mana value to that permanent or player.";
@@ -131546,4 +131335,215 @@ fn a_declared_target_outranks_the_trigger_event_recipient() {
         "{:?}",
         damage.effect
     );
+}
+
+/// CR 608.2c (SHAPE): the put reads "from it" as the revealed hand of one player.
+/// The reveal subjects are synthetic; the nearest printed card is Manabond.
+#[test]
+fn put_all_from_it_reads_the_revealed_hand_owner() {
+    let put = |text: &str, reveal: Option<TargetFilter>| {
+        let ctx = ParseContext {
+            chain_prior_hand_reveal_target: reveal,
+            ..ParseContext::default()
+        };
+        let lower = text.to_lowercase();
+        try_parse_put_zone_change_parts(&lower, text, &ctx).map(|parts| parts.effect)
+    };
+    let typed_legs = |effect: Effect| {
+        let Effect::ChangeZoneAll { origin, target, .. } = effect else {
+            panic!("expected a mass move: {effect:?}");
+        };
+        assert_eq!(origin, Some(Zone::Hand));
+        match target {
+            TargetFilter::Or { filters } => filters,
+            single => vec![single],
+        }
+    };
+    let assert_scoped = |legs: &[TargetFilter], owner: ControllerRef| {
+        for leg in legs {
+            let TargetFilter::Typed(typed) = leg else {
+                panic!("expected a typed leg: {leg:?}");
+            };
+            assert_eq!(typed.controller, Some(owner.clone()), "{typed:?}");
+            assert!(
+                typed
+                    .properties
+                    .contains(&FilterProp::InZone { zone: Zone::Hand }),
+                "{typed:?}"
+            );
+        }
+    };
+    const LANDS: &str = "put all land cards from it onto the battlefield";
+
+    for (reveal, owner) in [
+        (TargetFilter::Controller, ControllerRef::You),
+        (TargetFilter::Player, ControllerRef::TargetPlayer),
+    ] {
+        let legs = typed_legs(put(LANDS, Some(reveal)).expect("the put parses"));
+        assert_eq!(legs.len(), 1);
+        assert_scoped(&legs, owner);
+    }
+
+    let union = typed_legs(
+        put(
+            "put all artifact and creature cards from it onto the battlefield",
+            Some(TargetFilter::Controller),
+        )
+        .expect("the put parses"),
+    );
+    assert_eq!(union.len(), 2, "{union:?}");
+    assert_scoped(&union, ControllerRef::You);
+
+    assert_eq!(put(LANDS, None), None);
+    assert_eq!(
+        put(
+            LANDS,
+            Some(TargetFilter::Typed(
+                TypedFilter::default().controller(ControllerRef::Opponent)
+            ))
+        ),
+        None
+    );
+}
+
+/// CR 109.5 + CR 701.20a (SHAPE): "reveal your hand" names the controller. A
+/// reveal that is a cost, and a reveal with a fused choice, are unchanged.
+#[test]
+fn reveal_your_hand_names_the_controller() {
+    for (name, text, types) in [
+        (
+            "Atemsis, All-Seeing",
+            "Flying\n{2}{U}, {T}: Draw two cards, then discard a card.\nWhenever Atemsis deals damage to an opponent, you may reveal your hand. If cards with at least six different mana values are revealed this way, that player loses the game.",
+            "Creature",
+        ),
+        (
+            "Hedron Alignment",
+            "Hexproof\nAt the beginning of your upkeep, you may reveal your hand. If you do, you win the game if you own a card named Hedron Alignment in exile, in your hand, in your graveyard, and on the battlefield.\n{1}{U}: Scry 1.",
+            "Enchantment",
+        ),
+        (
+            "Liar's Pendulum",
+            "{2}, {T}: Choose a card name. Target opponent guesses whether a card with that name is in your hand. You may reveal your hand. If you do and your opponent guessed wrong, draw a card.",
+            "Artifact",
+        ),
+        (
+            "Rakdos Augermage",
+            "First strike\n{T}: Reveal your hand and discard a card of target opponent's choice. Then that player reveals their hand and discards a card of your choice. Activate only as a sorcery.",
+            "Creature",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+        let first = all_card_defs(&parsed)
+            .into_iter()
+            .find_map(|d| match &*d.effect {
+                Effect::RevealHand { target, .. } => Some(target),
+                _ => None,
+            });
+        assert_eq!(first, Some(&TargetFilter::Controller), "{name}: {parsed:#?}");
+    }
+
+    let grant = sorcery_defs(
+        "Land Grant",
+        "If you have no land cards in hand, you may reveal your hand rather than pay this spell's mana cost.\nSearch your library for a Forest card, reveal that card, put it into your hand, then shuffle.",
+    );
+    assert!(
+        matches!(
+            grant.casting_options.first().and_then(|o| o.cost.as_ref()),
+            Some(crate::types::ability::AbilityCost::EffectCost { effect })
+                if matches!(
+                    **effect,
+                    Effect::RevealHand {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+        ),
+        "{grant:#?}"
+    );
+
+    let ninja = parse_oracle_text(
+        "Ninjutsu {2}{B}\nThis creature enters with a menace counter on it.\nWhenever this creature deals combat damage to a player, you may remove a menace counter from it. When you do, that player reveals their hand and you choose a nonland card from it. Exile that card.",
+        "Biting-Palm Ninja",
+        &["Ninjutsu".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert!(
+        all_card_defs(&ninja).iter().any(|d| matches!(
+            &*d.effect,
+            Effect::RevealHand {
+                card_filter: TargetFilter::Typed(_),
+                ..
+            }
+        )),
+        "{ninja:#?}"
+    );
+}
+
+/// phase-rs/phase#12729, CR 608.2c + CR 701.20a: Atemsis's "if" gates the loss
+/// on the cards the optional reveal showed. It is not an intervening "if"
+/// (CR 603.4), so the trigger itself has no condition.
+#[test]
+fn atemsis_loss_is_gated_on_the_revealed_mana_values() {
+    let parsed = parse_oracle_text(
+        "Flying\n{2}{U}, {T}: Draw two cards, then discard a card.\nWhenever Atemsis deals damage to an opponent, you may reveal your hand. If cards with at least six different mana values are revealed this way, that player loses the game.",
+        "Atemsis, All-Seeing",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Sphinx".to_string()],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected one trigger: {parsed:#?}");
+    };
+    assert!(trigger.condition.is_none(), "{trigger:#?}");
+    let reveal = trigger.execute.as_deref().expect("trigger body");
+    assert!(reveal.optional, "{reveal:#?}");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::RevealHand {
+                target: TargetFilter::Controller,
+                ..
+            }
+        ),
+        "{reveal:#?}"
+    );
+    let lose = reveal.sub_ability.as_deref().expect("the loss step");
+    assert!(
+        matches!(
+            &*lose.effect,
+            Effect::LoseTheGame {
+                target: Some(TargetFilter::TriggeringPlayer)
+            }
+        ),
+        "{lose:#?}"
+    );
+    assert_eq!(
+        lose.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCountDistinct {
+                    filter: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0)
+                    },
+                    qualities: vec![SharedQuality::ManaValue],
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 6 },
+        })
+    );
+    assert!(
+        !parsed.parse_warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_If"
+        )),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let effects: Vec<&Effect> = all_card_defs(&parsed)
+        .into_iter()
+        .map(|def| &*def.effect)
+        .collect();
+    assert_eq!(unimplemented_names(&effects), Vec::<String>::new());
 }
