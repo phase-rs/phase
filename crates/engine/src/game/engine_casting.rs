@@ -2695,6 +2695,31 @@ pub(super) fn handle_exile_for_cost(
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(super) fn handle_put_into_library_for_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    zone: ExileCostSourceZone,
+    position: crate::types::ability::LibraryPosition,
+    pending_cast: PendingCast,
+    count: usize,
+    legal_cards: &[ObjectId],
+    chosen: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    casting_costs::handle_put_into_library_for_cost(
+        state,
+        player,
+        zone,
+        position,
+        pending_cast,
+        count,
+        legal_cards,
+        chosen,
+        events,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_exile_aggregate_for_cost(
     state: &mut GameState,
     player: PlayerId,
