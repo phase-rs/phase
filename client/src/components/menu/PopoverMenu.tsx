@@ -52,6 +52,8 @@ interface PopoverMenuProps {
   ariaLabel: string;
   /** The default menu preserves existing action-menu semantics. */
   variant?: "menu" | "dialog";
+  /** Keep the popover in its host's stacking context instead of above page dialogs. */
+  portalContainer?: RefObject<HTMLElement | null>;
   /** Keep activation of the default trigger and of focused board-menu options
    *  out of global game shortcuts, and keep an open menu's Escape to closing
    *  it. A `renderTrigger` element handles its own activation keys. */
@@ -98,6 +100,7 @@ interface PopoverMenuProps {
 export function PopoverMenu({
   ariaLabel,
   variant = "menu",
+  portalContainer,
   ownsActivationKeys = false,
   focusWhenTriggerHidden,
   menuWidthPx = 224,
@@ -270,9 +273,15 @@ export function PopoverMenu({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      close();
+      // Outside clicks are going to a different surface, which owns focus.
+      changeOpen(false);
     };
     const closeOnEscape = () => {
+      const focused = document.activeElement;
+      if (variant === "dialog" && focused !== triggerRef.current && !menuRef.current?.contains(focused)) {
+        changeOpen(false);
+        return;
+      }
       close();
       if (variant === "menu") focusTrigger();
     };
@@ -329,7 +338,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
+  }, [open, changeOpen, close, focusTrigger, ownsActivationKeys, position, variant]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
@@ -420,7 +429,7 @@ export function PopoverMenu({
               </div>
             ) : children(closeFromMenu, focusTrigger)}
           </div>,
-          document.body,
+          portalContainer?.current ?? document.body,
         )}
     </>
   );

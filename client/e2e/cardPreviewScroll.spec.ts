@@ -193,8 +193,7 @@ test("a docked preview leaves the log clickable and scrollable", { tag: "@smoke"
 
 test("paging keys stay with the focused log filters", async ({ page }) => {
   const { info, hint, first } = await openBoard(page, "side", "log");
-  // The filters live in the header's menu now, portaled outside the log panel.
-  // A shorter window leaves its list taller than the space under the trigger.
+  // A shorter window leaves the options list taller than the space under the trigger.
   await page.setViewportSize({ width: 1280, height: 400 });
   const log = page.locator("[data-game-log-panel]");
   await log.getByRole("button", { name: "Log options", exact: true }).click();
@@ -205,7 +204,6 @@ test("paging keys stay with the focused log filters", async ({ page }) => {
   await expect.poll(() => info.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await expect.poll(() => menu.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(0);
   await expect(filter).toBeFocused();
-  expect(await menu.evaluate((el) => el.closest("[data-game-log-panel]"))).toBeNull();
   await page.keyboard.press("PageDown");
   await expect.poll(() => scrollTop(menu)).toBeGreaterThan(0);
   expect(await scrollTop(info)).toBe(0);

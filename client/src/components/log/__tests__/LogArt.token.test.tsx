@@ -2,8 +2,9 @@ import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
-import { decodeCandidateKey } from "../../../services/visualPacks/candidateKeys.ts";
+import { englishDescriptors } from "../../../services/visualPacks/browser/descriptors.ts";
 import type { VisualRepositoryRequest } from "../../../services/visualPacks/repository.ts";
+import { packId } from "../../../services/visualPacks/types.ts";
 import { LogEntry } from "../LogEntry.tsx";
 import { LogArt } from "../LogArt.tsx";
 
@@ -147,94 +148,52 @@ describe("log token art", () => {
 
   const backRef = { scryfall_id: "44444444-4444-4444-8444-444444444444", preset_id: "goblin", face_name: "Goblin" };
 
-  it("uses the catalog-verified back index for installed crop art", async () => {
+  it("loads the catalog-verified installed crop without waiting for a full-card lookup", async () => {
     useConnectivityStore.setState({ forcedOffline: true });
     token.byRef.mockResolvedValue({ src: "/remote-back.jpg", faceIndex: 1 });
-    token.installed.mockImplementation(({ groups }) => {
-      for (const { requested } of groups) {
-        for (const key of requested) {
-          const [kind, tuple] = decodeCandidateKey(key);
-          if (kind === "english_printing") return tuple[1] === 1 ? "/installed-back.jpg" : "/installed-front.jpg";
-        }
-      }
+    const assets = englishDescriptors(packId("printing:test"), {
+      id: backRef.scryfall_id,
+      oracleId: "22222222-2222-4222-8222-222222222222",
+      set: "tst",
+      collector: "1",
+      name: "Soldier // Goblin",
+      faces: [
+        { name: "Soldier", images: { art_crop: "/remote-front.jpg" } },
+        { name: "Goblin", images: { art_crop: "/remote-back.jpg" } },
+      ],
+    });
+    let finishFullCardLookup!: () => void;
+    const fullCardLookup = new Promise<undefined>((resolve) => {
+      finishFullCardLookup = () => resolve(undefined);
+    });
+    token.installed.mockImplementation(({ groups, rung }) => {
+      if (rung === "normal") return fullCardLookup;
+      return assets.find((asset) =>
+        groups.some(({ requested }) => requested.some((key) => asset.candidateKeys.includes(key)))
+      )?.sourceUrl.replace("remote-", "installed-");
     });
 
     const { container } = render(<LogArt name="Goblin" token={backRef} />);
-    await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/installed-back.jpg"));
+    try {
+      // Resolving the verified crop needs no preliminary full-card lookup.
+      await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/installed-back.jpg"));
+    } finally {
+      await act(async () => finishFullCardLookup());
+    }
   });
 
-  it("keeps the token catalog cache-only after an asynchronous installed lookup", async () => {
+  it("keeps a plain tile offline until the catalog can verify the face", async () => {
     useConnectivityStore.setState({ forcedOffline: true });
-    let finishInstalled!: () => void;
-    const installed = new Promise<undefined>((resolve) => {
-      finishInstalled = () => resolve(undefined);
-    });
-    token.installed.mockReturnValue(installed);
-    const network = vi.fn();
-    token.byRef.mockImplementation(async (_ref, _size, _name, options) => {
-      if (options?.cacheOnly) return null;
-      network();
-      return { src: "/online-spirit.jpg", faceIndex: 0 };
-    });
-    const ref = { scryfall_id: "55555555-5555-4555-8555-555555555555", preset_id: "spirit" };
-    const { container } = render(<LogArt name="Spirit" token={ref} />);
-    expect(token.installed).toHaveBeenCalled();
-    expect(token.byRef).not.toHaveBeenCalled();
-    await act(async () => finishInstalled());
-    expect(token.byRef).toHaveBeenCalledWith(ref, "art_crop", "Spirit", { cacheOnly: true });
-    expect(network).not.toHaveBeenCalled();
+    token.byRef.mockImplementation(async (_ref, _size, _name, options) =>
+      options?.cacheOnly ? null : { src: "/online-back.jpg", faceIndex: 1 });
+
+    const { container } = render(<LogArt name="Goblin" token={backRef} />);
+    await act(async () => {});
+    expect(container.querySelector("[data-log-art]")).not.toBeNull();
     expect(container.querySelector("img")).toBeNull();
 
     act(() => useConnectivityStore.setState({ forcedOffline: false }));
-    await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/online-spirit.jpg"));
-    expect(network).toHaveBeenCalled();
-  });
-
-  it("does not start the remote art lookup if Work Offline takes effect during the installed lookup", async () => {
-    let finishInstalled!: () => void;
-    const installed = new Promise<undefined>((resolve) => {
-      finishInstalled = () => resolve(undefined);
-    });
-    token.installed.mockReturnValue(installed);
-    const network = vi.fn();
-    token.byRef.mockImplementation(async (_ref, _size, _name, options) => {
-      if (options?.cacheOnly) return null;
-      network();
-      return { src: "/online-spirit.jpg", faceIndex: 0 };
-    });
-    const ref = { scryfall_id: "66666666-6666-4666-8666-666666666666", preset_id: "spirit" };
-    const { container } = render(<LogArt name="Spirit" token={ref} />);
-    await waitFor(() => expect(token.installed).toHaveBeenCalled());
-    expect(network).toHaveBeenCalledOnce();
-
-    await act(async () => {
-      useConnectivityStore.setState({ forcedOffline: true });
-      finishInstalled();
-    });
-    await waitFor(() => expect(token.byRef).toHaveBeenCalledWith(ref, "art_crop", "Spirit", { cacheOnly: true }));
-    expect(network).toHaveBeenCalledOnce();
-    expect(container.querySelector("img")).toBeNull();
-  });
-
-  it("verifies and displays a named installed back face when the catalog is unavailable", async () => {
-    useConnectivityStore.setState({ forcedOffline: true });
-    token.byRef.mockRejectedValue(new Error("offline"));
-    token.installed.mockImplementation(({ groups }) => {
-      for (const { requested } of groups) {
-        for (const key of requested) {
-          const [kind, tuple] = decodeCandidateKey(key);
-          if (kind === "token_reference" && tuple[0] === `printing:${backRef.scryfall_id}:goblin` && tuple[1] === 1) {
-            return "/installed-back.jpg";
-          }
-        }
-      }
-    });
-
-    const { container, rerender } = render(<LogArt name="Goblin" token={backRef} />);
-    await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/installed-back.jpg"));
-    rerender(<LogArt name="Legitimate Businessperson" token={backRef} />);
-    await waitFor(() => expect(token.byRef).toHaveBeenCalledWith(backRef, "art_crop", "Legitimate Businessperson", { cacheOnly: true }));
-    expect(container.querySelector("img")).toBeNull();
+    await waitFor(() => expect(container.querySelector("img")).toHaveAttribute("src", "/online-back.jpg"));
   });
 
   it.each([1, 0])("checks remote token face %i against the verified back index", async (faceIndex) => {

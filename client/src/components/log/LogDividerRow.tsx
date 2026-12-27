@@ -45,7 +45,7 @@ export function LogDividerRow({ divider, headed = false }: {
       <h4 className="flex items-center gap-2 text-xs font-bold">
         {player && (
           <span className="min-w-0 truncate" style={{ color }}>
-            {player.player_id === viewer ? t("log.yourTurn") : shownPlayerName(boardNames, player)}
+            {player.player_id === viewer ? t("log.yourTurn") : <bdi>{shownPlayerName(boardNames, player)}</bdi>}
           </span>
         )}
         <span className="shrink-0 text-gray-400">{t("log.turnNumber", { turn: divider.turn })}</span>

@@ -118,14 +118,14 @@ function renderSegment(
       );
     case "PlayerName":
       return (
-        <span
+        <bdi
           key={index}
           data-segment="PlayerName"
           className="font-bold"
           style={{ color: getSeatColor(segment.value.player_id, seatOrder) }}
         >
           {resolution ? segment.value.name : shownPlayerName(boardNames, segment.value)}
-        </span>
+        </bdi>
       );
     case "Number":
       return (

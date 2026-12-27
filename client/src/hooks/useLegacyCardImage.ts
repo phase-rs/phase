@@ -31,7 +31,6 @@ import type { TokenImageRef } from "../adapter/types.ts";
 import {
   cardBackCandidate,
   cardCandidateGroups,
-  exactTokenFaceGroups,
   semanticCardCandidateGroups,
   tokenCandidateGroups,
 } from "../services/visualPacks/candidateKeys.ts";
@@ -372,9 +371,7 @@ function localCandidateGroups(
     }));
   if (isToken) {
     const exact = tokenImageRef?.scryfall_id ? exactCardGroups(tokenImageRef.scryfall_id, false) : [];
-    if (exactTokenImage) {
-      return tokenImageRef ? [...exact, ...exactTokenFaceGroups(tokenImageRef, cardName, resolvedFaceIndex)] : [];
-    }
+    if (exactTokenImage) return exact;
     const reference = groupsWithRungs((rung) => tokenCandidateGroups({
       scryfallId: tokenImageRef?.scryfall_id || undefined,
       oracleId: tokenImageRef?.scryfall_oracle_id || undefined,

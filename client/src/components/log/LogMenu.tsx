@@ -1,4 +1,5 @@
 import type { ParseKeys } from "i18next";
+import type { RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type LogCategory } from "../../adapter/types.ts";
@@ -54,6 +55,7 @@ export function LogViewButtons({ view, onView, className }: {
 }
 
 interface LogMenuProps {
+  panelRef: RefObject<HTMLElement | null>;
   view: LogView;
   onView: (view: LogView) => void;
   showHiddenInformation: boolean;
@@ -71,6 +73,7 @@ interface LogMenuProps {
 
 /** The log's "..." button and what it holds. */
 export function LogMenu({
+  panelRef,
   view,
   onView,
   showHiddenInformation,
@@ -91,6 +94,7 @@ export function LogMenu({
   return (
     <PopoverMenu
       variant="dialog"
+      portalContainer={panelRef}
       menuWidthPx={288}
       ariaLabel={t("log.options")}
       renderTrigger={({ ref, open, toggle }) => (

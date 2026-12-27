@@ -2,8 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
-import { GAME_Z } from "../../constants/ui.ts";
-import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { GAME_Z, STACKED_GAME_LOG_QUERY } from "../../constants/ui.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -50,13 +50,14 @@ export function GameLogPanel() {
   const logHistory = useGameStore((s) => s.logHistory ?? EMPTY_LOG);
   const logPanelLastChoice = usePreferencesStore((s) => s.logPanelLastChoice);
   const isGameOver = useGameStore((s) => s.gameState?.waiting_for?.type === "GameOver");
+  const showingResults = useGameStore((s) => s.waitingFor?.type === "GameOver");
   const isOpen = useUiStore((s) => s.logPanelOpen);
   const setLogPanelOpen = useUiStore((s) => s.setLogPanelOpen);
   const setLogPanelOpenByUser = useUiStore((s) => s.setLogPanelOpenByUser);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const gameSessionGeneration = useGameStore((s) => s.gameSessionGeneration);
   const hasGame = useGameStore((s) => s.gameState !== null);
-  const isMobile = useIsMobile();
+  const isMobile = useMediaQuery(STACKED_GAME_LOG_QUERY);
 
   const [view, setView] = useState<LogView>("timeline");
   const [searchQuery, setSearchQuery] = useState("");
@@ -444,6 +445,8 @@ export function GameLogPanel() {
                   {searchQuery && <LogFilterDot />}
                 </button>
                 <LogMenu
+                  key={showingResults ? "finished" : "playing"}
+                  panelRef={panelRef}
                   view={view}
                   onView={setView}
                   showHiddenInformation={showHiddenInformation}
@@ -467,21 +470,20 @@ export function GameLogPanel() {
             )}
           </div>
 
-          {isMobile && (
-            <div data-log-views="" role="group" aria-label={t("log.viewLabel")} className={`[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! [@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] flex shrink-0 gap-1 border-b border-gray-800 px-3 py-1.5 pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`}>
-              <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
-                <LogViewButtons view={view} onView={setView} className="min-h-11 min-w-11 rounded px-2 text-[10px] font-medium [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" />
-              </div>
-              {jump || <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>}
+          {/* Keep Restore's ResizeObserver attached across the dock/stack boundary. */}
+          <div data-log-views="" hidden={!isMobile} role="group" aria-label={t("log.viewLabel")} className={`[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! [@container_game-log_(height<159px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<159px)]:[&_button]:px-1 [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] shrink-0 gap-1 border-b border-gray-800 px-3 py-1.5 pl-[max(12px,env(safe-area-inset-left,0px))] pr-[max(12px,env(safe-area-inset-right,0px))] [@media(max-height:380px)]:py-0 ${isMobile ? "flex" : "hidden"} ${PEEK_LOG_ROW_SLOT}`}>
+            <div className="flex min-w-0 gap-1 overflow-x-auto [scrollbar-width:none]">
+              <LogViewButtons view={view} onView={setView} className="min-h-11 min-w-11 rounded px-2 text-[10px] font-medium [overflow-wrap:anywhere] focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400" />
             </div>
-          )}
+            {isMobile && (jump || <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>)}
+          </div>
 
           {/* Keeps the jump pill at the foot of the panel while the body scrolls. */}
-          <div className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! relative flex min-h-0 flex-1 flex-col max-lg:min-h-[min(100%,53px)]">
+          <div className="relative flex min-h-0 flex-1 flex-col max-lg:min-h-[min(100%,53px)]">
             {/* Position both scrollports so absolutely positioned screen-reader
                 labels can't extend the panel past the list when jumping.
                 Reserve one 37px event plus 8px on each side. */}
-            <div ref={bodyRef} onScroll={handleScroll} className="relative flex min-h-0 flex-1 flex-col overflow-y-auto [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
+            <div ref={bodyRef} onScroll={handleScroll} className="[body:has([data-connection-banner]):has([data-restore-beside-menu])_&]:pl-[var(--restore-end)]! relative flex min-h-0 flex-1 flex-col overflow-y-auto [@container_game-log_(height<105px)]:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))] [@container_game-log_(height<105px)]:[body:has([data-log-jump])_&]:pr-[calc(48px_+_env(safe-area-inset-right,0px))] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
               {isMobile ? (
                 <>
                   {view === "diagnostics" && (

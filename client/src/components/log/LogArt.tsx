@@ -3,8 +3,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { TokenImageRef } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { fetchTokenImageAssetByRef, loadScryfallData, logArtCard, onTokenImageCatalogLoaded, type LogArtCard } from "../../services/scryfall.ts";
-import { exactTokenFaceGroups } from "../../services/visualPacks/candidateKeys.ts";
-import { visualPackRepository } from "../../services/visualPacks/repository.ts";
 import { getEffectiveOffline, useEffectiveOffline } from "../../stores/connectivityStore.ts";
 
 /** One observer for every tile: a long game keeps thousands of rows. */
@@ -60,18 +58,6 @@ function ArtImage({ name, faceIndex, faceName, token, onError }: Pick<LogArtCard
   ) : null;
 }
 
-async function installedTokenFace(token: TokenImageRef, name: string): Promise<number | undefined> {
-  const indices = token.face_name ? [0, 1] : [0];
-  const faces = await Promise.all(indices.map(async (faceIndex) => {
-    const groups = exactTokenFaceGroups(token, name, faceIndex);
-    if (groups.length === 0) return undefined;
-    const result = await visualPackRepository.resolve({ groups, rung: "normal", allowRemote: false });
-    return result.sources.some((source) => source.kind === "installed") ? faceIndex : undefined;
-  }));
-  const matches = faces.filter((faceIndex) => faceIndex !== undefined);
-  return matches.length === 1 ? matches[0] : undefined;
-}
-
 /**
  * The small art beside a log row. It is looked up from the name the row prints,
  * never from the live object, so it cannot show more than the sentence says.
@@ -105,28 +91,18 @@ function LogArtTile({ name, token }: { name: string; token?: TokenImageRef }) {
     const stop = onceNearScreen(tileRef.current!, () => {
       if (token) {
         let catalogMissed = false;
-        let catalogRecovered = false;
-        const installed = () => installedTokenFace(token, name).catch(() => undefined);
-        const catalog = async () => {
-          if (!live) return undefined;
+        const readFace = async () => {
           const asset = await fetchTokenImageAssetByRef(token, "art_crop", name, { cacheOnly: getEffectiveOffline() }).catch(() => null);
+          if (!live) return;
           catalogMissed = asset == null;
-          return asset?.faceIndex;
+          setTokenFace(asset?.faceIndex);
         };
         // Another row can finish loading the catalog after an earlier miss.
         // That one notification can supply a face without restarting the lookup.
         stopCatalogListener = onTokenImageCatalogLoaded(() => {
-          if (!catalogMissed) return;
-          void catalog().then((face) => {
-            if (!live || face === undefined) return;
-            catalogRecovered = true;
-            setTokenFace(face);
-          });
+          if (live && catalogMissed) void readFace();
         });
-        void (async () => {
-          const face = offline ? await installed() ?? await catalog() : await catalog() ?? await installed();
-          if (live && !catalogRecovered) setTokenFace(face);
-        })();
+        void readFace();
         return;
       }
       void loadScryfallData({ cacheOnly: getEffectiveOffline() }).then(() => {

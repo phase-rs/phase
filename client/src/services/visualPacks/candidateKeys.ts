@@ -3,7 +3,6 @@ import {
   isPackedContentLocale,
 } from "./types.ts";
 import type { CandidateKey, CandidateKind, VisualImageRung } from "./types.ts";
-import { tokenFaceMatches } from "../tokenFaceName.ts";
 
 export { decodeCandidateKey } from "./types.ts";
 export type { CandidateKind } from "./types.ts";
@@ -191,22 +190,6 @@ export function tokenCandidateGroups(intent: TokenCandidateIntent): CandidateGro
     groups.push({ keys: [encodeCandidateKey("token_alias", [presetAlias, ...visual])], rung: visual[2] });
   }
   return groups;
-}
-
-/** A name bound to a token printing and face index by the installed catalog. */
-export function exactTokenFaceGroups(ref: { scryfall_id: string; scryfall_oracle_id?: string | null; face_name?: string | null }, name: string, faceIndex: number) {
-  if (!name || (ref.face_name ? !tokenFaceMatches(ref.face_name, name) : faceIndex !== 0)) return [];
-  try {
-    return tokenCandidateGroups({
-      scryfallId: ref.scryfall_id.toLowerCase() || undefined,
-      oracleId: ref.scryfall_oracle_id?.toLowerCase(),
-      faceName: ref.face_name ?? name,
-      faceIndex,
-      rung: "normal",
-    }).map(({ keys }) => ({ requested: keys, requireUnambiguousAsset: true }));
-  } catch {
-    return [];
-  }
 }
 
 export const cardBackCandidate = (): CandidateKey => encodeCandidateKey("card_back", []);

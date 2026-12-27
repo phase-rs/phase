@@ -16,6 +16,8 @@ import {
   buildGameState,
   buildLegalActionsResult,
   buildPriorityWaitingFor,
+  gameStateFactory,
+  waitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
@@ -83,6 +85,7 @@ function setViewportWidth(width: number) {
     value: width,
   });
   window.dispatchEvent(new Event("resize"));
+  window.dispatchEvent(new Event("log-layout-change"));
 }
 
 function snapshot(seq: number): EngineSnapshot {
@@ -95,6 +98,18 @@ function snapshot(seq: number): EngineSnapshot {
 
 describe("GameLogPanel", () => {
   beforeEach(() => {
+    vi.stubGlobal("matchMedia", (media: string) => ({
+      media,
+      matches: media === "(width < 64rem)" && window.innerWidth < 1024,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: (_type: string, listener: EventListener) => {
+        window.addEventListener("log-layout-change", listener);
+      },
+      removeEventListener: (_type: string, listener: EventListener) => {
+        window.removeEventListener("log-layout-change", listener);
+      },
+    }));
     setViewportWidth(1024);
     useGameStore.getState().reset();
     useGameStore.setState({
@@ -636,6 +651,20 @@ describe("GameLogPanel", () => {
     expect(usePreferencesStore.getState().logPanelLastChoice).toBe("closed");
   });
 
+  it.each([false, true])("closes Log options when results arrive (final board available: %s)", (hasFinalBoard) => {
+    render(<GameLogPanel />);
+    fireEvent.click(screen.getByRole("button", { name: "Log options" }));
+    expect(screen.getByRole("dialog", { name: "Log options" })).toHaveFocus();
+
+    setGameStoreForTest({
+      gameState: hasFinalBoard ? gameStateFactory.gameOver(0).build() : gameStateFactory.priority().build(),
+      waitingFor: waitingForFactory.gameOver(0).build(),
+    });
+
+    expect(screen.queryByRole("dialog", { name: "Log options" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Log options" })).not.toHaveFocus();
+  });
+
   it("remembers the closed choice when the header close button is clicked", () => {
     render(<GameLogPanel />);
 
@@ -882,6 +911,7 @@ describe("GameLogPanel", () => {
   it.each([
     ["no board override", undefined, "Engine name", "Opp 2"],
     ["valid board override", "Chandra", "Chandra", "Engine name"],
+    ["short override with direction controls and breaks", "\u202eCha\r\n\u2028\u2029ndra\u202c", "Chandra", "Engine name"],
     ["long board override", `${"W".repeat(63)}\u202e\u202cHidden`, `${"W".repeat(63)}…`, "Hidden"],
     ["invisible board override", "\u200b\u202e\u202c", "Opp 2", "Engine name"],
   ] as const)("uses one name in rows, headings, search and copy with %s", async (_case, raw, shown, hidden) => {
@@ -899,8 +929,11 @@ describe("GameLogPanel", () => {
     ] });
     try {
       render(<GameLogPanel />);
-      expect(screen.getByRole("heading", { name: `${shown} Turn 1` })).toBeInTheDocument();
-      expect(screen.getByText("casts a spell").closest('[role="listitem"]')).toHaveTextContent(`${shown} casts a spell`);
+      const heading = screen.getByRole("heading", { name: `${shown} Turn 1` });
+      expect(within(heading).getByText(shown, { selector: "bdi" })).toHaveTextContent(shown);
+      const row = screen.getByText("casts a spell").closest<HTMLElement>('[role="listitem"]')!;
+      expect(within(row).getByText(shown, { selector: "bdi" })).toHaveTextContent(shown);
+      expect(row).toHaveTextContent(`${shown} casts a spell`);
 
       await user.click(screen.getByRole("button", { name: "Search game log" }));
       const search = screen.getByRole("searchbox");
