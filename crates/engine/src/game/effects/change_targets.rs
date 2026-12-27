@@ -800,7 +800,9 @@ fn legal_new_targets_for_entry(
     // contain the ability's current target, so every retarget submission was
     // rejected and no actor could discharge the prompt.
     if matches!(entry.kind, StackEntryKind::Spell { .. }) {
-        if let Some(filter) = aura_enchant_filter(state, stack_ability.source_id) {
+        if let Some((filter, _)) =
+            crate::game::casting::keyword_spell_target_filter(state, stack_ability.source_id)
+        {
             return targeting::find_legal_targets_for_ability_with_controller_and_trigger_context(
                 state,
                 &filter,

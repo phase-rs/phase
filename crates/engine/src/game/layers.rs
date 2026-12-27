@@ -3968,6 +3968,16 @@ fn take_remote_layer_recipients(state: &mut GameState) -> im::HashSet<ObjectId> 
     recipients
 }
 
+/// CR 707.2 + CR 613.1: The preview cloned a layered object under a new ID.
+/// Reset it with the previous recipients, then apply effects to the copy.
+pub(super) fn refresh_spell_copy_preview(view: &mut GameState, copy: ObjectId) {
+    let mut recipients = take_remote_layer_recipients(view);
+    recipients.insert(copy);
+    view.remote_type_layer_recipients = recipients;
+    mark_layers_full(view);
+    flush_layers(view);
+}
+
 /// The layers whose effects reach an off-battlefield object and are undone by
 /// `reset_remote_layer_recipients`. This one predicate decides what is
 /// materialized there (`declared_zone_self_static_candidate`), what is recorded

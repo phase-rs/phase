@@ -15471,6 +15471,26 @@ pub(crate) fn reseat_changed_fanout_targets<'a>(
 /// position it holds.
 struct DeclaredPositions(Vec<(Vec<ChainStep>, Vec<usize>)>);
 
+/// CR 707.10e: A specified destination must cover every declared position once.
+pub(crate) fn covers_declared_positions(
+    ability: &ResolvedAbility,
+    slots: &[RetargetSlotAddress],
+) -> bool {
+    let mut remaining = slots.to_vec();
+    for (path, positions) in DeclaredPositions::of(ability).0 {
+        for slot in positions {
+            let Some(index) = remaining
+                .iter()
+                .position(|address| address.path == path && address.slot == slot)
+            else {
+                return false;
+            };
+            remaining.swap_remove(index);
+        }
+    }
+    !slots.is_empty() && remaining.is_empty()
+}
+
 impl DeclaredPositions {
     fn of(root: &ResolvedAbility) -> Self {
         let mut nodes = Vec::new();

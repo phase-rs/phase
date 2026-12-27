@@ -527,13 +527,14 @@ pub(crate) enum ContinuationAst {
     CounterSpellZoneRedirect {
         destination: SpellStackToGraveyardReplacement,
     },
-    /// CR 707.10c: "You may choose new targets for the copy/copies." after a
-    /// CopySpell (possibly wrapped in a CreateDelayedTrigger) — patches
-    /// `retarget = MayChooseNewTargets` on the inner Effect::CopySpell.
+    /// CR 707.10c + CR 707.10e: Bind the target instruction to its copy.
     /// `all_copies` is the plural "the copies" form: it patches every copy the
     /// source ability makes (Increasing Vengeance's primary + conditional
     /// second copy), where the singular "the copy" form binds only the nearest.
-    CopyMayRetarget { all_copies: bool },
+    CopyRetarget {
+        permission: CopyRetargetPermission,
+        all_copies: bool,
+    },
     /// "create a ... token and suspect it" → chain Suspect { target: LastCreated }
     SuspectLastCreated,
     /// CR 701.15a + CR 701.15b: "The token(s) (is|are) goaded [duration]" after token
