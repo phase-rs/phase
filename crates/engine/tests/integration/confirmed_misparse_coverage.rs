@@ -953,7 +953,7 @@ fn printed_face(card: &PrintedFace) -> CardFace {
         types: strings(card.types),
         subtypes: strings(card.subtypes),
         supertypes: strings(card.supertypes),
-        keywords: card.keywords.map(|names| strings(names)),
+        keywords: card.keywords.map(strings),
         side: None,
         face_name: None,
         mana_value: card.mana_value,
