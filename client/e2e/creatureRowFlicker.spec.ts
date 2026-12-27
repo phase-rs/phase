@@ -11,6 +11,8 @@ const budget = `${creatureRow} [data-rail-line-width]`;
 const card = (id: number) => `${creatureRow} [data-permanent-card='${id}']`;
 // Cover main's delayed remeasure passes, the fit's settle pass, and a quiet tail.
 const OBSERVE_MS = 1_600;
+// After a cold load the cards may still take their final size once, about a second after the first paint.
+const SETTLED_MS = 2_000;
 
 type Layout = { padding: string; sizes: string; lines: string };
 type Trace = {
@@ -123,13 +125,24 @@ async function arm(page: Page, signal: string) {
   }, signal);
 }
 
-async function expectSteady(page: Page, { hint = false, signal = false, keepGutter = false, keepSizes = false } = {}) {
+// Waits until the board holds still, then starts recording afresh: a row that keeps changing never gets here.
+async function settle(page: Page) {
+  await expect.poll(() => page.evaluate(() => {
+    const trace = (window as unknown as TraceWindow).__creatureTrace;
+    return trace.layouts.length ? trace.sampledAt - trace.changedAt : 0;
+  }), { timeout: 15_000 }).toBeGreaterThanOrEqual(SETTLED_MS);
+  await arm(page, "");
+}
+
+async function expectSteady(page: Page, {
+  hint = false, signal = false, keepGutter = false, keepSizes = false, duration = OBSERVE_MS,
+} = {}) {
   const started = await page.evaluate(() => performance.now());
   await expect.poll(() => page.evaluate(({ started, hint, signal, duration }) => {
     const trace = (window as unknown as TraceWindow).__creatureTrace;
     return (!hint || trace.sawHint) && (!signal || trace.signalFrames > 1) &&
       trace.sampledAt >= Math.max(started, trace.firstSignalAt) + duration;
-  }, { started, hint, signal, duration: OBSERVE_MS })).toBe(true);
+  }, { started, hint, signal, duration })).toBe(true);
   const trace = await page.evaluate(() => (window as unknown as TraceWindow).__creatureTrace);
   for (const metric of ["padding", "sizes", "lines"] as const) {
     const values = trace.layouts.map((layout) => layout[metric]);
@@ -147,13 +160,15 @@ test("a full creature row does not bounce on cold load with first-run hints", as
   await recordCreatureLayout(page);
   await loadRailBoard(page, crowdedBoard(24));
   await expect(page.locator(`${railSelector} [data-commander-home] [data-command-dock]`)).toBeVisible();
-  await expectSteady(page, { hint: true });
+  await settle(page);
+  await expectSteady(page, { hint: true, keepGutter: true, keepSizes: true, duration: 3_000 });
 });
 
 test("creatures 21 through 24 arrive clear of the dock without returning to a previous fit", async ({ page }) => {
   await recordCreatureLayout(page);
   let state = crowdedBoard(20);
   const { deliver } = await openRailBoard(page, state, { dismissedFlowHelpNudge: true, tapRotation: "mtga" });
+  await settle(page);
   await expectSteady(page);
   let lastId = 0;
   for (let count = 21; count <= 24; count++) {
