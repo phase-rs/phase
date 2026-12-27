@@ -3796,6 +3796,10 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
         let events_before_drain = events.len();
         let mut entrants =
             crate::game::zone_pipeline::SimultaneousEntrants::of(&logical_zone_change_group);
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+            state,
+            remaining.iter().map(|member| member.object_id),
+        );
         // CR 603.6a + CR 614.12: each member applies the entry modifications
         // resolved before the event's first member moved; never recompute
         // against the partly-moved board.
@@ -3860,6 +3864,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
                 &ctx,
                 member,
                 owner,
+                true,
                 logical_zone_change_group.announced_members(),
                 events,
             ) {

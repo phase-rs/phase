@@ -6873,6 +6873,7 @@ impl BattlefieldEntrantProjection {
             staging.face.enters_transformed(),
             None,
             None,
+            false,
         );
         if let Some(prior) = prior_face_down {
             // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp —

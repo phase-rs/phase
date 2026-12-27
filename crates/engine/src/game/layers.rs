@@ -4080,47 +4080,32 @@ fn reset_remote_layer_recipients(
     apply_prototype_characteristics(state, reset_ids);
 }
 
-/// CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: refresh a tracked-zone remote
-/// Layer-6 recipient's live ability state from the effects active at exit
-/// (including still-live removals/grants and retained public-zone stickers)
-/// before from-zone consumers read it (LKI capture, counter persistence at
-/// `reset_departing_object`). The cache entry deliberately survives until
-/// [`restore_remote_ability_recipient_on_zone_exit`] after face restoration,
-/// where the destination baseline reset and retained ability-sticker
-/// reapplication run.
-pub(crate) fn refresh_remote_ability_recipient_for_exit(
+/// CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: before one zone-change
+/// instruction moves its departing objects, bring the real Layer-6 ability
+/// state of tracked-zone recipients up to date once if pending layer work can
+/// change them. The live flush makes the zone-change record and the LKI
+/// snapshot read the same derived keywords and abilities, and one flush for
+/// the whole group avoids repeating the work for every tracked card that
+/// leaves.
+pub(crate) fn flush_remote_ability_recipients_before_zone_exit(
     state: &mut GameState,
-    object_id: ObjectId,
+    departing: impl IntoIterator<Item = ObjectId>,
 ) {
-    if !state.layers_dirty.is_dirty() || !state.remote_ability_layer_recipients.contains(&object_id)
-    {
+    if !state.layers_dirty.is_dirty() {
         return;
     }
-    let Some(zone) = state.objects.get(&object_id).map(|object| object.zone) else {
-        return;
-    };
-    if !remote_ability_layer_tracks_zone(zone) {
+    let has_tracked_recipient = departing.into_iter().any(|object_id| {
+        state.remote_ability_layer_recipients.contains(&object_id)
+            && state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| remote_ability_layer_tracks_zone(object.zone))
+    });
+    if !has_tracked_recipient {
         return;
     }
-    let mut refreshed = state.clone();
-    refreshed.layers_dirty.mark_full();
-    flush_layers(&mut refreshed);
-    let Some(live) = refreshed.objects.get(&object_id) else {
-        return;
-    };
-    let Some(object) = state.objects.get_mut(&object_id) else {
-        return;
-    };
-    object.keywords = live.keywords.clone();
-    object.protection_start_grants = live.protection_start_grants.clone();
-    object.protection_provenance = live.protection_provenance.clone();
-    object.keyword_origins = live.keyword_origins.clone();
-    object.abilities = Arc::clone(&live.abilities);
-    object.granted_abilities_from = live.granted_abilities_from;
-    object.trigger_definitions = live.trigger_definitions.clone();
-    object.replacement_definitions = live.replacement_definitions.clone();
-    object.static_definitions = live.static_definitions.clone();
-    object.static_grant_timestamps = live.static_grant_timestamps.clone();
+    state.layers_dirty.mark_full();
+    flush_layers(state);
 }
 
 /// CR 400.7 + CR 123.5 + CR 613.1f: An object in a tracked zone whose live
@@ -41213,6 +41198,39 @@ mod declared_zone_self_static_tests {
         id
     }
 
+    const UNDERWORLD_BREACH_ORACLE: &str = "Each nonland card in your graveyard has escape. The escape cost is equal to the card's mana cost plus exile three other cards from your graveyard. (You may cast cards from your graveyard for their escape cost.)\nAt the beginning of the end step, sacrifice this enchantment.";
+    const YIXLID_JAILER_ORACLE: &str = "Cards in graveyards lose all abilities.";
+    const LEVITATION_ORACLE: &str = "Creatures you control have flying.";
+
+    /// A printed permanent with its verbatim Oracle text parsed into static
+    /// definitions, for tests that need the real card's Layer-6 behavior.
+    fn printed_permanent_from_oracle(
+        state: &mut GameState,
+        name: &str,
+        oracle: &str,
+        types: &[&str],
+        subtypes: &[&str],
+        core_type: CoreType,
+    ) -> ObjectId {
+        let id = create_object(state, CardId(0), P0, name.into(), Zone::Battlefield);
+        let types: Vec<String> = types.iter().map(|value| (*value).to_string()).collect();
+        let subtypes: Vec<String> = subtypes.iter().map(|value| (*value).to_string()).collect();
+        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+        assert!(
+            !parsed.statics.is_empty(),
+            "{name} must parse its printed static"
+        );
+        let ts = state.next_timestamp();
+        let object = state.objects.get_mut(&id).unwrap();
+        object.card_types.core_types.push(core_type);
+        object.card_types.subtypes.extend(subtypes);
+        object.base_card_types = object.card_types.clone();
+        object.timestamp = ts;
+        object.sync_missing_base_characteristics();
+        install_statics(state, id, parsed.statics);
+        id
+    }
+
     fn permanent_from_oracle(
         state: &mut GameState,
         name: &str,
@@ -42610,27 +42628,20 @@ mod declared_zone_self_static_tests {
         assert_restored(&state);
     }
 
-    /// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a public-zone
-    /// card keep their keyword and granted ability across off-battlefield
-    /// Layer-6 effects, including after the effect ends.
+    /// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a printed
+    /// graveyard card survive Underworld Breach's Layer-6 escape grant and
+    /// Yixlid Jailer's later Layer-6 ability removal, then return when both
+    /// effects end.
     #[test]
     fn remote_ability_reset_keeps_retained_public_zone_ability_stickers() {
         let mut state = GameState::new_two_player(7);
         let stickered = creature_card(
             &mut state,
-            "Stickered Graveyard Card",
+            "Grizzly Bears",
             Zone::Graveyard,
             2,
             2,
-            ManaColor::Blue,
-        );
-        let source = creature_card(
-            &mut state,
-            "Graveyard Keyword Source",
-            Zone::Battlefield,
-            0,
-            1,
-            ManaColor::Blue,
+            ManaColor::Green,
         );
         let flying_stamp = state.next_timestamp();
         let looting_stamp = state.next_timestamp();
@@ -42656,52 +42667,62 @@ mod declared_zone_self_static_tests {
             });
             crate::game::stickers::rebuild_public_zone_stickers(object);
         }
-        // CR 613.7 + CR 613.7k: the source's Layer-6 effect must be later than
-        // the stickers' timestamps, as when Yixlid Jailer arrives after a
-        // sticker was placed.
-        state.objects.get_mut(&source).unwrap().timestamp = state.next_timestamp();
-        {
-            let object = &state.objects[&stickered];
-            assert!(object.has_keyword(&Keyword::Flying));
-            assert_eq!(object.abilities.len(), 1);
-        }
-        let graveyard_cards =
-            TargetFilter::Typed(TypedFilter::default().properties(vec![FilterProp::InZone {
-                zone: Zone::Graveyard,
-            }]));
-        install_statics(
+        // CR 613.7 + CR 613.7k: both printed sources arrive after the stickers,
+        // and Yixlid Jailer arrives after Underworld Breach so its removal wins
+        // within Layer 6.
+        let breach = printed_permanent_from_oracle(
             &mut state,
-            source,
-            vec![StaticDefinition::continuous()
-                .affected(graveyard_cards.clone())
-                .modifications(vec![ContinuousModification::AddKeyword {
-                    keyword: Keyword::Menace,
-                }])],
+            "Underworld Breach",
+            UNDERWORLD_BREACH_ORACLE,
+            &["Enchantment"],
+            &[],
+            CoreType::Enchantment,
         );
         full_pass(&mut state);
         {
             let object = &state.objects[&stickered];
             assert!(object.has_keyword(&Keyword::Flying));
-            assert!(object.has_keyword(&Keyword::Menace));
+            assert!(object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
             assert_eq!(object.abilities.len(), 1);
             assert!(state.remote_ability_layer_recipients.contains(&stickered));
         }
 
-        install_statics(
+        let jailer = printed_permanent_from_oracle(
             &mut state,
-            source,
-            vec![StaticDefinition::continuous()
-                .affected(graveyard_cards)
-                .modifications(vec![ContinuousModification::RemoveAllAbilities])],
+            "Yixlid Jailer",
+            YIXLID_JAILER_ORACLE,
+            &["Creature"],
+            &["Zombie", "Wizard"],
+            CoreType::Creature,
         );
         full_pass(&mut state);
         {
             let object = &state.objects[&stickered];
             assert!(!object.has_keyword(&Keyword::Flying));
+            assert!(!object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
             assert!(object.abilities.is_empty());
         }
 
-        install_statics(&mut state, source, vec![]);
+        move_to_zone(&mut state, jailer, Zone::Exile, &mut Vec::new());
+        full_pass(&mut state);
+        {
+            let object = &state.objects[&stickered];
+            assert!(object.has_keyword(&Keyword::Flying));
+            assert!(object
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))));
+            assert_eq!(object.abilities.len(), 1);
+            assert!(state.remote_ability_layer_recipients.contains(&stickered));
+        }
+
+        move_to_zone(&mut state, breach, Zone::Graveyard, &mut Vec::new());
         full_pass(&mut state);
         {
             let object = &state.objects[&stickered];
@@ -42711,29 +42732,21 @@ mod declared_zone_self_static_tests {
         }
     }
 
-    /// CR 400.7 + CR 123.5 + CR 613.1f: a battlefield Layer-6 grant's
-    /// attribution is discarded with the departing incarnation, so a stickered
-    /// creature that dies (or is restored from a save made after the death) is
-    /// not misread as an off-battlefield ability recipient and keeps its
-    /// retained sticker grants.
+    /// CR 400.7 + CR 123.5 + CR 613.1f: Levitation's battlefield Layer-6
+    /// grant attribution is discarded with the departing incarnation, so a
+    /// stickered creature that dies (or is restored from a save made after the
+    /// death) is not misread as an off-battlefield ability recipient and keeps
+    /// its retained sticker grants.
     #[test]
     fn zone_change_drops_stale_battlefield_layer_six_attribution() {
         let mut state = GameState::new_two_player(7);
         let stickered = creature_card(
             &mut state,
-            "Stickered Battlefield Creature",
+            "Grizzly Bears",
             Zone::Battlefield,
             2,
             2,
-            ManaColor::Blue,
-        );
-        let source = creature_card(
-            &mut state,
-            "Battlefield Keyword Source",
-            Zone::Battlefield,
-            0,
-            1,
-            ManaColor::Blue,
+            ManaColor::Green,
         );
         let stamp = state.next_timestamp();
         state
@@ -42750,18 +42763,13 @@ mod declared_zone_self_static_tests {
                 text: "Flying".into(),
                 timestamp: stamp,
             });
-        let battlefield_creatures =
-            TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::InZone {
-                zone: Zone::Battlefield,
-            }]));
-        install_statics(
+        printed_permanent_from_oracle(
             &mut state,
-            source,
-            vec![StaticDefinition::continuous()
-                .affected(battlefield_creatures)
-                .modifications(vec![ContinuousModification::AddKeyword {
-                    keyword: Keyword::Flying,
-                }])],
+            "Levitation",
+            LEVITATION_ORACLE,
+            &["Enchantment"],
+            &[],
+            CoreType::Enchantment,
         );
         full_pass(&mut state);
         assert!(state.objects[&stickered].has_keyword(&Keyword::Flying));

@@ -3034,6 +3034,10 @@ pub(super) fn resolve_with_arrivals(
             }
         }
     }
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        members.iter().map(|member| member.object_id),
+    );
     for (i, member) in members.iter().enumerate() {
         let obj_id = &member.object_id;
         if dest_zone == Zone::Exile {
@@ -3090,6 +3094,7 @@ pub(super) fn resolve_with_arrivals(
             &ctx,
             member,
             owner,
+            true,
             logical_zone_change_group.announced_members(),
             events,
         ) {
@@ -3624,8 +3629,17 @@ pub(crate) fn process_one_zone_move(
     // so a paused attacking entry is seated by a seat frame parked at the
     // boundary captured here, before the move's operation pushes a frame.
     let attack_seat = crate::game::zone_pipeline::PausedEntryAttackSeat::seat_frame(state);
-    process_one_zone_move_with_attack_seat(state, ctx, member, attack_seat, None, &[], events)
-        .into_zone_move_result()
+    process_one_zone_move_with_attack_seat(
+        state,
+        ctx,
+        member,
+        attack_seat,
+        None,
+        false,
+        &[],
+        events,
+    )
+    .into_zone_move_result()
 }
 
 /// CR 730.3 + CR 603.10a: the announcing owner of one ChangeZone-family
@@ -3642,6 +3656,7 @@ pub(crate) fn change_zone_member_owner(
         population_devour_snapshot: None,
         approved_post_replacement: None,
         inherited_arrangements: Vec::new(),
+        exit_layers_prepared: false,
     })
 }
 
@@ -3653,12 +3668,16 @@ pub(crate) fn change_zone_member_owner(
 /// logical owner of a change, and the member is delivered with that change's
 /// prospective `entrants` published, which the caller collected once before its
 /// loop (`zone_pipeline::SimultaneousEntrants`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn process_one_zone_move_with_terminal(
     state: &mut GameState,
     entrants: &mut crate::game::zone_pipeline::SimultaneousEntrants,
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
+    // CR 400.7 + CR 613.1f: the caller already flushed the real layers once for
+    // this instruction's member group.
+    exit_layers_prepared: bool,
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::ZoneMoveTerminalResult {
@@ -3669,18 +3688,21 @@ pub(crate) fn process_one_zone_move_with_terminal(
             member,
             crate::game::zone_pipeline::PausedEntryAttackSeat::ResumingOwner,
             owner,
+            exit_layers_prepared,
             event_members,
             events,
         )
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn process_one_zone_move_with_attack_seat(
     state: &mut GameState,
     ctx: &ChangeZoneIterationCtx,
     member: &ChangeZoneMemberEntry,
     attack_seat: crate::game::zone_pipeline::PausedEntryAttackSeat,
     owner: Option<crate::game::zone_pipeline::MemberDeliveryOwner>,
+    exit_layers_prepared: bool,
     // CR 614.4 + CR 614.12: the announced members of the entry event this member belongs to
     // (`LogicalZoneChangeGroup::announced_members`).
     event_members: &[ObjectIncarnationRef],
@@ -3746,6 +3768,7 @@ fn process_one_zone_move_with_attack_seat(
             ownership_actor: Some(ctx.controller),
         },
         owner,
+        exit_layers_prepared,
         events,
     );
 
@@ -5320,6 +5343,10 @@ pub(super) fn resolve_all_with_arrivals(
             }
         }
     }
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        matching.iter().copied(),
+    );
     for (i, obj_id) in matching.iter().enumerate() {
         let obj_id = *obj_id;
         let member_entry = &member_entries[i];
@@ -5390,6 +5417,7 @@ pub(super) fn resolve_all_with_arrivals(
                     ownership_actor: Some(ability.controller),
                 },
                 owner,
+                true,
                 events,
             )
         }) {
@@ -6634,6 +6662,7 @@ mod tests {
             &ctx,
             &member,
             None,
+            false,
             group.announced_members(),
             &mut Vec::new(),
         );

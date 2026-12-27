@@ -2628,6 +2628,7 @@ fn handle_replacement_choice_inner(
                 population_devour_snapshot: None,
                 approved_post_replacement: None,
                 inherited_arrangements: Vec::new(),
+                exit_layers_prepared: false,
             })
     });
     let parked_spell_report = state

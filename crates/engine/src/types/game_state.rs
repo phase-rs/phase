@@ -17510,33 +17510,6 @@ impl GameState {
         }
     }
 
-    /// Every live [`PendingCast`], including casts parked in the nested
-    /// trigger-order and payment-transaction resume carriers outside the typed
-    /// owners.
-    pub(crate) fn live_pending_casts(&self) -> Vec<&PendingCast> {
-        let mut casts: Vec<&PendingCast> = self
-            .live_pending_cast_owners()
-            .into_iter()
-            .filter_map(|owner| self.pending_cast_at(owner))
-            .collect();
-        if let Some(pending) = self
-            .pending_trigger_order
-            .as_ref()
-            .and_then(|order| order.resume_after_ordering.as_deref())
-            .and_then(WaitingFor::pending_cast_ref)
-        {
-            casts.push(pending);
-        }
-        if let Some(pending) = self
-            .payment_transaction
-            .as_deref()
-            .and_then(|transaction| transaction.base_waiting_for.pending_cast_ref())
-        {
-            casts.push(pending);
-        }
-        casts
-    }
-
     /// Every typed owner currently holding a live [`PendingCast`], in custody
     /// precedence order.
     pub(crate) fn live_pending_cast_owners(&self) -> Vec<PendingCastOwner> {

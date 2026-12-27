@@ -16,6 +16,7 @@ use crate::support::shared_card_db;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -2075,7 +2076,7 @@ fn yixlid_jailer_leaving_and_stripped_skullbriar_move_keep_counters_and_lki() {
         );
     }
 
-    runner.cast(farewell).modes(&[1, 3]).resolve();
+    let outcome = runner.cast(farewell).modes(&[1, 3]).resolve();
     assert_eq!(runner.state().objects[&jailer].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
     let exiled = &runner.state().objects[&skullbriar];
@@ -2096,6 +2097,20 @@ fn yixlid_jailer_leaving_and_stripped_skullbriar_move_keep_counters_and_lki() {
     assert!(
         lki.keywords.contains(&Keyword::Haste),
         "CR 608.2h: LKI must capture the restored printed keyword after Jailer leaves"
+    );
+    let zone_record = outcome
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == skullbriar => Some(record),
+            _ => None,
+        })
+        .expect("Farewell emits Skullbriar's ZoneChanged event");
+    assert_eq!(
+        zone_record.keywords, lki.keywords,
+        "CR 608.2h: the zone-change record and LKI must agree on the keywords seen at exit"
     );
 }
 
@@ -2146,7 +2161,7 @@ fn yixlid_jailer_active_stripped_skullbriar_move_loses_counters_and_lki_keyword(
         assert!(!object.has_keyword(&Keyword::Haste));
     }
 
-    runner.cast(farewell).modes(&[3]).resolve();
+    let outcome = runner.cast(farewell).modes(&[3]).resolve();
     assert_eq!(runner.state().objects[&jailer].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
     let exiled = &runner.state().objects[&skullbriar];
@@ -2167,6 +2182,150 @@ fn yixlid_jailer_active_stripped_skullbriar_move_loses_counters_and_lki_keyword(
     assert!(
         !lki.keywords.contains(&Keyword::Haste),
         "CR 608.2h: LKI must record the stripped from-zone keywords while Jailer remains active"
+    );
+    let zone_record = outcome
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == skullbriar => Some(record),
+            _ => None,
+        })
+        .expect("Farewell emits Skullbriar's ZoneChanged event");
+    assert_eq!(
+        zone_record.keywords, lki.keywords,
+        "CR 608.2h: the zone-change record and LKI must agree on stripped keywords too"
+    );
+}
+
+/// CR 400.7 + CR 613.1f: one Farewell graveyard mode exiles every tracked
+/// graveyard card together. The live layers are flushed once for the group,
+/// not once per card, so the full-pass count is independent of N.
+fn farewell_graveyard_full_layer_passes(graveyard_cards: usize) -> u64 {
+    let db = shared_card_db().expect("layer-pass fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let graveyard: Vec<_> = (0..graveyard_cards)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+        .collect();
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    for card in &graveyard {
+        assert!(
+            runner.state().attribution[card]
+                .by_layer
+                .contains_key(&Layer::Ability),
+            "reach guard: a live Layer-6 effect reached the graveyard card"
+        );
+        assert!(
+            runner.state().objects[card]
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach granted escape before the mass exile"
+        );
+    }
+
+    let committed = runner.cast(farewell).modes(&[3]).commit();
+    perf_counters::reset();
+    let _outcome = committed.resolve();
+    for card in &graveyard {
+        assert_eq!(
+            runner.state().objects[card].zone,
+            Zone::Exile,
+            "Farewell's graveyard mode exiles every tracked card"
+        );
+    }
+    perf_counters::snapshot().layers_full_eval
+}
+
+/// CR 400.7 + CR 613.1f: exiling N tracked graveyard cards in one instruction
+/// costs a constant number of full layer passes, not two per card.
+#[test]
+fn exiling_many_tracked_graveyard_cards_uses_constant_full_layer_passes() {
+    let small = farewell_graveyard_full_layer_passes(2);
+    let large = farewell_graveyard_full_layer_passes(8);
+    assert_eq!(
+        small, large,
+        "one mass graveyard exile must use the same full-pass count for 2 and 8 tracked cards"
+    );
+    assert!(
+        small <= 4,
+        "the constant mass-exile cost should stay bounded, got {small} full passes"
+    );
+}
+
+/// CR 400.7 + CR 613.1f: Treasure Cruise's delve cost exiles `graveyard_cards`
+/// tracked graveyard cards in one cost group. Its {7}{U} cost caps one delve at
+/// seven generic mana, so 2 and 7 are the small and large tracked groups.
+fn delve_cost_full_layer_passes(graveyard_cards: usize) -> u64 {
+    let db = shared_card_db().expect("layer-pass fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let graveyard: Vec<_> = (0..graveyard_cards)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+        .collect();
+    let cruise = scenario.add_real_card(P0, "Treasure Cruise", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&vec![ManaType::Blue; 8 - graveyard_cards]));
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    for card in &graveyard {
+        assert!(
+            runner.state().attribution[card]
+                .by_layer
+                .contains_key(&Layer::Ability),
+            "reach guard: a live Layer-6 effect reached the graveyard card"
+        );
+        assert!(
+            runner.state().objects[card]
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach granted escape before the delve payment"
+        );
+    }
+
+    perf_counters::reset();
+    let committed = runner.cast(cruise).delve_with(&graveyard).commit();
+    for card in &graveyard {
+        assert_eq!(
+            committed.state().objects[card].zone,
+            Zone::Exile,
+            "Treasure Cruise's delve cost exiles every selected tracked card"
+        );
+    }
+    assert_eq!(committed.state().objects[&cruise].zone, Zone::Stack);
+    let full_passes = perf_counters::snapshot().layers_full_eval;
+    drop(committed);
+    full_passes
+}
+
+#[test]
+fn paying_a_multi_card_delve_cost_uses_constant_full_layer_passes() {
+    let small = delve_cost_full_layer_passes(2);
+    let large = delve_cost_full_layer_passes(7);
+    assert_eq!(
+        small, large,
+        "one multi-card delve cost must use the same full-pass count for 2 and 7 tracked cards"
+    );
+    assert!(
+        small <= 4,
+        "the constant delve cost should stay bounded, got {small} full passes"
     );
 }
 
@@ -2918,7 +3077,14 @@ fn cast_prohibition_restore_current_spell_authority_and_exact_definition_isolati
                             };
                             *card_id = CardId(card_id.0 + 1000);
                         }
-                        Some("zone") => state.objects.get_mut(&proxy).unwrap().zone = Zone::Hand,
+                        Some("zone") => {
+                            // A real zone change ends the cast announcement with the
+                            // old object; without that clear, an announced card in
+                            // its origin zone is still the spell being cast.
+                            let object = state.objects.get_mut(&proxy).unwrap();
+                            object.zone = Zone::Hand;
+                            object.spell_announcement = None;
+                        }
                         Some("phantom") => {
                             state.stack.clear();
                             state.resolving_stack_entry = None;

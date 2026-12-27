@@ -1280,7 +1280,7 @@ mod tests {
     /// same Clean-lattice fixture without a sticker still answers `false`.
     #[test]
     fn cast_source_carrying_an_ability_sticker_falls_open() {
-        use crate::types::stickers::{AppliedSticker, StickerKind, StickerLocator};
+        use crate::types::stickers::{AppliedSticker, StickerLocator};
         let (mut state, spell) = guard_fixture(vec![]);
         assert!(
             !guard_answer(&state, spell),

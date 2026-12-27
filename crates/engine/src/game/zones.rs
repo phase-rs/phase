@@ -124,12 +124,12 @@ pub(super) fn copy_of_card_outside_battlefield_and_stack(
 ///    `active_zones` check added here.
 ///
 /// 2. Layer-6 ability removal and grants now run through the layer pass on
-///    tracked off-battlefield recipients (`layers.rs`), and the exit refresh
-///    (`layers::refresh_remote_ability_recipient_for_exit`) re-derives that
-///    from-zone state from the effects active at exit before this helper reads
-///    it. Retain limitation 1 (`active_zones`); any remaining stale-layer
-///    timing risk belongs beside that gate rather than a future Layer-6
-///    prerequisite.
+///    tracked off-battlefield recipients (`layers.rs`), and a zone-exit group
+///    flushes those real recipients once
+///    (`layers::flush_remote_ability_recipients_before_zone_exit`) before this
+///    helper reads the from-zone state. Retain limitation 1 (`active_zones`);
+///    any remaining stale-layer timing risk belongs beside that gate rather
+///    than a future Layer-6 prerequisite.
 fn counters_persist_on_move(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -310,6 +310,9 @@ pub(crate) fn apply_raw_zone_exit_cleanup(
     to: Zone,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
 ) {
+    if from != to {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
     let occurrence = state
         .objects
         .get(&object_id)
@@ -470,15 +473,6 @@ fn apply_zone_exit_cleanup(
         .expect("zone-exit cleanup must reference a live object");
     clear_exert_history_on_zone_change(state, object_id, from, to);
 
-    // CR 400.7 + CR 113.6b + CR 608.2h + CR 613.1f: re-derive a tracked-zone
-    // remote Layer-6 recipient's live ability state from the effects active at
-    // exit before the exit snapshot reads its keywords/characteristics. The
-    // later zone-exit pass retires the cache entry and applies the destination
-    // baseline plus retained ability stickers after any face restoration.
-    if from != to {
-        crate::game::layers::refresh_remote_ability_recipient_for_exit(state, object_id);
-    }
-
     // CR 608.2h + CR 109.4: record characteristics (including controller)
     // before normal exit cleanup. If a counter or fizzle had to restore the
     // normal face before zone delivery, it already captured this incarnation
@@ -559,14 +553,6 @@ pub(crate) fn finish_object_departure(
     from: Zone,
     to: Zone,
 ) {
-    // CR 400.7 + CR 113.6b + CR 613.1f: from-zone consumers (for example
-    // `counters_persist_on_move`) must read the live ability state derived from
-    // the effects active at exit, not a stale pre-pass list. The cache entry
-    // remains for the post-face destination reset and sticker reapplication at
-    // the end of this function.
-    if from != to {
-        crate::game::layers::refresh_remote_ability_recipient_for_exit(state, object_id);
-    }
     reset_departing_object(state, object_id, from, to);
     if from == Zone::Battlefield && to != Zone::Battlefield {
         // CR 611.2b + CR 400.7: the source leaving, or the host leaving and
@@ -1901,7 +1887,7 @@ pub fn move_to_zone(
     to: Zone,
     events: &mut Vec<GameEvent>,
 ) {
-    move_to_zone_with_entry_flags(state, object_id, to, events, false, None, None);
+    move_to_zone_with_entry_flags(state, object_id, to, events, false, None, None, false);
 }
 
 /// CR 400.7: Move an object to a new zone. An object that moves to a new zone becomes a new object.
@@ -1940,7 +1926,11 @@ pub fn move_to_zone(
 ///
 /// `receiver` (see `zone_pipeline::entry_receiver`) takes effect on every
 /// destination but the command zone, so a CR 717.6 redirect never rebinds
-/// ownership.
+/// ownership. `exit_layers_prepared` is true only when the caller already
+/// flushed tracked departing recipients once for a whole zone-change group;
+/// a single move leaves it false so it brings the real layers up to date
+/// before snapshotting the zone-change record and LKI.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_to_zone_with_entry_flags(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1949,6 +1939,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     enter_transformed: bool,
     receiver: Option<PlayerId>,
     merged_departure: Option<ObjectIncarnationRef>,
+    exit_layers_prepared: bool,
 ) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // or come back onto the battlefield — "if such a token would change zones, it
@@ -2067,6 +2058,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
     } else {
         to = boss_hand_redirect_destination(state, owner, to);
     }
+    if from != to && !exit_layers_prepared {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
+    let obj = state.objects.get(&object_id).expect("object exists");
     // CR 400.7 + CR 611.3a: a static may depend on an object's membership in
     // either the leaving or destination zone through its recipient filter,
     // condition, or dynamic quantity. Query before the move and repeat below
@@ -4103,6 +4098,16 @@ pub fn move_to_library_at_index(
     index: Option<usize>,
     events: &mut Vec<GameEvent>,
 ) {
+    move_to_library_at_index_with_exit_layers(state, object_id, index, events, false);
+}
+
+pub(crate) fn move_to_library_at_index_with_exit_layers(
+    state: &mut GameState,
+    object_id: ObjectId,
+    index: Option<usize>,
+    events: &mut Vec<GameEvent>,
+    exit_layers_prepared: bool,
+) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // (Horde-deck tokens exempt — boss-deck loops move them by design).
     if state
@@ -4121,6 +4126,10 @@ pub fn move_to_library_at_index(
         return;
     }
 
+    if !exit_layers_prepared {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
+    let obj = state.objects.get(&object_id).expect("object exists");
     let unattached_from = state.objects.get(&object_id).and_then(|obj| {
         obj.attached_to
             .map(super::effects::attach::target_ref_from_attach_target)
@@ -8085,6 +8094,7 @@ mod tests {
             true,
             None,
             None,
+            false,
         );
 
         assert_eq!(
@@ -8203,6 +8213,7 @@ mod tests {
             true,
             None,
             None,
+            false,
         );
 
         assert_eq!(
