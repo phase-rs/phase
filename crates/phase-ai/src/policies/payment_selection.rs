@@ -477,7 +477,8 @@ fn payment_cost(
         },
         PayCostKind::RemoveCounter { .. } => permanent_board_value(state, obj_id, penalties) * 0.5,
         // CR 122.1a: a -1/-1 counter costs the chosen creature what the same Blight
-        // would (Lethal Sting). No printed cost puts another kind on a permanent.
+        // would (Lethal Sting). No printed cost that reaches this prompt, where the payer
+        // chooses a permanent they control, uses another kind.
         PayCostKind::PutCounters {
             counter_type,
             count,
