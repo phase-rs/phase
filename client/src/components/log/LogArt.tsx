@@ -48,13 +48,13 @@ function frameColor(colors: string[]): string {
   return FRAME_COLORS[colors[0]] ?? NO_COLOR;
 }
 
-function ArtImage({ name, faceIndex, token, onError }: Pick<LogArtCard, "name" | "faceIndex"> & {
+function ArtImage({ name, faceIndex, faceName, token, onError }: Pick<LogArtCard, "name" | "faceIndex" | "faceName"> & {
   token?: TokenImageRef;
   onError: () => void;
 }) {
   const { src } = useCardImage(name, token
     ? { size: "art_crop", faceIndex, isToken: true, tokenImageRef: token, exactTokenImage: true }
-    : { size: "art_crop", faceIndex });
+    : { size: "art_crop", faceIndex, faceName });
   return src ? (
     <img src={src} alt="" draggable={false} onError={onError} className="h-full w-full object-cover" />
   ) : null;
@@ -155,7 +155,7 @@ function LogArtTile({ name, token }: { name: string; token?: TokenImageRef }) {
     >
       {token
         ? tokenFace !== undefined && <ArtImage name={name} faceIndex={tokenFace} token={token} onError={showText} />
-        : card && <ArtImage name={card.name} faceIndex={card.faceIndex} onError={showText} />}
+        : card && <ArtImage name={card.name} faceIndex={card.faceIndex} faceName={card.faceName} onError={showText} />}
     </span>
   );
 }

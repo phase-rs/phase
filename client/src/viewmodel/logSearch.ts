@@ -48,8 +48,7 @@ export function filterLogEntries(
   if (!q) return entries.filter(matchesScope);
 
   const matchesQuery = (entry: GameLogEntry) => {
-    const shown = opts.boardNames ? segmentsToPlainText(entry.segments, opts.boardNames) : "";
-    const haystack = `${entry.category} ${segmentsToPlainText(entry.segments)}\n${shown}`.toLowerCase();
+    const haystack = `${entry.category} ${segmentsToPlainText(entry.segments, opts.boardNames)}`.toLowerCase();
     return haystack.includes(q);
   };
   const filtered: GameLogEntry[] = [];

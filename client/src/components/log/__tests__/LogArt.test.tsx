@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameLogEntry, LogSegment, TokenImageRef } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useConnectivityStore } from "../../../stores/connectivityStore.ts";
-import { loadScryfallData } from "../../../services/scryfall.ts";
+import { loadScryfallData, type LogArtCard } from "../../../services/scryfall.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildFormatConfig, buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { LogDividerRow } from "../LogDividerRow.tsx";
@@ -14,7 +14,7 @@ import { filterLogEntries } from "../../../viewmodel/logSearch.ts";
 import { setSyntheticViewerName } from "../../../viewmodel/playerNames.ts";
 
 const images = vi.hoisted(() => vi.fn());
-const known = vi.hoisted(() => new Map<string, { name: string; faceIndex: number; colors: string[] }>());
+const known = vi.hoisted(() => new Map<string, LogArtCard>());
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: (name: string, options: { faceIndex: number; size: string }) => {
@@ -55,7 +55,7 @@ describe("log row art", () => {
     known.clear();
     known.set("Lightning Bolt", { name: "Lightning Bolt", faceIndex: 0, colors: ["R"] });
     known.set("Island", { name: "Island", faceIndex: 0, colors: [] });
-    known.set("Insectile Aberration", { name: "Delver // Insectile", faceIndex: 1, colors: ["U"] });
+    known.set("Insectile Aberration", { name: "Delver // Insectile", faceIndex: 1, faceName: "insectile aberration", colors: ["U"] });
   });
   afterEach(() => {
     cleanup();
@@ -140,7 +140,7 @@ describe("log row art", () => {
   it("asks for a back face by that face", async () => {
     const { container } = render(<LogEntry entry={entry([card("Insectile Aberration")])} />);
     await waitFor(() => expect(art(container)?.querySelector("img")).toHaveAttribute("src", "Delver // Insectile-1.jpg"));
-    expect(images).toHaveBeenCalledWith("Delver // Insectile", { size: "art_crop", faceIndex: 1 });
+    expect(images).toHaveBeenCalledWith("Delver // Insectile", { size: "art_crop", faceIndex: 1, faceName: "insectile aberration" });
   });
 
   it("keeps a plain tile and looks up no image for a name it cannot place", async () => {
@@ -188,10 +188,14 @@ describe("joined rows", () => {
 });
 
 describe("log turn heading", () => {
-  beforeEach(() => useGameStore.setState({ gameState: buildGameState() }));
+  beforeEach(() => {
+    useGameStore.setState({ gameState: buildGameState() });
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Ann"], [1, "Sorin"]]) });
+  });
   afterEach(() => {
     cleanup();
     useGameStore.getState().reset();
+    useMultiplayerStore.setState({ playerNames: new Map() });
   });
 
   it("keeps the phase the heading was merged with", () => {

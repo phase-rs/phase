@@ -314,7 +314,7 @@ describe("GameLogPanel", () => {
     expect(screen.queryByText("No matching events")).not.toBeInTheDocument();
   });
 
-  it("keeps an engine-authored active player in a coalesced timeline divider", () => {
+  it("keeps the active seat and uses its board name in a coalesced timeline divider", () => {
     useGameStore.setState({
       logHistory: [
         entry(0, "", {
@@ -340,7 +340,7 @@ describe("GameLogPanel", () => {
     });
     render(<GameLogPanel />);
 
-    const heading = screen.getByRole("heading", { name: "Chandra Turn 2" });
+    const heading = screen.getByRole("heading", { name: "Opp 2 Turn 2" });
     expect(heading.closest("[data-boundary]")).toHaveAttribute("data-boundary", "Turn");
   });
 
@@ -854,6 +854,45 @@ describe("GameLogPanel", () => {
       await user.click(screen.getByRole("button", { name: "Copy 1 filtered log entry" }));
 
       expect(writeText).toHaveBeenCalledWith("Turn 1 · Main Phase 1 · Stack: You copies Legitimate Businessperson");
+      expect(await screen.findByText("Log copied to clipboard")).toBeInTheDocument();
+    } finally {
+      useMultiplayerStore.setState({ playerNames: names });
+    }
+  });
+
+  it.each([
+    [`${"W".repeat(63)}\u202e\u202cHidden`, `${"W".repeat(63)}…`, "Hidden"],
+    ["\u200b\u202e\u202c", "Opp 2", "Engine name"],
+  ])("uses the board display name in rows, headings, search and copy", async (raw, shown, hidden) => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    const names = useMultiplayerStore.getState().playerNames;
+    const actor = { type: "PlayerName", value: { player_id: 1, name: "Engine name" } } as const;
+    useMultiplayerStore.setState({ playerNames: new Map([[1, raw]]) });
+    useGameStore.setState({ gameMode: "online", logHistory: [
+      entry(0, "", {
+        phase: "Untap", category: "Turn", segments: [actor],
+        presentation: { importance: "Context", tone: "Neutral", boundary: "Turn", visibility: "Public" },
+      }),
+      entry(1, "", { segments: [actor, { type: "Text", value: " casts a spell" }] }),
+    ] });
+    try {
+      render(<GameLogPanel />);
+      expect(screen.getByRole("heading", { name: `${shown} Turn 1` })).toBeInTheDocument();
+      expect(screen.getByText("casts a spell").closest('[role="listitem"]')).toHaveTextContent(`${shown} casts a spell`);
+
+      await user.click(screen.getByRole("button", { name: "Search game log" }));
+      const search = screen.getByRole("searchbox");
+      fireEvent.change(search, { target: { value: hidden } });
+      expect(screen.getByText("No matching events")).toBeInTheDocument();
+      fireEvent.change(search, { target: { value: `${shown} casts` } });
+      expect(screen.getByText("casts a spell")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Log options" }));
+      await user.click(screen.getByRole("button", { name: "Copy 2 filtered log entries" }));
+      expect(writeText).toHaveBeenCalledWith(
+        `Turn 1 · Untap · Turn: ${shown}\nTurn 1 · Main Phase 1 · Stack: ${shown} casts a spell`,
+      );
       expect(await screen.findByText("Log copied to clipboard")).toBeInTheDocument();
     } finally {
       useMultiplayerStore.setState({ playerNames: names });

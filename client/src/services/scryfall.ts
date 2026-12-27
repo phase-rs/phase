@@ -1482,6 +1482,8 @@ export interface LogArtCard {
   /** A name the image lookup resolves: the data has no key for a back face. */
   name: string;
   faceIndex: number;
+  /** Installed semantic art lookup keys on the face name as well as the card. */
+  faceName?: string;
   colors: string[];
 }
 
@@ -1502,7 +1504,8 @@ export function logArtCard(cardName: string): LogArtCard | null {
   if (!entry || entry.layout === "front_card") return null;
   const token = scryfallDataResolved?.[`token:${name}`];
   if (token && token.type_line !== `Token ${entry.type_line}`) return null;
-  return { name: entry.name, faceIndex: Math.max(0, entry.face_names.indexOf(name)), colors: entry.colors };
+  const faceIndex = Math.max(0, entry.face_names.indexOf(name));
+  return { name: entry.name, faceIndex, faceName: entry.face_names[faceIndex], colors: entry.colors };
 }
 
 let faceIndexCache: { data: ScryfallDataMap; names: Map<string, ScryfallDataEntry | null> } | null = null;

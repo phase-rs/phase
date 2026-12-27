@@ -44,7 +44,7 @@ function listEndVisible(body: HTMLDivElement | null, panel: HTMLElement | null):
 }
 
 export function GameLogPanel() {
-  const { t } = useTranslation("game");
+  const { t, i18n } = useTranslation("game");
   const logHistory = useGameStore((s) => s.logHistory ?? EMPTY_LOG);
   const logPanelLastChoice = usePreferencesStore((s) => s.logPanelLastChoice);
   const isGameOver = useGameStore((s) => s.gameState?.waiting_for?.type === "GameOver");
@@ -101,7 +101,8 @@ export function GameLogPanel() {
         turn: turnFilter,
         boardNames,
       }),
-    [presentationFiltered, searchQuery, turnFilter, boardNames],
+    // A language change can rename a seat that uses the translated fallback.
+    [presentationFiltered, searchQuery, turnFilter, boardNames, i18n.language],
   );
   // The last thing that happened in this view, whatever a search leaves showing.
   const newestSeq = useMemo(
