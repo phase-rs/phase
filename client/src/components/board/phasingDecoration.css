@@ -1,0 +1,33 @@
+@property --permanent-phasing-progress {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+@keyframes permanent-phasing-sweep {
+  from { --permanent-phasing-progress: 0%; }
+  to { --permanent-phasing-progress: 100%; }
+}
+
+.permanent-phasing-sweep {
+  --permanent-phasing-progress: 0%;
+  animation-name: permanent-phasing-sweep;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+.permanent-phasing-sweep[data-phasing-sweep="out"] [data-phasing-tint] {
+  clip-path: inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0);
+}
+
+.permanent-phasing-sweep[data-phasing-sweep="in"] [data-phasing-tint] {
+  clip-path: inset(var(--permanent-phasing-progress) 0 0 0);
+}
+
+.permanent-phasing-line {
+  top: var(--permanent-phasing-progress);
+  height: 3px;
+  transform: translateY(-50%);
+  background: #e0f2fe;
+  box-shadow: 0 0 5px 2px #38bdf8, 0 0 12px 3px #2563eb;
+}

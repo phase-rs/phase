@@ -54,6 +54,9 @@ const NON_VISUAL_EVENTS = new Set([
   "CardsDrawn",
   "PermanentTapped",
   "PermanentUntapped",
+  // Phasing sweeps are live-card decorations and never delay publication.
+  "PermanentPhasedOut",
+  "PermanentPhasedIn",
   "StackPushed",
   "StackResolved",
   // CR 701.17a: the paired ZoneChanged already animates the card leaving the

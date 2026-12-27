@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useState } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { TURN_BANNER_FADE_MS } from "../../animation/types";
 import { usePlayerId } from "../../hooks/usePlayerId";
 import { useGameStore } from "../../stores/gameStore";
 import { useUiStore } from "../../stores/uiStore";
@@ -118,7 +119,7 @@ export function TurnBanner() {
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.25 }}
+          transition={{ duration: TURN_BANNER_FADE_MS / 1000 }}
         >
           {/* Dark overlay */}
           <motion.div

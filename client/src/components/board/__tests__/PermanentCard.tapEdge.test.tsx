@@ -5,13 +5,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
+import { PHASING_SWEEP_MS } from "../../../animation/phasingCues.ts";
+import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
+import { TURN_BANNER_FADE_MS } from "../../../animation/types.ts";
+import { processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildLegalActionsResult } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
 import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
@@ -171,6 +175,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  cancelPresentationTails();
+  useUiStore.getState().resetTurnBanner();
   useGameStore.getState().reset();
   useAnimationStore.setState({ veiledObjectIds: new Set() });
   usePreferencesStore.setState(usePreferencesStore.getInitialState());
@@ -181,6 +187,66 @@ afterEach(() => {
 });
 
 describe("PermanentCard tap edges", () => {
+  it("publishes the untapped card immediately but turns it only after the phase-in line passes", async () => {
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
+    const phased = gameObjectFactory.land().onBattlefield().withId(7).tapped()
+      .params({ incarnation: 1, phase_status: { status: "PhasedOut", cause: "Directly" } }).build();
+    publish([phased], []);
+    const { container } = render(<PermanentCard objectId={7} />);
+    const card = container.querySelector('[data-permanent-card="7"]');
+    const post = gameStateFactory.withObjects({
+      ...phased, tapped: false, phase_status: { status: "PhasedIn" },
+    }).build();
+    act(() => useUiStore.setState({ showTurnBanner: true }));
+
+    await act(async () => {
+      await processRemoteUpdate({
+        state: post, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      }, [
+        { type: "PermanentPhasedIn", data: { object_id: 7 } },
+        { type: "PermanentUntapped", data: { object_id: 7 } },
+      ]);
+    });
+    expect(useGameStore.getState().gameState?.objects[7].tapped).toBe(false);
+    expect(container.querySelector('[data-permanent-card="7"]')).toBe(card);
+    expect(drawn.card.animate).toMatchObject({ rotate: 90, opacity: 0.7 });
+    expect(card?.querySelector("[data-phasing-sweep]")).toBeNull();
+
+    act(() => {
+      useUiStore.setState({ showTurnBanner: false });
+      vi.advanceTimersByTime(TURN_BANNER_FADE_MS);
+    });
+    expect(card?.querySelector("[data-phasing-sweep='in']")).not.toBeNull();
+    expect(drawn.card.animate).toMatchObject({ rotate: 90, opacity: 1 });
+    expect(drawn.turns).toHaveLength(0);
+
+    act(() => { vi.advanceTimersByTime(PHASING_SWEEP_MS); });
+    expect(card?.querySelector("[data-phasing-sweep]")).toBeNull();
+    expect(drawn.turns.at(-1)?.rotate).toEqual([null, -5, 0]);
+  });
+
+  it("paints a line inside each drawn permanent, including the attachment peek but not the other attachment", async () => {
+    const host = gameObjectFactory.land().onBattlefield().withId(7).params({ attachments: [8, 9] }).build();
+    const attachment = (id: number) => gameObjectFactory.artifact().onBattlefield().withId(id)
+      .params({ attached_to: { type: "Object", data: 7 } }).build();
+    const objects = [host, attachment(8), attachment(9)];
+    publish(objects, []);
+    const { container } = render(<PermanentCard objectId={7} />);
+
+    await act(async () => {
+      const post = gameStateFactory.withObjects(...objects.map((object): GameObject => ({
+        ...object, phase_status: { status: "PhasedOut", cause: object.id === 7 ? "Directly" : "Indirectly" },
+      }))).build();
+      await processRemoteUpdate({
+        state: post, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+      }, objects.map(({ id }) => ({ type: "PermanentPhasedOut", data: { object_id: id, indirect: id !== 7 } })));
+    });
+    const owners = Array.from(container.querySelectorAll("[data-phasing-sweep='out']"), (sweep) =>
+      sweep.closest("[data-permanent-card]")?.getAttribute("data-permanent-card"));
+    expect(owners.sort()).toEqual(["7", "8"]);
+    expect(container.querySelector('[data-permanent-card="9"]')).toBeNull();
+  });
+
   it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {
     usePreferencesStore.setState({ tapRotation });
     const angle = tapRotation === "classic" ? 90 : 8;
