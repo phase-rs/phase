@@ -964,7 +964,8 @@
     "statOther": "Autre",
     "compactHud": "HUD d'adversaire compact. Réduit chaque adversaire à une seule ligne fine (nom + points de vie) ; touchez un adversaire pour afficher tout son champ de bataille.",
     "expandHud": "Développer le HUD d'adversaire. Affiche la main et le détail du champ de bataille de chaque adversaire.",
-    "enemy": "Ennemi"
+    "enemy": "Ennemi",
+    "emperor": "Empereur"
   },
   "combat": {
     "band": "Bande",
@@ -1447,7 +1448,8 @@
       "subtitleChoose": "Choisissez une capacité à activer",
       "unlockThisDoor": "Déverrouiller cette porte",
       "unlockHalf": "Déverrouiller {{name}}",
-      "unlockHalfWithCost": "Déverrouiller {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Déverrouiller {{name}} ({{cost}})",
+      "deployCreature": "Déployer pour le joueur {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Engager pour du mana",

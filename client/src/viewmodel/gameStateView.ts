@@ -170,6 +170,34 @@ export function isStarAllySeat(
 }
 
 /**
+ * CR 809.2: Whether `seat` is an Emperor seat (middle seat of each 3-player
+ * team: `seat % 3 === 1`).
+ */
+export function isEmperorSeat(
+  gameState: GameState | null,
+  seat: PlayerId,
+): boolean {
+  if (!gameState || gameState.format_config?.format !== "Emperor") return false;
+  return seat % 3 === 1;
+}
+
+/**
+ * CR 809.1 / CR 809.7: Whether `b` is a teammate of `a` in an Emperor game
+ * (`team_based` is `false` because Emperor resources are unshared, so team
+ * membership reads `derived.teammates` directly).
+ */
+export function isEmperorAllySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b || gameState.format_config?.format !== "Emperor") {
+    return false;
+  }
+  return gameState.derived?.teammates?.[a]?.includes(b) ?? false;
+}
+
+/**
  * Resolves the display layout without mutating the persisted raw preference.
  * Two-player games always use the focused presentation. For multiplayer,
  * `auto` selects focused on mobile and split elsewhere; explicit choices are

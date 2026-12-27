@@ -1003,7 +1003,8 @@
     "statCreatures": "クリーチャー",
     "statLands": "土地",
     "statOther": "その他",
-    "enemy": "敵"
+    "enemy": "敵",
+    "emperor": "皇帝"
   },
   "combat": {
     "band": "バンド",
@@ -1486,7 +1487,8 @@
       "subtitleChoose": "起動する能力を選択",
       "unlockThisDoor": "このドアを開放",
       "unlockHalf": "{{name}}を開放",
-      "unlockHalfWithCost": "{{name}}を開放（{{cost}}）"
+      "unlockHalfWithCost": "{{name}}を開放（{{cost}}）",
+      "deployCreature": "プレイヤー{{player}}に配備"
     },
     "manaRestrictions": {
       "tapForMana": "タップしてマナを加える",

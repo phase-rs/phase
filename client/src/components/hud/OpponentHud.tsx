@@ -32,6 +32,8 @@ import {
   getWaitingForClickTargetRefs,
   getWaitingForPlayerChoiceIds,
   isOneOnOne,
+  isEmperorAllySeat,
+  isEmperorSeat,
   isEnemySeat,
   isStarAllySeat,
   isTeammateSeat,
@@ -439,6 +441,8 @@ export function OpponentHud({
           isFocused={focusedId === opId}
           isEliminated={eliminated.includes(opId)}
           isTeammate={isTeammateSeat(gameState, playerId, opId)}
+          isEmperorAlly={isEmperorAllySeat(gameState, playerId, opId)}
+          isEmperor={isEmperorSeat(gameState, opId)}
           isEnemy={isEnemySeat(gameState, playerId, opId)}
           isStarAlly={isStarAllySeat(gameState, playerId, opId)}
           isValidTarget={validPlayerTargetIds.includes(opId)}
@@ -592,6 +596,8 @@ interface OpponentTabProps {
   isFocused: boolean;
   isEliminated: boolean;
   isTeammate: boolean;
+  isEmperorAlly: boolean;
+  isEmperor: boolean;
   isEnemy: boolean;
   isStarAlly: boolean;
   /** This opponent (the player) is a legal target right now. Drives the
@@ -631,6 +637,8 @@ function OpponentTab({
   isFocused,
   isEliminated,
   isTeammate: ally,
+  isEmperorAlly,
+  isEmperor,
   isEnemy,
   isStarAlly,
   isValidTarget,
@@ -881,13 +889,18 @@ function OpponentTab({
           {t(`phaseShortName.${phase}`)}
         </span>
       ) : null}
-      {isStarAlly ? (
+      {isStarAlly || isEmperorAlly ? (
         <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
           {t("opponentHud.ally")}
         </span>
       ) : isEnemy ? (
         <span className="shrink-0 rounded-sm border border-rose-300/50 bg-rose-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-rose-200">
           {t("opponentHud.enemy")}
+        </span>
+      ) : null}
+      {isEmperor ? (
+        <span className="shrink-0 rounded-sm border border-amber-300/50 bg-amber-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-amber-200">
+          {t("opponentHud.emperor")}
         </span>
       ) : null}
       {waitingReasonText && (

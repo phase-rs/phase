@@ -1003,7 +1003,8 @@
     "statCreatures": "Creatures",
     "statLands": "Lands",
     "statOther": "Other",
-    "enemy": "Enemy"
+    "enemy": "Enemy",
+    "emperor": "Emperor"
   },
   "combat": {
     "band": "Band",
@@ -1486,7 +1487,8 @@
       "subtitleChoose": "Choose an ability to activate",
       "unlockThisDoor": "Unlock this door",
       "unlockHalf": "Unlock {{name}}",
-      "unlockHalfWithCost": "Unlock {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Unlock {{name}} ({{cost}})",
+      "deployCreature": "Deploy to Player {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Tap for mana",

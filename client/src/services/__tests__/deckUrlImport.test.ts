@@ -270,6 +270,10 @@ const FORMAT_SHAPES: Record<BuiltInGameFormat, DeckShape> = {
   FreeformCommander: "commander",
   Dandan: "mainOnly",
   Horde: "constructed",
+  Star: "constructed",
+  ThreeHeadedGiant: "constructed",
+  FourHeadedGiant: "constructed",
+  Emperor: "constructed",
 };
 
 describe("fetchDeckFromUrl — format coverage", () => {

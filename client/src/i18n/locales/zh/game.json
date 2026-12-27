@@ -1730,7 +1730,8 @@
       "subtitleSneak": "选择要移回的攻击者（奇袭费用）",
       "unlockHalf": "解锁{{name}}",
       "unlockHalfWithCost": "解锁{{name}}（{{cost}}）",
-      "unlockThisDoor": "解锁这扇门"
+      "unlockThisDoor": "解锁这扇门",
+      "deployCreature": "部署给玩家 {{player}}"
     },
     "actions": {
       "concedeGame": "认输",
@@ -2433,7 +2434,8 @@
     "underAttack": "{{name}}正受到攻击",
     "viewBoard": "查看{{name}}的战场",
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）",
-    "enemy": "敌人"
+    "enemy": "敌人",
+    "emperor": "皇帝"
   },
   "optionalCost": {
     "choose": "选择费用",

@@ -15,6 +15,8 @@ import { getOpponentDisplayName, useMultiplayerStore } from "../../stores/multip
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import {
   getWaitingForPlayerChoiceIds,
+  isEmperorAllySeat,
+  isEmperorSeat,
   isEnemySeat,
   isStarAllySeat,
   isTeammateSeat,
@@ -80,6 +82,8 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   // perspective seat included) so both views agree in every state.
   const localPlayerId = usePerspectivePlayerId();
   const isTeammate = isTeammateSeat(gameState, localPlayerId, playerId);
+  const isEmperorAlly = isEmperorAllySeat(gameState, localPlayerId, playerId);
+  const isEmperor = isEmperorSeat(gameState, playerId);
   const isEnemy = isEnemySeat(gameState, localPlayerId, playerId);
   const isStarAlly = isStarAllySeat(gameState, localPlayerId, playerId);
   const isUnderAttack = gameState?.combat?.attackers.some(
@@ -213,13 +217,18 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
           >
             {label}
           </span>
-          {isTeammate || isStarAlly ? (
+          {isTeammate || isStarAlly || isEmperorAlly ? (
             <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
               {t("opponentHud.ally")}
             </span>
           ) : isEnemy ? (
             <span className="shrink-0 rounded-sm border border-rose-300/50 bg-rose-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-rose-200">
               {t("opponentHud.enemy")}
+            </span>
+          ) : null}
+          {isEmperor ? (
+            <span className="shrink-0 rounded-sm border border-amber-300/50 bg-amber-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-amber-200">
+              {t("opponentHud.emperor")}
             </span>
           ) : null}
           {isOnline && (

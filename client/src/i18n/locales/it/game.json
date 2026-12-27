@@ -964,7 +964,8 @@
     "statOther": "Altro",
     "compactHud": "HUD avversario compatto. Riduce ogni avversario a una singola riga sottile (nome + punti vita); tocca un avversario per visualizzare l'intero campo di battaglia.",
     "expandHud": "Espandi HUD avversario. Mostra la mano e il dettaglio del campo di battaglia di ogni avversario.",
-    "enemy": "Nemico"
+    "enemy": "Nemico",
+    "emperor": "Imperatore"
   },
   "combat": {
     "band": "Banda",
@@ -1447,7 +1448,8 @@
       "subtitleChoose": "Scegli un'abilità da attivare",
       "unlockThisDoor": "Sblocca questa porta",
       "unlockHalf": "Sblocca {{name}}",
-      "unlockHalfWithCost": "Sblocca {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Sblocca {{name}} ({{cost}})",
+      "deployCreature": "Schiera per il giocatore {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Tappa per mana",

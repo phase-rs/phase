@@ -71,9 +71,11 @@ export function SectorAssignmentModalContent({
       subtitle={t("sectorAssignment.subtitle")}
       maxWidthClassName="max-w-2xl"
       footer={
-        <ConfirmButton onClick={handleConfirm} disabled={!allAssigned}>
-          {t("sectorAssignment.confirm")}
-        </ConfirmButton>
+        <ConfirmButton
+          onClick={handleConfirm}
+          disabled={!allAssigned}
+          label={t("sectorAssignment.confirm")}
+        />
       }
     >
       <div className="flex w-full flex-col gap-3">

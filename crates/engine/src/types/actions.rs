@@ -3189,6 +3189,7 @@ impl GameAction {
             GameAction::SaddleMount { mount_id, .. } => Some(*mount_id),
             GameAction::Transform { object_id } => Some(*object_id),
             GameAction::UnlockRoomDoor { object_id, .. } => Some(*object_id),
+            GameAction::DeployCreature { creature, .. } => Some(*creature),
             GameAction::ChooseRoomDoor { object_id, .. } => Some(*object_id),
             GameAction::PlayFaceDown { object_id, .. } => Some(*object_id),
             GameAction::TurnFaceUp { object_id, .. } => Some(*object_id),
@@ -3276,7 +3277,6 @@ impl GameAction {
             | GameAction::CommitAssistPayment { .. }
             | GameAction::ChooseBattleProtector { .. }
             | GameAction::AssignSectors { .. }
-            | GameAction::DeployCreature { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

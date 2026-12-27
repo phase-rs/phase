@@ -964,7 +964,8 @@
     "statOther": "Otros",
     "compactHud": "HUD de oponente compacto. Contrae cada oponente a una sola fila fina (nombre + vidas); toca un oponente para enfocar todo su campo de batalla.",
     "expandHud": "Expandir HUD de oponente. Muestra la mano y el desglose del campo de batalla de cada oponente.",
-    "enemy": "Enemigo"
+    "enemy": "Enemigo",
+    "emperor": "Emperador"
   },
   "combat": {
     "band": "Bandada",
@@ -1447,7 +1448,8 @@
       "subtitleChoose": "Elige una habilidad para activar",
       "unlockThisDoor": "Desbloquear esta puerta",
       "unlockHalf": "Desbloquear {{name}}",
-      "unlockHalfWithCost": "Desbloquear {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Desbloquear {{name}} ({{cost}})",
+      "deployCreature": "Desplegar para el jugador {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Girar para obtener maná",

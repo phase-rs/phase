@@ -964,7 +964,8 @@
     "statOther": "Sonstige",
     "compactHud": "Kompaktes Gegner-HUD. Reduziert jeden Gegner auf eine einzelne schmale Zeile (Name + Leben); tippe auf einen Gegner, um sein gesamtes Spielfeld anzuzeigen.",
     "expandHud": "Gegner-HUD erweitern. Zeigt die Handkarten und die Spielfeldaufschlüsselung jedes Gegners.",
-    "enemy": "Feind"
+    "enemy": "Feind",
+    "emperor": "Kaiser"
   },
   "combat": {
     "band": "Bande",
@@ -1447,7 +1448,8 @@
       "subtitleChoose": "Wähle eine zu aktivierende Fähigkeit",
       "unlockThisDoor": "Diese Tür entriegeln",
       "unlockHalf": "{{name}} entriegeln",
-      "unlockHalfWithCost": "{{name}} ({{cost}}) entriegeln"
+      "unlockHalfWithCost": "{{name}} ({{cost}}) entriegeln",
+      "deployCreature": "An Spieler {{player}} übergeben"
     },
     "manaRestrictions": {
       "tapForMana": "Für Mana tappen",

@@ -964,7 +964,8 @@
     "statCreatures": "Stwory",
     "statLands": "Ziemie",
     "statOther": "Inne",
-    "enemy": "Wróg"
+    "enemy": "Wróg",
+    "emperor": "Cesarz"
   },
   "combat": {
     "band": "Banda",
@@ -1447,7 +1448,8 @@
       "subtitleChoose": "Wybierz zdolność do aktywowania",
       "unlockThisDoor": "Odblokuj te drzwi",
       "unlockHalf": "Odblokuj {{name}}",
-      "unlockHalfWithCost": "Odblokuj {{name}} ({{cost}})"
+      "unlockHalfWithCost": "Odblokuj {{name}} ({{cost}})",
+      "deployCreature": "Rozmieść dla gracza {{player}}"
     },
     "manaRestrictions": {
       "tapForMana": "Przekręć, aby dodać manę",
