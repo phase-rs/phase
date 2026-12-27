@@ -4128,6 +4128,8 @@ fn lower_whenever_event<'a>(
         crate::parser::oracle_trigger::relative_player_scope_for_condition(condition_text);
     inner_ctx.relative_opponent_scope =
         crate::parser::oracle_trigger::relative_opponent_scope_for_condition(&trigger_def);
+    inner_ctx.plural_opponent_antecedent =
+        crate::parser::oracle_trigger::plural_opponent_antecedent_for_condition(&trigger_def);
     if strict_body {
         inner_ctx.relative_player_scope = (trigger_def.mode == TriggerMode::DamageDone)
             .then_some(ControllerRef::TriggeringPlayer);
@@ -51789,6 +51791,11 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     let own_scope = match player {
         TargetFilter::ScopedPlayer => PlayerFilter::All,
         TargetFilter::Opponent => PlayerFilter::Opponent,
+        // CR 603.2c: "each of those opponents' libraries"
+        // (`parse_event_players_library_suffix`).
+        TargetFilter::PlayerMatching { player } if **player == PlayerFilter::TriggeringPlayer => {
+            PlayerFilter::TriggeringPlayer
+        }
         // Every other owner is a real single-library reference (Controller, Player,
         // Typed{Opponent} for "target opponent's", ParentTarget, …): pass through untouched.
         _ => return,
@@ -51809,7 +51816,8 @@ fn lift_distributive_exile_top_scope(effect: &mut Effect, player_scope: &mut Opt
     }
 }
 
-/// CR 401.1: `TargetFilter::Opponent` in an `Effect::ExileTop.player` slot is a PARSE-ONLY
+/// CR 401.1: `TargetFilter::Opponent` or `TargetFilter::PlayerMatching` in an
+/// `Effect::ExileTop.player` slot is a PARSE-ONLY
 /// scope sentinel that `lift_distributive_exile_top_scope` erases unconditionally.
 /// If one ever survives, `exile_top.rs` resolves it through `resolve_player_for_context_ref`,
 /// whose `Opponent` arm falls back to `opponents(..).first()` (`game/targeting.rs`) — silently
@@ -51842,13 +51850,14 @@ pub(super) fn debug_assert_exile_top_opponent_sentinel_lifted(
                 !matches!(
                     effect,
                     Effect::ExileTop {
-                        player: TargetFilter::Opponent,
+                        player: TargetFilter::Opponent | TargetFilter::PlayerMatching { .. },
                         ..
                     }
                 ),
-                "unlifted ExileTop opponent-scope sentinel on {card_name} ({root}): \
-                 `TargetFilter::Opponent` must be erased by lift_distributive_exile_top_scope, \
-                 otherwise exile_top resolves it to a single opponent instead of each opponent"
+                "unlifted ExileTop player-scope sentinel on {card_name} ({root}): \
+                 `TargetFilter::Opponent` / `PlayerMatching` must be erased by \
+                 lift_distributive_exile_top_scope, otherwise exile_top does not visit each \
+                 player's library"
             );
             std::ops::ControlFlow::Continue(())
         });
@@ -60798,6 +60807,7 @@ fn parse_effect_chain_ir_body(
                         .then_some(ControllerRef::ScopedPlayer)
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
+            plural_opponent_antecedent: ctx.plural_opponent_antecedent,
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp

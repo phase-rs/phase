@@ -2135,6 +2135,28 @@ pub(crate) fn relative_opponent_scope_for_condition(
     batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
 }
 
+/// CR 603.2c + CR 608.2c: a "one or more ... damage to your opponents" head
+/// introduces "those opponents". It triggers once for all of them
+/// (`WholeBatch`); a per-recipient head names one opponent per firing, which
+/// `relative_opponent_scope_for_condition` binds instead.
+pub(crate) fn plural_opponent_antecedent_for_condition(
+    head: &TriggerDefinition,
+) -> Option<RelativeOpponent> {
+    let names_opponents = head.valid_target.as_ref().is_some_and(|filter| {
+        matches!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            }) if filter.is_player_scope()
+        )
+    });
+    (head.mode == TriggerMode::DamageDoneOnceByController
+        && head.damage_received_grouping == DamageReceivedGrouping::WholeBatch
+        && names_opponents)
+        .then_some(RelativeOpponent::TriggeringPlayer)
+}
+
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
 /// that a trigger condition introduces for `"that player"`/`"they"`-style
 /// anaphors in the trigger's effect body.
@@ -2518,6 +2540,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     };
 
     effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
+    effect_ctx.plural_opponent_antecedent = plural_opponent_antecedent_for_condition(&partial_def);
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
