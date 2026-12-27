@@ -108,6 +108,11 @@ detached_staged_entry	note	The lexical pre-entry facts of a detached staged batc
 detached_staged_entry	pause	no
 detached_staged_entry	phase	16h
 detached_staged_entry	rebuild_entry	crate::game::zone_pipeline::with_detached_staged_entry
+exile_window_memo	classification	derived
+exile_window_memo	derivability	Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it.
+exile_window_memo	pause	no
+exile_window_memo	phase	16h
+exile_window_memo	rebuild_entry	crate::game::casting_costs::graveyard_exile_x_range_once
 game_record	classification	derived
 game_record	derivability	DisplayOnly record of who left the game and how each game of the match ended, for the end screen. No rule reads it. Elimination and the end of the game write it, the next game of a match keeps the finished games, and the viewer projection clears it on its clone.
 game_record	note	The record of departures and finished games.

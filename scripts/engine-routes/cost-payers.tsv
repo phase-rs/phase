@@ -88,6 +88,7 @@
 13c	crates/engine/src/game/mana_abilities.rs	pay_mana_ability_cost_with_choices	Tap	1
 13c	crates/engine/src/game/mana_abilities.rs	pay_mana_ability_cost_with_choices	TapCreatures	1
 # 13d
+13d	crates/engine/src/game/casting_costs.rs	activation_cost_is_payable_after_x_choice	Exile	1
 13d	crates/engine/src/game/casting_costs.rs	bounded_blight_x_can_be_paid	CollectEvidence	1
 13d	crates/engine/src/game/casting_costs.rs	bounded_blight_x_can_be_paid	Exile	1
 13d	crates/engine/src/game/casting_costs.rs	bounded_blight_x_can_be_paid	ExileMaterials	1
@@ -103,6 +104,7 @@
 13d	crates/engine/src/game/casting_costs.rs	replicate_declaration_is_offerable	ExileMaterials	1
 13d	crates/engine/src/game/casting_costs.rs	replicate_declaration_is_offerable	ExileWithAggregate	1
 13d	crates/engine/src/game/casting_costs.rs	surface_next_interactive_activation_cost_leg	CollectEvidence	1
+13d	crates/engine/src/game/casting_costs.rs	surface_next_interactive_activation_cost_leg	Exile	1
 13d	crates/engine/src/game/casting_costs.rs	surface_next_interactive_activation_cost_leg	ExileMaterials	1
 13d	crates/engine/src/game/casting_costs.rs	surface_next_interactive_activation_cost_leg	ExileWithAggregate	1
 13d	crates/engine/src/game/cost_payability.rs	is_payable_for_replacement	Exile	1

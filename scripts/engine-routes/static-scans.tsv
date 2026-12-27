@@ -110,6 +110,7 @@ kept:inspects	crates/engine/src/game/casting.rs	cost_observable_activation_journ
 kept:inspects	crates/engine/src/game/casting.rs	mode_is_order_relevant_reduction	static_definitions	1
 kept:inspects	crates/engine/src/game/casting.rs	needs_capped_resolution_cast_trial	static_definitions	1
 kept:inspects	crates/engine/src/game/casting.rs	resolution_trial_mana_lower_bound_is_unpayable	static_definitions	1
+kept:inspects	crates/engine/src/game/casting_costs.rs	changes_own_type_in_graveyard	base_static_definitions	1
 kept:inspects	crates/engine/src/game/coverage.rs	unimplemented_mechanics	static_definitions	1
 kept:inspects	crates/engine/src/game/derived.rs	derive_display_state	static_definitions	1
 kept:inspects	crates/engine/src/game/effects/deal_damage.rs	game_has_static_history_reader	base_static_definitions	1
@@ -140,6 +141,8 @@ kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_l
 kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_last_turn_damage	static_definitions	1
 kept:inspects	crates/engine/src/game/static_source_index.rs	object_sources_continuous_effect	static_definitions	1
 kept:inspects	crates/engine/src/game/turns.rs	effects	static_definitions	1
+kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	base_static_definitions	1
+kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	static_definitions	1
 kept:inspects	crates/engine/src/game/zones.rs	cast_counterprohibition	static_definitions	1
 kept:inspects	crates/phase-ai/src/policies/aggro_pressure.rs	score_cast_spell	static_definitions	1
 kept:inspects	crates/phase-ai/src/policies/anthem_priority.rs	verdict	static_definitions	1
