@@ -45,6 +45,7 @@ export function AbilityChoiceRing({
     <div
       aria-hidden
       data-ability-choice-ring="true"
+      data-live-mark=""
       className={`pointer-events-none absolute inset-0 z-30 ${radiusClass} ${ABILITY_CHOICE_RING_CLASS}`}
     />
   );

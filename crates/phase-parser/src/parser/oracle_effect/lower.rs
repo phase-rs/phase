@@ -207,6 +207,25 @@ pub(super) fn rewrite_else_parent_target_to_self_ref(def: &mut AbilityDefinition
     }
 }
 
+/// CR 608.2c: an untargeted grant names its object in `affected`, not in the
+/// target slot `Effect::target_filter` reads. True only when every `affected`
+/// is the source, so a group grant keeps the antecedent already carried.
+fn untargeted_grant_names_source(effect: &Effect) -> bool {
+    let Effect::GenericEffect {
+        target: None,
+        static_abilities,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    let mut affected = static_abilities
+        .iter()
+        .filter_map(|s| s.affected.as_ref())
+        .peekable();
+    affected.peek().is_some() && affected.all(|filter| matches!(filter, TargetFilter::SelfRef))
+}
+
 /// CR 608.2c + CR 608.2b: A chained tap/untap anaphor ("untap him"/"untap it")
 /// inherits its referent from the active antecedent. When the source itself
 /// (`SelfRef` — The Incredible Hulk: "put a +1/+1 counter on him ... untap him")
@@ -234,6 +253,10 @@ pub(super) fn rewrite_else_parent_target_to_self_ref(def: &mut AbilityDefinition
 /// empty target list), so the head's subject filter — visible only here — is the
 /// only thing that tells them apart. Scope is restricted to `Single` (the
 /// anaphoric singular) — `All` ("untap all ...") is a population filter.
+///
+/// An untargeted grant to the source ("This creature gains indestructible until
+/// end of turn. Tap it.") also makes it the antecedent; see
+/// [`untargeted_grant_names_source`].
 pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
     fn walk(def: &mut AbilityDefinition, carried_self_ref: bool) {
         // Update the active permanent antecedent for THIS node, then apply it to
@@ -242,6 +265,7 @@ pub(super) fn patch_self_ref_head_tap_anaphor(def: &mut AbilityDefinition) {
             Some(TargetFilter::SelfRef) => true,
             // A new object antecedent (target creature/permanent/...) takes over.
             Some(filter) if !target_filter_is_player_scoped(filter) => false,
+            None if untargeted_grant_names_source(&def.effect) => true,
             // Player-directed (life/phase/draw) or targetless effects introduce no
             // permanent referent — carry the antecedent through unchanged.
             _ => carried_self_ref,
@@ -779,6 +803,121 @@ mod self_ref_tap_anaphor_tests {
             "Typed-head anaphor must stay ParentTarget (CR 608.2b), got {:?}",
             sub.effect
         );
+    }
+
+    /// An untargeted or targeted grant with one static per `affected` filter.
+    fn grant(affected: &[TargetFilter], target: Option<TargetFilter>) -> Effect {
+        Effect::GenericEffect {
+            static_abilities: affected
+                .iter()
+                .map(|filter| StaticDefinition::continuous().affected(filter.clone()))
+                .collect(),
+            duration: None,
+            target,
+            end_cost: None,
+        }
+    }
+
+    fn tap_it() -> Effect {
+        Effect::SetTapState {
+            target: TargetFilter::ParentTarget,
+            scope: EffectScope::Single,
+            state: TapStateChange::Tap,
+        }
+    }
+
+    /// Patch a chain of instructions and return the last one's tap target.
+    fn patched_tap_target(effects: Vec<Effect>) -> TargetFilter {
+        let mut chain: Option<AbilityDefinition> = None;
+        for effect in effects.into_iter().rev() {
+            let mut def = AbilityDefinition::new(AbilityKind::Activated, effect);
+            def.sub_ability = chain.map(Box::new);
+            chain = Some(def);
+        }
+        let mut def = chain.expect("non-empty chain");
+        patch_self_ref_head_tap_anaphor(&mut def);
+        let mut last = &def;
+        while let Some(sub) = last.sub_ability.as_deref() {
+            last = sub;
+        }
+        let Effect::SetTapState { target, .. } = last.effect.as_ref() else {
+            panic!("chain must end in a tap, got {:?}", last.effect);
+        };
+        target.clone()
+    }
+
+    #[test]
+    fn untargeted_grant_names_source_only_when_every_affected_is_the_source() {
+        let me = TargetFilter::SelfRef;
+        let group = TargetFilter::Typed(TypedFilter::creature());
+        assert!(untargeted_grant_names_source(&grant(
+            std::slice::from_ref(&me),
+            None
+        )));
+        assert!(untargeted_grant_names_source(&grant(
+            &[me.clone(), me.clone()],
+            None
+        )));
+        for effect in [
+            grant(&[], None),
+            grant(&[me.clone(), group.clone()], None),
+            grant(std::slice::from_ref(&group), None),
+            grant(&[TargetFilter::ParentTarget], None),
+            grant(std::slice::from_ref(&me), Some(group.clone())),
+        ] {
+            assert!(!untargeted_grant_names_source(&effect), "{effect:?}");
+        }
+    }
+
+    // CR 608.2c: "This creature gains indestructible ... Tap it." taps the source.
+    #[test]
+    fn self_grant_head_tap_anaphor_rewrites_to_self_ref() {
+        let self_grant = grant(&[TargetFilter::SelfRef], None);
+        assert_eq!(
+            patched_tap_target(vec![self_grant.clone(), tap_it()]),
+            TargetFilter::SelfRef
+        );
+        // A player-only instruction in between introduces no permanent.
+        let gain_life = Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 1 },
+            player: TargetFilter::Controller,
+        };
+        assert_eq!(
+            patched_tap_target(vec![self_grant, gain_life, tap_it()]),
+            TargetFilter::SelfRef
+        );
+    }
+
+    #[test]
+    fn targeted_pump_after_self_grant_takes_over_the_tap_anaphor() {
+        let pump = Effect::Pump {
+            power: PtValue::Fixed(1),
+            toughness: PtValue::Fixed(1),
+            target: TargetFilter::Typed(TypedFilter::creature()),
+        };
+        assert_eq!(
+            patched_tap_target(vec![grant(&[TargetFilter::SelfRef], None), pump, tap_it()]),
+            TargetFilter::ParentTarget
+        );
+    }
+
+    // A grant to an inherited reference or to a group keeps the carried source.
+    #[test]
+    fn other_grants_keep_the_carried_source() {
+        let counter = Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        };
+        for affected in [
+            TargetFilter::ParentTarget,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent)),
+        ] {
+            assert_eq!(
+                patched_tap_target(vec![counter.clone(), grant(&[affected], None), tap_it()]),
+                TargetFilter::SelfRef
+            );
+        }
     }
 
     // CR 608.2c + CR 122.1: a chained "untap them" after `PutCounterAll` binds
@@ -3224,6 +3363,17 @@ pub(super) fn target_choice_timing_for_parsed(
             return TargetChoiceTiming::Resolution;
         }
     }
+    // CR 115.10a + CR 608.2d: "put a card from your graveyard on top of your
+    // library" has no target. The card is chosen while the effect is applied, so
+    // one milled earlier in the same resolution can be chosen (Glowspore Shaman).
+    if let Effect::PutAtLibraryPosition { target, .. } = &parsed.effect {
+        if target.extract_in_zone() == Some(Zone::Graveyard)
+            && target.controller_scope() == Some(ControllerRef::You)
+            && !nom_primitives::scan_contains(&lower, "target ")
+        {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
     // CR 115.10a + CR 608.2d: an untargeted DESCRIBED damage recipient ("a
     // creature or player", "another creature you control") is not announced when
     // the ability goes on the stack — only a thing identified by the word "target"
@@ -3434,7 +3584,12 @@ pub(super) fn target_choice_timing_for_parsed(
 /// `Pump{Any|ParentTarget}` (Tail Swipe / Joust), and a SelfRef-affected
 /// `GenericEffect{target:None}` (Blizzard's "gets +N/+M and gains <keyword>").
 /// Longstalk's `AdditionalCostPaid` and Duel's count gate are not
-/// `TargetMatchesFilter`, so their conditions stay node-local. The reciprocal
+/// `TargetMatchesFilter`, so their conditions stay node-local. A counter whose
+/// recipient is the definite reference itself (Hog-Monkey Rampage: "Put a +1/+1
+/// counter on the creature you control if it has power 4 or greater") arrives
+/// already bound to its declared slot; its recipient is kept, and its condition
+/// still has to test that same slot (CR 608.2c), which yields no information when
+/// that target is illegal (CR 608.2b). The reciprocal
 /// "those creatures fight each other" object is `ParentTarget` by design
 /// (`parse_fight_target`), so the fight itself needs no rekey.
 pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
@@ -3446,9 +3601,9 @@ pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
     // buff here. Requiring the `Fight` node makes the guard encode the two-target
     // FIGHT class the function is named for, so the rekey is safe by construction
     // rather than by the current pool happening not to trip it (matthewevans
-    // review, #4751). All six class cards (Malamet Battle Glyph, Longstalk Brawl,
-    // Duel for Dominance, Tail Swipe, Joust, Blizzard Brawl) carry "those
-    // creatures fight each other" as a later node in the same chain.
+    // review, #4751). Every card in the class (for example Malamet Battle Glyph,
+    // Duel for Dominance, Hog-Monkey Rampage) carries its "fight each other"
+    // instruction as a later node in the same chain.
     if count_typed_target_only_slots(def) >= 2 && chain_contains_fight(def) {
         rekey_counter_slot_in_chain(def);
     }
@@ -3485,14 +3640,21 @@ fn count_typed_target_only_slots(def: &AbilityDefinition) -> usize {
 }
 
 fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
-    let rekeyed = match &mut *def.effect {
+    let recipient_slot = match &mut *def.effect {
         // CR 608.2c: "put a +1/+1 counter on [the you-control creature]" — the
-        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet / Longstalk /
-        // Duel), not the most-recent opponent target.
+        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet), not the
+        // most-recent opponent target.
         Effect::PutCounter { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
+        // CR 608.2c: "put a +1/+1 counter on the creature you control" — the
+        // definite reference already names its declared slot, so the recipient
+        // stands and only the condition below follows it (Hog-Monkey Rampage).
+        Effect::PutCounter {
+            target: TargetFilter::ParentTargetSlot { index },
+            ..
+        } => Some(*index),
         // CR 611.2c + CR 608.2c: "the creature you control gets +N/+N" — the
         // definite back-reference (Tail Swipe / Joust / Blizzard Brawl, #4751)
         // resolves to slot 0 (the first-declared you-control creature), not the
@@ -3503,7 +3665,7 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
             if matches!(target, TargetFilter::Any | TargetFilter::ParentTarget) =>
         {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
         // CR 611.2c + CR 613: "the creature you control gets +N/+M and gains
         // <keyword>" lowers to a `GenericEffect` whose per-target static applies
@@ -3522,18 +3684,18 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
                 .any(|s| matches!(s.affected, Some(TargetFilter::SelfRef))) =>
         {
             *target = Some(TargetFilter::ParentTargetSlot { index: 0 });
-            true
+            Some(0)
         }
-        _ => false,
+        _ => None,
     };
-    if rekeyed {
-        // CR 608.2c: the counter node's own condition ("if the creature you
-        // control entered this turn") must test slot 0, not this node's
-        // most-recent (opponent) local target.
+    if let Some(slot) = recipient_slot {
+        // CR 608.2c: the node's own condition ("if the creature you control
+        // entered this turn", "if it has power 4 or greater") must test the
+        // recipient's slot, not this node's most-recent (opponent) local target.
         if let Some(AbilityCondition::TargetMatchesFilter { subject_slot, .. }) =
             def.condition.as_mut()
         {
-            *subject_slot = Some(0);
+            *subject_slot = Some(slot);
         }
     }
     if let Some(sub) = def.sub_ability.as_mut() {
@@ -12666,6 +12828,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: None,
         sub_ability: None,
@@ -12749,6 +12912,7 @@ pub(super) fn try_parse_bidirectional_prevent(
         scope,
         damage_source_filter: None,
         prevention_duration: prevention_duration.clone(),
+        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
     };
 
     // CR 601.2c + CR 608.2c: a declared "target <X>" recipient is chosen once,
@@ -12778,6 +12942,7 @@ pub(super) fn try_parse_bidirectional_prevent(
             scope,
             damage_source_filter: Some(anaphor_filter),
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
     );
     by_ability.sub_link = SubAbilityLink::SequentialSibling;
@@ -22907,6 +23072,58 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod graveyard_to_library_timing_tests {
+    use super::*;
+
+    fn placement_timing(text: &str, name: &str) -> TargetChoiceTiming {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let execute = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the trigger parses");
+        std::iter::successors(Some(execute), |node| node.sub_ability.as_deref())
+            .find(|node| matches!(*node.effect, Effect::PutAtLibraryPosition { .. }))
+            .expect("the placement parses")
+            .target_choice_timing
+    }
+
+    /// CR 115.10a + CR 608.2d: only the word "target" makes the graveyard card a
+    /// target; otherwise it is chosen on resolution.
+    #[test]
+    fn untargeted_graveyard_card_is_chosen_on_resolution() {
+        for (text, name) in [
+            ("When this creature enters, mill three cards. You may put a land card from your graveyard on top of your library. (To mill a card, put the top card of your library into your graveyard.)", "Glowspore Shaman"),
+            ("When this creature enters, each player mills two cards. Then you may put an instant, sorcery, or battle card from your graveyard on top of your library. (To mill two cards, a player puts the top two cards of their library into their graveyard.)", "Halo-Charged Skaab"),
+            ("Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.", "Ardent Dustspeaker"),
+            ("At the beginning of your upkeep, mill three cards. Then if your library has no cards in it, exile this enchantment and put five cards from your graveyard on top of your library in any order.", "Stillness in Motion"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Resolution,
+                "{name}"
+            );
+        }
+        for (text, name) in [
+            ("Flying\nWhen this creature dies, you may put target Zombie card from your graveyard on top of your library.", "Aphetto Vulture"),
+            ("When this creature enters, you may put target card from a graveyard on the bottom of its owner's library.", "Nantuko Tracer"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Stack,
+                "{name}"
+            );
+        }
     }
 }
 
