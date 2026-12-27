@@ -72,10 +72,11 @@ const treason = gameObjectFactory.sorcery().withId(20).ownedBy(1).named("Act of 
 const stolen = bear.controlledBy(1).params({ keywords: ["Haste"] });
 const beforeTreason = (...cards: GameObjectFactory[]) => board(bear, onStack(treason), ...cards).withStack(spell(20, 1)).build();
 const afterTreason = board(stolen, resolved(treason)).build();
-function priorityPass(state: GameState, player: number) {
-  const next: GameState = {
-    ...state, priority_player: player, waiting_for: { type: "Priority", data: { player } },
+function priorityPass(state: GameState & { priority_passes?: number[] }, player: number) {
+  const next = {
+    ...state, priority_player: player, waiting_for: { type: "Priority" as const, data: { player } },
     priority_pass_count: state.priority_pass_count + 1,
+    priority_passes: [...(state.priority_passes ?? []), state.priority_player],
   };
   publish(next, [{ type: "PriorityPassed", data: { player_id: player } }]);
   return next;
@@ -84,7 +85,8 @@ const change = (from = 0, to = 1): GameEvent => ({
   type: "ControllerChanged", data: { object_id: 1, old_controller: from, new_controller: to },
 });
 const leftStack = (object_id: number): GameEvent => ({ type: "ZoneChanged", data: { object_id, from: "Stack", to: "Graveyard" } });
-const events = [change(), leftStack(20)];
+const stackResolved = (object_id: number): GameEvent => ({ type: "StackResolved", data: { object_id, outcome: "Resolved" } });
+const events = [change(), leftStack(20), stackResolved(20)];
 
 function Rows({ revision = 0 }: { revision?: number }) {
   const state = useGameStore((s) => s.gameState);
@@ -141,7 +143,7 @@ it("does not queue a separate beat for a control report", () => {
 });
 
 it.each([
-  { kind: "malformed presented update omitting ControllerChanged", reports: [leftStack(20)], present: true },
+  { kind: "eventless resync", reports: [], present: true },
   { kind: "history-only publication", reports: events, present: false },
 ])("does not glow for a $kind", ({ reports, present }) => {
   show();
@@ -165,6 +167,7 @@ it("clears the stolen permanent's glow when a separate blink resolves under the 
     { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Exile" } },
     { type: "ZoneChanged", data: { object_id: 1, from: "Exile", to: "Battlefield" } },
     leftStack(22),
+    stackResolved(22),
   ]);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
   expect(glow()).toBeNull();
@@ -181,13 +184,13 @@ it("restarts the pulse for a second control report on the same attached Equipmen
   show(board(bonesplitter, ...permanents).withStack(lower, activate(25, 4, 1)).build());
   const mounted = tile();
   const first = board(bonesplitter.controlledBy(1), ...permanents).withStack(lower).build();
-  publish(first, [change(), { type: "StackResolved", data: { object_id: 25 } }]);
+  publish(first, [change(), stackResolved(25)]);
   const firstPulse = glow();
   expect(firstPulse?.parentElement).toBe(mounted);
   expect(firstPulse).toHaveStyle({ color: SEAT_COLORS[0] });
   act(() => vi.advanceTimersByTime(300));
   priorityPass(priorityPass(first, 2), 0);
-  publish(board(bonesplitter, ...permanents).build(), [change(1, 0), { type: "StackResolved", data: { object_id: 24 } }]);
+  publish(board(bonesplitter, ...permanents).build(), [change(1, 0), stackResolved(24)]);
   expect(tile()).toBe(mounted);
   expect(glow()?.parentElement).toBe(mounted);
   expect(glow()).not.toBe(firstPulse);
@@ -248,13 +251,25 @@ it.each(stillModes)("clears an active glow, including its seat picture, in %s", 
 it("clears the pulse as soon as local Undo starts rewinding an unrelated priority pass", async () => {
   show();
   publish();
-  const passed = priorityPass(afterTreason, 2);
+  const beforePass = priorityPass(priorityPass(afterTreason, 2), 0);
   const restore = Promise.withResolvers<UndoOutcome>();
-  const adapter = buildEngineAdapterMock(afterTreason, { undoToCheckpoint: vi.fn(() => restore.promise) });
+  const adapter = buildEngineAdapterMock(beforePass, { undoToCheckpoint: vi.fn(() => restore.promise) });
+  const passed = {
+    ...afterTreason, phase: "BeginCombat" as const,
+    combat: {
+      attackers: [], blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+      pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+      damage_step_index: null, pending_damage: [], regular_damage_done: false,
+    },
+  };
   const position = mockLocalPosition(passed);
   setGameStoreForTest({
-    gameState: passed, gameMode: "local", adapter, localPosition: position,
-    stateHistory: [{ state: afterTreason, scope: position.scope!, logSeq: 0 }],
+    gameState: beforePass, gameMode: "local", adapter, localPosition: mockLocalPosition(beforePass),
+  });
+  // Seat 0 manually passes last, at an empty stack: only this pass gets an Undo checkpoint.
+  publish(passed, [{ type: "PhaseChanged", data: { phase: "BeginCombat" } }]);
+  setGameStoreForTest({
+    gameState: passed, localPosition: position, stateHistory: [{ state: beforePass, scope: position.scope!, logSeq: 0 }],
   });
   const mounted = tile();
   expect(glow()?.parentElement).toBe(mounted);
@@ -269,7 +284,7 @@ it("clears the pulse as soon as local Undo starts rewinding an unrelated priorit
     restore.resolve({ status: "restored" });
     await undoing;
   });
-  expect(useGameStore.getState().waitingFor).toEqual(afterTreason.waiting_for);
+  expect(useGameStore.getState().waitingFor).toEqual(beforePass.waiting_for);
   expect(tile()).toBe(mounted);
   expect(glow()).toBeNull();
 });
@@ -315,7 +330,7 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
     .params({ has_summoning_sickness: true, entered_battlefield_turn: turn, power: count + 1 }));
   show(board(taken, ...stayers, onStack(dominate)).withStack(spell(21, 1, 2)).build());
   publish(board(taken.controlledBy(1).params({ has_summoning_sickness: true, power: count + 2 }),
-    ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(), [change(), leftStack(21)]);
+    ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(), [change(), leftStack(21), stackResolved(21)]);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
   if (count === 1) {
     expect(tile()?.closest("[data-staggered-group]")).toBeInTheDocument();

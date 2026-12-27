@@ -2,7 +2,7 @@
 /// <reference lib="es2024.promise" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import type { DerivedViews, FormatMetadata, GameAction, GameEvent, GameState } from "../src/adapter/types";
+import { HIDDEN_CARD_NAME, type AttackTarget, type DerivedViews, type FormatMetadata, type GameAction, type GameEvent, type GameState } from "../src/adapter/types";
 import * as engine from "../src/wasm/engine_wasm.js";
 import { openOnlineFixture } from "./onlineGameFixture";
 
@@ -53,11 +53,41 @@ function object(printed: typeof bears, id: number, owner: number, overrides: Rec
   };
 }
 
+const playerOneTarget: AttackTarget = { type: "Player", data: 1 };
+const emptyCombat = {
+  attackers: [], blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [],
+  pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
+  damage_step_index: null, pending_damage: [], regular_damage_done: false,
+};
+const priority = (player: number) => ({ type: "Priority", data: { player } });
+const opponentPriority = {
+  priority_player: 1, waiting_for: priority(1), priority_pass_count: 1, priority_passes: [0],
+};
+const handoff: GameEvent = { type: "PriorityPassed", data: { player_id: 1 } };
+
+function manifestedBears(resolved: boolean) {
+  const { name, card_type, mana_cost } = bears.data;
+  const printed_ref = { oracle_id: bears.oracleId, face_name: name };
+  const visibleName = resolved ? name : HIDDEN_CARD_NAME;
+  const body = { supertypes: [], core_types: ["Creature"], subtypes: [] };
+  const noCost = { type: "NoCost" };
+  return {
+    face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: resolved,
+    card_id: resolved ? BEARS : 0, name: visibleName, base_name: visibleName,
+    printed_ref: resolved ? printed_ref : null, base_printed_ref: resolved ? printed_ref : null,
+    color: [], base_color: [], mana_cost: noCost, base_mana_cost: noCost,
+    card_types: body, base_card_types: body,
+    back_face: resolved ? { name, printed_ref, card_types: card_type, mana_cost,
+      power: 2, toughness: 2, keywords: [], abilities: [], color: ["Green"] } : null,
+  };
+}
+
 function board(resolved: boolean, playerCount: number, faceDown = false) {
   const seatOrder = playerCount === 2 ? [1, 0] : [1, 2, 0];
   const turn = 12;
   return {
-    ...nativeState, rng_seed: 1, turn_number: turn, active_player: 0, phase: "PreCombatMain", seat_order: seatOrder,
+    ...nativeState, rng_seed: 0, turn_number: turn, active_player: 0, phase: "PreCombatMain", seat_order: seatOrder,
+    next_timestamp: 10,
     current_starting_player: 1,
     format_config: playerCount === 2 ? {
       ...nativeState.format_config, format: "Legacy", poison_counter_threshold: 10,
@@ -77,8 +107,7 @@ function board(resolved: boolean, playerCount: number, faceDown = false) {
     objects: {
       [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, incarnation: 1,
         entered_battlefield_turn: turn - playerCount + 1, has_summoning_sickness: true, keywords: resolved ? ["Haste"] : [],
-        ...(faceDown ? { face_down: true, face_down_cause: "Manifest", color: [], mana_cost: { type: "NoCost" },
-          card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] } } : {}) }),
+        ...(faceDown ? manifestedBears(resolved) : {}) }),
       [TREASON]: object(treason, TREASON, 0, { zone: resolved ? "Graveyard" : "Stack", incarnation: resolved ? 2 : 1, entered_battlefield_turn: null }),
     },
     derived: resolved ? {
@@ -91,7 +120,7 @@ function board(resolved: boolean, playerCount: number, faceDown = false) {
     }],
     // P0 has priority immediately after casting and again after the spell resolves.
     exile: [], command_zone: [], next_object_id: 200, priority_player: 0,
-    waiting_for: { type: "Priority", data: { player: 0 } },
+    waiting_for: priority(0),
     spells_cast_this_turn: 1, spells_cast_this_game: { 0: 1, 1: 1 },
   };
 }
@@ -110,11 +139,6 @@ async function treasonFixture(page: Page, playerCount = 2, faceDown = false) {
   });
   const { deliver, sockets } = await openOnlineFixture(page, board(false, playerCount, faceDown), {
     database, images, playerCount,
-    viewerInteraction: {
-      waitingForKind: { code: "choose", terminal: false, simultaneous: null },
-      authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
-      opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
-    },
     preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
       multiplayerBoardLayout: playerCount === 2 ? "focused" : "split", battlefieldCardDisplay: "full_card",
       cardAnimationStyle: "classic", vfxQuality: "reduced" },
@@ -139,6 +163,7 @@ async function treasonFixture(page: Page, playerCount = 2, faceDown = false) {
     resolve: () => deliver(board(true, playerCount, faceDown), [
       { type: "ControllerChanged", data: { object_id: BEARS, old_controller: 1, new_controller: 0 } },
       { type: "ZoneChanged", data: { object_id: TREASON, from: "Stack", to: "Graveyard" } },
+      { type: "StackResolved", data: { object_id: TREASON, outcome: "Resolved" } },
     ]),
   };
 }
@@ -261,17 +286,24 @@ test("a combat swing lifted out of its scroll row does not paint the copied puls
   resolve();
   await expect(destination.locator(":scope > .control-glow")).toBeAttached();
   const resolved = board(true, 2);
+  const beginCombat = { ...resolved, phase: "BeginCombat", combat: emptyCombat };
+  deliver({ ...resolved, ...opponentPriority }, [handoff]);
+  deliver(beginCombat, [{ type: "PhaseChanged", data: { phase: "BeginCombat" } }]);
+  deliver({ ...beginCombat, ...opponentPriority }, [handoff]);
+  const declareAttackers = { ...beginCombat, phase: "DeclareAttackers" };
+  deliver({
+    ...declareAttackers, waiting_for: { type: "DeclareAttackers", data: { player: 0, valid_attacker_ids: [BEARS] } },
+  }, [{ type: "PhaseChanged", data: { phase: "DeclareAttackers" } }]);
   const attacking = {
-    ...resolved, phase: "DeclareBlockers",
+    ...declareAttackers,
     objects: { ...resolved.objects, [BEARS]: { ...resolved.objects[BEARS], tapped: true } },
-    combat: {
-      attackers: [{ object_id: BEARS, defending_player: 1, attack_target: { type: "Player", data: 1 }, band_id: null }],
-      blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [1],
-      pending_blocker_declaration_events: [], damage_assignments: {}, first_strike_done: false,
-      damage_step_index: null, pending_damage: [], regular_damage_done: false,
-    },
+    combat: { ...emptyCombat, attackers: [{ object_id: BEARS, defending_player: 1, attack_target: playerOneTarget, band_id: null }] },
+    players_attacked_this_step: [1], players_attacked_this_turn: [1], creatures_attacked_this_turn: [BEARS],
   };
-  deliver(attacking, [{ type: "AttackersDeclared", data: { attacker_ids: [BEARS], defending_player: 1 } }]);
+  deliver(attacking, [
+    { type: "PermanentTapped", data: { object_id: BEARS } },
+    { type: "AttackersDeclared", data: { attacker_ids: [BEARS], defending_player: 1, attacks: [[BEARS, playerOneTarget]] } },
+  ]);
   await expect(destination).toHaveAttribute("data-tap-angle", /.+/);
   // Select the scroll-row branch without a crowded fixture that would collapse the Bears.
   await destination.evaluate((card) => {
@@ -279,12 +311,22 @@ test("a combat swing lifted out of its scroll row does not paint the copied puls
     if (!row) throw new Error("Missing creature row");
     row.setAttribute("data-card-swing-clip", "");
   });
+  deliver({ ...attacking, ...opponentPriority }, [handoff]);
+  const declareBlockers = { ...attacking, phase: "DeclareBlockers", players_attacked_this_step: [] };
   deliver({
-    ...attacking, phase: "CombatDamage", combat: { ...attacking.combat, regular_damage_done: true },
-    players: attacking.players.map((player) => player.id === 1 ? { ...player, life: 18 } : player),
+    ...declareBlockers, waiting_for: { type: "DeclareBlockers", data: { player: 1, valid_blocker_ids: [], valid_block_targets: {} } },
+  }, [{ type: "PhaseChanged", data: { phase: "DeclareBlockers" } }]);
+  const unblocked = { ...declareBlockers, combat: { ...attacking.combat, blockers_declared_by: [1] } };
+  deliver(unblocked, [{ type: "BlockersDeclared", data: { assignments: [] } }]);
+  deliver({ ...unblocked, ...opponentPriority }, [handoff]);
+  deliver({
+    ...unblocked, phase: "CombatDamage", combat: { ...unblocked.combat, regular_damage_done: true },
+    players: unblocked.players.map((player) => player.id === 1 ? { ...player, life: 18, life_lost_this_turn: 2 } : player),
   }, [
-    { type: "DamageDealt", data: { source_id: BEARS, target: { Player: 1 }, amount: 2, is_combat: true } },
-    { type: "LifeChanged", data: { player_id: 1, amount: -2 } },
+    { type: "PhaseChanged", data: { phase: "CombatDamage" } },
+    { type: "LifeChanged", data: { player_id: 1, amount: -2, new_total: { total: 18 }, damage_source: BEARS } },
+    { type: "DamageDealt", data: { source_id: BEARS, target: { Player: 1 }, amount: 2, is_combat: true, source_incarnation: 1 } },
+    { type: "CombatDamageDealtToPlayer", data: { player_id: 1, source_amounts: [[BEARS, 2]], total_damage: 2 } },
   ]);
   const copied = page.locator("[data-card-swing-surface] .control-glow");
   await expect(copied).toHaveCSS("display", "none");
@@ -293,12 +335,15 @@ test("a combat swing lifted out of its scroll row does not paint the copied puls
 test("turning the stolen manifested Bears keeps the pulse on the live tile, not its old face", async ({ page }) => {
   const { destination, resolve, deliver } = await treasonFixture(page, 2, true);
   resolve();
-  await expect(destination.locator(":scope > .control-glow")).toBeAttached();
+  const live = await destination.locator(":scope > .control-glow").elementHandle();
 
-  deliver(board(true, 2), [{ type: "TurnedFaceUp", data: { object_id: BEARS, incarnation: 1, zone: "Battlefield" } }]);
-  const sample = await destination.locator(":scope > .card-turn-copy").evaluate((copy) => {
-    const mark = copy.parentElement?.querySelector<HTMLElement>(":scope > .control-glow");
-    if (!mark) throw new Error("The live pulse expired before the face turned");
+  const faceUp = board(true, 2);
+  deliver({
+    ...faceUp, next_timestamp: 11,
+    objects: { ...faceUp.objects, [BEARS]: { ...faceUp.objects[BEARS], timestamp: 10 } },
+  }, [{ type: "TurnedFaceUp", data: { object_id: BEARS, incarnation: 1, zone: "Battlefield" } }]);
+  const sample = await destination.locator(":scope > .card-turn-copy").evaluate((copy, mark) => {
+    const samePulse = copy.parentElement?.querySelector(":scope > .control-glow") === mark;
     const copied = copy.querySelectorAll(".control-glow").length;
     // The copier normally omits direct live marks. Probe the CSS backstop on the
     // real turning face with frozen paint, independently of that omission.
@@ -308,8 +353,10 @@ test("turning the stolen manifested Bears keeps the pulse on the live tile, not 
     copy.append(probe);
     const display = getComputedStyle(probe).display;
     probe.remove();
-    return { copied, display, liveOpacity: Number(getComputedStyle(mark).opacity) };
-  });
+    return { copied, display, samePulse, liveOpacity: Number(getComputedStyle(mark).opacity) };
+  }, live);
+  await live.dispose();
+  expect(sample.samePulse).toBe(true);
   expect(sample.copied).toBe(0);
   expect(sample.display).toBe("none");
   expect(sample.liveOpacity).toBeGreaterThan(0);
@@ -322,15 +369,10 @@ test("an approved seated takeback of the opponent's priority pass cancels the li
   await expect(glow).toBeAttached();
 
   const resolved = board(true, 2);
-  const beforePass = {
-    ...resolved, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } },
-    priority_pass_count: 1, priority_passes: [0],
-  };
-  deliver(beforePass, [{ type: "PriorityPassed", data: { player_id: 0 } }]);
-  deliver({ ...resolved, phase: "BeginCombat", priority_passes: [] }, [
-    { type: "PriorityPassed", data: { player_id: 1 } },
-    { type: "PhaseChanged", data: { phase: "BeginCombat" } },
-  ]);
+  const beforePass = { ...resolved, ...opponentPriority };
+  deliver(beforePass, [handoff]);
+  deliver({ ...resolved, phase: "BeginCombat", combat: emptyCombat },
+    [{ type: "PhaseChanged", data: { phase: "BeginCombat" } }]);
   const phase = page.getByTestId("bar-step-name-slot");
   await expect(phase).toHaveText("Combat");
   send({ type: "TakebackRequested", data: { requester: 1, requester_name: "Rowan", voters: [0] } });
@@ -385,7 +427,7 @@ test.describe("published Resolve All batches", () => {
         return save.state;
       };
       const view = () => {
-        const { state, derived } = engine.get_game_state() as { state: GameState; derived: DerivedViews };
+        const { state, derived } = engine.get_filtered_game_state(0) as { state: GameState; derived: DerivedViews };
         return { ...state, derived };
       };
       const submit = (actor: number, action: GameAction) => {
@@ -402,12 +444,26 @@ test.describe("published Resolve All batches", () => {
       // Play land drops before the staged exchange, without changing turn counters by hand.
       let position = state();
       for (let step = 0; step < 400 && (position.turn_number < 15 || position.phase !== "PreCombatMain"); step++) {
-        const actor = holder(position.waiting_for);
-        const land = position.phase === "PreCombatMain" && actor === position.active_player && position.lands_played_this_turn === 0
-          ? position.players[actor].hand.find((id) => position.objects[id].name === "Island")
-          : undefined;
-        submit(actor, land === undefined ? { type: "PassPriority" }
-          : { type: "PlayLand", data: { object_id: land, card_id: position.objects[land].card_id } });
+        const prompt = position.waiting_for;
+        switch (prompt.type) {
+          case "Priority": {
+            const actor = prompt.data.player;
+            const land = position.phase === "PreCombatMain" && actor === position.active_player && position.lands_played_this_turn === 0
+              ? position.players[actor].hand.find((id) => position.objects[id].name === "Island")
+              : undefined;
+            submit(actor, land === undefined ? { type: "PassPriority" }
+              : { type: "PlayLand", data: { object_id: land, card_id: position.objects[land].card_id } });
+            break;
+          }
+          case "DeclareAttackers":
+            submit(prompt.data.player, { type: "DeclareAttackers", data: { attacks: [] } });
+            break;
+          case "DiscardToHandSize":
+            submit(prompt.data.player, { type: "SelectCards", data: { cards: prompt.data.cards.slice(0, prompt.data.count) } });
+            break;
+          default:
+            throw new Error(`Unexpected prompt before turn 15: ${prompt.type}`);
+        }
         position = state();
       }
       expect(position).toMatchObject({ turn_number: 15, phase: "PreCombatMain", waiting_for: { type: "Priority", data: { player: 0 } } });
@@ -435,7 +491,8 @@ test.describe("published Resolve All batches", () => {
         submit(actor, { type: "CastSpell", data: { object_id: id, card_id: objects[id].card_id, targets: [] } });
         if (state().waiting_for.type === "ChooseXValue") submit(actor, { type: "ChooseX", data: { value: 2 } });
         if (state().waiting_for.type === "TargetSelection") submit(actor, { type: "ChooseTarget", data: { target: { Object: target } } });
-        if (state().waiting_for.type === "ManaPayment") pass();
+        const payment = state().waiting_for;
+        if (payment.type === "ManaPayment") submit(payment.data.player, { type: "PassPriority" });
         expect(state().stack.at(-1)?.source_id).toBe(id);
       };
 
