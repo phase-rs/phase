@@ -3312,7 +3312,7 @@ impl AdvanceOperands for ActivationTargetFact {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Player(_) => {}
-            Self::Object { id, lki } => {
+            Self::Object { id, lki, zone: _ } => {
                 id.operands(f);
                 lki_operands(lki, *id, f);
             }
@@ -6872,6 +6872,16 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 partner_id.operands(f);
             }
+            Self::EffectResolved {
+                kind: _,
+                source_id,
+                subject,
+            } => {
+                source_id.operands(f);
+                if let Some(subject) = subject {
+                    subject.identity.operands(f);
+                }
+            }
             Self::SpellCopied {
                 card_id: _,
                 controller: _,
@@ -6950,11 +6960,6 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 source_id,
                 color: _,
-            }
-            | Self::EffectResolved {
-                kind: _,
-                source_id,
-                subject: _,
             }
             | Self::ContinuousEffectEnded {
                 group: _,
