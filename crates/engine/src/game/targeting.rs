@@ -1399,6 +1399,13 @@ pub(crate) fn event_context_incarnation(
                 incarnation: Some(incarnation),
                 ..
             } if *object_id == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
+            // CR 400.7 + CR 701.3d: the former host as it was when the attachment came off it,
+            // so a blinked host is not "that permanent" (Captain's Hook, Grafted Wargear).
+            GameEvent::Unattached {
+                old_target: TargetRef::Object(host),
+                old_target_incarnation: Some(incarnation),
+                ..
+            } if *host == id => Some(ObjectIncarnationRef::of(id, *incarnation)),
             // CR 400.7 + CR 608.2h: a cast-spell trigger stamps the spell's stack incarnation so
             // countered-spell LKI resolves its stack characteristics (Sorcerer Class Level 3).
             GameEvent::SpellCast {
