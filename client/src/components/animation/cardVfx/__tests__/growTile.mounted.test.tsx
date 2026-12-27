@@ -334,11 +334,10 @@ describe("grow tile over a mounted PermanentCard", () => {
           expect(flight.fullCardVisible()).toBe(false);
         }
 
-        // Simulate an ancestor-driven refit: the layout box shrinks without
-        // changing the tile's aspect or observed markup.
+        // Simulate a row refit: the layout box shrinks at the same aspect.
         aim = { ...TO, w: TO.w * 0.9, h: TO.h * 0.9 };
-        Object.defineProperty(tile, "offsetWidth", { value: aim.w });
-        Object.defineProperty(tile, "offsetHeight", { value: aim.h });
+        tile.style.width = `${aim.w}px`;
+        tile.style.height = `${aim.h}px`;
 
         flight.frame(phase === "resting" ? takeoff : phase === "travelling" ? takeoff + BOARD_LAND_MS / 2 : end);
         expect(picture?.isConnected, phase).toBe(false);
