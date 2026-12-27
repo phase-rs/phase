@@ -117,7 +117,7 @@ async function pickFirstCard(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
 }
 
-test("a Quick set draft started from the draft menu drafts from the seat's own pack queue", async ({ page }) => {
+test("a Quick set draft started from the draft menu drafts from the seat's own pack queue", { tag: "@smoke" }, async ({ page }) => {
   await serveDraftData(page);
   await page.goto("/draft");
   await page.getByRole("button", { name: /^Quick Draft/ }).click();
@@ -145,7 +145,7 @@ test("a Quick set draft started from the draft menu drafts from the seat's own p
   await expect(queue).toHaveText("4 packs in your queue");
 });
 
-test("a Quick cube draft started from the draft menu drafts from the seat's own pack queue", async ({ page }) => {
+test("a Quick cube draft started from the draft menu drafts from the seat's own pack queue", { tag: "@smoke" }, async ({ page }) => {
   await serveDraftData(page);
   await page.goto("/draft");
   await page.getByRole("button", { name: /^Cube Draft/ }).click();
@@ -596,7 +596,7 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   }
 });
 
-test("Confirm Pick takes a click while it sits under the shell's sticky top row", async ({ page }) => {
+test("Confirm Pick takes a click while it sits under the shell's sticky top row", { tag: "@smoke" }, async ({ page }) => {
   test.setTimeout(240_000);
   await serveFoilDraftData(page);
   await page.goto("/draft");
