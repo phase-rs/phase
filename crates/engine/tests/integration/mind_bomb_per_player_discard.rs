@@ -60,18 +60,7 @@ fn resolve_mind_bomb_with_leng(plan: [Option<usize>; 3], leng: Option<PlayerId>)
             WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
             other => panic!("unexpected prompt {other:?}"),
         };
-        println!(
-            "DBG wf={:?} act={:?}",
-            runner.state().waiting_for.variant_name(),
-            action
-        );
         runner.act(action).expect("action accepted");
-        println!(
-            "DBG sets={:?} causes={:?} table={:?}",
-            runner.state().tracked_object_sets,
-            runner.state().tracked_set_member_causes,
-            runner.state().last_effect_counts_by_player
-        );
     }
 
     // Reach guards: the spell resolved, every seat was asked, and each seat
