@@ -1211,6 +1211,14 @@ fn declaration_offerable_with_payment_root(
             return Ok(false);
         }
     }
+    // CR 107.14 + CR 118.3: the declared cost and its companions draw on one
+    // supply of energy.
+    let energy = joint_costs.iter().fold(0u32, |energy, cost| {
+        energy.saturating_add(cost_energy_payment(state, player, pending.object_id, cost))
+    });
+    if energy > 0 && energy > super::restrictions::energy_available_for_payment(state, player) {
+        return Ok(false);
+    }
     let mut pending = pending.clone();
     pending.declared_mana_additions.extend(split.declared);
     // CR 601.2f + CR 106.6: a declared kicker {X} is part of the total this previews.
@@ -1278,11 +1286,17 @@ fn declaration_offerable_with_payment_root(
         + split.residual.as_ref().map_or(0, |residual| {
             cost_life_payment(state, player, pending.object_id, residual)
         });
-    // CR 119.4 + CR 601.2h: the mana is judged with that life spoken for.
+    // CR 119.4 + CR 107.14 + CR 601.2h: the mana is judged with that life and
+    // energy spoken for, so a mana ability (Aether Hub) can't spend the {E} an
+    // alternative cost (Primal Prayers) is owed.
     let life_state = super::casting::reserved_payment_state(
         state,
         player,
-        &super::casting::PaymentReservation::life(life),
+        &super::casting::PaymentReservation {
+            life,
+            energy,
+            objects: &[],
+        },
     );
     let payment_mode = split.payment_mode.or_else(|| {
         super::casting::spell_tap_payment_mode_for(
@@ -1746,15 +1760,64 @@ fn apply_only_payable_alternative_cost(
         alt_cost.once_per_turn_source,
     ) {
         None => finish_pending_cost_or_cast(state, player, pending, events),
-        Some(residual) => pay_additional_cost_with_source(
-            state,
-            player,
-            residual,
-            SpellCostSource::Other,
-            pending,
-            events,
-        ),
+        Some(residual) => {
+            settle_elected_alternative_residual(state, player, pending, residual, events)
+        }
     }
+}
+
+/// CR 601.2b + CR 601.2h + CR 118.9d: settle the non-mana legs of an
+/// alternative cost the caster just elected. While the cast still has optional
+/// costs to announce (a kicker, a queued replicate, a Choice), the residual is
+/// owed with the rest of the total cost, on the deferred required cost the
+/// later offers already reserve (`unpaid_companion_costs`), and
+/// `finish_pending_cost_or_cast` pays it once they are answered. With nothing
+/// left to announce, it is paid now.
+fn settle_elected_alternative_residual(
+    state: &mut GameState,
+    player: PlayerId,
+    mut pending: PendingCast,
+    residual: AbilityCost,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    if cost_announcements_remain(&pending) {
+        defer_required_cost(&mut pending, residual);
+        return finish_pending_cost_or_cast(state, player, pending, events);
+    }
+    pay_additional_cost_with_source(
+        state,
+        player,
+        residual,
+        SpellCostSource::Other,
+        pending,
+        events,
+    )
+}
+
+/// CR 601.2b: whether the cast still has an additional cost its caster decides
+/// about, on its flow or its keyword queue. A required cost is not announced.
+fn cost_announcements_remain(pending: &PendingCast) -> bool {
+    pending
+        .additional_cost_queue
+        .iter()
+        .map(|instance| &instance.cost)
+        .chain(&pending.additional_cost_flow)
+        .any(|cost| match cost {
+            AdditionalCost::Optional { .. }
+            | AdditionalCost::Kicker { .. }
+            | AdditionalCost::Choice(_) => true,
+            AdditionalCost::Required(_) => false,
+        })
+}
+
+/// CR 601.2f + CR 601.2h: add `cost` to the required costs the cast owes once
+/// its declarations are settled.
+fn defer_required_cost(pending: &mut PendingCast, cost: AbilityCost) {
+    pending.deferred_required_additional_cost =
+        Some(match pending.deferred_required_additional_cost.take() {
+            Some(deferred) => merge_required_cost(deferred, Some(cost)),
+            None => cost,
+        });
 }
 
 /// CR 118.9 + CR 601.2f: the alternative replaces the mana cost before
@@ -2144,6 +2207,15 @@ pub(crate) fn handle_decide_additional_cost(
                 index,
                 &cost,
                 &updated_pending,
+            );
+        }
+        if answers_alternative_cost {
+            return settle_elected_alternative_residual(
+                state,
+                player,
+                updated_pending,
+                cost,
+                events,
             );
         }
         pay_additional_cost_with_source(state, player, cost, cost_source, updated_pending, events)
@@ -5647,8 +5719,20 @@ fn replicate_declaration_is_offerable(
             {
                 return Ok(false);
             }
+            // The declaration preview reserves the energy of the required costs the
+            // cast carries; hold here only what it doesn't carry yet.
+            let carried = unpaid_companion_costs(state, player, pending, None)?
+                .iter()
+                .fold(0u32, |energy, cost| {
+                    energy.saturating_add(cost_energy_payment(
+                        state,
+                        player,
+                        pending.object_id,
+                        cost,
+                    ))
+                });
             let mut preview = pending.clone();
-            preview.unpaid_replicate_energy += (*value as u32) + required;
+            preview.unpaid_replicate_energy += (*value as u32) + required.saturating_sub(carried);
             return additional_cost_declaration_is_offerable(
                 state,
                 player,
@@ -5705,49 +5789,6 @@ fn remaining_required_cast_energy(
     player: PlayerId,
     pending: &PendingCast,
 ) -> u32 {
-    fn energy_in(state: &GameState, player: PlayerId, source: ObjectId, cost: &AbilityCost) -> u32 {
-        match cost {
-            AbilityCost::PayEnergy { amount } => {
-                super::quantity::resolve_quantity(state, amount, player, source).max(0) as u32
-            }
-            AbilityCost::Composite { costs } => costs.iter().fold(0u32, |energy, cost| {
-                energy.saturating_add(energy_in(state, player, source, cost))
-            }),
-            AbilityCost::Mana { .. }
-            | AbilityCost::ManaDynamic { .. }
-            | AbilityCost::Tap
-            | AbilityCost::Untap
-            | AbilityCost::Loyalty { .. }
-            | AbilityCost::SayPhrase { .. }
-            | AbilityCost::Sacrifice(..)
-            | AbilityCost::PayLife { .. }
-            | AbilityCost::Discard { .. }
-            | AbilityCost::Exile { .. }
-            | AbilityCost::ExileMaterials { .. }
-            | AbilityCost::CollectEvidence { .. }
-            | AbilityCost::ExileWithAggregate { .. }
-            | AbilityCost::TapCreatures { .. }
-            | AbilityCost::RemoveCounter { .. }
-            | AbilityCost::PaySpeed { .. }
-            | AbilityCost::ReturnToHand { .. }
-            | AbilityCost::Unattach
-            | AbilityCost::UnattachFrom { .. }
-            | AbilityCost::Mill { .. }
-            | AbilityCost::Exert
-            | AbilityCost::Blight { .. }
-            | AbilityCost::Reveal { .. }
-            | AbilityCost::Behold { .. }
-            | AbilityCost::OneOf { .. }
-            | AbilityCost::Waterbend { .. }
-            | AbilityCost::NinjutsuFamily { .. }
-            | AbilityCost::EffectCost { .. }
-            | AbilityCost::PerCounter { .. }
-            | AbilityCost::KeywordCostOfCastSpell { .. }
-            | AbilityCost::GetPlayerCounters { .. }
-            | AbilityCost::Unimplemented { .. } => 0,
-        }
-    }
-
     fn required(cost: &AdditionalCost) -> Option<&AbilityCost> {
         match cost {
             AdditionalCost::Required(cost) => Some(cost),
@@ -5772,7 +5813,7 @@ fn remaining_required_cast_energy(
         .into_iter()
         .chain(queued)
         .fold(0u32, |energy, cost| {
-            energy.saturating_add(energy_in(state, player, pending.object_id, cost))
+            energy.saturating_add(cost_energy_payment(state, player, pending.object_id, cost))
         })
 }
 
@@ -17186,11 +17227,7 @@ fn continue_cost_declarations(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     if let Some(residual) = residual {
-        pending.deferred_required_additional_cost =
-            Some(match pending.deferred_required_additional_cost.take() {
-                Some(deferred) => merge_required_cost(deferred, Some(residual)),
-                None => residual,
-            });
+        defer_required_cost(&mut pending, residual);
     }
     let flow_required = match &pending.additional_cost_flow {
         Some(AdditionalCost::Required(cost)) => Some(cost),
@@ -17573,6 +17610,56 @@ fn cost_life_payment(
     }
 }
 
+/// CR 107.14 + CR 601.2h: the energy a cost pays, summed across a composite.
+/// Amounts resolve against the current state, as `cost_life_payment` does.
+fn cost_energy_payment(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    cost: &AbilityCost,
+) -> u32 {
+    match cost {
+        AbilityCost::PayEnergy { amount } => {
+            super::quantity::resolve_quantity(state, amount, player, source).max(0) as u32
+        }
+        AbilityCost::Composite { costs } => costs.iter().fold(0u32, |energy, cost| {
+            energy.saturating_add(cost_energy_payment(state, player, source, cost))
+        }),
+        AbilityCost::Mana { .. }
+        | AbilityCost::ManaDynamic { .. }
+        | AbilityCost::Tap
+        | AbilityCost::Untap
+        | AbilityCost::Loyalty { .. }
+        | AbilityCost::SayPhrase { .. }
+        | AbilityCost::Sacrifice(..)
+        | AbilityCost::PayLife { .. }
+        | AbilityCost::Discard { .. }
+        | AbilityCost::Exile { .. }
+        | AbilityCost::ExileMaterials { .. }
+        | AbilityCost::CollectEvidence { .. }
+        | AbilityCost::ExileWithAggregate { .. }
+        | AbilityCost::TapCreatures { .. }
+        | AbilityCost::RemoveCounter { .. }
+        | AbilityCost::PaySpeed { .. }
+        | AbilityCost::ReturnToHand { .. }
+        | AbilityCost::Unattach
+        | AbilityCost::UnattachFrom { .. }
+        | AbilityCost::Mill { .. }
+        | AbilityCost::Exert
+        | AbilityCost::Blight { .. }
+        | AbilityCost::Reveal { .. }
+        | AbilityCost::Behold { .. }
+        | AbilityCost::OneOf { .. }
+        | AbilityCost::Waterbend { .. }
+        | AbilityCost::NinjutsuFamily { .. }
+        | AbilityCost::EffectCost { .. }
+        | AbilityCost::PerCounter { .. }
+        | AbilityCost::KeywordCostOfCastSpell { .. }
+        | AbilityCost::GetPlayerCounters { .. }
+        | AbilityCost::Unimplemented { .. } => 0,
+    }
+}
+
 /// CR 601.2h + CR 119.4: the life a cast's committed total pays besides a
 /// Defiler's: the alternative cost's own residual plus any imposed required
 /// cost. The single sum that both the alternative-cost offer and the Defiler
@@ -17788,7 +17875,7 @@ pub(crate) fn defiler_reduction_entry_alongside(
 /// Offering sacrifice chosen before a deferred target declaration, whose kept
 /// reduction the lock then applies once. A continuation that rebuilt the cast
 /// with `pay_and_push_with_lock` instead would drop them.
-pub(crate) fn pending_carries_unpaid_committed_costs(pending: &PendingCast) -> bool {
+fn pending_carries_unpaid_committed_costs(pending: &PendingCast) -> bool {
     matches!(
         pending.additional_cost_flow,
         Some(AdditionalCost::Required(_))
@@ -19401,8 +19488,8 @@ pub(super) fn can_pay_emerge_cost(
                 accepted: &accepted,
                 defiler: super::casting::DefilerCredit::Offerable,
                 reserved: super::casting::PaymentReservation {
-                    life: 0,
                     objects: &held,
+                    ..super::casting::PaymentReservation::NONE
                 },
             },
         )
@@ -21339,8 +21426,8 @@ pub(super) fn mana_refusal_is_final(
                 pending.object_id,
                 cost,
                 &super::casting::PaymentReservation {
-                    life: 0,
                     objects: held,
+                    ..super::casting::PaymentReservation::NONE
                 },
             ))
 }
