@@ -3636,6 +3636,8 @@ fn finish_stack_resolution(
             //
             // CR 614.12: for spells with a pre-entry named choice, the choice
             // and replacement ordering project control changes over this default.
+            // KNOWN LIMITATION: an enter-as-a-copy choice, and replacement ordering
+            // for spells without a named choice, still use this default.
             if let crate::types::proposed_event::ProposedEvent::ZoneChange {
                 controller_override,
                 ..
