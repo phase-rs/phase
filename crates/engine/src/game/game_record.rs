@@ -149,7 +149,7 @@ fn final_blow(
     });
     let (card, mut amount, mut taken_by) = blows.next()?;
     for (_, more, taker) in blows {
-        amount = amount.saturating_add(more);
+        amount = amount.checked_add(more)?;
         taken_by = taken_by.filter(|_| taken_by == taker);
     }
     Some(FinalBlow {
@@ -392,12 +392,15 @@ fn joined(earlier: &NotedSource, later: NotedSource) -> NotedSource {
                 &later_card.name,
             ) =>
         {
+            let Some(amount) = amount.checked_add(later_amount) else {
+                return NotedSource::SeveralOrUnknown;
+            };
             NotedSource::Alone {
                 source: later_source,
                 controller: later_controller,
                 card: later_card,
                 cause: later_cause,
-                amount: amount.saturating_add(later_amount),
+                amount,
                 taken_by: later_taken_by.filter(|_| *taken_by == later_taken_by),
             }
         }
@@ -1112,6 +1115,26 @@ mod tests {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario
+    }
+
+    #[test]
+    fn final_blow_omits_an_unrepresentable_amount() {
+        let mut scenario = main_phase();
+        let name = "Grizzly Bears";
+        let bears = scenario.add_real_card(P0, name, Zone::Battlefield, shared_card_db());
+        let runner = scenario.build();
+        let object = &runner.state().objects[&bears];
+        let hit = |amount| NotedSource::Alone {
+            source: ObjectIncarnationRef::of(bears, object.incarnation),
+            controller: P0,
+            card: Arc::new(shown_card(name, &PublicSource::Live(object))),
+            cause: BlowCause::Damage,
+            amount,
+            taken_by: Some(P1),
+        };
+        let exact = joined(&hit(u32::MAX - 1), hit(1));
+        assert_eq!(exact, hit(u32::MAX));
+        assert_eq!(joined(&exact, hit(1)), NotedSource::SeveralOrUnknown);
     }
 
     #[test]

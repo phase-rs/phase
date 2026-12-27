@@ -6979,69 +6979,89 @@ fn settle_optional_hit(runner: &mut GameRunner, target: PlayerId) {
     panic!("the optional damage never settled");
 }
 
-/// Mana Confluence pays with 1 life; a Mountain does not. Neither Embersmith hit is named
-/// because both are dealt after answering the optional payment.
+/// Chain Lightning deals its damage before offering the copy. Only the extra life
+/// paid to Mana Confluence during that offer should rule out naming the spell.
 #[test]
 fn a_life_payment_inside_the_hit_names_nobody() {
-    let mut scenario = duel();
-    on_board(&mut scenario, P0, "Embersmith");
-    let confluence = on_board(&mut scenario, P0, "Mana Confluence");
-    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
-    let mut runner = scenario.build();
-    set_life(&mut runner, &[P0], 2);
-    runner.cast(artifact).target_player(P0).commit();
-    reach_optional_payment(&mut runner, P0);
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: confluence,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("activate Mana Confluence");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ChooseManaColor { player, .. } if player == P0
-        ),
-        "reach guard: Mana Confluence offers a color, got {:?}",
-        runner.state().waiting_for
-    );
-    runner
-        .act(GameAction::ChooseManaColor {
-            choice: ManaChoice::SingleColor(ManaType::Red),
-            count: 1,
-        })
-        .expect("choose red");
-    assert_eq!(runner.life(P0), 1, "reach guard: the cost paid 1 life");
-    runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("pay {1}");
-    settle_optional_hit(&mut runner, P0);
-    assert_over(&runner, false);
-    let state = runner.state();
-    let left = departed_player(state, P0);
-    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-    assert_eq!(left.life, Some(0));
-    assert_eq!(final_blow(state, P0), None);
+    for starting_life in [3, 4] {
+        let mut scenario = duel();
+        let chain = in_hand(&mut scenario, P0, "Chain Lightning");
+        let confluence = on_board(&mut scenario, P1, "Mana Confluence");
+        for _ in 0..2 {
+            on_board(&mut scenario, P1, "Mountain");
+        }
+        let mut runner = scenario.build();
+        set_life(&mut runner, &[P1], starting_life);
+        ready(&mut runner, P0, &[RED]);
+        runner.cast(chain).target_player(P1).commit();
+        reach_optional_payment(&mut runner, P1);
+        let state = runner.state();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == chain
+        ));
+        assert_eq!(hit_amounts(state, chain, P1), [3]);
+        assert_eq!(runner.life(P1), starting_life - 3);
+        let notes = &state.loss_notes.get().as_ref().expect("loss notes").notes;
+        assert!(
+            matches!(
+                notes.as_slice(),
+                [note] if note.total == LossTotal::Life(P1)
+                    && note.before == TotalBefore::Safe
+                    && matches!(&note.by, NotedSource::Alone {
+                        source, controller: P0, card, amount: 3, ..
+                    } if source.object_id == chain && card.name == "Chain Lightning")
+            ),
+            "expected a named hit before the offer: {notes:?}"
+        );
 
-    let mut scenario = duel();
-    on_board(&mut scenario, P0, "Embersmith");
-    on_board(&mut scenario, P0, "Mountain");
-    let artifact = in_hand(&mut scenario, P0, "Ornithopter");
-    let mut runner = scenario.build();
-    set_life(&mut runner, &[P0], 1);
-    runner.cast(artifact).target_player(P0).commit();
-    reach_optional_payment(&mut runner, P0);
-    runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("pay {1}");
-    settle_optional_hit(&mut runner, P0);
-    assert_over(&runner, false);
-    let state = runner.state();
-    let left = departed_player(state, P0);
-    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-    assert_eq!(left.life, Some(0));
-    assert_eq!(final_blow(state, P0), None);
+        let expected = if starting_life == 4 {
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: confluence,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("activate Mana Confluence");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseManaColor { player: P1, .. }
+            ));
+            runner
+                .act(GameAction::ChooseManaColor {
+                    choice: ManaChoice::SingleColor(ManaType::Red),
+                    count: 1,
+                })
+                .expect("choose red");
+            assert_eq!(runner.life(P1), 0, "Mana Confluence cost the last life");
+            let notes = &runner
+                .state()
+                .loss_notes
+                .get()
+                .as_ref()
+                .expect("live loss notes")
+                .notes;
+            assert!(matches!(
+                notes.as_slice(),
+                [note] if note.total == LossTotal::Life(P1)
+                    && note.by == NotedSource::SeveralOrUnknown
+            ));
+            None
+        } else {
+            blow("Chain Lightning", P0, BlowCause::Damage, 3, Some(P1))
+        };
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline {R}{R}");
+        settle_optional_hit(&mut runner, P1);
+        assert_over(&runner, false);
+        let state = runner.state();
+        let left = departed_player(state, P1);
+        assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+        assert_eq!(left.life, Some(0));
+        assert_eq!(hit_amounts(state, chain, P1), [3]);
+        assert_eq!(final_blow(state, P1), expected);
+    }
 }
 
 fn assert_embersmith_offer(runner: &GameRunner, player: PlayerId, embersmith: ObjectId) {
