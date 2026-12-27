@@ -55,6 +55,7 @@ use engine::types::ability::{
     effect_parent_ref_slots, filter_grammar_any, mass_population_target, AbilityCondition,
     AbilityCost, AbilityDefinition, CostCategory, DestinationConstraint, Effect, FilterGrammarNode,
     FilterProp, QuantityExpr, TargetFilter, TargetRef, TriggerDefinition, EXILE_COST_ANY_NUMBER,
+    EXILE_COST_X,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -242,11 +243,12 @@ pub(crate) fn real_self_cost(
         // exile is priced as a discard; graveyard exile is cheap.
         AbilityCost::Exile { count, zone, .. } => {
             // CR 601.2b + CR 602.2b: the any-number sentinel (March cycle,
-            // Gorex) chooses its count at payment time, so the compact value
-            // is not a literal count — price the marginal unit (one card),
+            // Gorex) chooses its count at payment time, and the X sentinel
+            // (Necropolis Fiend) is announced after the ability is, so neither
+            // compact value is a literal count — price the marginal unit (one card),
             // mirroring `sacrifice_leaf_cost`'s cheapest-single pricing for
             // count-open sacrifice costs.
-            let cards = if *count == EXILE_COST_ANY_NUMBER {
+            let cards = if *count == EXILE_COST_ANY_NUMBER || *count == EXILE_COST_X {
                 1.0
             } else {
                 *count as f64

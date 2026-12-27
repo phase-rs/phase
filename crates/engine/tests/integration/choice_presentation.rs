@@ -1052,6 +1052,8 @@ fn optional_modal_trigger_precedes_mode_selection() {
     r.advance_to_combat();
     assert!(r.state().pending_trigger.is_some());
     generic(&r, P0);
+    decide(&mut r, false);
+    finish_draw(&mut r);
 }
 #[test]
 fn optional_scoped_search_moves_to_the_next_participant() {
@@ -1069,6 +1071,8 @@ fn optional_scoped_search_moves_to_the_next_participant() {
     generic(&r, P0);
     decide(&mut r, false);
     generic(&r, P1);
+    decide(&mut r, false);
+    finish_draw(&mut r);
 }
 #[test]
 fn opponent_poll_reoffer_changes_the_only_authorized_viewer() {
@@ -3981,4 +3985,5 @@ mod conspire;
 mod kicker;
 mod offspring;
 mod repeatable;
+mod resolution_payment;
 mod teamwork;

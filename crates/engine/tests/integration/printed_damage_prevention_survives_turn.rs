@@ -856,12 +856,7 @@ fn reverse_damage_shield_expires_at_cleanup_with_no_duration_on_either_carrier()
 
     let pending = &runner.state().pending_damage_replacements;
     assert_eq!(pending.len(), 1, "the shield must exist after the choice");
-    assert_eq!(
-        pending[0].shield_kind,
-        ShieldKind::Prevention {
-            amount: PreventionAmount::All
-        }
-    );
+    assert_eq!(pending[0].shield_kind, ShieldKind::PreventionOneShot);
     assert_eq!(
         pending[0].damage_source_filter,
         Some(TargetFilter::SpecificObject { id: bear }),
@@ -883,8 +878,9 @@ fn reverse_damage_shield_expires_at_cleanup_with_no_duration_on_either_carrier()
     );
     assert_eq!(
         runner.state().players[0].life,
-        life_before,
-        "the shield must prevent the chosen source's damage in its own turn"
+        life_before + 3,
+        "the shield must prevent the chosen source's damage in its own turn, and P0 \
+         gains the amount prevented (CR 615.5)"
     );
 
     // Cross two boundaries back to P1's next turn.

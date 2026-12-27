@@ -19,7 +19,7 @@ vi.mock("../../services/draftPersistence", () => ({
 
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftProcedure } from "../draft-adapter";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
 
 /**
  * A FAILED START MUST STAY RETRYABLE.
@@ -70,6 +70,7 @@ describe("P2PDraftHost start recovery", () => {
     const exportSession = vi.fn(async () => "SESSION-A");
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => procedure),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft,
       // `Lobby`, so the bot loop is skipped and the persist below is the only
       // thing that can fail -- the failure this test is about.
