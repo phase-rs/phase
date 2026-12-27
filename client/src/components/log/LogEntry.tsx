@@ -213,8 +213,8 @@ export const LogEntry = memo(function LogEntry({
         >
           {CATEGORY_GLYPHS[entry.category]}
         </span>
-      ) : card?.type === "CardName" && card.value.name && !entry.token_image_ref && (
-        <LogArt name={card.value.name} />
+      ) : card?.type === "CardName" && card.value.name && (
+        <LogArt name={card.value.name} token={entry.token_image_ref} />
       )}
       <span className={resolution ? "min-w-0 flex-1" : "min-w-0 flex-1 self-center"}>
         {showCategoryLabel && categoryLabel ? (

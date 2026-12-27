@@ -1,7 +1,9 @@
+import type { TokenImageRef } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 
-export function LogArt({ name }: { name: string }) {
-  const { src, isLoading, advanceFailedSource } = useCardImage(name, { size: "art_crop" });
+export function LogArt({ name, token }: { name: string; token?: TokenImageRef | null }) {
+  // A token's art comes from the reference the engine logged, never from a card of the same name.
+  const { src, isLoading, advanceFailedSource } = useCardImage(name, { size: "art_crop", isToken: !!token, tokenImageRef: token });
   if (!isLoading && !src) return null;
 
   return (

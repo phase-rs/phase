@@ -59,14 +59,10 @@ describe("log row art", () => {
     expect(art(container)).toBeNull();
   });
 
-  it("does not substitute a printed card's crop for a token reference", () => {
-    const row = {
-      ...entry([card("Lightning Bolt")]),
-      token_image_ref: { scryfall_id: "token-printing", preset_id: "token" },
-    };
-    const { container } = render(<LogEntry entry={row} />);
-    expect(screen.getByRole("listitem")).toHaveTextContent("Lightning Bolt");
-    expect(art(container)).toBeNull();
+  it("asks the image hook for the token the engine logged", () => {
+    const token = { scryfall_id: "token-printing", preset_id: "token" };
+    render(<LogEntry entry={{ ...entry([card("Goblin")]), token_image_ref: token }} />);
+    expect(useCardImage).toHaveBeenCalledWith("Goblin", { size: "art_crop", isToken: true, tokenImageRef: token });
   });
 
   it("labels an unnamed reference without assuming the card is face down", () => {
