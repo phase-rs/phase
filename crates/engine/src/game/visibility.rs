@@ -2064,6 +2064,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::ChooseLegend { .. }
         | GameAction::ChooseBattleProtector { .. }
         | GameAction::AssignSectors { .. }
+        | GameAction::DeployCreature { .. }
         | GameAction::SetAutoPass { .. }
         | GameAction::CancelAutoPass
         | GameAction::SetPhaseStops { .. }

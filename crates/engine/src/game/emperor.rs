@@ -16,18 +16,28 @@
 //!   and draws if its emperor draws.
 //! - CR 809.7: Team resources (life, poison, hands, mana) are NOT shared.
 //!
-//! Note: CR 809.3b / CR 804.2 (Deploy Creatures — `{T}: Target teammate gains
-//! control of this creature. Activate only as a sorcery.`) is not yet wired as
-//! a granted ability because `TargetFilter` has no `Teammate` target variant.
+//! - CR 809.3b / CR 804.2: Deploy Creatures — every creature may activate
+//!   `{T}: Target teammate gains control of this creature. Activate only as a
+//!   sorcery.` via `GameAction::DeployCreature { creature, recipient }`.
 
 use rand::Rng;
 
+use crate::game::combat;
+use crate::game::engine::EngineError;
 use crate::game::players;
-use crate::game::range::distance_in_seats;
+use crate::game::priority;
+use crate::game::range::{self, distance_in_seats};
+use crate::game::stack;
 use crate::game::topology;
+use crate::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
+use crate::types::card_type::CoreType;
+use crate::types::events::GameEvent;
 use crate::types::format::{FormatTopology, WinRule};
-use crate::types::game_state::{GameState, RandomDraw};
+use crate::types::game_state::{GameState, RandomDraw, StackEntry, StackEntryKind, WaitingFor};
+use crate::types::identifiers::ObjectId;
+use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::zones::Zone;
 
 /// Whether the game uses Emperor rules (`WinRule::Emperor`).
 pub(crate) fn is_emperor_format(state: &GameState) -> bool {
@@ -95,6 +105,176 @@ pub(crate) fn emperor_winners_from_living(state: &GameState) -> Vec<PlayerId> {
         return Vec::new();
     }
     topology::winning_side(state, alive[0])
+}
+
+/// CR 804.2 + CR 809.3b: validate Deploy Creatures —
+/// `{T}: Target teammate gains control of this creature. Activate only as a sorcery.`
+/// Also enforces CR 801.4/801.2 range of influence on `recipient` (so in 6p
+/// Emperor a general with range 1 deploys to their emperor, not directly to
+/// the other general 2 seats away).
+pub(crate) fn validate_deploy_creature(
+    state: &GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    recipient: PlayerId,
+) -> Result<(), EngineError> {
+    if !is_emperor_format(state) {
+        return Err(EngineError::InvalidAction(
+            "Deploy Creatures is only available in Emperor games (CR 809.3b)".to_string(),
+        ));
+    }
+    // CR 307.5: Activate only as a sorcery (active player's main phase, empty stack).
+    if state.active_player != player
+        || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
+        || !state.stack.is_empty()
+    {
+        return Err(EngineError::InvalidAction(
+            "Deploy Creatures can only be activated as a sorcery (CR 804.2)".to_string(),
+        ));
+    }
+    let Some(obj) = state.objects.get(&creature) else {
+        return Err(EngineError::InvalidAction(
+            "Deployed creature does not exist".to_string(),
+        ));
+    };
+    if obj.zone != Zone::Battlefield || !obj.is_phased_in() {
+        return Err(EngineError::InvalidAction(
+            "Deployed creature must be phased in on the battlefield".to_string(),
+        ));
+    }
+    if !obj.card_types.core_types.contains(&CoreType::Creature) {
+        return Err(EngineError::InvalidAction(
+            "Only creatures can be deployed (CR 804.2)".to_string(),
+        ));
+    }
+    if obj.controller != player {
+        return Err(EngineError::InvalidAction(
+            "You can only deploy a creature you control".to_string(),
+        ));
+    }
+    if obj.tapped {
+        return Err(EngineError::InvalidAction(
+            "Deployed creature is already tapped".to_string(),
+        ));
+    }
+    // CR 302.6: {T} cost requires freedom from summoning sickness (or haste).
+    if combat::has_summoning_sickness(obj) {
+        return Err(EngineError::InvalidAction(
+            "Creature has summoning sickness and cannot tap to deploy (CR 302.6)".to_string(),
+        ));
+    }
+    if recipient == player || !topology::teammates(state, player).contains(&recipient) {
+        return Err(EngineError::InvalidAction(
+            "Deploy Creatures must target a teammate (CR 804.2)".to_string(),
+        ));
+    }
+    if !players::is_alive(state, recipient) {
+        return Err(EngineError::InvalidAction(
+            "Target teammate is no longer in the game".to_string(),
+        ));
+    }
+    // CR 801.4: target player must be within the activator's range of influence.
+    if !range::player_in_range_opt(state.range_snapshot.as_ref(), player, recipient) {
+        return Err(EngineError::InvalidAction(
+            "Target teammate is outside your range of influence (CR 801.4)".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// CR 804.2 + CR 809.3b: pay `{T}` and push the Deploy Creatures activated
+/// ability onto the stack. Resolution runs through `gain_control::resolve_give`
+/// (Layer 2 `Duration::Permanent` control change).
+pub(crate) fn handle_deploy_creature(
+    state: &mut GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    recipient: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    validate_deploy_creature(state, player, creature, recipient)?;
+    let incarnation = {
+        let obj = state
+            .objects
+            .get_mut(&creature)
+            .expect("validated battlefield creature");
+        obj.tapped = true;
+        obj.incarnation
+    };
+    events.push(GameEvent::PermanentTapped {
+        object_id: creature,
+        caused_by: None,
+        incarnation: Some(incarnation),
+    });
+
+    let ability = ResolvedAbility::new(
+        Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient: TargetFilter::Any,
+        },
+        vec![TargetRef::Player(recipient)],
+        creature,
+        player,
+    );
+    let entry_id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
+    stack::push_to_stack(
+        state,
+        StackEntry {
+            id: entry_id,
+            source_id: creature,
+            controller: player,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: creature,
+                ability: Box::new(ability),
+            },
+        },
+        events,
+    );
+    priority::clear_priority_passes(state);
+    Ok(WaitingFor::Priority { player })
+}
+
+/// Enumerate every legal `(creature, recipient)` Deploy Creatures pair for
+/// `player` (empty outside Emperor or outside sorcery timing).
+pub(crate) fn legal_deploy_creatures(
+    state: &GameState,
+    player: PlayerId,
+) -> Vec<(ObjectId, PlayerId)> {
+    if !is_emperor_format(state)
+        || state.active_player != player
+        || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
+        || !state.stack.is_empty()
+    {
+        return Vec::new();
+    }
+    let recipients: Vec<PlayerId> = topology::teammates(state, player)
+        .into_iter()
+        .filter(|&mate| {
+            players::is_alive(state, mate)
+                && range::player_in_range_opt(state.range_snapshot.as_ref(), player, mate)
+        })
+        .collect();
+    if recipients.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for &cid in &state.battlefield {
+        let Some(obj) = state.objects.get(&cid) else {
+            continue;
+        };
+        if obj.controller == player
+            && obj.is_phased_in()
+            && !obj.tapped
+            && obj.card_types.core_types.contains(&CoreType::Creature)
+            && !combat::has_summoning_sickness(obj)
+        {
+            for &recipient in &recipients {
+                out.push((cid, recipient));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -208,12 +388,7 @@ mod tests {
 
         // Eliminate general 2 -> emperor 1 is now adjacent to opposing general 3.
         let mut events = Vec::new();
-        elimination::eliminate_player(
-            &mut state,
-            PlayerId(2),
-            LossReason::LifeTotal,
-            &mut events,
-        );
+        elimination::eliminate_player(&mut state, PlayerId(2), LossReason::LifeTotal, &mut events);
         state.range_snapshot = range::snapshot(&state);
         assert_eq!(
             get_valid_attack_targets(&state),
@@ -245,24 +420,14 @@ mod tests {
         let mut events = Vec::new();
 
         // Losing a general does NOT end the game or eliminate teammates.
-        elimination::eliminate_player(
-            &mut state,
-            PlayerId(0),
-            LossReason::LifeTotal,
-            &mut events,
-        );
+        elimination::eliminate_player(&mut state, PlayerId(0), LossReason::LifeTotal, &mut events);
         assert!(players::is_alive(&state, PlayerId(1)));
         assert!(players::is_alive(&state, PlayerId(2)));
         assert!(!matches!(state.waiting_for, WaitingFor::GameOver { .. }));
 
         // Losing emperor 4 eliminates all of team 1 immediately and team 0
         // (including previously-eliminated general 0 per CR 104.2c) wins!
-        elimination::eliminate_player(
-            &mut state,
-            PlayerId(4),
-            LossReason::LifeTotal,
-            &mut events,
-        );
+        elimination::eliminate_player(&mut state, PlayerId(4), LossReason::LifeTotal, &mut events);
         assert!(!players::is_alive(&state, PlayerId(3)));
         assert!(!players::is_alive(&state, PlayerId(4)));
         assert!(!players::is_alive(&state, PlayerId(5)));
@@ -276,5 +441,71 @@ mod tests {
             elimination::game_winners(&state),
             vec![PlayerId(0), PlayerId(1), PlayerId(2)]
         );
+    }
+
+    #[test]
+    fn emperor_deploy_creatures_cr_804_2_and_roi() {
+        use crate::game::stack;
+        use crate::game::zones::create_object;
+        use crate::types::CardId;
+
+        let mut state = fresh_emperor_state(19);
+        state.active_player = PlayerId(0);
+        state.priority_player = PlayerId(0);
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&creature).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+        }
+
+        // Legal deploy pairs for general 0 (range 1): emperor 1 ONLY (not general 2!).
+        assert_eq!(
+            legal_deploy_creatures(&state, PlayerId(0)),
+            vec![(creature, PlayerId(1))]
+        );
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(2)).is_err());
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(5)).is_err());
+
+        // Summoning sickness blocks {T} cost (CR 302.6).
+        state.objects.get_mut(&creature).unwrap().summoning_sick = true;
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_err());
+        state.objects.get_mut(&creature).unwrap().summoning_sick = false;
+
+        // Deploy taps creature and puts ActivatedAbility on stack (CR 804.2).
+        let mut events = Vec::new();
+        let wf =
+            handle_deploy_creature(&mut state, PlayerId(0), creature, PlayerId(1), &mut events)
+                .expect("deploy to emperor should succeed");
+        assert!(matches!(
+            wf,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        ));
+        assert!(state.objects[&creature].tapped);
+        assert_eq!(state.stack.len(), 1);
+        assert!(events.iter().any(
+            |e| matches!(e, GameEvent::PermanentTapped { object_id, .. } if *object_id == creature)
+        ));
+
+        // Non-empty stack rejects sorcery-speed deploy (CR 307.5).
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_err());
+
+        // Resolve stack -> emperor 1 gains permanent control!
+        let _ = stack::resolve_top(&mut state, &mut events);
+        crate::game::layers::flush_layers(&mut state);
+        assert_eq!(state.objects[&creature].controller, PlayerId(1));
     }
 }

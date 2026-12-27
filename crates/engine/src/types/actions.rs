@@ -857,6 +857,13 @@ pub enum GameAction {
     AssignSectors {
         assignments: Vec<SectorAssignment>,
     },
+    /// CR 804.2 + CR 809.3b: Deploy Creatures — activate a creature's
+    /// "{T}: Target teammate gains control of this creature. Activate only as
+    /// a sorcery." ability in Emperor games.
+    DeployCreature {
+        creature: ObjectId,
+        recipient: PlayerId,
+    },
     /// Set auto-pass mode for the acting player (CR 117.4).
     SetAutoPass {
         mode: AutoPassRequest,
@@ -2278,6 +2285,9 @@ impl ObjectRefs for GameAction {
                     assignment.creature.for_each_object_ref_mut(f);
                 }
             }
+            Self::DeployCreature { creature, .. } => {
+                creature.for_each_object_ref_mut(f);
+            }
             Self::SetPriorityYield { op } => {
                 op.for_each_object_ref_mut(f);
             }
@@ -3266,6 +3276,7 @@ impl GameAction {
             | GameAction::CommitAssistPayment { .. }
             | GameAction::ChooseBattleProtector { .. }
             | GameAction::AssignSectors { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

@@ -15146,6 +15146,10 @@ fn team_priority_action_owner(
         | GameAction::TurnFaceUp { object_id, .. }
         | GameAction::UntapLandForMana { object_id }
         | GameAction::UnlockRoomDoor { object_id, .. }
+        | GameAction::DeployCreature {
+            creature: object_id,
+            ..
+        }
         | GameAction::Transform { object_id } => member_for_object(state, members, *object_id),
         GameAction::ActivateAbility { source_id, .. }
         | GameAction::Equip {
@@ -15851,6 +15855,7 @@ fn apply_action(
         | GameAction::CastSpellAsMadness { .. }
         | GameAction::CancelCast
         | GameAction::UnlockRoomDoor { .. }
+        | GameAction::DeployCreature { .. }
         | GameAction::RollPlanarDie
         | GameAction::PayUnlessCost { .. }
         | GameAction::PayCombatTax { .. } => {
@@ -16090,6 +16095,7 @@ fn ordinary_priority_actor(
             | GameAction::PlayFaceDown { .. }
             | GameAction::TurnFaceUp { .. }
             | GameAction::UnlockRoomDoor { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::CompanionToHand
             | GameAction::EndContinuousEffect { .. }
             | GameAction::RollPlanarDie
@@ -16734,6 +16740,26 @@ fn dispatch_remaining_action(
                 team_priority_acting,
                 object_id,
                 door,
+                &mut events,
+            )?
+        }
+        (
+            WaitingFor::Priority { player },
+            GameAction::DeployCreature {
+                creature,
+                recipient,
+            },
+        ) => {
+            if state.priority_player
+                != turn_control::authorized_submitter_for_player(state, *player)
+            {
+                return Err(EngineError::NotYourPriority);
+            }
+            super::emperor::handle_deploy_creature(
+                state,
+                team_priority_acting,
+                creature,
+                recipient,
                 &mut events,
             )?
         }

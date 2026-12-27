@@ -502,6 +502,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         GameAction::AssignSectors { assignments } => {
             bound_list("AssignSectors.assignments", assignments.len())?;
         }
+        GameAction::DeployCreature { .. } => {}
         GameAction::AssignBlockerDamage { assignments } => {
             bound_list("AssignBlockerDamage.assignments", assignments.len())?;
         }

@@ -6066,6 +6066,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::CipherEncode { .. }
             | GameAction::ChooseBattleProtector { .. }
             | GameAction::AssignSectors { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

@@ -164,6 +164,7 @@ impl CastUndoAction {
             | GameAction::ChooseLegend { .. }
             | GameAction::ChooseBattleProtector { .. }
             | GameAction::AssignSectors { .. }
+            | GameAction::DeployCreature { .. }
             | GameAction::SetAutoPass { .. }
             | GameAction::CancelAutoPass
             | GameAction::SetPhaseStops { .. }

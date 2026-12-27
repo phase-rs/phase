@@ -4350,6 +4350,7 @@ export type GameAction =
   | { type: "ChooseLegend"; data: { keep: ObjectId } }
   | { type: "ChooseBattleProtector"; data: { protector: PlayerId } }
   | { type: "AssignSectors"; data: { assignments: { creature: ObjectId; sector: Sector }[] } }
+  | { type: "DeployCreature"; data: { creature: ObjectId; recipient: PlayerId } }
   | { type: "PayCombatTax"; data: { accept: boolean } }
   | { type: "ChooseUntap"; data: { object_id: ObjectId; untap: boolean } }
   | { type: "ChooseExert"; data: { exert: boolean } }

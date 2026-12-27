@@ -5445,6 +5445,18 @@ fn priority_actions_with_probe_inner(
             }
         }
 
+        // CR 804.2 + CR 809.3b: Deploy Creatures in Emperor games.
+        for (creature, recipient) in crate::game::emperor::legal_deploy_creatures(state, player) {
+            actions.push(candidate(
+                GameAction::DeployCreature {
+                    creature,
+                    recipient,
+                },
+                TacticalClass::Ability,
+                Some(player),
+            ));
+        }
+
         for obj_id in super::off_battlefield_activation_sources(state, player) {
             for i in super::ordinary_activation_indices(state, player, obj_id, None) {
                 if let Some(payment_mode) = casting::activation_offer_payment_mode(

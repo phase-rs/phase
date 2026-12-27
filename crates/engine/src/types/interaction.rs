@@ -629,6 +629,7 @@ pub enum InteractionActionCode {
     ChooseLegend,
     ChooseBattleProtector,
     AssignSectors,
+    DeployCreature,
     SetAutoPass,
     CancelAutoPass,
     SetPhaseStops,

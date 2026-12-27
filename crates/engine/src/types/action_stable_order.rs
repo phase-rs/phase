@@ -1067,6 +1067,19 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             };
             cmp_assign_sectors(a0, b0)
         }
+        GameAction::DeployCreature {
+            creature: a0,
+            recipient: a1,
+        } => {
+            let GameAction::DeployCreature {
+                creature: b0,
+                recipient: b1,
+            } = b
+            else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0).then_with(|| cmp_val(a1, b1))
+        }
         GameAction::SetAutoPass { mode: a0 } => {
             let GameAction::SetAutoPass { mode: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");

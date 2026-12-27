@@ -1268,6 +1268,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::ChooseLegend
         | GameActionKind::ChooseBattleProtector
         | GameActionKind::AssignSectors
+        | GameActionKind::DeployCreature
         | GameActionKind::SetAutoPass
         | GameActionKind::AssignCombatDamage
         | GameActionKind::AssignBlockerDamage
@@ -7546,6 +7547,7 @@ fn project_action_payload(
         }
         // DEFERRED(P6): the sector-assignment modal owns action surfaces.
         GameAction::AssignSectors { .. } => {}
+        GameAction::DeployCreature { .. } => {}
         GameAction::SetAutoPass { .. }
         | GameAction::SetPhaseStops { .. }
         | GameAction::SetPriorityPassingMode { .. }
@@ -8048,6 +8050,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::ChooseLegend { .. } => InteractionActionCode::ChooseLegend,
         GameAction::ChooseBattleProtector { .. } => InteractionActionCode::ChooseBattleProtector,
         GameAction::AssignSectors { .. } => InteractionActionCode::AssignSectors,
+        GameAction::DeployCreature { .. } => InteractionActionCode::DeployCreature,
         GameAction::SetAutoPass { .. } => InteractionActionCode::SetAutoPass,
         GameAction::CancelAutoPass => InteractionActionCode::CancelAutoPass,
         GameAction::SetPhaseStops { .. } => InteractionActionCode::SetPhaseStops,
@@ -14862,6 +14865,7 @@ mod continuity_tests {
             | GameActionKind::ChooseLegend
             | GameActionKind::ChooseBattleProtector
             | GameActionKind::AssignSectors
+            | GameActionKind::DeployCreature
             | GameActionKind::SetAutoPass
             | GameActionKind::AssignCombatDamage
             | GameActionKind::AssignBlockerDamage
