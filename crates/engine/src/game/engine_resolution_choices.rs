@@ -10693,8 +10693,9 @@ pub(super) fn handle_resolution_choice(
                 }
                 EffectKind::Tap => {
                     for &card_id in &chosen {
-                        match effects::tap_untap::process_one_tap(state, card_id, source_id, events)
-                        {
+                        match effects::tap_untap::process_one_tap(
+                            state, player, card_id, source_id, events,
+                        ) {
                             Ok(effects::tap_untap::TapUntapOutcome::Complete) => {}
                             Ok(effects::tap_untap::TapUntapOutcome::NeedsChoice(choice_player)) => {
                                 state.set_waiting_for(

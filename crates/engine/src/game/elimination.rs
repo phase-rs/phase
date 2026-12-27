@@ -5,7 +5,7 @@ use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
+    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
     LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
@@ -4999,7 +4999,7 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 104.1: the game already ended earlier in this action, and a later step overwrote
     // `waiting_for`. The recorded result stands; its `GameEvent::GameOver` was already
     // emitted by `end_game`.
-    if let Some(GameEnd { winner }) = state.game_end {
+    if let Some(GameEnd { winner, .. }) = state.game_end {
         // CR 104.1: nor are draw-step queues owed to a finished game.
         state.pending_team_draw_step.clear();
         state.pending_draw_step_teams.clear();
@@ -5054,7 +5054,14 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         } else {
             return;
         };
-        end_game(state, winner, events);
+        end_game(
+            state,
+            GameEnd {
+                winner,
+                cause: GameEndCause::Rules,
+            },
+            events,
+        );
     } else if super::topology::has_two_headed_giant_shared_resources(state) {
         // Horde note: a Horde game never reaches this `else if` — the
         // `if let Some(archenemy)` branch above evaluates FIRST and always
@@ -5072,13 +5079,27 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
             // CR 104.4d). The record names its first living member; `game_winners`
             // names the whole team.
             let winner = living.first().copied();
-            end_game(state, winner, events);
+            end_game(
+                state,
+                GameEnd {
+                    winner,
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     } else {
         // Non-team: game over when 0 or 1 living players
         if living.len() <= 1 {
             let winner = living.first().copied();
-            end_game(state, winner, events);
+            end_game(
+                state,
+                GameEnd {
+                    winner,
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     }
 }
@@ -5092,12 +5113,9 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
 /// that wait when a later step of the same action overwrites it; a result that
 /// `is_eliminated` cannot re-derive (the CR 104.4b mandatory-loop draw) would otherwise be
 /// lost.
-pub(super) fn end_game(
-    state: &mut GameState,
-    winner: Option<PlayerId>,
-    events: &mut Vec<GameEvent>,
-) {
-    state.game_end = Some(GameEnd { winner });
+pub(super) fn end_game(state: &mut GameState, end: GameEnd, events: &mut Vec<GameEvent>) {
+    let winner = end.winner;
+    state.game_end = Some(end);
     super::game_record::record_result(state, winner);
     // CR 702.106e: at the end of the game, every face-down conspiracy card is
     // revealed to all players.
@@ -6922,7 +6940,14 @@ mod tests {
         let mut state = setup_two_player();
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
         // Stand-in for a writer that remains after the CR 104.1 pipeline guard
         // (e.g. a CR 616.1 replacement-order prompt raised in `resolve_top`).
         state.waiting_for = WaitingFor::Priority {
@@ -6954,7 +6979,14 @@ mod tests {
         state.match_config.match_type = MatchType::Bo3;
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
         crate::game::match_flow::handle_game_over_transition(&mut state);
         assert_eq!(
             state.match_phase,
@@ -7051,7 +7083,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop");
     }
@@ -7071,7 +7110,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`recompute_active_player_control`");
     }
@@ -7098,7 +7144,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`active_full_turn_control = None`");
     }
@@ -7123,7 +7176,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "`active_combat_phase_control = None`");
     }
@@ -7149,7 +7209,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop, both windows");
     }
@@ -7171,7 +7238,14 @@ mod tests {
         );
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_no_control_survives(&state, "the `while` release loop, legacy latch identity");
     }
@@ -7211,7 +7285,14 @@ mod tests {
         let queued_before = state.extra_turns.clone();
         let mut events = Vec::new();
 
-        end_game(&mut state, None, &mut events);
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut events,
+        );
 
         assert_eq!(
             state.extra_turns, queued_before,
