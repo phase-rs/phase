@@ -59,6 +59,8 @@ import type { ObjectId } from "../../adapter/types.ts";
 const EMPTY_OBJECT_IDS: readonly ObjectId[] = [];
 
 // Same condition as the CSS touch-phone variant, in either orientation.
+/** A tab at least this much in view counts as fully in sight; a clipped one is far below it. */
+const FULLY_VISIBLE_RATIO = 0.99;
 const TOUCH_PHONE_QUERY = "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 699px)";
 
 // In focused multiplayer the two seats split the free space equally. A
@@ -681,8 +683,9 @@ function OpponentTab({
     const tab = tabRef.current;
     if (!phoneLayout || !tab || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
-      setFullyVisible(entries[entries.length - 1].intersectionRatio === 1);
-    }, { threshold: 1 });
+      // Not 1: a tab fully in sight can report 0.999 at fractional positions.
+      setFullyVisible(entries[entries.length - 1].intersectionRatio >= FULLY_VISIBLE_RATIO);
+    }, { threshold: FULLY_VISIBLE_RATIO });
     observer.observe(tab);
     return () => observer.disconnect();
   }, [phoneLayout]);

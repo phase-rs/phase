@@ -204,6 +204,20 @@ test.describe("phone 320x568, 5 players", () => {
   });
 });
 
+test.describe("phone 412x915, fractional pixel ratio", () => {
+  test.use({ viewport: { width: 412, height: 915 }, deviceScaleFactor: 2.625, hasTouch: true, isMobile: true });
+
+  test("every tab in sight gets its badge row", async ({ page }) => {
+    await openSave(page, JSON.stringify(crowdedState(4, 9)));
+    const tabs = page.locator("[data-opponent-strip] button[data-player-hud]");
+    await expect(tabs).toHaveCount(3);
+    for (const tab of await tabs.all()) {
+      await expect(tab).toBeInViewport({ ratio: 0.99 });
+      await expect(tab.locator("..").getByTestId("tab-more-badges")).toBeVisible();
+    }
+  });
+});
+
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
 
