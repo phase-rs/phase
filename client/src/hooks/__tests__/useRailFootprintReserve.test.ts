@@ -134,6 +134,21 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("200px");
   });
 
+  it("keeps the support gutter when giving support one line changes the row's box", () => {
+    vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
+    const { ref, row, rowBox, cardBox } = board();
+    row.removeAttribute("data-debug-label");
+    row.firstElementChild!.setAttribute("data-flex-zone", "support-col");
+    rowBox.mockImplementation(() => row.style.paddingRight || row.dataset.railPadded
+      ? new DOMRect(0, 390, 1000, 60) : new DOMRect(0, 330, 1000, 120));
+    cardBox.mockImplementation(() => new DOMRect(row.dataset.railPadded ? 740 : 865, 390, 80, 60));
+
+    renderHook(() => useRailFootprintReserve(ref, true, 0, true));
+    expect(row.style.paddingRight).toBe("158px");
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("158px");
+  });
+
   it("hands the creature gutter back to measured overlap and reclaims it without stale padding", () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
     const { ref, row, cardBox } = board();

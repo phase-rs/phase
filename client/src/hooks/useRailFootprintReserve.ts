@@ -220,18 +220,28 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const cards = row.querySelectorAll(CARD_SURFACES);
         for (const card of cards) resized.observe(card);
         if (counted(row)) continue; // Still observed for the plate shift below.
+        // The gutter and its support-column rule can both change wrapping.
+        const { paddingLeft, paddingRight } = row.style;
+        const { railPadded, railCrowded } = row.dataset;
+        row.style.paddingRight = "";
+        row.style.paddingLeft = "";
+        delete row.dataset.railPadded;
+        delete row.dataset.railCrowded;
         const box = row.getBoundingClientRect();
-        // Making room shrinks and moves the cards, which would then look clear of the rail. So a
-        // padded row is decided again only when the rail, the row, its columns or its cards have changed.
+        // Bare lane, contents, column settings and rail footprints only; restore a hit before paint.
         const question = [
           ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
           ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
             (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
-        if (row.dataset.railPadded === question) continue;
-        row.style.paddingRight = "";
-        row.style.paddingLeft = "";
+        if (railPadded === question) {
+          row.style.paddingLeft = paddingLeft;
+          row.style.paddingRight = paddingRight;
+          row.dataset.railPadded = railPadded;
+          if (railCrowded !== undefined) row.dataset.railCrowded = railCrowded;
+          continue;
+        }
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
         const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
         const boxes = Array.from(cards, painted);
@@ -248,9 +258,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
         row.style[side] = padding;
         if (padding) row.dataset.railPadded = question;
-        else delete row.dataset.railPadded;
-        // Whatever changed may have left room for the support cards' own width again.
-        delete row.dataset.railCrowded;
       }
       // Where the support cards' own width would push the row's end back under the rail, let them wrap.
       for (const row of measuredRows) {

@@ -205,7 +205,9 @@ test("four staggered creature piles include their offsets and stay clear of the 
 });
 
 test("staggered faces need the gutter even when the base line fits beside the rail", async ({ page }) => {
-  await page.setViewportSize({ width: 1344, height: 1080 });
+  // Leave more than the ~992px base budget but less than the 1064px staggered
+  // line between the panel and its mirror across the centre of the board.
+  await page.setViewportSize({ width: 1380, height: 1080 });
   const { deliver } = await openRailBoard(page, staggeredBoard(1), {
     dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
     logPanelLastChoice: "closed", tapRotation: "mtga",
@@ -292,7 +294,7 @@ test("a custom action rail does not use the counted creature reserve", async ({ 
   await expect(page.locator(docked)).toHaveCount(0);
 });
 
-async function openSmallLane(page: Page, state: GameState, gap = 64, tapRotation = "mtga") {
+async function openSmallLane(page: Page, state: GameState, gap = 40, tapRotation = "mtga") {
   await page.setViewportSize(smallViewport);
   await recordCreatureLayout(page);
   const { deliver, row, panel, nearestControl } = await prepareSmallLane(page, gap, tapRotation);
