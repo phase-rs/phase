@@ -1,18 +1,19 @@
 //! CR 601.2b + CR 601.2h (phase-rs/phase#10872): a spell's alternative cost and its optional
 //! additional costs are all announced before any of the total cost is paid. The {E} of Primal
-//! Prayers and the evidence of Conspiracy Unraveler are therefore still unpaid while the kicker or
-//! replicate prompt is open, and are paid exactly once whatever the answer.
+//! Prayers and the evidence of Conspiracy Unraveler are therefore still unpaid while the kicker,
+//! replicate, or choice-between-costs prompt is open, and are paid exactly once whatever the
+//! answer.
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AdditionalCost, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
-use engine::types::zones::Zone;
+use engine::types::zones::{ExileCostSourceZone, Zone};
 
 use crate::support::shared_card_db as load_db;
 
@@ -364,4 +365,250 @@ fn collected_evidence_is_paid_after_the_replicate_answer() {
         0,
         "one replicate payment of {{1}}{{R}}"
     );
+}
+
+/// CR 601.2b + CR 601.2h: a Choice between additional costs (Soaring Stoneglider: exile two cards
+/// from your graveyard or pay {1}{W}) is announced before Primal Prayers' {E} is paid. The energy
+/// stays unpaid at the exile-or-pay prompt and is paid once after either answer.
+#[test]
+fn primal_prayers_energy_is_paid_after_a_choice_between_additional_costs() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    for phase in [Phase::Upkeep, Phase::PreCombatMain] {
+        for exile_branch in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(phase);
+            scenario.add_real_card(P0, "Primal Prayers", Zone::Battlefield, db);
+            let gy = ["Expropriate", "Pyromatics"]
+                .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+            let glider = scenario.add_real_card(P0, "Soaring Stoneglider", Zone::Hand, db);
+            // {W}{W}{W} pays both the printed {2}{W} (so main phase offers {E} beside it) and the
+            // {1}{W} Choice branch.
+            scenario.with_mana_pool(P0, mana(&[(ManaType::White, 3)]));
+            let mut runner = scenario.build();
+            runner.state_mut().players[0].energy = 2;
+
+            cast_for_energy(&mut runner, glider);
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::OptionalCostChoice {
+                        player: P0,
+                        cost: AdditionalCost::Choice(costs),
+                        ..
+                    } if matches!(
+                        costs.as_slice(),
+                        [AbilityCost::Exile { count: 2, .. }, AbilityCost::Mana { .. }]
+                    )
+                ),
+                "{phase:?} exile_branch={exile_branch}: {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                energy(&runner),
+                2,
+                "{phase:?}: {{E}} is unpaid at the Choice prompt"
+            );
+            assert_eq!(pool(&runner), 3);
+            for id in gy {
+                assert_eq!(runner.state().objects[&id].zone, Zone::Graveyard);
+            }
+
+            decide(&mut runner, exile_branch);
+            if exile_branch {
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::PayCost {
+                            player: P0,
+                            kind: PayCostKind::ExileFromZone {
+                                zone: ExileCostSourceZone::Graveyard,
+                            },
+                            count: 2,
+                            ..
+                        }
+                    ),
+                    "{phase:?}: {:?}",
+                    runner.state().waiting_for
+                );
+                assert_eq!(
+                    energy(&runner),
+                    2,
+                    "{phase:?}: {{E}} stays unpaid until the exile selection is made"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: gy.to_vec() })
+                    .expect("the two graveyard cards are legal exile targets");
+            }
+
+            assert_committed(&runner, glider, 0);
+            assert_eq!(energy(&runner), 1, "{phase:?} exile_branch={exile_branch}");
+            assert_eq!(runner.state().players[0].energy_paid_or_lost_this_turn, 1);
+            assert_eq!(
+                pool(&runner),
+                if exile_branch { 3 } else { 1 },
+                "{phase:?} exile_branch={exile_branch}: printed {{2}}{{W}} is not paid"
+            );
+            let expected_gy_zone = if exile_branch {
+                Zone::Exile
+            } else {
+                Zone::Graveyard
+            };
+            for id in gy {
+                assert_eq!(
+                    runner.state().objects[&id].zone,
+                    expected_gy_zone,
+                    "{phase:?} exile_branch={exile_branch}"
+                );
+            }
+        }
+    }
+}
+
+/// CR 601.2b + CR 601.2h: when a spell with a printed kicker also has a granted pre-target
+/// keyword cost (Anhelo, the Painter's casualty 2 or Djinn Illuminatus's replicate), an elected
+/// alternative cost (Conspiracy Unraveler's collect evidence 10) stays unpaid across the granted
+/// keyword prompt and target selection until the kicker prompt is answered, then is collected
+/// exactly once.
+#[test]
+fn collected_evidence_is_paid_after_kicker_behind_granted_casualty_or_replicate() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    for granter in ["Anhelo, the Painter", "Djinn Illuminatus"] {
+        for kick in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+            scenario.add_real_card(P0, granter, Zone::Battlefield, db);
+            if granter == "Anhelo, the Painter" {
+                scenario.add_creature(P0, "Casualty Fodder", 2, 2);
+            }
+            let evidence = ["Expropriate", "Pyromatics"]
+                .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+            let target = scenario.add_creature(P1, "Bystander", 2, 9).id();
+            let spell = scenario.add_real_card(P0, "Shivan Fire", Zone::Hand, db);
+            // {R}{R}{R}{R}{R} covers both {4} kicker and {R} replicate so both are offerable.
+            scenario.with_mana_pool(P0, mana(&[(ManaType::Red, 5)]));
+            let mut board = EvidenceBoard {
+                runner: scenario.build(),
+                spell,
+                evidence,
+                target,
+            };
+
+            board.cast_for_evidence();
+            // Prompt 1: granted casualty or replicate before targets; evidence still in graveyard.
+            assert!(
+                matches!(
+                    board.runner.state().waiting_for,
+                    WaitingFor::OptionalCostChoice {
+                        player: P0,
+                        cost: AdditionalCost::Optional { .. },
+                        ..
+                    }
+                ),
+                "{granter} kick={kick}: {:?}",
+                board.runner.state().waiting_for
+            );
+            board.assert_evidence_in(Zone::Graveyard);
+            decide(&mut board.runner, false);
+
+            // Prompt 2: target selection; evidence is still in graveyard.
+            assert!(
+                matches!(
+                    board.runner.state().waiting_for,
+                    WaitingFor::TargetSelection { .. }
+                ),
+                "{granter} kick={kick}: {:?}",
+                board.runner.state().waiting_for
+            );
+            board.assert_evidence_in(Zone::Graveyard);
+            board.choose_target();
+
+            // Prompt 3: printed kicker; both evidence cards are STILL in graveyard.
+            assert_kicker_prompt(&board.runner);
+            board.assert_evidence_in(Zone::Graveyard);
+            decide(&mut board.runner, kick);
+
+            // Prompt 4: collect evidence once, then commit.
+            let (targets, evidence_prompts) = board.finish();
+            assert_eq!(
+                (targets, evidence_prompts),
+                (0, 1),
+                "{granter} kick={kick}: evidence must be collected once after kicker"
+            );
+            assert_committed(&board.runner, board.spell, usize::from(kick));
+            board.assert_evidence_in(Zone::Exile);
+            assert_eq!(
+                pool(&board.runner),
+                if kick { 1 } else { 5 },
+                "{granter} kick={kick}: printed {{R}} is not paid"
+            );
+
+            board.runner.advance_until_stack_empty();
+            assert_eq!(
+                board.runner.state().objects[&board.target].damage_marked(Reader::Outside),
+                if kick { 4 } else { 2 },
+                "{granter} kick={kick}"
+            );
+        }
+    }
+}
+
+/// CR 601.2b + CR 601.2h: when a spell with NO printed kicker takes the `keyword_queue_before_targets`
+/// route (Lightning Bolt with Anhelo, the Painter) and Conspiracy Unraveler's evidence is deferred
+/// across targeting, the post-target authority must still collect the evidence once rather than
+/// dropping it on the no-additional-cost fallthrough.
+#[test]
+fn collected_evidence_carried_across_casualty_without_kicker_is_still_paid() {
+    let db = load_db().expect("the committed integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Conspiracy Unraveler", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db);
+    scenario.add_creature(P0, "Casualty Fodder", 2, 2);
+    let evidence = ["Expropriate", "Pyromatics"]
+        .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+    let target = scenario.add_creature(P1, "Bystander", 2, 9).id();
+    let spell = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&[(ManaType::Red, 1)]));
+    let mut board = EvidenceBoard {
+        runner: scenario.build(),
+        spell,
+        evidence,
+        target,
+    };
+
+    board.cast_for_evidence();
+    // Decline Casualty 2.
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice {
+                player: P0,
+                cost: AdditionalCost::Optional { .. },
+                ..
+            }
+        ),
+        "{:?}",
+        board.runner.state().waiting_for
+    );
+    board.assert_evidence_in(Zone::Graveyard);
+    decide(&mut board.runner, false);
+
+    // Choose target; evidence is still in graveyard before target selection finishes.
+    assert!(
+        matches!(
+            board.runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "{:?}",
+        board.runner.state().waiting_for
+    );
+    board.assert_evidence_in(Zone::Graveyard);
+    board.choose_target();
+
+    let (targets, evidence_prompts) = board.finish();
+    assert_eq!((targets, evidence_prompts), (0, 1));
+    assert_committed(&board.runner, board.spell, 0);
+    board.assert_evidence_in(Zone::Exile);
+    assert_eq!(pool(&board.runner), 1, "printed {{R}} is not paid");
 }

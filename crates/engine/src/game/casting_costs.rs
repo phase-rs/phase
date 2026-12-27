@@ -1794,11 +1794,12 @@ fn apply_only_payable_alternative_cost(
 
 /// CR 601.2b + CR 601.2h + CR 118.9d: settle the non-mana legs of an
 /// alternative cost the caster just elected. While the cast still has optional
-/// costs to announce (a kicker, a queued replicate, a Choice), the residual is
-/// owed with the rest of the total cost, on the deferred required cost the
-/// later offers already reserve (`unpaid_companion_costs`), and
-/// `finish_pending_cost_or_cast` pays it once they are answered. With nothing
-/// left to announce, it is paid now.
+/// costs to announce (a kicker, a queued keyword cost, a Choice, or costs
+/// awaiting the post-target additional-cost authority behind
+/// `keyword_queue_before_targets`), the residual is owed with the rest of the
+/// total cost, on the deferred required cost the later offers already reserve
+/// (`unpaid_companion_costs`), and `finish_pending_cost_or_cast` pays it once
+/// they are answered. With nothing left to announce, it is paid now.
 fn settle_elected_alternative_residual(
     state: &mut GameState,
     player: PlayerId,
@@ -1821,19 +1822,22 @@ fn settle_elected_alternative_residual(
 }
 
 /// CR 601.2b: whether the cast still has an additional cost its caster decides
-/// about, on its flow or its keyword queue. A required cost is not announced.
+/// about, on its flow, on its keyword queue, or awaiting the post-target
+/// additional-cost authority (`keyword_queue_before_targets`). A required cost
+/// is not announced.
 fn cost_announcements_remain(pending: &PendingCast) -> bool {
-    pending
-        .additional_cost_queue
-        .iter()
-        .map(|instance| &instance.cost)
-        .chain(&pending.additional_cost_flow)
-        .any(|cost| match cost {
-            AdditionalCost::Optional { .. }
-            | AdditionalCost::Kicker { .. }
-            | AdditionalCost::Choice(_) => true,
-            AdditionalCost::Required(_) => false,
-        })
+    pending.keyword_queue_before_targets
+        || pending
+            .additional_cost_queue
+            .iter()
+            .map(|instance| &instance.cost)
+            .chain(&pending.additional_cost_flow)
+            .any(|cost| match cost {
+                AdditionalCost::Optional { .. }
+                | AdditionalCost::Kicker { .. }
+                | AdditionalCost::Choice(_) => true,
+                AdditionalCost::Required(_) => false,
+            })
 }
 
 /// CR 601.2f + CR 601.2h: add `cost` to the required costs the cast owes once
@@ -6489,7 +6493,11 @@ pub(crate) fn finish_pending_cost_or_cast(
         }
     }
 
-    if pending.additional_cost_flow.is_none() {
+    // CR 601.2b + CR 601.2h: while `keyword_queue_before_targets` is set, the
+    // post-target additional-cost authority has not yet offered the spell's own
+    // optional/kicker/Choice costs, so keep the deferred required cost owed
+    // across targeting into that authority.
+    if pending.additional_cost_flow.is_none() && !pending.keyword_queue_before_targets {
         if let Some(req_cost) = pending.deferred_required_additional_cost.take() {
             // CR 118.3 + CR 601.2h + CR 733.1: judge the remaining required cost
             // with this cast's already-held deferred reservations published so
@@ -16616,6 +16624,15 @@ fn check_additional_cost_or_pay_with_kept_cost(
         Some(modal) => Some(merge_required_cost(modal, imposed_required_cost)),
         None => imposed_required_cost,
     };
+    // CR 601.2b + CR 601.2h: a required non-mana cost already owed before
+    // targets (such as an elected alternative cost's residual carried behind
+    // `keyword_queue_before_targets`) joins any imposed or modal required cost
+    // so every post-target declaration branch reserves it and pays it once.
+    let carried_required_cost = lock.deferred_required_additional_cost.take();
+    let imposed_required_cost = match (carried_required_cost, imposed_required_cost) {
+        (Some(carried), Some(imposed)) => Some(merge_required_cost(carried, Some(imposed))),
+        (carried, imposed) => carried.or(imposed),
+    };
 
     // CR 601.2b/f + CR 113.2c: non-kicker keyword additional costs with
     // independently functioning instances are announced through a queue. This
@@ -21466,6 +21483,10 @@ pub(super) struct CostLockInput {
     /// offers a kicker again or drops a declared kick.
     declined_kickers: Vec<KickerVariant>,
     declared_kickers_to_pay: Vec<KickerVariant>,
+    /// CR 601.2b + CR 601.2h: required non-mana cost already owed before
+    /// targets (e.g. an elected alternative cost's residual), carried through
+    /// the post-target hand-off so no rebuilt pending drops it.
+    deferred_required_additional_cost: Option<AbilityCost>,
 }
 
 impl CostLockInput {
@@ -21495,6 +21516,7 @@ impl CostLockInput {
             restore_face_down_in_origin_zone: pending.restore_face_down_in_origin_zone,
             declined_kickers: pending.declined_kickers.clone(),
             declared_kickers_to_pay: pending.declared_kickers_to_pay.clone(),
+            deferred_required_additional_cost: pending.deferred_required_additional_cost.clone(),
         }
     }
 
@@ -21526,6 +21548,9 @@ impl CostLockInput {
         pending
             .declared_kickers_to_pay
             .clone_from(&self.declared_kickers_to_pay);
+        pending
+            .deferred_required_additional_cost
+            .clone_from(&self.deferred_required_additional_cost);
     }
 }
 
