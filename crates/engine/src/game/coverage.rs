@@ -15281,6 +15281,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                 effective_lower.contains("can block creatures with shadow")
                     && effective_lower.contains("as though")
             }
+            // CR 509.1a + CR 609.4: "Tapped creatures [you control] can block".
+            StaticMode::CanBlockWhileTapped => {
+                effective_lower.contains("tapped creature") && effective_lower.contains("can block")
+            }
             // CR 614.1b + CR 614.10: "Skip your [step] step" is a
             // step-specific replacement effect, so coverage must match the
             // parsed `Phase` rather than any syntactically similar skip line.
@@ -15320,6 +15324,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     StaticMode::CanBlockShadow => {
                         effective_lower.contains("can block creatures with shadow")
                             && effective_lower.contains("as though")
+                    }
+                    // CR 509.1a + CR 609.4: mirror predicate for the tapped
+                    // block permission nested under a GenericEffect.
+                    StaticMode::CanBlockWhileTapped => {
+                        effective_lower.contains("tapped creature")
+                            && effective_lower.contains("can block")
                     }
                     _ => false,
                 })
