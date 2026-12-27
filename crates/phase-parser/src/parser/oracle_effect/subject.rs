@@ -16796,7 +16796,6 @@ mod tests {
             type_filters: vec![TypeFilter::Creature],
             controller,
             properties,
-            ..TypedFilter::default()
         })
     }
 
