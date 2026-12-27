@@ -284,6 +284,45 @@ test("a custom action rail does not use the counted creature reserve", async ({ 
   await expect(page.locator(docked)).toHaveCount(0);
 });
 
+test("six creatures keep their full lane when the action controls are below it", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await recordCreatureLayout(page);
+  const { deliver } = await openRailBoard(page, { ...staggeredBoard(1, 1), command_zone: [] }, {
+    dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+    tapRotation: "mtga",
+  });
+  const row = page.locator(creatureRow);
+  const rail = page.locator(railSelector);
+  const panel = rail.locator("[data-action-button-panel]");
+  await expect(panel).toBeVisible();
+  // Fix the witness's lane height and put the real controls just below it, still inside the seat.
+  await page.addStyleTag({ content: `${creatureRow} { flex: 0 0 100px; }` });
+  const laneBottom = await row.evaluate((element) => element.getBoundingClientRect().bottom);
+  const dockBottom = await rail.evaluate((element, laneBottom) =>
+    parseFloat(getComputedStyle(element).bottom) + element.getBoundingClientRect().top - laneBottom - 4, laneBottom);
+  await page.addStyleTag({ content: `${railSelector} { bottom: ${dockBottom}px !important; }` });
+  const lastFace = page.locator(card(1070));
+  await arm(page, card(1070));
+  deliver({ ...staggeredBoard(1, 6), command_zone: [] }, []);
+  await expect(lastFace).toBeVisible();
+  const bounds = await row.evaluate((element) => {
+    const lane = element.getBoundingClientRect();
+    const area = element.parentElement!;
+    return { bottom: lane.bottom, right: lane.right, floor: area.getBoundingClientRect().bottom - parseFloat(getComputedStyle(area).paddingBottom) };
+  });
+  const controls = (await panel.boundingBox())!;
+  expect(controls.y).toBeGreaterThan(bounds.bottom + 2);
+  expect(controls.y).toBeLessThan(bounds.floor);
+  expect(bounds.right - controls.x).toBeGreaterThan(150);
+  await expectSteady(page, { signal: true, keepGutter: true });
+  await expect(page.locator(docked)).toHaveCount(0);
+  const heights = await row.locator("[data-permanent-card]").evaluateAll((faces) =>
+    faces.map((face) => face.getBoundingClientRect().height));
+  expect(heights).toHaveLength(6);
+  // The unpadded ~776px lane fits the six upright faces at about 91px on main.
+  expect(Math.min(...heights)).toBeGreaterThanOrEqual(86);
+});
+
 test("compact resize hands off the creature gutter and restores it on desktop", async ({ page }) => {
   await openRailBoard(page, crowdedBoard(24), { dismissedFlowHelpNudge: true });
   const row = page.locator(creatureRow);

@@ -70,8 +70,8 @@ export function crowdedBoard(creatures: number, tapLast = false): GameState {
   return railBoardFactory(crowdedCreatures(creatures, tapLast)).build();
 }
 
-export function staggeredBoard(copies: number): GameState {
-  const piles = Array.from({ length: 4 }, (_, pile) => Array.from({ length: copies }, (_, member) =>
+export function staggeredBoard(copies: number, groups = 4): GameState {
+  const piles = Array.from({ length: groups }, (_, pile) => Array.from({ length: copies }, (_, member) =>
     counterBear(1050 + pile * 4 + member, pile + 1).build())).flat();
   return railBoardFactory(piles).build();
 }

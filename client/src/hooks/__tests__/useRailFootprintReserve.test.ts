@@ -39,13 +39,41 @@ describe("useDockedRailReserve", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the same gutter when a tall row moves above the rail and its face shrinks", () => {
-    const { ref, row, rowBox, cardBox } = board();
+  it("keeps the same gutter when a face shrinks and moves out of the rail's band", () => {
+    const { ref, row, cardBox } = board();
     renderHook(() => useDockedRailReserve(ref, true, 0));
     expect(row.style.paddingRight).toBe("200px");
-    rowBox.mockReturnValue(new DOMRect(0, 0, 1000, 100));
-    cardBox.mockReturnValue(new DOMRect(110, 40, 50, 40));
+    cardBox.mockReturnValue(new DOMRect(110, 325, 50, 20));
     act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("200px");
+  });
+
+  it("yields only while the resized lane and the control share a whole-pixel band", () => {
+    const { ref, row, rowBox } = board();
+    const observed = new Set<Element>();
+    let notify = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { notify = callback; }
+      observe(target: Element) { observed.add(target); }
+      disconnect() { observed.clear(); }
+    });
+    rowBox.mockReturnValue(new DOMRect(0, 250, 1000, 100.4));
+    renderHook(() => useDockedRailReserve(ref, true, 0));
+    act(() => { vi.advanceTimersToNextFrame(); });
+    expect(row.style.paddingRight).toBe("");
+
+    const resizeLane = (top: number, height: number) => {
+      rowBox.mockReturnValue(new DOMRect(0, top, 1000, height));
+      act(() => {
+        if (observed.has(row)) notify();
+        vi.advanceTimersToNextFrame();
+      });
+    };
+    resizeLane(250, 101);
+    expect(row.style.paddingRight).toBe("200px");
+    resizeLane(449.6, 40);
+    expect(row.style.paddingRight).toBe("");
+    resizeLane(449, 41);
     expect(row.style.paddingRight).toBe("200px");
   });
 
@@ -61,7 +89,7 @@ describe("useDockedRailReserve", () => {
     expect(row.dataset.railPadded).toBeUndefined();
   });
 
-  it("reserves a control whose top crosses the creature pane floor only when the hint lifts it", async () => {
+  it("reserves a control that only reaches the creature lane when the hint lifts it", async () => {
     const { ref, row, rail } = board();
     const control = rail.firstElementChild!;
     const controlBox = vi.mocked(control.getBoundingClientRect);

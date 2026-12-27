@@ -33,8 +33,10 @@ const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
 export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
 
-/** Reach into the default desktop pane, independent of its rows and of first-run hints. */
-function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, parts: NodeListOf<Element>): number {
+/** Reach into the default desktop pane at the creature lane, including controls lifted by a hint. */
+function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>): number {
+  const laneTop = Math.round(lane.top);
+  const laneBottom = Math.round(lane.bottom);
   const column = rail.querySelector("[data-corner-controls]");
   let reach = 0;
   for (const part of parts) {
@@ -43,7 +45,8 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, parts: Nod
     // The hint is the first child of the bottom-anchored column. It can lift the siblings above
     // that column, but not the controls inside it. Always count those siblings' horizontal reach.
     const canLift = column !== null && !column.contains(part);
-    if (width && height && (canLift || (top < floor && bottom > pane.top)) &&
+    const level = Math.min(Math.round(bottom), laneBottom) > Math.max(Math.round(top), laneTop);
+    if (width && height && (canLift || level) &&
         (left + right) / 2 > pane.left + pane.width / 2) {
       reach = Math.max(reach, pane.right - left + RAIL_GAP_PX);
     }
@@ -72,6 +75,8 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         railChanged.disconnect();
         resized.disconnect();
         resized.observe(pane);
+        // The lane's border box tracks adjacent rows, but not the padding we write.
+        resized.observe(row, { box: "border-box" });
         rail = current;
         if (rail) {
           resized.observe(rail);
@@ -85,7 +90,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         parts.forEach((part) => resized.observe(part));
         const box = pane.getBoundingClientRect();
         const css = getComputedStyle(area);
-        const reach = dockedReach(rail, box, box.bottom - (parseFloat(css.paddingBottom) || 0), parts);
+        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts);
         const inset = parseFloat(css.paddingRight) || 0;
         if (reach > inset && (budget === "always" || Number(budget) / 2 + reach >= box.width / 2)) {
           padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * screenScale())}px`;
