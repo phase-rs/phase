@@ -15,9 +15,6 @@ const SINK_MS = 200;
 /** The card stands below its host. It goes no further without its tile's look. */
 export const ATTACH_BELOW_MS = TRAVEL_MS;
 export const ATTACH_END_MS = TRAVEL_MS + RISE_MS + REST_MS + SINK_MS;
-/** A spell turns from the whole card into its tile's look late on its way. */
-export const ATTACH_FADE_FROM_MS = 133;
-export const ATTACH_FADE_MS = 67;
 /** How large the card rests in front of its host, so the host still frames it. */
 const SHOWN_SCALE = 0.82;
 const GAP_PX = 10;

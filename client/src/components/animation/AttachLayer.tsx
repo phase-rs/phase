@@ -7,8 +7,6 @@ import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../animation/boardMotion.
 import {
   ATTACH_BELOW_MS,
   ATTACH_END_MS,
-  ATTACH_FADE_FROM_MS,
-  ATTACH_FADE_MS,
   attachFrame,
   attachMotionPace,
   cutAround,
@@ -154,9 +152,8 @@ interface Move extends TileOwner {
   width?: number;
   height?: number;
   rasterWidth?: number;
-  /** Unscaled time into the move, and into the whole card's fade. */
+  /** Unscaled time into the move. */
   clock: number;
-  faded: number;
   last?: number;
   frame?: number;
 }
@@ -414,8 +411,7 @@ export function AttachLayer() {
     const advance = (move: Move, now: number) => {
       const passed = move.last === undefined ? 0 : (now - move.last) / move.pace;
       move.last = now;
-      if (!move.fromStack && !move.full && move.whole && move.art && move.clock >= ATTACH_FADE_FROM_MS) move.faded += passed;
-      const waits = !move.full && (!move.art || (!move.fromStack && move.whole && move.faded < ATTACH_FADE_MS));
+      const waits = !move.full && !move.art;
       const next = move.clock + passed;
       move.clock = Math.min(waits ? ATTACH_BELOW_MS : ATTACH_END_MS, next);
     };
@@ -497,7 +493,7 @@ export function AttachLayer() {
         riseOnFlightLayer ? frontClip : behindClip, riseOnFlightLayer ? undefined : opacity);
       draw(move.front, riseOnFlightLayer ? null : front, rasterWidth, rasterHeight, frontClip);
       const hosts = move.whole?.hosts;
-      if (hosts && move.fromStack && !move.full) {
+      if (hosts && !move.full) {
         const landedPicture = move.art !== undefined && move.clock >= BOARD_LAND_MS + BOARD_LAND_PRESS_MS;
         if (landedPicture && hosts[0].style.opacity !== "0") {
           hosts[0].style.opacity = "0";
@@ -505,10 +501,8 @@ export function AttachLayer() {
           move.front.face!.style.opacity = "1";
         }
       } else if (hosts) {
-        const fade = String(1 - Math.min(1, move.faded / ATTACH_FADE_MS));
-        for (const shown of hosts) shown.style.opacity = fade;
         // Behind its host for good, a shadow would still show round it.
-        hosts[0].style.boxShadow = move.full && front ? "none" : "";
+        hosts[0].style.boxShadow = front ? "none" : "";
       }
 
       if (move.clock >= ATTACH_END_MS && (painted || expired)) release(move);
@@ -560,7 +554,7 @@ export function AttachLayer() {
         departureSeat: paintedSeat(found)?.dataset.playSurface,
         from, fromStack, full, face: faceKey(object), pace, deadline: performance.now() + TURN_PICTURE_WAIT_MS,
         behind: openMover(), front: openMover(), parts: new WeakMap(),
-        tile: null, settled: false, placed: false, clock: 0, faded: 0, end: () => release(move),
+        tile: null, settled: false, placed: false, clock: 0, end: () => release(move),
       };
       if (tile && (!full || tile === found) && tilePaintsFace(tile, move.face)) {
         showArt(move, pictureTwice(tile));
@@ -569,7 +563,7 @@ export function AttachLayer() {
         const hosts = (full ? [move.behind, move.front] : [move.behind]).map((mover) => {
           const host = document.createElement("div");
           host.className = "card-attach-whole";
-          if (fromStack && !full) host.style.opacity = "1";
+          if (!full) host.style.opacity = "1";
           mover.content.append(host);
           return host;
         });
