@@ -1268,7 +1268,8 @@ fn expected_move_origin(
 }
 
 /// The objects a move acts on: the resolver's subject binding plus, for a
-/// returned merged permanent, its component cards.
+/// returned merged permanent, its component cards, less any that fail the
+/// move's own subject gate.
 pub(crate) fn bound_move_members(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -1300,12 +1301,17 @@ pub(crate) fn bound_move_members(
     // permanent's survivor, act on the component cards it split into as well, so
     // the whole pile is moved — not just the survivor. Only a referent whose own
     // departure is recorded expands; a fresh choice (one exiled card) does not.
-    crate::game::merge::expand_returned_merge_components(
+    let mut members = crate::game::merge::expand_returned_merge_components(
         state,
         ability,
         targeted_objects,
         target_filter,
-    )
+    );
+    if let Some(gate) = super::move_subject_gate(state, ability, target_filter) {
+        let ctx = crate::game::filter::FilterContext::from_ability(ability);
+        members.retain(|&id| crate::game::filter::matches_target_filter(state, id, gate, &ctx));
+    }
+    members
 }
 
 /// The single per-member test for "this object can no longer undergo the
@@ -1384,23 +1390,25 @@ pub(crate) fn optional_self_move_is_infeasible(
 /// explicit origin), ceased to exist (CR 111.7), or is an emblem (CR 114.5).
 /// Declining keeps an "If you do" rider (Academy Rector's search) from running:
 /// that clause checks whether the player chose the move (CR 118.12), and an
-/// impossible move can't be chosen (CR 608.2d). So is a referent that became a
-/// new object (CR 400.7). Any other empty binding stays feasible: `resolve` then
-/// reaches its untargeted zone-scan path, which this predicate does not model.
+/// impossible move can't be chosen (CR 608.2d). An empty binding is impossible
+/// only when the referent became a new object (CR 400.7); any other empty
+/// binding stays feasible: `resolve` then reaches its untargeted zone-scan path,
+/// which this predicate does not model.
 pub(crate) fn optional_triggering_source_move_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     origin: Option<Zone>,
 ) -> bool {
-    if event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource) {
-        return true;
-    }
+    // CR 730.3c: a merged permanent's other cards stay movable after its top card
+    // became a new object, so the member list decides before findability does.
     let (members, expected_origin) =
         referent_move_members(state, ability, origin, &TargetFilter::TriggeringSource);
-    !members.is_empty()
-        && members
-            .into_iter()
-            .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
+    if members.is_empty() {
+        return event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource);
+    }
+    members
+        .into_iter()
+        .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
 }
 
 /// CR 400.7: the event names an object for this event-subject filter, and it has
@@ -2940,6 +2948,10 @@ pub(super) fn resolve_with_arrivals(
     let staged_members: Vec<ChangeZoneMemberEntry> = members
         .iter()
         .filter(|member| {
+            // CR 704.5d: a token that has ceased to exist has no object to stage.
+            if !state.objects.contains_key(&member.object_id) {
+                return false;
+            }
             if dest_zone != Zone::Exile {
                 return true;
             }
