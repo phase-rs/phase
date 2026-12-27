@@ -70,7 +70,10 @@ pub(super) fn advance_after_cleanup_settlement(
 /// untargeted `TargetOnly` chooser, whose pick is the whole choice (CR 115.10a).
 /// A `Stack`-timed `TargetOnly` is an ordinary wrapper and keeps the forward.
 fn continuation_forwards_unchosen_complement(chain: &ResolvedAbility) -> bool {
-    use crate::types::ability::{Effect, TargetChoiceTiming};
+    use crate::types::ability::{CopyTargetReferent, Effect, TargetChoiceTiming};
+    if chain.effect.specified_copy_target() == Some(CopyTargetReferent::LastCreated) {
+        return false;
+    }
     !matches!(
         chain.effect,
         Effect::PutCounter { .. }
@@ -1181,7 +1184,9 @@ pub(crate) fn settle_resolution_object_choice_after_departure(
     // nothing. CR 800.4g does not apply: the instruction asks its controller,
     // who is still in the game.
     let reverted_to = effects::rebind_open_resolution_object_choice_to_live_controller(state);
-    let Some(current) = effects::open_resolution_object_choice_candidates(state) else {
+    let Some(current) = effects::open_resolution_object_choice_candidates(state)
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
         return settle_copy_chosen_selection_after_departure(state, events);
     };
     let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for else {
@@ -8476,7 +8481,9 @@ pub(super) fn handle_resolution_choice(
             // CR 608.2d: a resolution-time object choice is validated against the
             // objects eligible now, not only the candidates stored when the
             // prompt was raised (a player can't choose an illegal option).
-            if let Some(current) = effects::open_resolution_object_choice_candidates(state) {
+            if let Some(current) = effects::open_resolution_object_choice_candidates(state)
+                .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+            {
                 if chosen.iter().any(|id| !current.contains(id)) {
                     return Err(EngineError::InvalidAction(
                         "Selected object is no longer eligible for this choice".to_string(),
@@ -8710,7 +8717,16 @@ pub(super) fn handle_resolution_choice(
                 .then(|| Box::new(ForwardedResultContext::from_object_ids(state, &cards)));
             if let Some(frame) = state.active_ability_continuation_frame_mut() {
                 let cont = &mut frame.pending;
-                if let Some((id, pin)) = sticker_recipient {
+                if cont.chain.effect.specified_copy_target()
+                    == Some(crate::types::ability::CopyTargetReferent::LastCreated)
+                {
+                    let [id] = chosen.as_slice() else {
+                        return Err(EngineError::InvalidAction(
+                            "Expected one copy destination".into(),
+                        ));
+                    };
+                    effects::bind_copy_destination(&mut cont.chain, *id);
+                } else if let Some((id, pin)) = sticker_recipient {
                     effects::stickers::bind_recipient(&mut cont.chain, id, pin);
                 } else if let Some(snapshot) = counter_kind_choice {
                     if let crate::types::ability::Effect::ChooseCounterKind { target, .. } =

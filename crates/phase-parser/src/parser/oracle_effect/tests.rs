@@ -104851,11 +104851,12 @@ fn scoped_reveal_from_it_choice_by_scoped_player_declines_to_a_gap() {
         // Reach-guard: the `FromIt` arm claims the consumer text, so the gate —
         // not a missed arm — produced the decline.
         assert!(matches!(
-            super::sequence::parse_followup_continuation_ast_with_search_destination(
+            super::sequence::parse_followup_continuation_ast_with_provenance(
                 consumer,
                 &root.effect,
                 &mut ParseContext::default(),
                 false,
+                None,
             ),
             Some(ContinuationAst::RevealHandFilter {
                 binding: RevealChoiceBinding::FromIt,
@@ -104994,11 +104995,12 @@ fn assert_consumer_is_a_gap(root: &AbilityDefinition, gap: &str, consumer: &str)
 /// reveal, so the binder or the actor gate — not a missed arm — decided.
 fn assert_revealed_this_way_arm_claims(root: &AbilityDefinition, consumer: &str) {
     assert!(matches!(
-        super::sequence::parse_followup_continuation_ast_with_search_destination(
+        super::sequence::parse_followup_continuation_ast_with_provenance(
             consumer,
             &root.effect,
             &mut ParseContext::default(),
             false,
+            None,
         ),
         Some(ContinuationAst::RevealHandFilter {
             binding: RevealChoiceBinding::RevealedThisWay,

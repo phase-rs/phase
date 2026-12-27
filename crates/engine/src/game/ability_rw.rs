@@ -6725,9 +6725,9 @@ fn rw_effect(
                 CopyRetargetPermission::KeepOriginalTargets
                 | CopyRetargetPermission::MayChooseNewTargets
                 | CopyRetargetPermission::RetargetEachCopyToIterationMember => {}
-                // CR 707.10e: Legality depends on the event spell and the live source.
+                // CR 707.10e: Read the event spell and live destination population.
                 CopyRetargetPermission::Specified {
-                    referent: CopyTargetReferent::SourcePermanent,
+                    referent: CopyTargetReferent::SourcePermanent | CopyTargetReferent::LastCreated,
                 } => {
                     p.merge(reads_event_live());
                     p.merge(member_bound_read());
