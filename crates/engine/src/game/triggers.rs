@@ -16309,6 +16309,63 @@ pub(crate) fn seed_batched_attack_parent_targets(
     }
 }
 
+/// CR 603.2c + CR 608.2d: bind the objects a batched trigger's event(s) name to
+/// a root "one of them" choice as the ability is put on the stack; the choice is
+/// made from them on resolution. They are not targets (CR 115.10a), so no slot is
+/// recorded as chosen.
+///
+/// CR 400.7: each is pinned to the incarnation the event recorded, else to the
+/// live one. No player has priority between the event and this push, so the live
+/// object is the event's unless another trigger's placement moved it first. Only
+/// the root is pinned: the chosen object becomes a new one once it moves.
+fn seed_event_batch_pick(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    trigger_event: Option<&GameEvent>,
+    trigger_events: &[GameEvent],
+) {
+    if !super::effects::choose_from_zone::chooses_from_parent_targets(&ability.effect)
+        || !ability.targets.is_empty()
+        || ability.has_authoritative_empty_binding()
+    {
+        return;
+    }
+    let subject = ability
+        .trigger_source
+        .as_ref()
+        .and_then(|source| source.attached_to)
+        .and_then(|host| match host {
+            crate::game::game_object::AttachTarget::Object(id) => Some(id),
+            crate::game::game_object::AttachTarget::Player(_) => None,
+        })
+        .unwrap_or(ability.source_id);
+    let events = if trigger_events.is_empty() {
+        trigger_event.map(std::slice::from_ref).unwrap_or_default()
+    } else {
+        trigger_events
+    };
+    let mut targets = Vec::new();
+    let mut pins = Vec::new();
+    for (id, recorded) in events
+        .iter()
+        .flat_map(|event| super::targeting::event_batch_members(event, subject))
+    {
+        let target = TargetRef::Object(id);
+        if targets.contains(&target) {
+            continue;
+        }
+        targets.push(target);
+        pins.extend(recorded.or_else(|| {
+            state
+                .objects
+                .get(&id)
+                .map(ObjectIncarnationRef::from_object)
+        }));
+    }
+    ability.set_unpinned_targets(targets);
+    ability.target_incarnations = pins;
+}
+
 /// CR 603.6 + CR 608.2c + CR 702.184a/702.122/702.171: Zone-change and
 /// Stationed/VehicleCrewed/Saddled
 /// triggers whose effect anaphorically binds `ParentTarget` ("that creature",
@@ -17102,6 +17159,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     ability.context.triggering_spell = triggering_spell_pin(state, trigger_event.as_ref());
     // CR 603.3d: the targets this ability declares are only those chosen for it.
     ability.start_target_record_recursive();
+    seed_event_batch_pick(state, &mut ability, trigger_event.as_ref(), &trigger_events);
     seed_batched_attack_parent_targets(&mut ability, trigger_event.as_ref());
     seed_event_context_parent_targets(
         state,
@@ -25764,6 +25822,64 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
         .collect()
 }
 
+/// Which object's additional-cost payment a trigger's "if it was kicked /
+/// bargained" asks about.
+enum PaymentSubject<'a> {
+    /// The object with the triggered ability.
+    TriggerSource,
+    /// The object the trigger event names; `None` when it can't be read.
+    EventObject(Option<&'a GameObject>),
+}
+
+/// CR 603.4 + CR 608.2k: name the object the payment question is about.
+fn payment_subject<'a>(
+    state: &'a GameState,
+    source_context: Option<&TriggerSourceContext>,
+    trigger_event: Option<&GameEvent>,
+) -> PaymentSubject<'a> {
+    let Some(event) = trigger_event else {
+        return PaymentSubject::TriggerSource;
+    };
+    match event {
+        // The stack captures the post-entry source. Recheck that same
+        // incarnation even when the card has since left and returned.
+        GameEvent::ZoneChanged {
+            object_id, record, ..
+        } => {
+            let self_entry = source_context.is_some_and(|context| {
+                record.to_zone == Zone::Battlefield
+                    && context.identity.expected_zone == Zone::Battlefield
+                    && context.identity.reference.object_id == *object_id
+                    && record.entered_incarnation == Some(context.identity.reference.incarnation)
+            });
+            if self_entry {
+                PaymentSubject::TriggerSource
+            } else {
+                PaymentSubject::EventObject(state.objects.get(object_id))
+            }
+        }
+        // "When you cast this spell": the cast spell is the source.
+        GameEvent::SpellCast { object_id, .. }
+            if source_context
+                .is_some_and(|context| context.identity.reference.object_id == *object_id) =>
+        {
+            PaymentSubject::TriggerSource
+        }
+        // CR 608.2h + CR 400.7: "that spell" is read on the stack, or as it last
+        // existed there once it has left without resolving (countered).
+        GameEvent::SpellCast { .. } => PaymentSubject::EventObject(
+            match super::targeting::triggering_spell_for_event(state, event) {
+                Some(super::targeting::TriggeringSpell::OnStack(entry)) => {
+                    state.objects.get(&entry.id)
+                }
+                Some(super::targeting::TriggeringSpell::Departed(record)) => Some(&record.object),
+                Some(super::targeting::TriggeringSpell::Gone) | None => None,
+            },
+        ),
+        _ => PaymentSubject::TriggerSource,
+    }
+}
+
 /// Evaluates the cast-payment facts carried either by the event subject or by
 /// the exact trigger source. Keeping this value-level avoids a source-id
 /// fallback that could bind a later incarnation during an intervening-if
@@ -26577,9 +26693,9 @@ fn evaluate_trigger_condition_with_source(
                         source.source_read(state).played_from_zone().is_some()
                     })
         }
-        // CR 603.4 + CR 702.33d-f: "if it was kicked" intervening-if.
-        // ETB/LTB trigger conditions refer to the triggering zone-change
-        // object; self-referential triggers fall back to the trigger source.
+        // CR 603.4 + CR 702.33d-f + CR 702.166b: "if it / that spell was kicked"
+        // or "bargained" intervening-if. `payment_subject` picks the object asked
+        // about: the zone-change object, the cast spell, or the trigger source.
         TriggerCondition::AdditionalCostPaid {
             source,
             origin,
@@ -26591,25 +26707,8 @@ fn evaluate_trigger_condition_with_source(
             if kicker_cost.is_some() && variant.is_none() {
                 false
             } else {
-                // The stack captures the post-entry source. Recheck that same
-                // incarnation even when the card has since left and returned.
-                let other_subject = trigger_event.and_then(|event| match event {
-                    GameEvent::ZoneChanged {
-                        object_id, record, ..
-                    } => {
-                        let self_entry = source_context.is_some_and(|context| {
-                            record.to_zone == Zone::Battlefield
-                                && context.identity.expected_zone == Zone::Battlefield
-                                && context.identity.reference.object_id == *object_id
-                                && record.entered_incarnation
-                                    == Some(context.identity.reference.incarnation)
-                        });
-                        (!self_entry).then_some(*object_id)
-                    }
-                    _ => None,
-                });
-                if let Some(event_object_id) = other_subject {
-                    state.objects.get(&event_object_id).is_some_and(|object| {
+                match payment_subject(state, source_context, trigger_event) {
+                    PaymentSubject::EventObject(object) => object.is_some_and(|object| {
                         additional_cost_paid_matches(
                             *source,
                             *origin,
@@ -26620,9 +26719,8 @@ fn evaluate_trigger_condition_with_source(
                             object.additional_cost_payment_count,
                             &object.additional_cost_payments,
                         )
-                    })
-                } else {
-                    source_context.is_some_and(|source_context| {
+                    }),
+                    PaymentSubject::TriggerSource => source_context.is_some_and(|source_context| {
                         let source_read = source_context.source_read(state);
                         additional_cost_paid_matches(
                             *source,
@@ -26634,7 +26732,7 @@ fn evaluate_trigger_condition_with_source(
                             source_read.additional_cost_payment_count(),
                             &source_read.additional_cost_payments(),
                         )
-                    })
+                    }),
                 }
             }
         }

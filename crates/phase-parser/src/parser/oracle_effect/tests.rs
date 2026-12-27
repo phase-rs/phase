@@ -12310,10 +12310,9 @@ fn energy_vortex_per_counter_keeps_chosen_player_payer() {
 
 /// CR 608.2c + CR 118.12a + CR 608.2h: Cyclone puts the counter, then sacrifices
 /// unless {G} is paid per wind counter (read after the counter). The unless binds to
-/// the sacrifice, not the trigger root. The "If you pay, …" continuation has no
-/// connector arm, so it fails closed instead of dealing damage unconditionally.
+/// the sacrifice. Paying gates the damage to all creatures and players.
 #[test]
-fn cyclone_paid_continuation_fails_closed() {
+fn cyclone_payment_gates_damage_per_wind_counter() {
     let parsed = parse_card(CYCLONE_ORACLE, "Cyclone", &[], &["Enchantment"]);
     assert_eq!(parsed.triggers.len(), 1);
     let trigger = &parsed.triggers[0];
@@ -12365,19 +12364,23 @@ fn cyclone_paid_continuation_fails_closed() {
             payer: TargetFilter::OriginalController,
         })
     );
-    let Effect::Unimplemented { name, description } = &*defs[2].effect else {
-        panic!(
-            "the paid continuation must fail closed: {:?}",
-            defs[2].effect
-        );
-    };
-    assert_eq!(name, "unless_paid_continuation_dropped");
     assert_eq!(
-        description.as_deref(),
-        Some(
-            "If you pay, ~ deals damage equal to the number of wind counters on it to each \
-             creature and each player"
-        )
+        defs[2].condition,
+        Some(AbilityCondition::effect_performed())
+    );
+    assert_eq!(
+        *defs[2].effect,
+        Effect::DamageAll {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(CounterType::Generic("wind".into())),
+                },
+            },
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            player_filter: Some(PlayerFilter::All),
+            damage_source: None,
+        }
     );
 }
 
