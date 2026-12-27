@@ -132,6 +132,9 @@ export function LobbyView({
   // A game drops out of the public list as it starts. Keep recent Watch
   // origins for this lobby visit, with no historical guess for collisions.
   const watchOrigins = useRef(new Map<string, LobbySource | null>());
+  // Resubscribing must still compare the first replacement snapshot with
+  // the last snapshot from this authority, not with an empty list.
+  const previousCodes = useRef(new Map<string, Set<string>>());
   const [joinCode, setJoinCode] = useState("");
   const [passwordModal, setPasswordModal] = useState<{
     gameCode: string;
@@ -169,7 +172,17 @@ export function LobbyView({
   useEffect(() => {
     let cancelled = false;
     let lobbyDetach: (() => void) | null = null;
-    const previousCodes = new Map<string, Set<string>>();
+    const enabledUrls = new Set(lobbySources(useMultiplayerStore.getState()).map(({ url }) => url));
+    for (const url of previousCodes.current.keys()) {
+      if (!enabledUrls.has(url)) previousCodes.current.delete(url);
+    }
+    for (const [code, source] of watchOrigins.current) {
+      if (source && !enabledUrls.has(source.url)) watchOrigins.current.delete(code);
+    }
+    setListings((current) => {
+      if ([...current.keys()].every((url) => enabledUrls.has(url))) return current;
+      return new Map([...current].filter(([url]) => enabledUrls.has(url)));
+    });
 
     // `PlayerCount` and reactive `PasswordRequired` are ambient on each
     // source's subscription socket, beside the `LobbyUpdate` family. The
@@ -222,15 +235,15 @@ export function LobbyView({
     (async () => {
       const detach = await subscribeLobby((games, source) => {
         if (cancelled) return;
-        const codes = new Set(games.map((game) => game.game_code));
+        const codes = new Set(games.map((game) => game.game_code.toUpperCase()));
         const origins = watchOrigins.current;
-        for (const code of previousCodes.get(source.url) ?? []) {
+        for (const code of previousCodes.current.get(source.url) ?? []) {
           if (codes.has(code)) continue;
           const previous = origins.get(code);
           origins.delete(code);
           origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
         }
-        previousCodes.set(source.url, codes);
+        previousCodes.current.set(source.url, codes);
         while (origins.size > 256) {
           const oldest = origins.keys().next();
           if (!oldest.done) origins.delete(oldest.value);
@@ -345,11 +358,18 @@ export function LobbyView({
         origin:
           lastWatchOrigin
           ?? findLobbyGameByCode(code)?.source
+          // Resubscribing clears the store cache before it replaces visible rows.
+          ?? sources.find(({ url }) => previousCodes.current.get(url)?.has(code))
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
     },
-    [],
+    [sources],
   );
+
+  const findVisibleGame = useCallback((code: string, url: string) =>
+    sources.some((source) => source.url === url)
+      ? listings.get(url)?.games.find((game) => game.game_code.toUpperCase() === code)
+      : undefined, [listings, sources]);
 
   const handleJoinByCode = useCallback(() => {
     const raw = joinCode.trim();
@@ -365,8 +385,16 @@ export function LobbyView({
       showToast(t("lobbyView.invalidJoinServer"));
       return;
     }
+    const origin = resolved.origin;
+    if (origin && !findLobbyGameByCode(code, origin.url)) {
+      const visible = findVisibleGame(code, origin.url);
+      if (visible?.draft_metadata) {
+        onJoinGame(code, origin, undefined, visible.format, visible);
+        return;
+      }
+    }
     onJoinGame(code, resolved.origin);
-  }, [joinCode, onJoinGame, resolveTypedOrigin, showToast, t]);
+  }, [findVisibleGame, joinCode, onJoinGame, resolveTypedOrigin, showToast, t]);
 
   const handleSpectateByCode = useCallback(() => {
     const raw = joinCode.trim();
@@ -387,8 +415,11 @@ export function LobbyView({
     // draft-vs-game route must come from the server being watched, not from
     // a colliding code on another source. A `null` origin (hosting "None")
     // is refused by `onSpectate` before the context is ever read.
-    onSpectate(code, resolved.origin, findLobbyGameByCode(code, resolved.origin?.url)?.game);
-  }, [joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
+    const origin = resolved.origin;
+    onSpectate(code, origin, origin
+      ? findLobbyGameByCode(code, origin.url)?.game ?? findVisibleGame(code, origin.url)
+      : undefined);
+  }, [findVisibleGame, joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
 
   const handlePasswordSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();
