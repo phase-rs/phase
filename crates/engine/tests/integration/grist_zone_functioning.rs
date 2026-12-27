@@ -1799,6 +1799,209 @@ fn boseiju_granted_prohibition_survives_post_mana_pending_cast_rehydration() {
     }
 }
 
+/// CR 101.2 + CR 106.6 + CR 611.2c + CR 613.1f: a released-writer mid-cast
+/// state stores a cast-bound prohibition with Characteristic origin. Restoring
+/// it under active Yixlid Jailer must normalize the rule effect to resolution
+/// origin so the first full layer pass retains it and Counterspell still fails.
+#[test]
+fn legacy_cast_bound_prohibition_normalizes_under_yixlid_layer_pass() {
+    let db = shared_card_db().expect("legacy cast prohibition fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let boseiju = scenario.add_real_card(P0, "Boseiju, Who Shelters All", Zone::Battlefield, db);
+    let thorn = scenario.add_real_card(P0, "Thorn of Amethyst", Zone::Battlefield, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spite = scenario.add_real_card(P0, "Kaervek's Spite", Zone::Graveyard, db);
+    let escape_fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    let grants = runner.state().objects[&boseiju]
+        .base_abilities
+        .iter()
+        .find_map(|ability| match &*ability.effect {
+            Effect::Mana { grants, .. } if !grants.is_empty() => Some(grants.clone()),
+            _ => None,
+        })
+        .expect("Boseiju's parsed mana ability carries its spell grant");
+    let mut granted = ManaUnit::new(ManaType::Colorless, boseiju, false, vec![]);
+    granted.grants = grants;
+    runner.state_mut().players[0].mana_pool.add(granted);
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&spite]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's newer Layer-6 grant supplies escape"
+    );
+
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Kaervek's Spite from the stripped graveyard");
+    let paused_state = loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                let index = options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Escape)
+                    .expect("Underworld Breach offers escape");
+                GameAction::ChooseCastingVariant { index }
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                ..
+            } => GameAction::SelectCards {
+                cards: escape_fodder.to_vec(),
+            },
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => break runner.state().clone(),
+            other => panic!("unexpected prompt before post-mana pause: {other:?}"),
+        };
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    };
+
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        choices,
+        ..
+    } = &paused_state.waiting_for
+    else {
+        panic!(
+            "Kaervek's Spite must pause for its deferred sacrifice arrangement, got {:?}",
+            paused_state.waiting_for
+        );
+    };
+    assert!(choices.contains(&boseiju) && choices.contains(&thorn) && choices.contains(&jailer));
+    assert_eq!(paused_state.objects[&spite].zone, Zone::Graveyard);
+    assert_eq!(
+        paused_state.players[0].mana_pool.units().count(),
+        0,
+        "reach guard: the Boseiju mana unit was already spent"
+    );
+    assert_eq!(
+        cast_prohibition_count(&paused_state, spite),
+        1,
+        "reach guard: Boseiju's grant installed the cast-bound prohibition"
+    );
+
+    let mut legacy_state = paused_state;
+    legacy_state
+        .objects
+        .get_mut(&spite)
+        .unwrap()
+        .static_definitions = vec![StaticDefinition::new(StaticMode::CantBeCountered)].into();
+    assert_eq!(
+        cast_prohibition_count(&legacy_state, spite),
+        1,
+        "reach guard: the simulated released-writer state carries the bare prohibition"
+    );
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&legacy_state, trusted);
+        assert_eq!(restored.objects[&spite].zone, Zone::Graveyard);
+        assert_eq!(
+            cast_prohibition_count(&restored, spite),
+            1,
+            "legacy Characteristic-origin prohibition must survive card-DB rehydration"
+        );
+        let restored_definition = restored.objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("rehydrated spell keeps its cast-bound prohibition");
+        assert!(
+            restored_definition.is_resolution_installed(),
+            "legacy prohibition is normalized to resolution origin on restore"
+        );
+
+        let mut branch = GameRunner::from_state(restored);
+        flush_layers_full(&mut branch);
+        let layered_definition = branch.state().objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("Yixlid Jailer's Layer-6 pass must retain the normalized prohibition");
+        assert!(layered_definition.is_resolution_installed());
+        assert_eq!(cast_prohibition_count(branch.state(), spite), 1);
+
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!("restored cast lost its sacrifice-arrangement pause");
+        };
+        let sacrifice_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: sacrifice_order,
+            })
+            .expect("arrange the sacrificed permanents");
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Discard,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!(
+                "restored cast should continue to its hand-discard pause, got {:?}",
+                branch.state().waiting_for
+            );
+        };
+        assert!(hand_choices.iter().all(|id| choices.contains(id)));
+        let discard_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: discard_order,
+            })
+            .expect("discard the remaining hand");
+        assert_eq!(branch.state().objects[&spite].zone, Zone::Stack);
+        let stack_definition = branch.state().objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("stack spell keeps the restored cast-bound prohibition");
+        assert!(stack_definition.is_resolution_installed());
+
+        let events = cast_prohibition_counter(&mut branch, spite, counterspell);
+        assert!(
+            !events.iter().any(
+                |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == spite)
+            ),
+            "Counterspell must fail after legacy normalization under Yixlid"
+        );
+    }
+}
+
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the
 /// battlefield satisfies its graveyard-cast permission; {U}{C}{C} pays for it),
 /// carrying one sticker of each `kinds` entry from the "Ancestral Hot Dog

@@ -1569,40 +1569,42 @@ fn retire_prototype_form_on_zone_change(object: &mut GameObject, from: Zone, to:
     true
 }
 
+fn is_cast_counterprohibition(definition: &StaticDefinition) -> bool {
+    let mut normalized = definition.clone();
+    normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
+    normalized == StaticDefinition::new(StaticMode::CantBeCountered)
+}
+
 /// CR 112.1 + CR 400.7: a cast-bound rules prohibition ends with the spell;
 /// printed intrinsic prohibitions remain part of the new object's base.
 fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Zone, to: Zone) {
     if from != Zone::Stack || to == Zone::Stack {
         return;
     }
-    if let Some(prohibition) = cast_counterprohibition(object) {
+    if cast_counterprohibition(object).is_some() {
         object
             .static_definitions
-            .retain(|definition| *definition != prohibition);
+            .retain(|definition| !is_cast_counterprohibition(definition));
     }
 }
 
 /// CR 101.2: the "can't be countered" rules prohibition a cast bound to this spell
-/// (Cavern of Souls' mana), as opposed to one its own text prints.
+/// (Cavern of Souls' mana), as opposed to one its own text prints. Legacy saves
+/// stored it with Characteristic origin; recovery normalizes the returned
+/// rule effect to resolution origin so Layer-6 ability removal retains it.
 pub(crate) fn cast_counterprohibition(object: &GameObject) -> Option<StaticDefinition> {
-    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
-    let canonical_signature = |definition: &StaticDefinition| {
-        let mut normalized = definition.clone();
-        normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
-        normalized == canonical
-    };
-    let live = object
+    if !object
         .static_definitions
         .iter_all()
-        .find(|definition| canonical_signature(definition))?;
-    if object
-        .base_static_definitions
-        .iter()
-        .any(|definition| canonical_signature(definition))
+        .any(is_cast_counterprohibition)
+        || object
+            .base_static_definitions
+            .iter()
+            .any(is_cast_counterprohibition)
     {
         return None;
     }
-    Some(live.clone())
+    Some(StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed())
 }
 
 pub fn apply_resolved_zone_change(

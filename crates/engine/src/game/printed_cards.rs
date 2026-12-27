@@ -2627,11 +2627,10 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
         // actual spell, including its parked resolving carrier and an
         // announced cast still in its origin zone, until Stack exit.
-        let pending_cast = state.live_pending_cast_owners().into_iter().any(|owner| {
-            state
-                .pending_cast_at(owner)
-                .is_some_and(|pending| pending.object_id == object_id)
-        });
+        let pending_cast = state
+            .live_pending_casts()
+            .into_iter()
+            .any(|pending| pending.object_id == object_id);
         let cast_prohibition = if zone == Zone::Stack
             || (pending_cast && crate::game::casting::is_spell_being_cast(state, object_id))
         {
@@ -5568,6 +5567,11 @@ mod tests {
             CardDatabase::from_json_str(&serde_json::json!({ "paired source": face }).to_string())
                 .unwrap();
         let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
+        let is_cast_prohibition = |definition: &StaticDefinition| {
+            let mut normalized = definition.clone();
+            normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
+            normalized == canonical
+        };
         let mut state = GameState::new_two_player(42);
         let mut ids = Vec::new();
         // Bounded identity fixture: no printed paused-Proxy ability is claimed.
@@ -5611,7 +5615,7 @@ mod tests {
                     state.objects[id]
                         .static_definitions
                         .iter_all()
-                        .filter(|definition| **definition == canonical)
+                        .filter(|definition| is_cast_prohibition(definition))
                         .count(),
                     1
                 );
@@ -5631,14 +5635,14 @@ mod tests {
             state.objects[&ids[0]]
                 .static_definitions
                 .iter_all()
-                .filter(|definition| **definition == canonical)
+                .filter(|definition| is_cast_prohibition(definition))
                 .count(),
             1
         );
         assert!(!state.objects[&ids[1]]
             .static_definitions
             .iter_all()
-            .any(|definition| *definition == canonical));
+            .any(|definition| is_cast_prohibition(definition)));
         assert_eq!(state.objects[&ids[1]].name, "Paired source");
     }
 
@@ -5745,6 +5749,109 @@ mod tests {
             CardDbRehydrationFinalization::Defer,
         );
         assert_cast_prohibition_count(&state, 0);
+    }
+
+    /// CR 112.1 + CR 601.2a + CR 611.2c: pending casts parked in the nested
+    /// trigger-order and payment-transaction resume carriers also preserve a
+    /// cast-bound prohibition across card-database rehydration.
+    #[test]
+    fn cast_prohibition_restore_nested_pending_cast_carriers_keep_cast_bound_prohibition() {
+        for carrier in ["trigger_order", "payment_transaction"] {
+            let face = test_face(
+                "Pending source",
+                "pending-source",
+                vec![CoreType::Creature],
+                ManaCost::default(),
+            );
+            let db = CardDatabase::from_json_str(
+                &serde_json::json!({ "pending source": face }).to_string(),
+            )
+            .unwrap();
+            let mut state = GameState::new_two_player(42);
+            let id = create_object_from_card_face(
+                &mut state,
+                db.get_face_by_name("Pending source").unwrap(),
+                PlayerId(0),
+            );
+            let announcement = state.mint_spell_announcement();
+            super::super::zones::remove_from_zone(&mut state, id, Zone::Library, PlayerId(0));
+            let card_id = state.objects[&id].card_id;
+            {
+                let object = state.objects.get_mut(&id).unwrap();
+                object.zone = Zone::Graveyard;
+                object.name = "stale display".to_string();
+                object.spell_announcement = Some(announcement);
+                object.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
+            }
+            state.players[0].graveyard.push_back(id);
+            state.stack.push_back(crate::types::game_state::StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(0),
+                kind: StackEntryKind::Spell {
+                    card_id,
+                    ability: None,
+                    casting_variant: crate::types::game_state::CastingVariant::Normal,
+                    actual_mana_spent: 0,
+                },
+            });
+            let pending = crate::types::game_state::PendingCast::new(
+                id,
+                card_id,
+                ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0)),
+                ManaCost::NoCost,
+            );
+            let waiting = crate::types::game_state::WaitingFor::PayCost {
+                player: PlayerId(0),
+                kind: crate::types::game_state::PayCostKind::Discard,
+                choices: Vec::new(),
+                count: 0,
+                min_count: 0,
+                resume: crate::types::game_state::CostResume::Spell {
+                    spell: Box::new(pending),
+                },
+            };
+            if carrier == "trigger_order" {
+                state.pending_trigger_order = Some(crate::types::game_state::PendingTriggerOrder {
+                    groups: Vec::new(),
+                    resume_after_ordering: Some(Box::new(waiting)),
+                });
+            } else {
+                state.payment_transaction = Some(Box::new(
+                    crate::types::game_state::ResolutionPaymentTransaction {
+                        wire_version: 1,
+                        owner: PlayerId(0),
+                        root: crate::types::game_state::PaymentTransactionRoot::Resolution(
+                            Box::new(ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0))),
+                        ),
+                        transcript: Vec::new(),
+                        base_waiting_for: waiting,
+                        resolving_trigger_context: None,
+                        recovered: None,
+                    },
+                ));
+            }
+            assert!(state
+                .live_pending_casts()
+                .iter()
+                .any(|pending| pending.object_id == id));
+            rehydrate_game_from_card_db_with_finalization(
+                &mut state,
+                &db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            assert_eq!(state.objects[&id].name, "Pending source", "{carrier}");
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard, "{carrier}");
+            let prohibitions: Vec<_> = state.objects[&id]
+                .static_definitions
+                .iter_all()
+                .filter(|definition| definition.mode == StaticMode::CantBeCountered)
+                .collect();
+            assert_eq!(prohibitions.len(), 1, "{carrier}");
+            assert!(prohibitions[0].is_resolution_installed(), "{carrier}");
+        }
     }
 
     fn test_class_face(name: &str, oracle_id: &str) -> CardFace {
