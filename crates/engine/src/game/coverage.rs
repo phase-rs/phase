@@ -3425,7 +3425,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3495,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
@@ -4444,6 +4451,7 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             recipient_scope,
             scope,
             damage_source_filter,
+            lifetime,
             ..
         } => {
             d.push(("amount".into(), format!("{amount:?}")));
@@ -4462,6 +4470,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             // change reading as "No card-parse changes".
             if let Some(f) = damage_source_filter {
                 d.push(("damage_source_filter".into(), fmt_target(f)));
+            }
+            // CR 615.8: a shield spent by one damage event, not a turn-long one.
+            if !lifetime.is_continuous() {
+                d.push(("lifetime".into(), format!("{lifetime:?}")));
             }
         }
         Effect::CreateDamageReplacement {
@@ -5516,6 +5528,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5523,7 +5537,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
@@ -6105,6 +6118,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -13704,6 +13718,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -15088,12 +15104,9 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     || effective_lower.contains("life total can't change")
                     || effective_lower.contains("life totals can't change")
             }
-            StaticMode::CantLoseTheGame => {
-                effective_lower.contains("don't lose the game")
-                    || effective_lower.contains("can't lose the game")
-            }
+            StaticMode::CantLoseTheGame => effective_lower.contains("can't lose the game"),
             StaticMode::CantWinTheGame => effective_lower.contains("can't win the game"),
-            // CR 704.5j / CR 704.5i: legend-rule and zero-loyalty exemption lines are
+            // CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: exemption lines are
             // covered textually by action so each unified action matches only its own
             // printed predicate.
             StaticMode::RuleModExemption { action } => match action {
@@ -15102,6 +15115,14 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                         && effective_lower.contains("doesn't apply")
                 }
                 RuleModExemptionAction::ZeroLoyalty => effective_lower.contains("0 loyalty"),
+                RuleModExemptionAction::ZeroLife => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("0 or less life")
+                }
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    effective_lower.contains("don't lose the game for")
+                        && effective_lower.contains("empty library")
+                }
             },
             StaticMode::CantCauseSacrificeOrExile { .. } => {
                 effective_lower.contains("triggered abilities")
@@ -21029,6 +21050,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: dsf,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21045,6 +21067,33 @@ mod tests {
                 .iter()
                 .any(|k| k == "damage_source_filter"),
             "an absent damage_source_filter must not appear",
+        );
+    }
+
+    #[test]
+    fn prevent_damage_signature_exposes_a_one_opportunity_lifetime() {
+        use crate::types::ability::RedirectionLifetime;
+        let lifetime_detail = |lifetime: RedirectionLifetime| {
+            effect_details(&Effect::PreventDamage {
+                amount: PreventionAmount::All,
+                amount_dynamic: None,
+                target: TargetFilter::Controller,
+                recipient_scope: EffectScope::Single,
+                scope: PreventionScope::AllDamage,
+                damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
+                prevention_duration: None,
+                lifetime,
+            })
+            .into_iter()
+            .find(|(k, _)| k == "lifetime")
+        };
+        assert!(
+            lifetime_detail(RedirectionLifetime::OneOpportunity).is_some(),
+            "a one-time shield must be visible in the parse-diff signature",
+        );
+        assert!(
+            lifetime_detail(RedirectionLifetime::Continuous).is_none(),
+            "a turn-long shield keeps its signature",
         );
     }
 
@@ -21118,6 +21167,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             })
             .into_iter()
             .map(|(k, _)| k)
@@ -21319,6 +21369,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(TargetFilter::ChosenDamageSource { filter: None }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
         ));
         let def = AbilityDefinition::new(
@@ -23036,12 +23087,12 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         }
     }
 
-    /// CR 704.5j / CR 704.5i: the unified `RuleModExemption` coverage arm is
-    /// action-specific — each action matches only its own printed predicate,
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the unified
+    /// `RuleModExemption` coverage arm is action-specific — each action matches only its own printed predicate,
     /// and each action's registry key stays supported.
     #[test]
     fn rule_mod_exemption_coverage_text_is_action_specific() {
-        use crate::parser::oracle_static::parse_static_line;
+        use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
 
         const LURKER_LINE: &str = "Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.";
         const GALLERY_LINE: &str = "The \"legend rule\" doesn't apply.";
@@ -23093,6 +23144,45 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert!(audit_card_lines(GALLERY_LINE, &face)
             .iter()
             .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })));
+
+        // Player-loss actions: each printed line credits its own action, and
+        // neither the sibling action nor the broad can't-lose mode covers it.
+        const UNLIFE_LINE: &str = "You don't lose the game for having 0 or less life.";
+        const GRIMOIRE_LINE: &str =
+            "You have no maximum hand size and don't lose the game for having 0 or less life.";
+        const MINE_LINE: &str = "Players have no maximum hand size and don't lose the game for drawing from an empty library.";
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        for (line, mode, sibling) in [
+            (UNLIFE_LINE, &zero_life, &empty_draw),
+            (GRIMOIRE_LINE, &zero_life, &empty_draw),
+            (MINE_LINE, &empty_draw, &zero_life),
+        ] {
+            let mut defs = parse_static_line_multi(line);
+            for def in &mut defs {
+                def.description = None;
+            }
+            assert_eq!(defs.last().map(|def| &def.mode), Some(mode), "{line}");
+            face.oracle_text = Some(line.into());
+            face.static_abilities = defs.clone();
+            assert!(audit_card_lines(line, &face).is_empty(), "{line}");
+            assert!(card_face_coverage(&face).is_supported(), "{line}");
+            for wrong in [sibling, &StaticMode::CantLoseTheGame] {
+                let mut wrong_def = defs.last().expect("one exemption").clone();
+                wrong_def.mode = wrong.clone();
+                face.static_abilities = vec![wrong_def];
+                assert!(
+                    audit_card_lines(line, &face)
+                        .iter()
+                        .any(|finding| matches!(finding, SemanticFinding::SilentDrop { .. })),
+                    "{wrong} must not cover {line}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -28589,6 +28679,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: None,
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             )
             .duration(Duration::UntilEndOfTurn)
@@ -30411,7 +30502,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30420,6 +30511,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",

@@ -10,12 +10,13 @@ use std::collections::{HashMap, HashSet};
 use engine::game::combat::{AttackTarget, AttackerInfo, CombatState};
 use engine::game::deck_loading::DeckEntry;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, QuantityRef, TargetFilter,
     TypedFilter,
 };
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, UnlessCostBranch};
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType};
 use engine::types::game_state::CastPaymentMode;
@@ -27,6 +28,7 @@ use engine::types::mana::ManaCost;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use phase_ai::auto_play::{driver_step, run_ai_actions, run_ai_actions_bounded, AiActionsStop};
 use phase_ai::choose_action;
 use phase_ai::config::{create_config, AiDifficulty, Platform};
@@ -3643,4 +3645,255 @@ fn production_scorer_rejects_a_repeat_on_an_animated_man_land_on_the_opponents_t
         "reach guard: the engine issues the repeat"
     );
     assert_vetoed(&runner, &animation);
+}
+
+/// CR 704.3 + CR 704.4: a caster at 0 or less life is still asked whether to repeat Ad Nauseam
+/// ("Reveal the top card of your library and put that card into your hand. You lose life equal
+/// to its mana value. You may repeat this process any number of times."), because they lose only
+/// once the spell has resolved. Nothing it reveals changes that, so the AI stops at the first
+/// such prompt instead of repeating without end.
+#[test]
+fn ai_whose_loss_is_due_stops_repeating_ad_nauseam() {
+    let db = &engine::database::CardDatabase::from_integration_fixture_cached()
+        .expect("integration fixture should load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    }
+    let nauseam = scenario.add_real_card(P0, "Ad Nauseam", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..5)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.with_life(P0, 1);
+    let mut runner = scenario.build();
+    drop(runner.cast(nauseam).resolve());
+    assert_eq!(runner.life(P0), -1);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RepeatDecision { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+
+    for (difficulty, action) in ai_choose_at_all_difficulties(runner.state()) {
+        assert_eq!(
+            action,
+            GameAction::DecideOptionalEffect { accept: false },
+            "{difficulty:?}"
+        );
+    }
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("the AI stops");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    ));
+}
+
+const EVERY_DIFFICULTY: [AiDifficulty; 5] = [
+    AiDifficulty::VeryEasy,
+    AiDifficulty::Easy,
+    AiDifficulty::Medium,
+    AiDifficulty::Hard,
+    AiDifficulty::VeryHard,
+];
+
+/// CR 104.4a: "If all the players remaining in a game lose simultaneously, the game is a draw."
+/// Both players control Isamaru, Hound of Konda and Vassal's Duty ("{1}: The next 1 damage that
+/// would be dealt to target legendary creature you control this turn is dealt to you instead.").
+/// The AI, at 1 life, activates its Duty once and its opponent activates theirs `shields` times.
+/// Then the AI casts Kindle the Carnage ("Discard a card at random. If you do, Kindle the Carnage
+/// deals damage equal to that card's mana value to each creature. You may repeat this process any
+/// number of times.") with `lions` Savannah Lions in hand. The first pass takes the AI to 0 life
+/// and every pass costs the opponent 1, so the AI repeats exactly while that ends in a draw.
+#[test]
+fn ai_whose_loss_is_due_repeats_kindle_the_carnage_only_for_a_draw() {
+    // (opponent's life, shields, lions, passes the AI repeats, the game is a draw)
+    for (opponent_life, shields, lions, repeats, draw) in [
+        (2, 2, 2, 1, true),
+        (3, 3, 4, 2, true),
+        // The opponent's shields run out at 1 life.
+        (3, 2, 4, 0, false),
+        // The AI's hand runs out with the opponent at 1 life.
+        (3, 3, 2, 0, false),
+    ] {
+        let at_prompt = kindle_the_carnage_at_repeat_prompt(opponent_life, shields, lions);
+        for difficulty in EVERY_DIFFICULTY {
+            let case = format!("{difficulty:?}, {opponent_life} life, {shields} shields");
+            let mut runner = GameRunner::from_state(at_prompt.state().clone());
+            for accept in (0..repeats).map(|_| true).chain([false]) {
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::RepeatDecision { player: P0, .. }
+                    ),
+                    "{case}: {:?}",
+                    runner.state().waiting_for
+                );
+                let action = ai_choose(runner.state(), difficulty);
+                assert_eq!(
+                    action,
+                    GameAction::DecideOptionalEffect { accept },
+                    "{case}"
+                );
+                runner.act(action).expect("the AI's answer is legal");
+                order_equal_shields(&mut runner);
+            }
+            let winner = (!draw).then_some(P1);
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::GameOver { winner },
+                "{case}"
+            );
+        }
+    }
+}
+
+/// CR 616.1: P1 picks which of their Vassal's Duty shields a damage event uses up. The shields are
+/// equal, so either answer has the same result.
+fn order_equal_shields(runner: &mut GameRunner) {
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ) {
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P1 picks a shield");
+    }
+}
+
+/// The board of the test above, played to Kindle the Carnage's first repeat prompt.
+fn kindle_the_carnage_at_repeat_prompt(
+    opponent_life: i32,
+    shields: usize,
+    lions: usize,
+) -> GameRunner {
+    let db = &engine::database::CardDatabase::from_integration_fixture_cached()
+        .expect("integration fixture should load");
+    let mana = |color, count| {
+        (0..count)
+            .map(|_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect::<Vec<_>>()
+    };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let [(ai_dog, ai_duty), (dog, duty)] = [P0, P1].map(|player| {
+        (
+            scenario.add_real_card(player, "Isamaru, Hound of Konda", Zone::Battlefield, db),
+            scenario.add_real_card(player, "Vassal's Duty", Zone::Battlefield, db),
+        )
+    });
+    let kindle = scenario.add_real_card(P0, "Kindle the Carnage", Zone::Hand, db);
+    for _ in 0..lions {
+        scenario.add_real_card(P0, "Savannah Lions", Zone::Hand, db);
+    }
+    scenario.with_life(P0, 1);
+    scenario.with_life(P1, opponent_life);
+    scenario.with_mana_pool(P0, mana(ManaType::Red, 4));
+    scenario.with_mana_pool(P1, mana(ManaType::White, shields));
+    let mut runner = scenario.build();
+
+    runner.activate(ai_duty, 0).target_object(ai_dog).resolve();
+    for _ in 0..shields {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("P0 passes to P1");
+        runner.activate(duty, 0).target_object(dog).resolve();
+    }
+    drop(runner.cast(kindle).resolve());
+    order_equal_shields(&mut runner);
+    assert_eq!(runner.life(P0), 0);
+    assert_eq!(runner.life(P1), opponent_life - 1);
+    runner
+}
+
+/// CR 104.4a: the AI is at 0 life with Platinum Angel ("You can't lose the game and your opponents
+/// can't win the game."). It casts Forbidden Ritual ("Sacrifice a nontoken permanent. If you do,
+/// target opponent loses 2 life unless that player sacrifices a permanent of their choice or
+/// discards a card. You may repeat this process any number of times.") and sacrifices the Angel,
+/// so its loss is due. The opponent goes to 2 life and has one card left to discard. With two Swamps
+/// left to sacrifice the AI outlasts that card and draws the game. With one it can't: the opponent
+/// would discard, so the AI stops.
+#[test]
+fn ai_whose_loss_is_due_repeats_forbidden_ritual_only_when_the_opponent_cannot_answer() {
+    let db = &engine::database::CardDatabase::from_integration_fixture_cached()
+        .expect("integration fixture should load");
+    for (swamps, repeats, winner) in [(1, 0, Some(P1)), (2, 2, None)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let angel = scenario.add_real_card(P0, "Platinum Angel", Zone::Battlefield, db);
+        for _ in 0..swamps {
+            scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+        }
+        let ritual = scenario.add_real_card(P0, "Forbidden Ritual", Zone::Hand, db);
+        let card = scenario.add_real_card(P1, "Forest", Zone::Hand, db);
+        scenario.with_life(P0, 0);
+        scenario.with_life(P1, 4);
+        scenario.with_mana_pool(
+            P0,
+            (0..4)
+                .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        drop(runner.cast(ritual).target_player(P1).resolve());
+        runner
+            .act(GameAction::SelectCards { cards: vec![angel] })
+            .expect("the AI sacrifices Platinum Angel");
+        let decline = GameAction::ChooseUnlessCostBranch {
+            choice: UnlessCostBranch::Decline,
+        };
+        runner
+            .act(decline.clone())
+            .expect("the opponent loses 2 life");
+        assert_eq!(runner.life(P1), 2);
+        let at_prompt = runner;
+
+        for difficulty in EVERY_DIFFICULTY {
+            let case = format!("{difficulty:?}, {swamps} Swamps");
+            let mut runner = GameRunner::from_state(at_prompt.state().clone());
+            let mut asked = 0;
+            while !matches!(runner.state().waiting_for, WaitingFor::GameOver { .. }) {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::RepeatDecision { .. } => {
+                        let action = ai_choose(runner.state(), difficulty);
+                        let accept = asked < repeats;
+                        assert_eq!(
+                            action,
+                            GameAction::DecideOptionalEffect { accept },
+                            "{case}"
+                        );
+                        asked += 1;
+                        action
+                    }
+                    WaitingFor::UnlessPaymentChooseCost { player: P1, .. }
+                        if runner.state().objects[&card].zone == Zone::Hand =>
+                    {
+                        GameAction::ChooseUnlessCostBranch {
+                            choice: UnlessCostBranch::Pay { index: 1 },
+                        }
+                    }
+                    WaitingFor::UnlessPaymentChooseCost { player: P1, .. } => decline.clone(),
+                    prompt if prompt.acting_player() == Some(P1) => {
+                        GameAction::SelectCards { cards: vec![card] }
+                    }
+                    _ => ai_choose(runner.state(), difficulty),
+                };
+                runner.act(action).expect("a legal answer");
+            }
+            assert_eq!(asked, repeats + 1, "{case}");
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::GameOver { winner },
+                "{case}"
+            );
+        }
+    }
 }
