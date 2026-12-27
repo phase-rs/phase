@@ -7474,7 +7474,7 @@ fn controller_harming_mana_land_is_not_undoable_after_manual_activation() {
     );
 }
 
-// CR 605.1b + CR 723.1: End-to-end integration test. Driving a real
+// CR 605.1b + CR 605.4a: End-to-end integration test. Driving a real
 // `ActivateAbility` action on the Forest must (a) update the mana pool with
 // the Forest's base {G}, (b) fire Utopia Sprawl's TapsForMana trigger
 // inline (stack-skipped per CR 605.1b), (c) add the chosen color to the

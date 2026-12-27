@@ -3352,7 +3352,7 @@ fn handle_replacement_choice_inner(
                     )
                     .is_ok()
                     {
-                        events.push(GameEvent::permanent_tapped(state, object_id, None));
+                        events.push(GameEvent::permanent_tapped(state, object_id, None, None));
                     }
                 }
                 // CR 701.26b: Untap accepted after replacement choice.
@@ -16543,6 +16543,7 @@ mod entry_continuation_release_tests {
         };
         let tapped = |object_id| GameEvent::PermanentTapped {
             object_id,
+            player: None,
             caused_by: None,
             incarnation: None,
         };

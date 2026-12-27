@@ -31861,6 +31861,7 @@ pub mod tests {
             &mut untouched,
             Some(&GameEvent::PermanentTapped {
                 object_id: milled,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }),
@@ -47179,6 +47180,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47187,6 +47189,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -47196,6 +47199,7 @@ pub mod tests {
             &state,
             &GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -47228,6 +47232,7 @@ pub mod tests {
             &state,
             &[GameEvent::PermanentTapped {
                 object_id: cancelled_tap,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }],
@@ -48122,6 +48127,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let event = GameEvent::PermanentTapped {
             object_id: tapped,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48160,6 +48166,7 @@ pub mod tests {
         state.object_tap_count_this_turn.insert(key, 1);
         let other_event = GameEvent::PermanentTapped {
             object_id: ObjectId(99),
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -48204,6 +48211,7 @@ pub mod tests {
         let condition = TriggerCondition::FirstTimeObjectTappedThisTurn;
         let tap = |incarnation| GameEvent::PermanentTapped {
             object_id: ObjectId(42),
+            player: None,
             caused_by: None,
             incarnation: Some(incarnation),
         };
@@ -48245,16 +48253,19 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: b,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: a,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -48289,11 +48300,13 @@ pub mod tests {
         let events = vec![
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
             GameEvent::PermanentTapped {
                 object_id: tapped,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             },
@@ -49945,6 +49958,7 @@ pub mod tests {
         move_to_zone(&mut state, subject, Zone::Graveyard, &mut Vec::new());
         let event = GameEvent::PermanentTapped {
             object_id: subject,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
@@ -60863,6 +60877,7 @@ pub mod tests {
         let victim = make_creature(&mut state, PlayerId(1), "Tapped victim", 2, 2);
         let events = vec![GameEvent::PermanentTapped {
             object_id: victim,
+            player: None,
             caused_by: Some(tapper),
             incarnation: None,
         }];
@@ -73602,6 +73617,7 @@ mod legacy_object_tap_tally_restore_tests {
             .current_trigger_events
             .push(GameEvent::PermanentTapped {
                 object_id: id,
+                player: None,
                 caused_by: None,
                 incarnation,
             });

@@ -2873,7 +2873,7 @@ pub(super) fn handle_harmonize_tap_choice(
 
         // CR 701.26a + CR 508.1f: route the Harmonize tap through the single
         // authority so a "can't become tapped" creature is refused.
-        crate::game::restrictions::tap_permanent_for_cost(state, creature_id, events)?;
+        crate::game::restrictions::tap_permanent_for_cost(state, player, creature_id, events)?;
 
         if let ManaCost::Cost {
             ref mut generic, ..

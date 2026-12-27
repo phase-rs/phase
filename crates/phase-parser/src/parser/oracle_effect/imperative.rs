@@ -22641,7 +22641,7 @@ fn try_parse_incubate(lower: &str) -> Option<Effect> {
         return None;
     }
 
-    // CR 717.1: Incubate's count is part of the keyword action; if it doesn't
+    // CR 701.53a: Incubate's count is part of the keyword action; if it doesn't
     // parse, return None so the line lands in Unimplemented rather than
     // fabricating "incubate 1".
     let (count, _) = parse_count_expr(rest).ok()??;

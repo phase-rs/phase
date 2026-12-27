@@ -9,7 +9,7 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::{CombatDamageScope, Designation};
+use crate::types::ability::{CombatDamageScope, Designation, ParitySource};
 use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::{all_consuming, peek};
 
@@ -2966,6 +2966,38 @@ pub(crate) fn parse_static_line_inner(
     // through.
     if let Some(def) = parse_combat_tax_static(&tp, &text) {
         return Some(def);
+    }
+
+    // CR 109.5 + CR 509.1b: "your opponents can't block with ..." restricts
+    // the opposing players' blockers, not the source or a class of attackers.
+    // Once recognized, never let an incomplete filter fall through to SelfRef.
+    if let Some((ProhibitionScope::Opponents, predicate)) =
+        strip_casting_prohibition_subject(tp.lower)
+    {
+        if let Some(rest) = nom_tag_lower(predicate, predicate, "can't block with ") {
+            let suffix = nom_tag_lower(rest, rest, "creatures ")?;
+            // CR 202.3: test the prospective blocker's mana value.
+            let (prop, consumed) = parse_mana_value_suffix(suffix, &mut ParseContext::default())?;
+            let FilterProp::ManaValueParity {
+                parity: ParitySource::Fixed(_),
+            } = prop
+            else {
+                return None;
+            };
+            all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(suffix[consumed..].trim())
+                .ok()?;
+            return Some(lower_rule_static(
+                RuleStaticPredicate::CantBlock,
+                None,
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![prop]),
+                ),
+                &text,
+            ));
+        }
     }
 
     if let Some(def) = parse_subject_combat_rule_static(&text) {

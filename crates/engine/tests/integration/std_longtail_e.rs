@@ -2668,8 +2668,9 @@ fn fang_dies_filter_adds_spirit_only_when_it_was_absent() {
 /// the 79-card projected comparator slice. The 72-card add-Land EOT class keeps
 /// its runtime discriminator below (Disturbed Slumber); these shipped cards pin
 /// all three non-EOT authorities plus the two distinct one-card EOT payloads.
-/// Reverting the preceding-animation binding changes every retained definition
-/// asserted here back to `Permanent`.
+/// The retained types sit in the animation's own static, so each definition
+/// found here must carry the animation's duration; a separate retention effect
+/// with its own `Permanent` duration fails these assertions.
 #[test]
 fn shipped_retained_type_duration_classes_follow_the_governing_animation() {
     let until_next_turn = Duration::UntilNextTurnOf {
@@ -2769,8 +2770,9 @@ fn shipped_retained_type_duration_classes_follow_the_governing_animation() {
 /// CR 205.1b + CR 514.2 + CR 611.2a: the separate "It's still a land"
 /// sentence modifies the preceding animation; it does not create an independent
 /// permanent continuous effect. This exact shipped-card cast drives the parsed
-/// chain through resolution and cleanup. Reverting the duration binding leaves
-/// the retained-Land transient at `Permanent`, so the final assertion fails.
+/// chain through resolution and cleanup. A separate retention effect with a
+/// `Permanent` duration would leave a retained-Land transient after cleanup, so
+/// the final assertion fails.
 #[test]
 fn retained_type_clause_expires_with_its_governing_animation() {
     let mut scenario = GameScenario::new();

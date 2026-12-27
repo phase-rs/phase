@@ -26,11 +26,11 @@
 ### `engine.rs` — 48 annotations
 
 **Well-covered:**
-- `CR 716.3a` — Adventure cast choice
+- `CR 715.3a` — Adventure cast choice
 - `CR 601.2b` — Discard as additional casting cost
 - `CR 118.3` — Sacrifice as casting cost
 - `CR 702.138b` — Exile from graveyard for escape cost
-- `CR 716.4` — Adventure spell resolves to exile
+- `CR 715.4` — Adventure spell resolves to exile
 
 **Gaps:**
 
@@ -52,7 +52,7 @@
 - `CR 603.7c` — trigger event context
 - `CR 608.2b` — fizzle on all-illegal targets
 - `CR 608.3` — destination zone for spells
-- `CR 716.4` — Adventure to exile, AdventureCreature permission
+- `CR 715.4` — Adventure to exile, AdventureCreature permission
 - `CR 603.7c` — Warp delayed trigger
 
 **Gaps:**
@@ -77,7 +77,7 @@
 - `CR 704.5n` — unattached Auras
 - `CR 704.5p` — unattached Equipment
 - `CR 704.5i` — zero loyalty planeswalker
-- `CR 704.5s + CR 715.4` — Saga sacrifice
+- `CR 704.5s + CR 714.4` — Saga sacrifice
 
 **Gaps:**
 
@@ -100,9 +100,9 @@
 - `CR 514.1` — discard to hand size
 - `CR 514.3` — damage cleared at cleanup
 - `CR 103.7a` — first player skips draw
-- `CR 715.3b` — lore counters on Sagas at precombat main
+- `CR 714.3b` — lore counters on Sagas at precombat main
 - `CR 614.1` — counter replacement pipeline for Sagas
-- `CR 728.2` — day/night at cleanup
+- `CR 727.2` — day/night at cleanup
 - `CR 503.1a`, `CR 504.2`, `CR 507.1`, `CR 513.1` — phase triggers
 
 **Gaps:**
@@ -136,13 +136,13 @@
 ### `casting.rs` — 42 annotations
 
 **Well-covered:**
-- `CR 716.5` — exile cast permissions
+- `CR 715.5` — exile cast permissions
 - `CR 702.138` — Escape, Harmonize from graveyard
 - `CR 601.2a` — graveyard cast via static permission
 - `CR 117.1c` — only during your turn
 - `CR 604.3 + CR 101.2` — CantCastFrom statics
 - `CR 122.3` — ExileWithEnergyCost
-- `CR 716.3a` — Adventure face choice
+- `CR 715.3a` — Adventure face choice
 - `CR 601.2f` — cost reduction
 - `CR 602.2a` — announce/modes/targets/pay sequence
 - `CR 118.3` — sacrifice costs
@@ -228,8 +228,8 @@
 - `CR 603.9` — trigger doubling (Panharmonicon)
 - `CR 603.3b` — APNAP stack ordering
 - `CR 700.2a` — modal triggered abilities
-- `CR 723.3` — Monarch draw trigger
-- `CR 723.4` — Monarch steal trigger
+- `CR 722.3` — Monarch draw trigger
+- `CR 722.4` — Monarch steal trigger
 - `CR 702.110a` — Exploit
 - `CR 603.4` — cast_from_zone cleanup
 
@@ -366,9 +366,9 @@ This file has 18 CR annotations distributed among the matcher functions. Most co
 - `CR 400.7` — move_to_zone identity change / LKI snapshot
 - `CR 604.3` — CantEnterBattlefieldFrom check
 - `CR 711.8` — transformed permanents revert on zone change
-- `CR 716.4` — clear exile-based casting permissions
+- `CR 715.4` — clear exile-based casting permissions
 - `CR 302.6` — track entered_battlefield_turn
-- `CR 717.3 + CR 400.7` — Class re-enters at level 1
+- `CR 716.3 + CR 400.7` — Class re-enters at level 1
 
 **Gaps:**
 

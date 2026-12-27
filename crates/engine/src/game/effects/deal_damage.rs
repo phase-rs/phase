@@ -18662,6 +18662,7 @@ mod attacked_referent_recipient_tests {
             .clear();
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: triggering_creature,
+            player: None,
             caused_by: None,
             incarnation: Some(triggering_old),
         });
