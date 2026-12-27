@@ -480,6 +480,7 @@ mod two_headed_giant_ally_sickness;
 mod two_headed_giant_combined_block;
 mod two_headed_giant_teammate_priority;
 mod two_headed_giant_your_turn;
+mod two_subject_compound_effects;
 mod type_phrase_union_rows;
 mod typed_graveyard_exile_x_cost;
 mod typed_per_player_zone_choice;
