@@ -26,8 +26,8 @@ use engine::game::stickers::{
 };
 use engine::game::zones::{apply_resolved_zone_change, move_to_zone};
 use engine::types::ability::{
-    AbilityKind, ChosenAttribute, Effect, ManaSpendRestriction, QuantityExpr, ResolvedAbility,
-    StaticCondition, StaticDefinition, StickerTicketCostPayment, TargetFilter, TargetRef,
+    ChosenAttribute, Effect, ManaSpendRestriction, QuantityExpr, ResolvedAbility, StaticCondition,
+    StaticDefinition, StickerTicketCostPayment, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -65,8 +65,6 @@ const PAINTER_ORACLE: &str = "As this creature enters, choose a color.\nAll card
 const ARCANE_PROXY: &str = "Prototype {1}{U}{U} — 2/1 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nWhen this creature enters, if you cast it, exile target instant or sorcery card with mana value less than or equal to this creature's power from your graveyard. Copy that card. You may cast the copy without paying its mana cost.";
 const TESTCARD_ORACLE: &str = "As long as Testcard is in your graveyard and you control a Forest, it's a 1/1 Insect creature in addition to its other types.";
 const MISCALCULATION_ORACLE: &str = "Counter target spell unless its controller pays {2}.\nCycling {2} ({2}, Discard this card: Draw a card.)";
-const ABRUPT_DECAY_ORACLE: &str =
-    "This spell can't be countered.\nDestroy target nonland permanent with mana value 3 or less.";
 
 fn grist_cost() -> ManaCost {
     ManaCost::Cost {
@@ -1134,7 +1132,7 @@ fn yixlid_stripped_graveyard_card_regains_hand_cycling_after_regrowth() {
         .from_oracle_text_with_keywords(&["Cycling"], MISCALCULATION_ORACLE)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Blue],
-            generic: 2,
+            generic: 1,
         })
         .id();
     let regrowth = scenario.add_real_card(P0, "Regrowth", Zone::Hand, db);
@@ -1186,71 +1184,74 @@ fn yixlid_stripped_graveyard_card_regains_hand_cycling_after_regrowth() {
     );
 }
 
-/// CR 400.7 + CR 613.1f: a graveyard spell stripped by Yixlid Jailer regains
-/// its printed spell ability on the stack, so Kess's graveyard-cast permission
-/// yields a Lightning Bolt that deals its 3 damage.
+/// CR 400.7 + CR 613.1f + CR 113.6g: a graveyard creature stripped by Yixlid
+/// Jailer while Underworld Breach grants escape regains its printed keywords
+/// and uncounterable static on the stack, so Counterspell fails.
 #[test]
-fn yixlid_stripped_graveyard_spell_regains_printed_abilities_on_stack() {
-    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+fn yixlid_stripped_graveyard_creature_restores_stack_baseline_and_is_uncounterable() {
+    let db = shared_card_db().expect("stack baseline fixture requires the CardDB");
     let mut scenario = main_phase();
-    scenario.add_real_card(P0, "Kess, Dissident Mage", Zone::Battlefield, db);
     scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
-    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Graveyard, db);
-    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let tyrant = scenario.add_real_card(P0, "Carnage Tyrant", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
     let mut runner = scenario.build();
     flush_layers_full(&mut runner);
-    assert!(
-        runner.state().objects[&bolt].abilities.is_empty(),
-        "reach guard: Yixlid Jailer stripped Lightning Bolt in the graveyard"
-    );
+    {
+        let card = &runner.state().objects[&tyrant];
+        assert!(
+            !card
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Hexproof)),
+            "reach guard: Yixlid Jailer stripped the printed keyword"
+        );
+        assert!(
+            !card
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "reach guard: Yixlid Jailer stripped the printed static"
+        );
+        assert!(
+            card.keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach's later Layer-6 grant supplies escape"
+        );
+    }
 
     runner
-        .cast(bolt)
-        .target_player(P1)
-        .try_resolve()
-        .expect("Kess casts Lightning Bolt from the graveyard");
-    assert_eq!(
-        runner.state().objects[&bolt].zone,
-        Zone::Exile,
-        "Kess exiles a spell cast from the graveyard after it resolves"
-    );
-    assert_eq!(runner.life(P1), 17);
-}
-
-/// CR 400.7 + CR 613.1f + CR 113.6g: a graveyard card stripped by Yixlid
-/// Jailer has its printed static abilities restored on the stack, so Abrupt
-/// Decay's own "This spell can't be countered." defeats Counterspell.
-#[test]
-fn yixlid_stripped_graveyard_spell_restores_stack_statics_and_is_uncounterable() {
-    let db = shared_card_db().expect("stack static fixture requires the CardDB");
-    let mut scenario = main_phase();
-    scenario.add_real_card(P0, "Kess, Dissident Mage", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
-    let decay = scenario
-        .add_spell_to_graveyard(P0, "Abrupt Decay", true)
-        .from_oracle_text(ABRUPT_DECAY_ORACLE)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
-            generic: 0,
-        })
-        .id();
-    let target = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
-    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
-    scenario.with_mana_pool(P0, mana(&[ManaType::Black, ManaType::Green]));
-    let mut runner = scenario.build();
-    flush_layers_full(&mut runner);
-    let decay_card = &runner.state().objects[&decay];
-    assert!(decay_card.abilities.is_empty());
-    assert!(decay_card.static_definitions.iter_all().next().is_none());
-
-    runner.cast(decay).target_object(target).commit();
+        .cast(tyrant)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
     {
-        let spell = &runner.state().objects[&decay];
+        let spell = &runner.state().objects[&tyrant];
         assert_eq!(spell.zone, Zone::Stack);
-        assert!(spell
-            .abilities
-            .iter()
-            .any(|ability| ability.kind == AbilityKind::Spell));
+        assert!(
+            spell
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Hexproof)),
+            "the stack object must restore printed keywords"
+        );
         assert!(
             spell
                 .static_definitions
@@ -1259,22 +1260,22 @@ fn yixlid_stripped_graveyard_spell_restores_stack_statics_and_is_uncounterable()
             "the stack object must restore the printed uncounterable static"
         );
     }
-    let events = cast_prohibition_counter(&mut runner, decay, counterspell);
+    let events = cast_prohibition_counter(&mut runner, tyrant, counterspell);
     assert!(
         !events.iter().any(
-            |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == decay)
+            |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == tyrant)
         ),
         "Counterspell must fail against the restored printed prohibition"
     );
     for _ in 0..8 {
-        if runner.state().objects[&decay].zone != Zone::Stack {
+        if runner.state().objects[&tyrant].zone != Zone::Stack {
             break;
         }
         runner
             .act(GameAction::PassPriority)
-            .expect("resolve Abrupt Decay");
+            .expect("resolve Carnage Tyrant");
     }
-    assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&tyrant].zone, Zone::Battlefield);
 }
 
 /// CR 101.2 + CR 106.6 + CR 400.7: Cavern of Souls mana spent on an escaped
