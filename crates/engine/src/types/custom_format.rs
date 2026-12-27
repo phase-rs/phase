@@ -255,6 +255,7 @@ impl CommanderEligibilityRule {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir

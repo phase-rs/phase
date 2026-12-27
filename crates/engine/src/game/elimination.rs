@@ -909,7 +909,12 @@ pub(crate) fn living_loss_departure_seats(
         .then_some(root)
         .into_iter()
         .flat_map(move |root| {
-            let teammates = super::topology::has_shared_life(state, root)
+            // CR 810.8a / CR 904.13b: shared-life team loss.
+            // CR 809.5b: in Emperor, a team loses when its emperor loses;
+            // a general's loss eliminates only that general.
+            let cascade_team = super::topology::has_shared_life(state, root)
+                || super::emperor::is_emperor(state, root);
+            let teammates = cascade_team
                 .then(|| players::teammates(state, root))
                 .into_iter()
                 .flatten()
@@ -5320,6 +5325,13 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
                 events,
             );
         }
+    } else if state.format_config.format.win_rule() == crate::types::format::WinRule::Emperor {
+        // CR 809.5a-c: Emperor — a team wins if its emperor wins, loses if its
+        // emperor loses, and draws if its emperor draws.
+        let alive_emperors = super::emperor::living_emperors(state);
+        if alive_emperors.len() <= 1 {
+            end_game(state, alive_emperors.first().copied(), events);
+        }
     } else if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
         // Star (Pentagram) narrowing of CR 104.2a: a player wins as soon as
         // all of their enemies have left, no matter who removed them or how —
@@ -5393,6 +5405,9 @@ pub fn game_winners(state: &GameState) -> Vec<PlayerId> {
     else {
         return Vec::new();
     };
+    if state.format_config.format.win_rule() == crate::types::format::WinRule::Emperor {
+        return super::emperor::emperor_winners_from_living(state);
+    }
     if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
         // Recomputed from the living set: `end_game` eliminates nobody, so
         // allies are still living at GameOver and the recompute is exact —

@@ -3580,7 +3580,8 @@ fn evaluate_selected_format_summary(
         GameFormat::FreeForAll
         | GameFormat::TwoHeadedGiant
         | GameFormat::ThreeHeadedGiant
-        | GameFormat::FourHeadedGiant => QuickCheckResult::compatible(),
+        | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor => QuickCheckResult::compatible(),
         GameFormat::Limited => {
             let unknown_cards = collect_unknown_cards(db, request);
             let check = evaluate_limited(db, request, &format_rules, &unknown_cards);
@@ -4230,7 +4231,8 @@ fn evaluate_selected_format(
         GameFormat::FreeForAll
         | GameFormat::TwoHeadedGiant
         | GameFormat::ThreeHeadedGiant
-        | GameFormat::FourHeadedGiant => true,
+        | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor => true,
         GameFormat::Limited => {
             let check = evaluate_limited(db, request, &format_rules, unknown_cards);
             if !check.compatible {
@@ -5616,6 +5618,7 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         | GameFormat::TwoHeadedGiant
         | GameFormat::ThreeHeadedGiant
         | GameFormat::FourHeadedGiant
+        | GameFormat::Emperor
         | GameFormat::Limited
         | GameFormat::Freeform
         | GameFormat::Dandan

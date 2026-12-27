@@ -925,6 +925,36 @@ export const FORMAT_REGISTRY: readonly FormatMetadata[] = [
       allow_debug_actions: false,
     },
   },
+  {
+    format: "Emperor",
+    label: "Emperor",
+    short_label: "EMP",
+    description: "6 players, two teams of three protecting their emperor",
+    group: "Multiplayer",
+    legality_key: null,
+    companion_slot: { type: "SideboardOnly" },
+    default_config: {
+      format: "Emperor",
+      starting_life: 20,
+      min_players: 6,
+      max_players: 6,
+      deck_size: { type: "Minimum", data: 60 },
+      singleton: false,
+      command_zone: false,
+      commander_damage_threshold: null,
+      poison_counter_threshold: 10,
+      range_of_influence: {
+        default_range: 1,
+        player_overrides: { "1": 2, "4": 2 },
+      },
+      team_based: false,
+      uses_commander: false,
+      supplies_fixed_deck: false,
+      sideboard_policy: { type: "Unlimited" },
+      default_deck_copy_limit: { type: "UpTo", data: 4 },
+      allow_debug_actions: false,
+    },
+  },
 ];
 
 export function formatMetadata(format: GameFormat): FormatMetadata | undefined {

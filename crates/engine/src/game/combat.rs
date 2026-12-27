@@ -9487,6 +9487,28 @@ fn attacker_can_attack_target(
         return false;
     }
 
+    // CR 809.3c: in Emperor, a player can attack only an opponent seated
+    // immediately next to them, a planeswalker controlled by such an opponent,
+    // or a battle protected by such an opponent.
+    if super::emperor::is_emperor_format(state) {
+        let Some(attacker) = state.objects.get(&attacker_id) else {
+            return true;
+        };
+        let defender = match target {
+            AttackTarget::Player(pid) => Some(pid),
+            AttackTarget::Planeswalker(pw_id) => state.objects.get(&pw_id).map(|pw| pw.controller),
+            AttackTarget::Battle(battle_id) => state
+                .objects
+                .get(&battle_id)
+                .and_then(|battle| battle.protector()),
+        };
+        if !defender.is_some_and(|seat| {
+            super::emperor::is_adjacent_opponent(state, attacker.controller, seat)
+        }) {
+            return false;
+        }
+    }
+
     // CR 801.3: creatures can attack only opponents within their
     // controller's range of influence, planeswalkers controlled by those
     // opponents, and battles protected by those opponents. `None` snapshot
@@ -14826,6 +14848,28 @@ pub fn get_valid_attack_targets(state: &GameState) -> Vec<AttackTarget> {
             targets.push(AttackTarget::Battle(id));
         }
     }
+
+    // CR 809.3c: in Emperor, only adjacent living opponents (and their
+    // planeswalkers / protected battles) are attackable.
+    let emperor_adjacent = |defender: PlayerId| {
+        !super::emperor::is_emperor_format(state)
+            || super::emperor::is_adjacent_opponent(state, active, defender)
+    };
+    let targets: Vec<AttackTarget> = targets
+        .into_iter()
+        .filter(|target| match *target {
+            AttackTarget::Player(pid) => emperor_adjacent(pid),
+            AttackTarget::Planeswalker(pw_id) => state
+                .objects
+                .get(&pw_id)
+                .is_some_and(|pw| emperor_adjacent(pw.controller)),
+            AttackTarget::Battle(battle_id) => state
+                .objects
+                .get(&battle_id)
+                .and_then(|battle| battle.protector())
+                .is_some_and(emperor_adjacent),
+        })
+        .collect();
 
     // CR 801.3: the defender universe is the UNION over the attacking team
     // (active player + teammates) — a target is listed when ANY team

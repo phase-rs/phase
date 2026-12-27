@@ -4,6 +4,7 @@ import { describe, it, expect } from "vitest";
 import {
   LOBBY_PROTOCOL_VERSION,
   MIN_LOBBY_PROTOCOL_FOR_DANDAN,
+  MIN_LOBBY_PROTOCOL_FOR_EMPEROR,
   MIN_LOBBY_PROTOCOL_FOR_FREEFORM_FORMATS,
   MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT,
   MIN_LOBBY_PROTOCOL_FOR_STAR,
@@ -131,6 +132,9 @@ describe("lobby capability floor for the Dandan format", () => {
     expect(lobbyProtocolRequiredForFormat("FourHeadedGiant")).toBe(30);
     expect(MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT).toBe(30);
     expect(MIN_LOBBY_PROTOCOL_FOR_MULTI_HEADED_GIANT).toBeLessThanOrEqual(LOBBY_PROTOCOL_VERSION);
+    expect(lobbyProtocolRequiredForFormat("Emperor")).toBe(31);
+    expect(MIN_LOBBY_PROTOCOL_FOR_EMPEROR).toBe(31);
+    expect(MIN_LOBBY_PROTOCOL_FOR_EMPEROR).toBeLessThanOrEqual(LOBBY_PROTOCOL_VERSION);
     expect(lobbyProtocolRequiredForFormat("Standard")).toBeNull();
   });
 });

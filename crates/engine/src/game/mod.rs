@@ -62,6 +62,7 @@ pub mod devotion;
 pub mod dungeon;
 pub mod effects;
 pub mod elimination;
+pub mod emperor;
 pub mod engine;
 pub(crate) mod engine_casting;
 #[cfg(feature = "test-support")]

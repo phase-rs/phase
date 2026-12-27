@@ -1,0 +1,280 @@
+//! Emperor (CR 809) — two teams of three players, each centered on an emperor.
+//!
+//! Seat layout (CR 809.2):
+//! - Team 0: `PlayerId(0)` (general), `PlayerId(1)` (emperor), `PlayerId(2)` (general)
+//! - Team 1: `PlayerId(3)` (general), `PlayerId(4)` (emperor), `PlayerId(5)` (general)
+//!
+//! Default options (CR 809.3):
+//! - CR 809.3a: Limited range of influence — 1 for generals, 2 for emperors
+//!   (`FormatConfig::emperor()` seeds `default_range: 1` with `player_overrides`
+//!   for seats 1 and 4).
+//! - CR 809.3c: Players may attack only an opponent seated immediately next to
+//!   them, a planeswalker controlled by such an opponent, or a battle protected
+//!   by such an opponent.
+//! - CR 809.4: Starting emperor is chosen randomly; turn order proceeds left.
+//! - CR 809.5a–c: A team wins if its emperor wins, loses if its emperor loses,
+//!   and draws if its emperor draws.
+//! - CR 809.7: Team resources (life, poison, hands, mana) are NOT shared.
+//!
+//! Note: CR 809.3b / CR 804.2 (Deploy Creatures — `{T}: Target teammate gains
+//! control of this creature. Activate only as a sorcery.`) is not yet wired as
+//! a granted ability because `TargetFilter` has no `Teammate` target variant.
+
+use rand::Rng;
+
+use crate::game::players;
+use crate::game::range::distance_in_seats;
+use crate::game::topology;
+use crate::types::format::{FormatTopology, WinRule};
+use crate::types::game_state::{GameState, RandomDraw};
+use crate::types::player::PlayerId;
+
+/// Whether the game uses Emperor rules (`WinRule::Emperor`).
+pub(crate) fn is_emperor_format(state: &GameState) -> bool {
+    state.format_config.format.win_rule() == WinRule::Emperor
+}
+
+/// CR 809.2: whether `player` sits in their team's emperor (middle) seat.
+///
+/// For `FixedTeams { team_size: 3, .. }`, each team's seats are contiguous
+/// triples `[3k, 3k+1, 3k+2]`, and seat `3k+1` is that team's emperor.
+pub(crate) fn is_emperor(state: &GameState, player: PlayerId) -> bool {
+    if !is_emperor_format(state) {
+        return false;
+    }
+    matches!(
+        state.format_config.topology(),
+        FormatTopology::FixedTeams { team_size: 3, .. }
+    ) && player.0 % 3 == 1
+}
+
+/// All emperor seats in `seat_order`, optionally restricted to living seats.
+pub(crate) fn living_emperors(state: &GameState) -> Vec<PlayerId> {
+    state
+        .seat_order
+        .iter()
+        .copied()
+        .filter(|&pid| is_emperor(state, pid) && players::is_alive(state, pid))
+        .collect()
+}
+
+/// CR 809.3c: whether `defender` is an opponent seated immediately next to
+/// `attacker` along the ring of living players (eliminated players are skipped
+/// so the ring closes).
+pub(crate) fn is_adjacent_opponent(
+    state: &GameState,
+    attacker: PlayerId,
+    defender: PlayerId,
+) -> bool {
+    if !is_emperor_format(state) || attacker == defender {
+        return false;
+    }
+    !topology::teammates(state, attacker).contains(&defender)
+        && distance_in_seats(state, attacker, defender) == Some(1)
+}
+
+/// CR 809.4: randomly select which living emperor takes the first turn.
+pub(crate) fn pick_starting_emperor(state: &mut GameState) -> PlayerId {
+    let candidates = living_emperors(state);
+    if candidates.is_empty() {
+        return state.seat_order.first().copied().unwrap_or(PlayerId(0));
+    }
+    let idx = state
+        .rng
+        .draw(RandomDraw::Outcome)
+        .random_range(0..candidates.len());
+    candidates[idx]
+}
+
+/// CR 809.5a: all members of the winning emperor's team (including any general
+/// who lost earlier per CR 104.2c) once at most one living emperor remains.
+/// Returns empty while two or more emperors are still in the game or on a draw.
+pub(crate) fn emperor_winners_from_living(state: &GameState) -> Vec<PlayerId> {
+    let alive = living_emperors(state);
+    if alive.len() != 1 {
+        return Vec::new();
+    }
+    topology::winning_side(state, alive[0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::combat::{get_valid_attack_targets, AttackTarget};
+    use crate::game::elimination;
+    use crate::game::range;
+    use crate::types::events::LossReason;
+    use crate::types::format::{FormatConfig, GameFormat, TurnStructure};
+    use crate::types::game_state::WaitingFor;
+    use std::str::FromStr;
+
+    fn fresh_emperor_state(seed: u64) -> GameState {
+        let mut state = GameState::new(FormatConfig::emperor(), 6, seed);
+        state.range_snapshot = range::snapshot(&state);
+        state
+    }
+
+    #[test]
+    fn emperor_config_and_unshared_resources_cr_809_1_2_7() {
+        let cfg = FormatConfig::emperor();
+        assert_eq!(cfg.format, GameFormat::Emperor);
+        assert_eq!(cfg.starting_life, 20);
+        assert_eq!(cfg.min_players, 6);
+        assert_eq!(cfg.max_players, 6);
+        assert!(!cfg.team_based);
+        assert!(!cfg.format.is_two_headed_giant_family());
+        assert_eq!(cfg.poison_counter_threshold, Some(10));
+        assert_eq!(
+            cfg.topology(),
+            FormatTopology::FixedTeams {
+                team_size: 3,
+                team_count: 2,
+                turn_structure: TurnStructure::IndividualTurns,
+            }
+        );
+        assert_eq!(
+            GameFormat::from_str("Emperor").unwrap(),
+            GameFormat::Emperor
+        );
+        assert_eq!(GameFormat::Emperor.to_string(), "Emperor");
+        assert!(cfg.validate_for_player_count(6).is_ok());
+        assert!(cfg.validate_for_player_count(4).is_err());
+
+        let state = fresh_emperor_state(7);
+        assert_eq!(state.players.len(), 6);
+        for p in &state.players {
+            assert_eq!(p.life, 20, "CR 809.7: each player starts at full 20 life");
+            assert!(!topology::has_shared_life(&state, p.id));
+            assert!(!topology::has_shared_poison(&state, p.id));
+        }
+        assert_eq!(
+            topology::team_id(&state, PlayerId(0)),
+            topology::team_id(&state, PlayerId(2))
+        );
+        assert_ne!(
+            topology::team_id(&state, PlayerId(2)),
+            topology::team_id(&state, PlayerId(3))
+        );
+        assert!(is_emperor(&state, PlayerId(1)));
+        assert!(is_emperor(&state, PlayerId(4)));
+        assert!(!is_emperor(&state, PlayerId(0)));
+        assert!(!is_emperor(&state, PlayerId(2)));
+        assert!(!is_emperor(&state, PlayerId(3)));
+        assert!(!is_emperor(&state, PlayerId(5)));
+    }
+
+    #[test]
+    fn emperor_asymmetric_range_of_influence_cr_809_3a() {
+        let state = fresh_emperor_state(11);
+        let snap = state
+            .range_snapshot
+            .as_ref()
+            .expect("Emperor enables CR 801 limited range of influence by default");
+
+        // General 0 has range 1: reaches {0, 1, 5}, not 2, 3, or 4.
+        let g0 = snap.0.get(&PlayerId(0)).unwrap();
+        assert_eq!(
+            g0.iter().copied().collect::<Vec<_>>(),
+            vec![PlayerId(0), PlayerId(1), PlayerId(5)]
+        );
+        // Emperor 1 has range 2: reaches {0, 1, 2, 3, 5}, not opposing emperor 4.
+        let e1 = snap.0.get(&PlayerId(1)).unwrap();
+        assert_eq!(
+            e1.iter().copied().collect::<Vec<_>>(),
+            vec![
+                PlayerId(0),
+                PlayerId(1),
+                PlayerId(2),
+                PlayerId(3),
+                PlayerId(5)
+            ]
+        );
+    }
+
+    #[test]
+    fn emperor_attack_adjacent_only_and_ring_closes_cr_809_3c() {
+        let mut state = fresh_emperor_state(13);
+
+        // General 0 is adjacent to teammate 1 and opponent 5 -> can attack only 5.
+        state.active_player = PlayerId(0);
+        assert_eq!(
+            get_valid_attack_targets(&state),
+            vec![AttackTarget::Player(PlayerId(5))]
+        );
+
+        // Emperor 1 sits between teammates 0 and 2 -> cannot attack anyone initially.
+        state.active_player = PlayerId(1);
+        assert!(get_valid_attack_targets(&state).is_empty());
+
+        // Eliminate general 2 -> emperor 1 is now adjacent to opposing general 3.
+        let mut events = Vec::new();
+        elimination::eliminate_player(
+            &mut state,
+            PlayerId(2),
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        state.range_snapshot = range::snapshot(&state);
+        assert_eq!(
+            get_valid_attack_targets(&state),
+            vec![AttackTarget::Player(PlayerId(3))]
+        );
+    }
+
+    #[test]
+    fn emperor_starting_player_is_an_emperor_cr_809_4() {
+        let mut saw_1 = false;
+        let mut saw_4 = false;
+        for seed in 0..40u64 {
+            let mut state = fresh_emperor_state(seed);
+            let _ = crate::game::engine::start_game(&mut state);
+            assert!(
+                is_emperor(&state, state.active_player),
+                "CR 809.4: starting player must be an emperor, got {:?}",
+                state.active_player
+            );
+            saw_1 |= state.active_player == PlayerId(1);
+            saw_4 |= state.active_player == PlayerId(4);
+        }
+        assert!(saw_1 && saw_4, "CR 809.4: both emperors must be selectable");
+    }
+
+    #[test]
+    fn emperor_win_and_loss_follow_emperor_cr_809_5() {
+        let mut state = fresh_emperor_state(17);
+        let mut events = Vec::new();
+
+        // Losing a general does NOT end the game or eliminate teammates.
+        elimination::eliminate_player(
+            &mut state,
+            PlayerId(0),
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(players::is_alive(&state, PlayerId(1)));
+        assert!(players::is_alive(&state, PlayerId(2)));
+        assert!(!matches!(state.waiting_for, WaitingFor::GameOver { .. }));
+
+        // Losing emperor 4 eliminates all of team 1 immediately and team 0
+        // (including previously-eliminated general 0 per CR 104.2c) wins!
+        elimination::eliminate_player(
+            &mut state,
+            PlayerId(4),
+            LossReason::LifeTotal,
+            &mut events,
+        );
+        assert!(!players::is_alive(&state, PlayerId(3)));
+        assert!(!players::is_alive(&state, PlayerId(4)));
+        assert!(!players::is_alive(&state, PlayerId(5)));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        ));
+        assert_eq!(
+            elimination::game_winners(&state),
+            vec![PlayerId(0), PlayerId(1), PlayerId(2)]
+        );
+    }
+}

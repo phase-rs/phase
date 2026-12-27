@@ -25765,6 +25765,13 @@ pub fn start_game(state: &mut GameState) -> ActionResult {
         return start_game_with_starting_player(state, first);
     }
 
+    if super::emperor::is_emperor_format(state) {
+        // CR 809.4: Randomly determine which emperor goes first.
+        // Turn order goes to the players' left.
+        let first = super::emperor::pick_starting_emperor(state);
+        return start_game_with_starting_player(state, first);
+    }
+
     // CR 103.1 / CR 706: roll one d20 per seat; the high roller chooses who
     // takes the first turn. Draw order/count is identical to the prior
     // implementation — one `random_range(1..=20)` per contender, in seat order.

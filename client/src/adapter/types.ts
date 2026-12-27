@@ -192,7 +192,8 @@ export type BuiltInGameFormat =
   | "Dandan"
   | "Star"
   | "ThreeHeadedGiant"
-  | "FourHeadedGiant";
+  | "FourHeadedGiant"
+  | "Emperor";
 
 /**
  * Wire form of `GameFormat::Custom(CustomFormatId)`.

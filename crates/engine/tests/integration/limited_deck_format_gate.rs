@@ -250,6 +250,7 @@ fn check_registration(
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::Archenemy
             | GameFormat::ArchenemyCommander

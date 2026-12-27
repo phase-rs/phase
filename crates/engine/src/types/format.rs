@@ -148,6 +148,12 @@ pub enum GameFormat {
     /// CR 810.11: Four-Headed Giant — two teams of four players sharing
     /// life (60), poison (25), loss, and shared team turns.
     FourHeadedGiant,
+    /// CR 809: Emperor — two teams of three players on individual turns with
+    /// unshared resources (CR 809.7), asymmetric range of influence (1 for
+    /// generals, 2 for emperors — CR 809.3a), adjacent-only attacks (CR 809.3c),
+    /// random starting emperor (CR 809.4), and team win/loss tied to the
+    /// emperor (CR 809.5).
+    Emperor,
     /// Two-Headed Giant Commander: CR 810 (two teams of two sharing life,
     /// poison, and loss; shared team turns) composed with CR 903 (100-card
     /// singleton decks, command zone, 21 commander damage). The CR defines no
@@ -288,6 +294,7 @@ impl std::str::FromStr for GameFormat {
             "TwoHeadedGiant" => Ok(GameFormat::TwoHeadedGiant),
             "ThreeHeadedGiant" => Ok(GameFormat::ThreeHeadedGiant),
             "FourHeadedGiant" => Ok(GameFormat::FourHeadedGiant),
+            "Emperor" => Ok(GameFormat::Emperor),
             "TwoHeadedGiantCommander" => Ok(GameFormat::TwoHeadedGiantCommander),
             "Archenemy" => Ok(GameFormat::Archenemy),
             "ArchenemyCommander" => Ok(GameFormat::ArchenemyCommander),
@@ -332,6 +339,7 @@ impl std::fmt::Display for GameFormat {
             GameFormat::TwoHeadedGiant => write!(f, "TwoHeadedGiant"),
             GameFormat::ThreeHeadedGiant => write!(f, "ThreeHeadedGiant"),
             GameFormat::FourHeadedGiant => write!(f, "FourHeadedGiant"),
+            GameFormat::Emperor => write!(f, "Emperor"),
             GameFormat::TwoHeadedGiantCommander => write!(f, "TwoHeadedGiantCommander"),
             GameFormat::Archenemy => write!(f, "Archenemy"),
             GameFormat::ArchenemyCommander => write!(f, "ArchenemyCommander"),
@@ -615,6 +623,9 @@ pub enum WinRule {
     /// enemies — the seats not directly beside them in the game's original
     /// ring — have left the game, no matter who removed them or how.
     StarEnemies,
+    /// CR 809.5a–c: Emperor — a team wins if its emperor wins, loses if its
+    /// emperor loses, and draws if its emperor draws.
+    Emperor,
 }
 
 /// Which concrete self-piloting Horde deck a `GameFormat::Horde` game uses.
@@ -1553,30 +1564,57 @@ impl ChallengeDeck {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum RangeOfInfluenceConfigWire {
-    Current(RangeOfInfluenceConfig),
-    Legacy(u8),
-}
-
 fn deserialize_range_of_influence<'de, D>(
     deserializer: D,
 ) -> Result<Option<Box<RangeOfInfluenceConfig>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Option::<RangeOfInfluenceConfigWire>::deserialize(deserializer).map(|range| {
-        range.map(|range| {
-            Box::new(match range {
-                RangeOfInfluenceConfigWire::Current(config) => config,
-                RangeOfInfluenceConfigWire::Legacy(default_range) => RangeOfInfluenceConfig {
-                    default_range,
-                    player_overrides: BTreeMap::new(),
-                },
-            })
-        })
-    })
+    struct RangeOfInfluenceVisitor;
+
+    impl<'de> serde::de::Visitor<'de> for RangeOfInfluenceVisitor {
+        type Value = Option<Box<RangeOfInfluenceConfig>>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("null, a range integer, or a RangeOfInfluenceConfig object")
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            deserializer.deserialize_any(self)
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, value: u64) -> Result<Self::Value, E> {
+            let default_range = u8::try_from(value)
+                .map_err(|_| E::custom(format!("range_of_influence {value} exceeds u8::MAX")))?;
+            Ok(Some(Box::new(RangeOfInfluenceConfig {
+                default_range,
+                player_overrides: BTreeMap::new(),
+            })))
+        }
+
+        fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            // Deserialize directly from the map access without `#[serde(untagged)]`
+            // buffering so `serde_json` parses string object keys into `PlayerId(u8)`.
+            RangeOfInfluenceConfig::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+                .map(|cfg| Some(Box::new(cfg)))
+        }
+    }
+
+    deserializer.deserialize_any(RangeOfInfluenceVisitor)
 }
 
 /// Fail-closed default for `FormatConfig.sideboard_policy` on a payload
@@ -2603,6 +2641,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             // CR 903.13e: the drafted cards become the card pool, so no
@@ -2716,6 +2755,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -2805,6 +2845,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Limited
@@ -2873,6 +2914,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             // CR 903.13f(2): a Commander Draft deck "may include any number of
             // cards from that player's card pool with the same name", so
             // CR 903.5b's singleton rule does NOT apply — this deliberately
@@ -2964,6 +3006,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
@@ -3024,6 +3067,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3081,6 +3125,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             // Deliberately false: 2HG Commander never seats a duel (CR 810.1
             // fixes four seats), so this duel-only override is unreachable —
             // the free first mulligan arrives via CR 103.5c's 3+-seat rule.
@@ -3206,6 +3251,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3307,6 +3353,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::Planechase
             // Horde is per-config (Commander-format survivors seat a decklist
             // commander; see the `FormatConfig`-level override), so the
@@ -3363,6 +3410,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::Archenemy
             | GameFormat::ArchenemyCommander
@@ -3446,6 +3494,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
@@ -3486,6 +3535,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3527,6 +3577,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3571,6 +3622,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3612,6 +3664,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3654,6 +3707,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3700,6 +3754,7 @@ impl GameFormat {
             | GameFormat::TwoHeadedGiant
             | GameFormat::ThreeHeadedGiant
             | GameFormat::FourHeadedGiant
+            | GameFormat::Emperor
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3718,6 +3773,7 @@ impl GameFormat {
     pub fn win_rule(self) -> WinRule {
         match self {
             GameFormat::Star => WinRule::StarEnemies,
+            GameFormat::Emperor => WinRule::Emperor,
             GameFormat::Standard
             | GameFormat::Limited
             | GameFormat::Commander
@@ -3785,6 +3841,7 @@ impl GameFormat {
             GameFormat::TwoHeadedGiant => Cow::Borrowed("Two-Headed Giant"),
             GameFormat::ThreeHeadedGiant => Cow::Borrowed("Three-Headed Giant"),
             GameFormat::FourHeadedGiant => Cow::Borrowed("Four-Headed Giant"),
+            GameFormat::Emperor => Cow::Borrowed("Emperor"),
             GameFormat::TwoHeadedGiantCommander => Cow::Borrowed("Two-Headed Giant Commander"),
             GameFormat::Archenemy => Cow::Borrowed("Archenemy"),
             GameFormat::ArchenemyCommander => Cow::Borrowed("Archenemy Commander"),
@@ -4143,6 +4200,16 @@ impl GameFormat {
                 companion_slot: FormatConfig::four_headed_giant().companion_slot(),
                 default_config: FormatConfig::four_headed_giant(),
             },
+            FormatMetadata {
+                format: GameFormat::Emperor,
+                label: "Emperor",
+                short_label: "EMP",
+                description: "6 players, two teams of three protecting their emperor",
+                group: FormatGroup::Multiplayer,
+                legality_key: GameFormat::Emperor.legality_key(),
+                companion_slot: FormatConfig::emperor().companion_slot(),
+                default_config: FormatConfig::emperor(),
+            },
         ]
     }
 }
@@ -4323,6 +4390,13 @@ impl FormatConfig {
                 team_count: 2,
                 turn_structure: TurnStructure::SharedTeamTurns,
             },
+            // CR 809.1 + CR 809.2 + CR 809.7: Emperor — two teams of three on
+            // individual turns with unshared resources.
+            GameFormat::Emperor => FormatTopology::FixedTeams {
+                team_size: 3,
+                team_count: 2,
+                turn_structure: TurnStructure::IndividualTurns,
+            },
             // CR 810.1 + CR 810.2: 2HG Commander seats two teams of two on
             // shared team turns, exactly like 60-card 2HG. Explicit rather
             // than falling through to the `team_based` arm below so the
@@ -4366,6 +4440,11 @@ impl FormatConfig {
     pub fn starting_life_for_seat(&self) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats => self.starting_life,
+            FormatTopology::FixedTeams { .. } if self.format == GameFormat::Emperor => {
+                // CR 809.7: Emperor players do not share life totals; each seat
+                // begins at the full starting life total.
+                self.starting_life
+            }
             FormatTopology::FixedTeams { team_size, .. } => {
                 self.starting_life / i32::from(team_size)
             }
@@ -4378,6 +4457,11 @@ impl FormatConfig {
     pub fn starting_life_for_player(&self, player: PlayerId, player_count: usize) -> i32 {
         match self.topology() {
             FormatTopology::IndividualSeats => self.starting_life,
+            FormatTopology::FixedTeams { .. } if self.format == GameFormat::Emperor => {
+                // CR 809.7: Emperor players do not share life totals; each seat
+                // begins at the full starting life total.
+                self.starting_life
+            }
             FormatTopology::FixedTeams { team_size, .. } => {
                 self.starting_life / i32::from(team_size)
                     + if player.0.is_multiple_of(team_size) {
@@ -5494,6 +5578,41 @@ impl FormatConfig {
         }
     }
 
+    /// CR 809: Emperor — 6 players (two teams of 3: middle seat `1` and `4` are
+    /// emperors), 20 unshared life per player, 10 poison per player, individual
+    /// turns, and CR 809.3a asymmetric range of influence (1 for generals, 2
+    /// for emperors).
+    pub fn emperor() -> Self {
+        let mut player_overrides = std::collections::BTreeMap::new();
+        player_overrides.insert(PlayerId(1), 2);
+        player_overrides.insert(PlayerId(4), 2);
+        FormatConfig {
+            format: GameFormat::Emperor,
+            starting_life: 20,
+            min_players: 6,
+            max_players: 6,
+            deck_size: DeckSizeRule::Minimum(60),
+            singleton: false,
+            command_zone: false,
+            commander_damage_threshold: None,
+            poison_counter_threshold: GameFormat::Emperor.default_poison_counter_threshold(),
+            range_of_influence: Some(Box::new(RangeOfInfluenceConfig {
+                default_range: 1,
+                player_overrides,
+            })),
+            team_based: false,
+            archenemy_player: None,
+            uses_commander: false,
+            sideboard_policy: GameFormat::Emperor.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::Emperor.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
     /// Two-Headed Giant Commander: CR 810's team shape with CR 903's deck
     /// construction. The CR defines no combined variant, so the one number
     /// neither parent fixes — the shared starting life total — is 60 per
@@ -5823,6 +5942,7 @@ impl FormatConfig {
             GameFormat::TwoHeadedGiant => Self::two_headed_giant(),
             GameFormat::ThreeHeadedGiant => Self::three_headed_giant(),
             GameFormat::FourHeadedGiant => Self::four_headed_giant(),
+            GameFormat::Emperor => Self::emperor(),
             GameFormat::TwoHeadedGiantCommander => Self::two_headed_giant_commander(),
             GameFormat::Archenemy => Self::archenemy(),
             GameFormat::ArchenemyCommander => Self::archenemy_commander(),
@@ -8262,6 +8382,7 @@ mod tests {
             GameFormat::TwoHeadedGiant,
             GameFormat::ThreeHeadedGiant,
             GameFormat::FourHeadedGiant,
+            GameFormat::Emperor,
             GameFormat::Limited,
             GameFormat::Freeform,
             GameFormat::Dandan,
