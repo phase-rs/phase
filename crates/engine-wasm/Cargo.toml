@@ -39,3 +39,6 @@ js-sys = "0.3"
 # builds; dev-dependencies never reach the shipped WASM artifact.
 engine = { path = "../engine", package = "phase-engine", features = ["test-support"] }
 flate2 = "1"
+
+[lints.clippy]
+disallowed_methods = "allow"

@@ -1,3 +1,6 @@
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;

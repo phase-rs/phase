@@ -243,7 +243,7 @@ Axum WebSocket server with lobby management. Protocol uses discriminated unions:
 - **`ClientMessage`** — `CreateGameWithSettings`, `JoinGameWithPassword`, `Action`, `Reconnect`, `Concede`, `Emote`, `SubscribeLobby`
 - **`ServerMessage`** — `GameCreated`, `GameStarted`, `StateUpdate`, `OpponentDisconnected`, `GameOver`, `LobbyUpdate`, `PlayerCount`
 
-The engine filters state for each viewer (`game/visibility.rs::filter_state_for_viewer`); the server and the browser call it and add nothing. Disconnected players get a reconnect grace period (120 seconds by default).
+Every state message holds parts of an `engine::game::ClientView`, built by `client_view` for one viewer; that hides opponents' hands and all libraries. Disconnected players get a reconnect grace period (120 seconds by default).
 
 ### React Frontend (`client/src/`)
 

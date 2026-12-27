@@ -37,3 +37,6 @@ default = []
 # too, but nothing in `engine-wasm` calls it, so its size-tuned wasm artifact
 # carries no `draft-core` code either way.
 draft = ["dep:draft-core"]
+
+[lints.clippy]
+disallowed_methods = "allow"

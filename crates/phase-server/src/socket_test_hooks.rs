@@ -586,7 +586,9 @@ fn reconnect_bootstrap_precedes_a_concurrent_newer_action() {
             for socket in [&mut host, &mut guest] {
                 started.push(loop {
                     match recv_server_message(socket).await {
-                        ServerMessage::GameStarted { state, .. } => break state.waiting_for,
+                        ServerMessage::GameStarted { state, .. } => {
+                            break state.waiting_for.clone()
+                        }
                         ServerMessage::Error { message, .. } => panic!("start: {message}"),
                         _ => {}
                     }

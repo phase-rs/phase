@@ -236,7 +236,12 @@ pub mod triggers;
 pub mod turn_control;
 pub mod turns;
 pub mod un_actions;
+// Viewer filters. Production code outside the engine crate must go through
+// `client_view`; the module is public only to test builds (feature "test-support").
+#[cfg(any(test, feature = "test-support"))]
 pub mod visibility;
+#[cfg(not(any(test, feature = "test-support")))]
+pub(crate) mod visibility;
 pub(crate) mod wish_scope;
 pub(crate) mod x_funding;
 pub mod zone_pipeline;
@@ -277,7 +282,6 @@ pub use bracket_explanation::{
 pub use client_view::{
     client_view, ClientEvents, ClientLog, ClientState, ClientView, Viewer, UNSEATED_VIEWER,
 };
-pub use visibility::HandDisclosure;
 // Plumbing: read-only re-export of the X-affordability authority
 // (`max_x_value`) and the cost-leg extractors that feed it
 // (`extract_x_mana_cost`, `extract_mana_leg`) so the `phase-ai` consumer crate
@@ -329,5 +333,7 @@ pub use printed_cards::{
 pub use public_state::finalize_public_state;
 pub use replay::{reconstruct_initial_state, ReplayError, ReplayPlayer};
 pub use triggers::process_triggers;
+#[cfg(any(test, feature = "test-support"))]
 pub use visibility::{filter_events_for_viewer, filter_state_for_viewer};
+pub use visibility::{privately_looked_at_ids, viewer_may_see_hidden_pile_card, HandDisclosure};
 pub use zones::create_object;

@@ -265,7 +265,7 @@ If your overlay is a card choice type, integrate into the existing `CardChoiceMo
 
 - [ ] **Player gating** — Every interactive overlay MUST check `waitingFor.data.player === playerId`. Without this, both players see the choice UI.
 
-- [ ] **State filtering** — If the component displays hidden information (opponent's hand, library cards), check that `filter_state_for_viewer()` in `crates/engine/src/game/visibility.rs` hides it from everyone else. The server and the browser both call it. Display whatever the filtered state contains; don't add client-side visibility logic.
+- [ ] **State filtering** — If the component displays hidden information (opponent's hand, library cards), check that the engine's viewer filter in `crates/engine/src/game/visibility.rs` hides it from everyone else. The server and the browser both reach it through `engine::game::client_view`. Display whatever the filtered state contains; don't add client-side visibility logic.
 
 ### Phase 7 — Component Tests
 

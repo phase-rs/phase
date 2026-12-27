@@ -24,3 +24,6 @@ serde_json = "1"
 # self-sufficient, matching those three manifests.
 engine = { path = "../engine", package = "phase-engine", features = ["test-support"] }
 pretty_assertions = "1"
+
+[lints.clippy]
+disallowed_methods = "allow"

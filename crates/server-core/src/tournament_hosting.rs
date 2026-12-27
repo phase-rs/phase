@@ -1484,7 +1484,7 @@ mod tests {
                     None
                 };
                 let viewer = PlayerId(1 - seat.game_player.0);
-                let state = crate::filter::filter_state_for_player(&session.state, viewer);
+                let state = engine::game::filter_state_for_viewer(&session.state, viewer);
                 assert_eq!(
                     *state.players[seat.game_player.0 as usize].sleeve.get(),
                     expected

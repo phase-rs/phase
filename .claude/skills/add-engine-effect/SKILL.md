@@ -223,8 +223,8 @@ If the effect pauses for player input (scry, dig, reveal and choose, search), fo
 
 Only needed if the effect reveals or hides information (hands, face-down cards, library contents).
 
-- [ ] **`crates/engine/src/game/visibility.rs` — `filter_state_for_viewer()`**
-  New state is visible to everyone unless you hide it here. Hide what only some players may see, and check the result as the entitled player and as an opponent. `state.revealed_cards` is only for cards revealed to all. The server and the browser call this function; add no filter of your own there.
+- [ ] **`crates/engine/src/game/visibility.rs`**, reached only through `engine::game::client_view`
+  New state is visible to everyone unless you hide it here. Hide what only some players may see, and check the result as the entitled player and as an opponent. `state.revealed_cards` is only for cards revealed to all. The server and the browser call `client_view`; add no filter of your own there.
 
 - [ ] **A new `GameEvent` needs a class in `event_audience` (`crates/engine/src/game/visibility.rs`).** It does not compile without one. `Everyone`: no field tells a player something they may not know, including through an object id that names a hidden card. `ByHand`: add an arm to `event_visible_to_viewer`, or the event is withheld. The game log is separate: leave a line out in `resolve_log_entries` if it names a hidden card.
 
@@ -276,7 +276,7 @@ Tilt-preferred / direct-cargo fallback (see `/project-reference` § "Verificatio
 | Using `contains_possessive` for targeting forms ("target opponent's hand") | Skips targeting phase, effect fires with no target | Use `parse_target` → `TargetFilter::Typed { controller: Opponent }` |
 | Hardcoding `amount: 1` as fallback | Silently wrong behavior, not visible in coverage | Return `Unimplemented` so the gap shows up |
 | Forgetting `#[serde(default)]` on new fields | Old `card-data.json` files fail to deserialize | Always default new optional fields |
-| New hidden information, no `visibility.rs` change | Every opponent sees it | Hide it in `filter_state_for_viewer()` (`game/visibility.rs`) |
+| New hidden information, no `visibility.rs` change | Every opponent sees it | Hide it in `filter_state_for_scope` (`crates/engine/src/game/visibility.rs`) |
 | Missing AI legal action generation | AI hangs on `WaitingFor` with no valid response | Add the `WaitingFor` variant to `engine/src/ai_support/candidates.rs` |
 | Shape-only or vacuous-negative tests | Effect parses but is never proven to resolve; negatives pass via `Effect::Unimplemented` early-returns | Add a `/card-test` runtime test with a revert-failing assertion; pair every negative with a positive reach-guard |
 | New field on an existing variant dropped at one seam | Field parses but is a silent no-op in production (resume paths, batch handlers, adapter constructors) | Grep every construction/consumption site of the variant; thread the field or justify the default at each |

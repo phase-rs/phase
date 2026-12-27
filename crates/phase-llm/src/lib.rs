@@ -37,6 +37,9 @@
 //! decision that moved on while the request was in flight — none of them may
 //! stall a game or a draft.
 
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 pub mod catalog;
 pub(crate) mod combat_declaration;
 pub mod error;

@@ -113,7 +113,7 @@ impl Frame {
     fn state(&self) -> GameState {
         match serde_json::from_str::<ServerMessage>(&self.text).expect("a server message") {
             ServerMessage::GameStarted { state, .. } | ServerMessage::StateUpdate { state, .. } => {
-                *state
+                state.into_projected_state()
             }
             other => panic!("expected a game state, got {other:?}"),
         }

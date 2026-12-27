@@ -2784,7 +2784,7 @@ fn private_library_pile_display(
 #[derive(Debug)]
 pub struct ClientGameStateRef<'a> {
     /// Owned when [`Self::wrap`] computed the projection, borrowed when a
-    /// [`Self::wrap_filtered`] caller supplied it.
+    /// [`Self::from_view`] caller supplied it.
     state: Cow<'a, GameState>,
     derived: DerivedViews,
 }
@@ -2900,8 +2900,9 @@ fn redact_private_trigger_firing(value: &mut serde_json::Value) {
 
 impl<'a> ClientGameStateRef<'a> {
     /// Wrap an unfiltered borrowed `GameState` with its derived projections.
-    /// Viewer-filtered paths must use [`Self::wrap_filtered`] so redaction cannot
+    /// Viewer-filtered paths must use [`Self::from_view`] so redaction cannot
     /// erase an authoritative decision projection.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn wrap(state: &'a GameState, viewer: Option<PlayerId>) -> Self {
         // CR 601.2h + CR 608.2c: direct client snapshots must pass through the
         // same identity/knowledge redaction as the filtered-viewer path. An
@@ -2917,6 +2918,7 @@ impl<'a> ClientGameStateRef<'a> {
     /// Wrap a viewer-filtered state while deriving rules-authoritative fields
     /// from the pre-filter state. Filtering may redact control/session records;
     /// it must not change who can submit the current decision.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn wrap_filtered(
         authoritative_state: &GameState,
         filtered_state: &'a GameState,
@@ -2957,7 +2959,7 @@ impl<'a> ClientGameStateRef<'a> {
 /// `ClientGameStateRef` exactly — fields named identically, no
 /// `#[serde(flatten)]` — so serialize/deserialize round-trip is lossless.
 ///
-/// A [`ClientGameStateRef::wrap_filtered`] payload is a VIEWER PROJECTION: its
+/// A [`ClientGameStateRef::from_view`] payload is a VIEWER PROJECTION: its
 /// `state` half carries `viewer_projection: Some(..)`. That decodes fine here —
 /// displaying a projection is exactly what this type is for.
 ///

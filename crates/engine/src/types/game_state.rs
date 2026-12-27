@@ -40779,7 +40779,7 @@ declare_game_state! {
     pub modal_modes_chosen_this_game: HashSet<(ObjectIncarnationRef, usize)>,
 
     /// Cards currently revealed to all players (e.g. during a RevealHand effect).
-    /// `filter_state_for_player` skips hiding these cards.
+    /// `filter_state_for_viewer` skips hiding these cards.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_set")]
     pub revealed_cards: HashSet<ObjectId>,

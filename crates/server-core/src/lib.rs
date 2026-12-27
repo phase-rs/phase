@@ -1,6 +1,9 @@
 // The auto-trait (`Send`) proof for the im-backed `GameState` exceeds the default
 // recursion limit of 128 (a future-incompatibility error on newer toolchains).
 #![recursion_limit = "512"]
+// Tests may build raw views; production code goes through `engine::game::client_view`.
+#![cfg_attr(not(test), warn(clippy::disallowed_methods))]
+
 pub mod ai_seats_wire_guard;
 pub mod client_hello_guard;
 pub mod client_message_wire_guard;
@@ -10,7 +13,8 @@ pub mod draft_action_payload_guard;
 pub mod draft_session;
 pub mod draft_wire_guard;
 pub mod emote_guard;
-pub mod filter;
+#[cfg(test)]
+mod filter;
 pub mod game_action_payload_guard;
 pub mod game_log;
 pub mod game_reconnect_guard;
@@ -46,7 +50,6 @@ pub use draft_wire_guard::{
     guard_join_draft_with_password, guard_reconnect_draft,
 };
 pub use emote_guard::guard_emote;
-pub use filter::{filter_events_for_player, filter_state_for_player};
 pub use game_log::{GameFileCache, Stream as GameLogStream};
 pub use game_reconnect_guard::guard_game_reconnect;
 pub use game_state_snapshot_wire_guard::{

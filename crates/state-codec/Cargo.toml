@@ -20,3 +20,6 @@ flate2 = "1"
 [[test]]
 name = "integration"
 path = "tests/integration/main.rs"
+
+[lints.clippy]
+disallowed_methods = "allow"

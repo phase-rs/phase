@@ -928,7 +928,7 @@ fn spell_cost_election_frames_are_byte_identical_to_v78() {
 
 /// The prompt carries only public information — the spell is already announced
 /// and every reduction comes from a face-up battlefield permanent — so it must
-/// survive `filter_state_for_player` unchanged for the caster, the opponent,
+/// survive `filter_state_for_viewer` unchanged for the caster, the opponent,
 /// and a spectator alike. Redacting it would strand a reconnecting client.
 #[test]
 fn the_ordering_prompt_survives_visibility_filtering_for_every_viewer() {

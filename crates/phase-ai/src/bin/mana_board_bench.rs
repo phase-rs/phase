@@ -19,6 +19,7 @@
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use engine::game::object_reads::Reader;
+use engine::game::{client_view, Viewer};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -26,7 +27,7 @@ use engine::ai_support;
 use engine::database::{CardDatabase, ComboTable};
 use engine::game::deck_loading::{load_and_hydrate_decks, resolve_deck_list, DeckList};
 use engine::game::derived_views::ClientGameStateRef;
-use engine::game::{derived, interaction, perf_counters, zones};
+use engine::game::{derived, perf_counters, zones};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{GameState, PublicStateDirty, WaitingFor};
 use engine::types::phase::Phase;
@@ -206,13 +207,14 @@ fn main() {
 
     perf_counters::reset();
     let (interaction, _) = time(iters, || {
-        interaction::derive_viewer_interaction(&state, &state, state.active_player)
+        client_view(&state, &[], &[], Viewer::seat(state.active_player)).interaction(&state)
     });
     let interaction_counters = perf_counters::snapshot();
 
     perf_counters::reset();
     let (snapshot, json_len) = time(iters, || {
-        serde_json::to_string(&ClientGameStateRef::wrap(&state, Some(P0)))
+        let view = client_view(&state, &[], &[], Viewer::seat(P0));
+        serde_json::to_string(&ClientGameStateRef::from_view(&state, &view))
             .expect("serialize client state")
             .len()
     });

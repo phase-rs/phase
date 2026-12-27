@@ -1,0 +1,16 @@
+# Read by every crate under crates/ that has no clippy.toml of its own (the engine has one).
+# What a viewer may see comes from `engine::game::client_view`.
+disallowed-methods = [
+  { path = "engine::game::visibility::filter_state_for_viewer", reason = "use engine::game::client_view", allow-invalid = true },
+  { path = "engine::game::visibility::filter_state_for_viewer_with_hand_disclosure", reason = "use engine::game::client_view", allow-invalid = true },
+  { path = "engine::game::visibility::filter_state_for_unseated_viewer", reason = "use engine::game::client_view with Viewer::Spectator", allow-invalid = true },
+  { path = "engine::game::visibility::filter_events_for_viewer", reason = "use engine::game::client_view", allow-invalid = true },
+  { path = "engine::game::interaction::derive_viewer_interaction", reason = "use ClientView::interaction", allow-invalid = true },
+  { path = "engine::game::derived_views::derive_filtered_views", reason = "use ClientView::derived", allow-invalid = true },
+  { path = "engine::game::derived_views::ClientGameStateRef::wrap", reason = "use ClientGameStateRef::from_view", allow-invalid = true },
+  { path = "engine::game::derived_views::ClientGameStateRef::wrap_filtered", reason = "use ClientGameStateRef::from_view", allow-invalid = true },
+  { path = "engine::game::client_view::ClientState::for_tests", reason = "tests only", allow-invalid = true },
+  { path = "engine::game::client_view::ClientState::for_tests_mut", reason = "tests only", allow-invalid = true },
+  { path = "engine::game::client_view::ClientEvents::for_tests", reason = "tests only", allow-invalid = true },
+  { path = "engine::game::client_view::ClientLog::for_tests", reason = "tests only", allow-invalid = true },
+]

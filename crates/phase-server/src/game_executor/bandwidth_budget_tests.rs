@@ -4,7 +4,7 @@
 //! engine pipeline, one production submission per loop iteration. After every
 //! submission each seat's `StateUpdate` is built exactly as the shared server
 //! builds it (`build_state_update_message`, which runs
-//! `server_core::filter_state_for_player` and the derived/interaction views),
+//! `engine::game::client_view` and the derived/interaction views),
 //! wrapped in the `Envelope` the socket writer serializes, and passed through
 //! the gzip wire envelope (`wire::encode_json_message_sync`). The exact same
 //! serialized messages also feed forced-FULL and selected FULL/DELTA codec lanes,
