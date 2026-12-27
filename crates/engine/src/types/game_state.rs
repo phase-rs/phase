@@ -38606,6 +38606,17 @@ fn resolution_payment_transaction_wire_version() -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameEnd {
     pub winner: Option<PlayerId>,
+    pub cause: GameEndCause,
+}
+
+/// What ended the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameEndCause {
+    /// CR 104.2 + CR 104.3 + CR 104.4a: the game's own win, loss and draw conditions.
+    Rules,
+    /// CR 104.4b + CR 732.4: a loop of mandatory actions the engine declared a draw; CR 732.2a +
+    /// CR 704.5a: or one it ended for the winner its repetitions decide.
+    MandatoryLoop,
 }
 
 /// Serde skip predicate for `GameState::stack_bound_reveals`: an empty lease
@@ -39728,6 +39739,10 @@ declare_game_state! {
     /// steps. Live-only: never persisted, compared, or shown to a viewer.
     #[serde(skip, default)]
     pub(crate) play_trace: Option<Box<crate::game::play_trace::PlayTrace>>,
+    /// CR 603.3b: which triggered entries went onto the stack together. Live-only: never
+    /// persisted, compared, or shown.
+    #[serde(skip, default)]
+    pub(crate) trigger_placements: crate::game::play_trace::TriggerPlacements,
     /// Live-only authority for the finite pre-cast shortcut. It is absent from
     /// raw/public serialization; trusted persistence uses the explicit codec
     /// envelope in `game::precast_copy_shortcut`.
@@ -53483,6 +53498,7 @@ impl GameState {
             static_mode_presence: crate::types::statics::StaticModePresence::all_present(),
             loop_decision_tally: LoopDecisionTally::default(),
             play_trace: None,
+            trigger_placements: Default::default(),
             precast_shortcut_runtime: PrecastShortcutRuntime::default(),
             life_safety_probe: Box::default(),
             next_timestamp: 1,
@@ -55970,6 +55986,20 @@ impl GameState {
     }
 
     pub(crate) fn retain_carrier_referenced_lki(&mut self) {
+        let referenced_lki = self.carrier_referenced_lki();
+        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
+            .into_iter()
+            .filter_map(|(object_id, mut history)| {
+                history.retain(|incarnation, _| {
+                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
+                });
+                (!history.is_empty()).then_some((object_id, history))
+            })
+            .collect();
+    }
+
+    /// The object incarnations whose last-known records a carrier can still read.
+    pub(crate) fn carrier_referenced_lki(&mut self) -> HashSet<ObjectIncarnationRef> {
         // CR 104.4b + CR 732.2a: incarnation-versioned LKI is historical support
         // state, not independently loop-material state. Retain only snapshots
         // reachable from trigger-event carriers that can still resume or resolve
@@ -56089,15 +56119,7 @@ impl GameState {
             }
         }
 
-        self.lki_by_incarnation = std::mem::take(&mut self.lki_by_incarnation)
-            .into_iter()
-            .filter_map(|(object_id, mut history)| {
-                history.retain(|incarnation, _| {
-                    referenced_lki.contains(&ObjectIncarnationRef::of(object_id, *incarnation))
-                });
-                (!history.is_empty()).then_some((object_id, history))
-            })
-            .collect();
+        referenced_lki
     }
 
     /// CR 104.4b + CR 608.2h: the source incarnations whose last-known copiable
@@ -58403,6 +58425,7 @@ impl GameState {
             static_mode_presence: _,
             loop_decision_tally: _,
             play_trace: _,
+            trigger_placements: _,
             precast_shortcut_runtime: _,
             // Un-card (no CR entry): engine-minted u64 identity and host-stamped
             // u64/u32 progress — no object or incarnation id, so it is out of
@@ -59890,6 +59913,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // A monotone counter: comparing it would split every recurring position.
         loop_decision_tally: _,
         play_trace: _,
+        // Analysis bookkeeping keyed by stack entry id, outside the position.
+        trigger_placements: _,
         precast_shortcut_runtime: _,
         life_safety_probe: _,
         next_timestamp: _,
