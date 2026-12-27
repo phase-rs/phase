@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 const BEARS = 101;
@@ -50,13 +50,14 @@ function object(printed: typeof bears, id: number, owner: number, overrides: Rec
   };
 }
 
-function board(resolved: boolean) {
+function board(resolved: boolean, playerCount: number) {
+  const seatOrder = playerCount === 2 ? [1, 0] : [1, 2, 0];
   return {
-    ...nativeState, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain", seat_order: [0, 1],
+    ...nativeState, rng_seed: 1, turn_number: 5, active_player: 0, phase: "PreCombatMain", seat_order: seatOrder,
     format_config: { ...nativeState.format_config, format: "Legacy", poison_counter_threshold: 10,
       sideboard_policy: { type: "Limited", data: 15 }, default_deck_copy_limit: { type: "UpTo", data: 4 } },
-    players: nativeState.players.slice(0, 2).map((player, id) => ({
-      ...player, id, name: id === 0 ? "You" : "Rowan", life: 20, hand: [], library: [],
+    players: Array.from({ length: playerCount }, (_, id) => ({
+      ...nativeState.players[id % nativeState.players.length], id, name: ["You", "Rowan", "Sam"][id], life: 20, hand: [], library: [],
       turns_taken: id === 0 ? 3 : 2,
       graveyard: id === 0 && resolved ? [TREASON] : [], mana_pool: { mana: [] },
     })),
@@ -80,7 +81,7 @@ function board(resolved: boolean) {
   };
 }
 
-test("a reported Act of Treason glows once on the new controller's real tile", async ({ page }) => {
+async function treasonFixture(page: Page, playerCount = 2) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => {
@@ -92,15 +93,15 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
       body: `<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="${fill}"/></svg>`,
     });
   });
-  const { deliver } = await openOnlineFixture(page, board(false), {
-    database, images, playerCount: 2,
+  const { deliver } = await openOnlineFixture(page, board(false, playerCount), {
+    database, images, playerCount,
     viewerInteraction: {
       waitingForKind: { code: "choose", terminal: false, simultaneous: null },
       authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
       opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
     },
-    preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 0.25, combat: 1, banners: 1 },
-      multiplayerBoardLayout: "focused", battlefieldCardDisplay: "full_card" },
+    preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
+      multiplayerBoardLayout: playerCount === 2 ? "focused" : "split", battlefieldCardDisplay: "full_card" },
   });
   const selector = `[data-permanent-card="${BEARS}"]`;
   const source = page.getByTestId("player-area-1").locator(selector);
@@ -112,11 +113,19 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
   await expect(page.locator(`[data-stack-entry="${TREASON}"]`)).toBeAttached();
   await expect(source.locator(":scope > .control-glow")).toHaveCount(0);
 
-  deliver(board(true), [
-    { type: "ControllerChanged", data: { object_id: BEARS, old_controller: 1, new_controller: 0 } },
-    { type: "ZoneChanged", data: { object_id: TREASON, from: "Stack", to: "Graveyard" } },
-  ]);
-  const destination = page.getByTestId("player-area-0").locator(selector);
+  return {
+    source,
+    destination: page.getByTestId("player-area-0").locator(selector),
+    resolve: () => deliver(board(true, playerCount), [
+      { type: "ControllerChanged", data: { object_id: BEARS, old_controller: 1, new_controller: 0 } },
+      { type: "ZoneChanged", data: { object_id: TREASON, from: "Stack", to: "Graveyard" } },
+    ]),
+  };
+}
+
+test("a reported Act of Treason paints a fading pulse in the new controller's seat color", async ({ page }) => {
+  const { source, destination, resolve } = await treasonFixture(page);
+  resolve();
   const glow = destination.locator(":scope > .control-glow");
   const sample = await glow.evaluate(async (mark) => {
     const animation = mark.getAnimations().find((entry) =>
@@ -135,11 +144,37 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
     const shadow = getComputedStyle(mark).boxShadow;
     const middle = read(0.5);
     const end = read(0.99);
-    animation.play();
-    return { start, shadow, middle, end, duration };
+    animation.currentTime = 0;
+    const visible = mark.checkVisibility({ visibilityProperty: true, opacityProperty: true });
+    const box = mark.getBoundingClientRect();
+    const x = Math.max(0, Math.floor(box.left) - 6);
+    const y = Math.max(0, Math.floor(box.top) - 6);
+    const clip = { x, y,
+      width: Math.min(innerWidth, Math.ceil(box.right) + 6) - x,
+      height: Math.min(innerHeight, Math.ceil(box.bottom) + 6) - y };
+    return { start, shadow, middle, end, duration, visible, clip };
   });
-  expect(sample.duration).toBe(900);
-  expect(sample.shadow).toBe("rgb(34, 211, 238) 0px 0px 0px 2px, rgb(34, 211, 238) 0px 0px 14px 5px");
+  expect(sample.visible).toBe(true);
+  const screenshot = await page.screenshot({ clip: sample.clip, scale: "css" });
+  const seatPixels = await page.evaluate(async (png) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${png}`;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let matches = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (Math.abs(data[i] - 244) < 25 && Math.abs(data[i + 1] - 63) < 25 && Math.abs(data[i + 2] - 94) < 25) matches++;
+    }
+    return matches;
+  }, screenshot.toString("base64"));
+  expect(seatPixels).toBeGreaterThan(10);
+  expect(sample.duration).toBe(1800);
+  expect(sample.shadow).toBe("rgb(244, 63, 94) 0px 0px 0px 2px, rgb(244, 63, 94) 0px 0px 14px 5px");
   expect(sample.start).toBeGreaterThan(0.9);
   expect(sample.middle).toBeGreaterThan(0);
   expect(sample.middle).toBeLessThan(sample.start);
@@ -147,4 +182,24 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
   await expect(source).toHaveCount(0);
   await expect(glow).toHaveCount(0);
   await expect(destination).toBeInViewport();
+});
+
+test("a split-seat refit's still picture does not paint or replay a live pulse", async ({ page }) => {
+  const { destination, resolve } = await treasonFixture(page, 3);
+  resolve();
+  await destination.locator(":scope > .control-glow").evaluate((mark) => {
+    const content = mark.closest('[data-testid="player-area-0"]')
+      ?.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col");
+    if (!content) throw new Error("Missing seat fitter content");
+    // Request the same full-size trial as opening a group in a zoomed seat.
+    content.style.zoom = "0.9";
+    content.setAttribute("data-expanded-groups", "opened");
+  });
+  const picture = await page.waitForFunction(() => {
+    const mark = document.querySelector('[data-testid="player-area-0"] > [data-seat-hold] .control-glow');
+    if (!mark) return false;
+    return { visible: mark.checkVisibility({ visibilityProperty: true, opacityProperty: true }),
+      animations: mark.getAnimations().length };
+  });
+  expect(await picture.jsonValue()).toEqual({ visible: false, animations: 0 });
 });

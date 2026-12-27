@@ -6,10 +6,11 @@ import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 
 const glows = new Map<ObjectId, {
-  controller: number; incarnation: number | undefined;
+  key: number; controller: number; incarnation: number | undefined;
   style: { color: string; animationDuration: string };
   start: (node: HTMLSpanElement | null) => void;
 }>();
+let glowSequence = 0;
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
 function subscribe(listener: () => void) {
@@ -40,15 +41,15 @@ useGameStore.subscribe((next, previous) => {
   }
   const reports = next.presentedEvents;
   if (reports && reports !== previous.presentedEvents) {
-    const speed = pace();
-    if (speed) for (const event of reports) {
+    const multiplier = pace();
+    if (multiplier) for (const event of reports) {
       if (event.type !== "ControllerChanged" || glows.has(event.data.object_id)) continue;
       const id = event.data.object_id;
       const before = previous.gameState?.objects[id], after = next.gameState?.objects[id];
       if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation || before.controller === after.controller) continue;
-      const at = performance.now(), duration = 450 / speed;
+      const at = performance.now(), duration = 450 * multiplier;
       const glow = {
-        controller: after.controller, incarnation: after.incarnation,
+        key: ++glowSequence, controller: after.controller, incarnation: after.incarnation,
         style: { color: getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
         start(node: HTMLSpanElement | null) {
           if (node) node.style.animationDelay = `${at - performance.now()}ms`;

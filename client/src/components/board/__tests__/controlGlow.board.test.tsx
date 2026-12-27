@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type GameEvent, type GameState } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
@@ -41,12 +41,19 @@ const commanders = [
 const board = (...cards: GameObjectFactory[]) => {
   const objects = [...cards, ...commanders].map((card) => card.build());
   return gameStateFactory.withPlayers(...[0, 1, 2].map((id) => ({
-    id, life: 40, graveyard: objects.filter((card) => card.zone === "Graveyard" && card.owner === id).map((card) => card.id),
-  }))).withObjects(...objects).params({ format_config: buildCommanderFormatConfig(), command_zone: [90, 91, 92] })
+    id, life: 40,
+    hand: objects.filter((card) => card.zone === "Hand" && card.owner === id).map((card) => card.id),
+    graveyard: objects.filter((card) => card.zone === "Graveyard" && card.owner === id).map((card) => card.id),
+  }))).withObjects(...objects).params({ seat_order: [1, 2, 0], format_config: buildCommanderFormatConfig(), command_zone: [90, 91, 92] })
     .onTurn(12).activePlayer(1).priority(1);
 };
 const onStack = (card: GameObjectFactory) => card.params({ zone: "Stack", incarnation: 1, entered_battlefield_turn: null });
 const resolved = (card: GameObjectFactory) => card.inGraveyard().params({ incarnation: 2 });
+const activate = (id: number, source: number, controller: number) => buildStackEntry({
+  id, source_id: source, controller, kind: { type: "ActivatedAbility", data: {
+    source_id: source, ability: { targets: [{ Object: 1 }] },
+  } },
+});
 const spell = (id: number, controller: number, chosenX?: number) => buildStackEntry({
   id, source_id: id, controller, kind: { type: "Spell", data: { card_id: id, ability: {
     targets: [{ Object: 1 }], ...(chosenX === undefined ? {} : { chosen_x: chosenX }),
@@ -56,6 +63,14 @@ const treason = gameObjectFactory.sorcery().withId(20).ownedBy(1).named("Act of 
 const stolen = bear.controlledBy(1).params({ keywords: ["Haste"] });
 const beforeTreason = (...cards: GameObjectFactory[]) => board(bear, onStack(treason), ...cards).withStack(spell(20, 1)).build();
 const afterTreason = board(stolen, resolved(treason)).build();
+function priorityPass(state: GameState, player: number) {
+  const next: GameState = {
+    ...state, priority_player: player, waiting_for: { type: "Priority", data: { player } },
+    priority_pass_count: state.priority_pass_count + 1,
+  };
+  publish(next, [{ type: "PriorityPassed", data: { player_id: player } }]);
+  return next;
+}
 const change = (from = 0, to = 1): GameEvent => ({
   type: "ControllerChanged", data: { object_id: 1, old_controller: from, new_controller: to },
 });
@@ -107,8 +122,8 @@ it("paints the new seat color on the stolen Bears and keeps it through an unrela
   const mark = glow();
   expect(mark?.parentElement).toBe(tile());
   expect(mark).toHaveAttribute("data-live-mark");
-  expect(mark).toHaveStyle({ color: SEAT_COLORS[1] });
-  publish(afterTreason, [{ type: "PriorityPassed", data: { player_id: 1 } }]);
+  expect(mark).toHaveStyle({ color: SEAT_COLORS[0] });
+  priorityPass(afterTreason, 2);
   expect(glow()).toBe(mark);
 });
 
@@ -123,25 +138,62 @@ it.each(["missing report", "history only"] as const)("does not glow for a %s pub
   expect(glow()).toBeNull();
 });
 
-it("does not glow after a blink replaces the stolen permanent before publication", () => {
-  const thassa = gameObjectFactory.enchantment().legendary().onBattlefield().withId(3).ownedBy(1)
-    .named("Thassa, Deep-Dwelling").withCost(["Blue"], 3).colored("Blue");
-  show(beforeTreason(thassa));
+it("clears the stolen permanent's glow when a separate blink resolves under the same controller", () => {
+  const cloudshift = gameObjectFactory.instant().withId(22).ownedBy(1).named("Cloudshift")
+    .withCost(["White"]).colored("White");
+  show(beforeTreason(cloudshift.inHand()));
+  publish(board(stolen, resolved(treason), cloudshift.inHand()).build());
+  const onCloudshift = board(stolen, resolved(treason), onStack(cloudshift).params({ incarnation: 2 }))
+    .withStack(spell(22, 1)).build();
+  publish(onCloudshift, [{ type: "ZoneChanged", data: { object_id: 22, from: "Hand", to: "Stack" } }]);
+  expect(glow()?.parentElement).toBe(tile());
+  priorityPass(priorityPass(onCloudshift, 2), 0);
   publish(board(bear.controlledBy(1).params({ incarnation: 3, entered_battlefield_turn: 12, has_summoning_sickness: true }),
-    thassa, resolved(treason)).inPhase("End").build(), [...events,
+    resolved(treason), resolved(cloudshift).params({ incarnation: 3 })).build(), [
     { type: "ZoneChanged", data: { object_id: 1, from: "Battlefield", to: "Exile" } },
     { type: "ZoneChanged", data: { object_id: 1, from: "Exile", to: "Battlefield" } },
+    leftStack(22),
   ]);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
   expect(glow()).toBeNull();
 });
 
-it("does not glow when Act of Treason and Homeward Path leave the controller unchanged", () => {
-  const path = gameObjectFactory.land().withId(5).named("Homeward Path");
-  show(beforeTreason(path));
-  publish(board(bear.params({ keywords: ["Haste"] }), path.tapped(), resolved(treason)).build(), [...events, change(1, 0)]);
+it("does not glow when gaining the Bears immediately breaks Old Man of the Sea's power limit", () => {
+  const oldMan = gameObjectFactory.creature(2, 3).withId(5).ownedBy(1).named("Old Man of the Sea").tapped();
+  const automaton = gameObjectFactory.creature(2, 2).withId(6).ownedBy(1).named("Adaptive Automaton")
+    .params({ card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Construct", "Bear"] } });
+  // P1's Automaton names Bear. The Bears go above 2 power as soon as P1 has them,
+  // so Old Man's control effect ends before priority returns.
+  show(board(bear, oldMan, automaton).withStack(activate(23, 5, 1)).build());
+  publish(board(bear, oldMan, automaton).build(), [change(), change(1, 0)]);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "0");
   expect(glow()).toBeNull();
+});
+
+it("restarts the pulse for a second control report on the same attached Equipment tile", () => {
+  const bonesplitter = gameObjectFactory.artifact().withId(1).named("Bonesplitter")
+    .params({ card_types: { subtypes: ["Equipment"] }, incarnation: 1, attached_to: { type: "Object", data: 2 } });
+  const host = bear.withId(2).params({ attachments: [1], power: 4 });
+  const memnarch = gameObjectFactory.creature(4, 5).legendary().withId(3).named("Memnarch")
+    .params({ card_types: { core_types: ["Artifact", "Creature"], subtypes: ["Wizard"] } });
+  const permanents = [host, memnarch, memnarch.withId(4).ownedBy(1)];
+  const lower = activate(24, 3, 0);
+  show(board(bonesplitter, ...permanents).withStack(lower, activate(25, 4, 1)).build());
+  const mounted = tile();
+  const first = board(bonesplitter.controlledBy(1), ...permanents).withStack(lower).build();
+  publish(first, [change(), { type: "StackResolved", data: { object_id: 25 } }]);
+  const firstPulse = glow();
+  expect(firstPulse?.parentElement).toBe(mounted);
+  expect(firstPulse).toHaveStyle({ color: SEAT_COLORS[0] });
+  act(() => vi.advanceTimersByTime(300));
+  priorityPass(priorityPass(first, 2), 0);
+  publish(board(bonesplitter, ...permanents).build(), [change(1, 0), { type: "StackResolved", data: { object_id: 24 } }]);
+  expect(tile()).toBe(mounted);
+  expect(glow()?.parentElement).toBe(mounted);
+  expect(glow()).not.toBe(firstPulse);
+  expect(glow()).toHaveStyle({ color: SEAT_COLORS[2] });
+  act(() => vi.advanceTimersByTime(150));
+  expect(glow()?.parentElement).toBe(mounted);
 });
 
 const stillModes = ["reduced motion", "zero speed", "zero effects pace", "hidden tab"] as const;
@@ -189,10 +241,13 @@ it.each(stillModes)("clears an active glow in %s", (mode) => {
 it.each(["undo starts", "takeback or rewind commits", "session changes"] as const)("clears the pulse when %s", (trigger) => {
   const view = show();
   publish();
-  expect(glow()?.parentElement).toBe(tile());
+  const mounted = tile();
+  expect(glow()?.parentElement).toBe(mounted);
   act(() => useGameStore.setState((s) => trigger === "undo starts" ? { pendingUndoId: 1 }
     : trigger === "takeback or rewind commits" ? { rewindCount: s.rewindCount + 1 }
     : { gameSessionGeneration: s.gameSessionGeneration + 1 }));
+  expect(tile()).toBe(mounted);
+  expect(glow()).toBeNull();
   view.rerender(<Rows revision={1} />);
   expect(tile()).toBeInTheDocument();
   expect(glow()).toBeNull();
@@ -204,13 +259,13 @@ it("remounts at the elapsed phase and removes the class at the paced deadline", 
   usePreferencesStore.getState().setPacingMultiplier("effects", 0.75);
   publish();
   const first = tile();
-  expect(glow()?.style.animationDuration).toBe("300ms");
+  expect(glow()?.style.animationDuration).toBe("675ms");
   act(() => vi.advanceTimersByTime(100));
   view.rerender(<Rows revision={1} />);
   expect(tile()).not.toBe(first);
   expect(glow()?.parentElement).toBe(tile());
   expect(glow()?.style.animationDelay).toBe("-100ms");
-  act(() => vi.advanceTimersByTime(199));
+  act(() => vi.advanceTimersByTime(574));
   expect(glow()?.parentElement).toBe(tile());
   act(() => vi.advanceTimersByTime(1));
   expect(glow()).toBeNull();
@@ -218,7 +273,7 @@ it("remounts at the elapsed phase and removes the class at the paced deadline", 
   expect(glow()).toBeNull();
 });
 
-it.each([1, 4])("does not paint Dominate's Rat Colony in a group with %i other Rats", (count) => {
+it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile representing %i other Rats", (count) => {
   const dominate = gameObjectFactory.instant().withId(21).ownedBy(1).named("Dominate").withCost(["X", "Blue", "Blue"], 1).colored("Blue");
   const rat = gameObjectFactory.creature(2, 1).named("Rat Colony").withCost(["Black"], 1).colored("Black")
     .params({ incarnation: 1, card_types: { subtypes: ["Rat"] } });
@@ -229,7 +284,11 @@ it.each([1, 4])("does not paint Dominate's Rat Colony in a group with %i other R
   publish(board(taken.controlledBy(1).params({ has_summoning_sickness: true, power: count + 2 }),
     ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(), [change(), leftStack(21)]);
   expect(tile()?.closest("[data-seat]")).toHaveAttribute("data-seat", "1");
-  if (count === 1) expect(tile()?.closest("[data-staggered-group]")).toBeInTheDocument();
-  else expect(tile()).toHaveAttribute("data-permanent-count-anchor", "pile");
-  expect(glow()).toBeNull();
+  if (count === 1) {
+    expect(tile()?.closest("[data-staggered-group]")).toBeInTheDocument();
+    expect(glow()?.parentElement).toBe(tile());
+  } else {
+    expect(tile()).toHaveAttribute("data-permanent-count-anchor", "pile");
+    expect(glow()).toBeNull();
+  }
 });
