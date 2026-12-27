@@ -844,8 +844,12 @@ fn grave_reaver_bears(format: FormatConfig, pile_owner: PlayerId, target: Player
         pile_owner,
         target,
     );
-    // CR 608.2d: "put one of them onto the battlefield" lets the controller pick
-    // one of the two milled cards.
+    // CR 608.2d: when the ability triggers, "put one of them onto the battlefield"
+    // has its controller pick one of the two milled cards.
+    let asked = matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { .. }
+    );
     if let WaitingFor::ChooseFromZoneChoice { player, cards, .. } =
         runner.state().waiting_for.clone()
     {
@@ -857,6 +861,11 @@ fn grave_reaver_bears(format: FormatConfig, pile_owner: PlayerId, target: Player
             .expect("pick a milled card");
     }
     let on_battlefield = battlefield_named(&runner, "Grizzly Bears");
+    assert_eq!(
+        asked,
+        on_battlefield == 1,
+        "a card enters only through P0's pick"
+    );
     assert_eq!(
         in_graveyard(&runner, "Grizzly Bears") + on_battlefield,
         2,
