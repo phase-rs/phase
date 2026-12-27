@@ -2462,6 +2462,8 @@ pub(super) fn parse_counted_discard<'a>(
         // anaphorizes the count from the preceding draw (Hordewing Skaab).
         // EventContextAmount incorrectly prefers the combat-damage
         // trigger's match count and can discard the entire hand (issue #3296).
+        // A discard that opens its ability has no earlier instruction; assembly
+        // returns it to the trigger event (`bind_opening_discard_to_event`).
         QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         } => QuantityExpr::Ref {
