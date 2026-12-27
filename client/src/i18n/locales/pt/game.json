@@ -6,7 +6,8 @@
     "mulliganBottom": "A carta na posição 1 fica no topo desta pilha. A última carta fica no fundo do seu grimório."
   },
   "animation": {
-    "hiddenCard": "Card oculto"
+    "hiddenCard": "Card oculto",
+    "regenerated": "Regenerada"
   },
   "priorZoneChoices": {
     "heading": "Escolhas anteriores",
@@ -44,6 +45,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "Se você o encurtar, o ponto que indicar se torna o novo ponto final. Se o atalho terminar ali, você deverá fazer uma escolha de jogo diferente da proposta; não precisa escolhê-la agora.",
+    "watchSubtitle": "{{proposer}} propôs um atalho de loop. Aguardando {{responder}} aceitá-lo ou encurtá-lo.",
+    "shortenedBy": "Encurtado por {{player}}.",
+    "inFlight": "Atualizando a partida…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -1640,6 +1645,8 @@
       "subtitleUpTo_other": "Selecione até {{count}} cartas para colocar {{destination}}",
       "subtitleManaValueUpTo_one": "Selecione até {{count}} carta com valor de mana total {{value}} ou menos para colocar {{destination}}",
       "subtitleManaValueUpTo_other": "Selecione até {{count}} cartas com valor de mana total {{value}} ou menos para colocar {{destination}}",
+      "subtitleMatchUpTo_one": "Escolha até {{count}} carta, uma para cada descrição listada",
+      "subtitleMatchUpTo_other": "Escolha até {{count}} cartas, uma para cada descrição listada",
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
@@ -1706,8 +1713,11 @@
     },
     "outsideGame": {
       "title": "Escolher do Sideboard",
+      "titleRevealed": "Escolher entre Cartas Reveladas",
       "subtitleExact": "Escolha {{count}}",
-      "subtitleUpTo": "Escolha até {{count}}"
+      "subtitleUpTo": "Escolha até {{count}}",
+      "subtitleDifferentNames": "Escolha {{count}} com nomes diferentes",
+      "subtitleUpToDifferentNames": "Escolha até {{count}} com nomes diferentes"
     },
     "chooseFromZone": {
       "title": "Escolher Cartas",
@@ -2073,8 +2083,8 @@
     },
     "revealUntilBottom": {
       "title": "Coloque o resto no fundo",
-      "subtitle_one": "Coloque {{count}} card revelado no fundo do seu grimório",
-      "subtitle_other": "Coloque {{count}} cards revelados no fundo do seu grimório em qualquer ordem",
+      "subtitle_one": "Coloque {{count}} card no fundo do seu grimório",
+      "subtitle_other": "Coloque {{count}} cards no fundo do seu grimório em qualquer ordem",
       "hint": "Arraste para reordenar · a posição 1 fica no topo desta pilha"
     },
     "libraryArrangement": {
@@ -2727,6 +2737,12 @@
     "keep": "Não descartar um terreno"
   },
   "choicePrompt": {
+    "payQuestion": "Pagar {{cost}}?",
+    "payPlayerQuestion": "Fazer {{player}} pagar {{cost}}?",
+    "pay": "Pagar {{cost}}",
+    "dontPay": "Não pagar",
+    "payPlayer": "Fazer {{player}} pagar {{cost}}",
+    "declinePlayer": "Fazer {{player}} recusar",
     "step": {
       "lookAtTop_one": "Olhar {{count}} card",
       "lookAtTop_few": "Olhar {{count}} cards",
@@ -2907,9 +2923,12 @@
     "title": "Mudar Alvo",
     "scopeSingle": "Escolha um novo alvo para a mágica",
     "scopeMulti": "Escolha novos alvos para a mágica",
+    "scopeNamed": "Escolha um alvo para mudar para {{target}}",
     "subtitle": "{{scope}}. Atual: {{current}}",
     "confirm": "Confirmar",
     "badgeNewTarget": "Novo alvo",
+    "badgeReplaced": "Muda para {{target}}",
+    "positionLabel": "Alvo {{index}}",
     "slotLabel": "Alvo {{index}}: {{current}} → {{chosen}}",
     "unselected": "inalterado",
     "keep": "Manter"
@@ -3022,6 +3041,7 @@
   "outsideGame": {
     "fromExile": "Do exílio",
     "fromCompanion": "Do companheiro",
+    "fromBasicLandSupply": "Do suprimento de terrenos básicos",
     "fromSideboard": "Do sideboard",
     "fromBoosterPack": "De um booster de {{setCode}}",
     "fromCubeBoosterPack": "De um booster do cube"

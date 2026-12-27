@@ -7,6 +7,7 @@
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
+import type { TilePictureRequest } from "../cardTurn.ts";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import type { BatchTiming } from "../batchTiming.ts";
 import type { RGB } from "../../components/animation/particleSystem.ts";
@@ -139,10 +140,22 @@ export interface BoardArcRequest {
    *  or holds at the origin before there is one (e.g., a drawer destination
    *  still sliding in). Otherwise a null `aim` completes the flight. */
   waitForAim?: () => boolean;
+  /** While this answers true, a flight that has arrived rests on its destination
+   *  instead of handing over to it. */
+  holdLanding?: () => boolean;
+  /** Once true, the flight hands over at once, whatever is still loading or fading. */
+  landingOver?: () => boolean;
+  /** What is painted where the flight lands: an image, or the name a card drawn without one shows. The
+   *  flight may arrive with that very picture, and hands over only after its arrival has been on screen. */
+  arrivalPicture?: () => HTMLImageElement | { label: string } | null;
   /** The face each endpoint is allowed to show. `null` is a card back. */
   endFace: AnimationImageSnapshot | null;
   startBack?: BackPresentation;
   endBack?: BackPresentation;
+  /** The picture a DOM flight shows; the full card by default. */
+  imageSize?: "normal" | "art_crop";
+  /** The picture the arriving face shows; defaults to `imageSize`. */
+  arrivalImageSize?: "normal" | "art_crop";
   /** Rules-event travel can use WebGL; a cancelled payment's return is DOM. */
   flight?: CardFlightSpec;
   /** Called once, when this request's flight settles or is never started. */
@@ -228,6 +241,15 @@ export interface ActiveMeldForge {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  survivorIncarnation: number | null;
+  tileFace: string | null;
+  tileRequest: TilePictureRequest | null;
+  tileSize: Size;
+  cues: ForgeCues;
 }
 
 export interface PendingDeath {
@@ -259,6 +281,25 @@ export interface MeldForgeRequest {
   partner: MeldForgePiece;
   result: AnimationImageSnapshot | null;
   durationMs: number;
+  /** The pair; the survivor's id is also the melded permanent's. */
+  survivorId: ObjectId;
+  partnerId: ObjectId;
+  /** The update that shows the melded permanent; 0 for none. */
+  snapshotSeq: number;
+  signal?: AbortSignal;
+  /** The melded permanent's incarnation after the update; `null` for none. */
+  survivorIncarnation: number | null;
+  /** The face its tile will say it painted; see `faceKey`. */
+  tileFace: string | null;
+  /** What that tile will load, to warm the cache, and the box it loads into. */
+  tileRequest: TilePictureRequest | null;
+  tileSize: Size;
+  cues: ForgeCues;
+}
+
+/** Shared by a forge and the sounds and particles scheduled beside it. */
+export interface ForgeCues {
+  cancelled: boolean;
 }
 
 export type ScreenShakeIntensity = "light" | "medium" | "heavy";

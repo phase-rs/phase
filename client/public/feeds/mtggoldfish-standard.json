@@ -5,17 +5,17 @@
   "icon": "G",
   "format": "standard",
   "version": 1,
-  "updated": "2026-12-24T00:00:00Z",
+  "updated": "2026-12-25T00:00:00Z",
   "source": "https://www.mtggoldfish.com/metagame/standard",
   "decks": [
     {
       "name": "4c Control",
       "author": "MTGGoldfish",
       "colors": [
-        "W",
-        "B",
+        "U",
         "R",
-        "U"
+        "W",
+        "B"
       ],
       "tags": [
         "standard"
@@ -23,55 +23,15 @@
       "main": [
         {
           "count": 2,
-          "name": "Day of Judgment"
-        },
-        {
-          "count": 1,
-          "name": "Godless Shrine"
-        },
-        {
-          "count": 3,
-          "name": "Sacred Foundry"
-        },
-        {
-          "count": 2,
-          "name": "Shattered Sanctum"
-        },
-        {
-          "count": 1,
-          "name": "Stormcarved Coast"
-        },
-        {
-          "count": 1,
-          "name": "Sundown Pass"
-        },
-        {
-          "count": 3,
-          "name": "No More Lies"
-        },
-        {
-          "count": 2,
-          "name": "Gloomlake Verge"
-        },
-        {
-          "count": 1,
-          "name": "Sunbillow Verge"
-        },
-        {
-          "count": 4,
-          "name": "Inevitable Defeat"
-        },
-        {
-          "count": 4,
-          "name": "Jeskai Revelation"
-        },
-        {
-          "count": 1,
-          "name": "Mistrise Village"
+          "name": "Consult the Star Charts"
         },
         {
           "count": 1,
           "name": "Cori Mountain Monastery"
+        },
+        {
+          "count": 4,
+          "name": "Inevitable Defeat"
         },
         {
           "count": 2,
@@ -79,27 +39,35 @@
         },
         {
           "count": 2,
-          "name": "Consult the Star Charts"
+          "name": "Flashback"
         },
         {
           "count": 1,
-          "name": "Multiversal Passage"
-        },
-        {
-          "count": 1,
-          "name": "Spell Snare"
-        },
-        {
-          "count": 2,
-          "name": "Sear"
-        },
-        {
-          "count": 2,
-          "name": "Hallowed Fountain"
+          "name": "Sundown Pass"
         },
         {
           "count": 4,
-          "name": "Steam Vents"
+          "name": "Great Hall of the Biblioplex"
+        },
+        {
+          "count": 1,
+          "name": "Sunbillow Verge"
+        },
+        {
+          "count": 4,
+          "name": "Jeskai Revelation"
+        },
+        {
+          "count": 4,
+          "name": "Stock Up"
+        },
+        {
+          "count": 3,
+          "name": "No More Lies"
+        },
+        {
+          "count": 1,
+          "name": "Mistrise Village"
         },
         {
           "count": 2,
@@ -107,23 +75,19 @@
         },
         {
           "count": 4,
-          "name": "Tablet of Discovery"
-        },
-        {
-          "count": 4,
-          "name": "Great Hall of the Biblioplex"
+          "name": "Steam Vents"
         },
         {
           "count": 2,
-          "name": "Flashback"
+          "name": "Shattered Sanctum"
         },
         {
-          "count": 4,
-          "name": "Stock Up"
+          "count": 3,
+          "name": "Sacred Foundry"
         },
         {
-          "count": 2,
-          "name": "Twinned Vision"
+          "count": 1,
+          "name": "Multiversal Passage"
         },
         {
           "count": 1,
@@ -132,24 +96,52 @@
         {
           "count": 1,
           "name": "Island"
-        }
-      ],
-      "sideboard": [
+        },
+        {
+          "count": 2,
+          "name": "Hallowed Fountain"
+        },
+        {
+          "count": 2,
+          "name": "Gloomlake Verge"
+        },
+        {
+          "count": 4,
+          "name": "Tablet of Discovery"
+        },
+        {
+          "count": 2,
+          "name": "Sear"
+        },
+        {
+          "count": 2,
+          "name": "Twinned Vision"
+        },
+        {
+          "count": 1,
+          "name": "Stormcarved Coast"
+        },
+        {
+          "count": 1,
+          "name": "Godless Shrine"
+        },
         {
           "count": 2,
           "name": "Day of Judgment"
         },
         {
+          "count": 1,
+          "name": "Spell Snare"
+        }
+      ],
+      "sideboard": [
+        {
           "count": 2,
           "name": "Flashfreeze"
         },
         {
-          "count": 2,
-          "name": "Negate"
-        },
-        {
           "count": 1,
-          "name": "Outrageous Robbery"
+          "name": "Ancient Vendetta"
         },
         {
           "count": 2,
@@ -157,19 +149,27 @@
         },
         {
           "count": 1,
-          "name": "Fire Magic"
+          "name": "Outrageous Robbery"
         },
         {
           "count": 2,
-          "name": "Spell Snare"
+          "name": "Negate"
+        },
+        {
+          "count": 1,
+          "name": "Thor, God of Thunder"
         },
         {
           "count": 2,
           "name": "Emeritus of Ideation"
         },
         {
-          "count": 1,
-          "name": "Thor, God of Thunder"
+          "count": 2,
+          "name": "Day of Judgment"
+        },
+        {
+          "count": 2,
+          "name": "Spell Snare"
         }
       ]
     },
@@ -327,20 +327,16 @@
           "name": "Ba Sing Se"
         },
         {
-          "count": 4,
-          "name": "Icetill Explorer"
+          "count": 2,
+          "name": "Lumbering Worldwagon"
         },
         {
-          "count": 14,
+          "count": 1,
           "name": "Forest"
         },
         {
           "count": 4,
-          "name": "Llanowar Elves"
-        },
-        {
-          "count": 4,
-          "name": "Sazh's Chocobo"
+          "name": "Earthbender Ascension"
         },
         {
           "count": 4,
@@ -348,39 +344,71 @@
         },
         {
           "count": 4,
-          "name": "Sapling Nursery"
+          "name": "Fabled Passage"
         },
         {
           "count": 1,
           "name": "Escape Tunnel"
         },
         {
-          "count": 3,
-          "name": "Mightform Harmonizer"
-        },
-        {
-          "count": 2,
-          "name": "Lumbering Worldwagon"
+          "count": 4,
+          "name": "Carnivorous Cultivator"
         },
         {
           "count": 4,
-          "name": "Earthbender Ascension"
+          "name": "Icetill Explorer"
+        },
+        {
+          "count": 3,
+          "name": "Llanowar Elves"
+        },
+        {
+          "count": 3,
+          "name": "Mightform Harmonizer"
         },
         {
           "count": 3,
           "name": "Mossborn Hydra"
         },
         {
+          "count": 4,
+          "name": "Sapling Nursery"
+        },
+        {
+          "count": 4,
+          "name": "Sazh's Chocobo"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 3,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 2,
+          "name": "Forest"
+        },
+        {
+          "count": 5,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Llanowar Elves"
+        },
+        {
           "count": 2,
           "name": "Bushwhack"
-        },
-        {
-          "count": 4,
-          "name": "Fabled Passage"
-        },
-        {
-          "count": 4,
-          "name": "Carnivorous Cultivator"
         }
       ],
       "sideboard": [
@@ -389,16 +417,20 @@
           "name": "Defend the Rider"
         },
         {
-          "count": 2,
-          "name": "Sandman, Shifting Scoundrel"
-        },
-        {
-          "count": 3,
-          "name": "Karn, Argent Defender"
-        },
-        {
           "count": 4,
           "name": "Hard-Hitting Question"
+        },
+        {
+          "count": 2,
+          "name": "Torpor Orb"
+        },
+        {
+          "count": 1,
+          "name": "Mossborn Hydra"
+        },
+        {
+          "count": 2,
+          "name": "Sandman, Shifting Scoundrel"
         },
         {
           "count": 2,
@@ -406,7 +438,7 @@
         },
         {
           "count": 1,
-          "name": "Mossborn Hydra"
+          "name": "Surrak, Elusive Hunter"
         }
       ]
     },
@@ -694,6 +726,158 @@
       ]
     },
     {
+      "name": "4c Sacrifice",
+      "author": "MTGGoldfish",
+      "colors": [
+        "G",
+        "B",
+        "R"
+      ],
+      "tags": [
+        "standard"
+      ],
+      "main": [
+        {
+          "count": 4,
+          "name": "Biotech Specialist"
+        },
+        {
+          "count": 1,
+          "name": "Bitter Triumph"
+        },
+        {
+          "count": 1,
+          "name": "Smaug the Magnificent"
+        },
+        {
+          "count": 1,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 1,
+          "name": "Witherbloom Charm"
+        },
+        {
+          "count": 1,
+          "name": "Forest"
+        },
+        {
+          "count": 1,
+          "name": "Swamp"
+        },
+        {
+          "count": 4,
+          "name": "Gene Pollinator"
+        },
+        {
+          "count": 4,
+          "name": "Greedy Freebooter"
+        },
+        {
+          "count": 4,
+          "name": "Lively Dirge"
+        },
+        {
+          "count": 2,
+          "name": "Magda, the Hoardmaster"
+        },
+        {
+          "count": 4,
+          "name": "Stomping Ground"
+        },
+        {
+          "count": 4,
+          "name": "Obsessive Pursuit"
+        },
+        {
+          "count": 3,
+          "name": "Blooming Marsh"
+        },
+        {
+          "count": 4,
+          "name": "Starting Town"
+        },
+        {
+          "count": 4,
+          "name": "Torch the Tower"
+        },
+        {
+          "count": 4,
+          "name": "Blood Crypt"
+        },
+        {
+          "count": 2,
+          "name": "The Misty Mountains Cold"
+        },
+        {
+          "count": 4,
+          "name": "The Sackville-Bagginses"
+        },
+        {
+          "count": 1,
+          "name": "Thornspire Verge"
+        },
+        {
+          "count": 3,
+          "name": "Umbral Collar Zealot"
+        },
+        {
+          "count": 2,
+          "name": "Blazemire Verge"
+        },
+        {
+          "count": 1,
+          "name": "Mountain"
+        }
+      ],
+      "sideboard": [
+        {
+          "count": 1,
+          "name": "Bitter Triumph"
+        },
+        {
+          "count": 4,
+          "name": "Duress"
+        },
+        {
+          "count": 1,
+          "name": "Fire Magic"
+        },
+        {
+          "count": 1,
+          "name": "Shoot the Sheriff"
+        },
+        {
+          "count": 1,
+          "name": "Hostile Investigator"
+        },
+        {
+          "count": 1,
+          "name": "Storm, Windrider"
+        },
+        {
+          "count": 1,
+          "name": "Strategic Betrayal"
+        },
+        {
+          "count": 1,
+          "name": "Test of Courage"
+        },
+        {
+          "count": 2,
+          "name": "The Ooze"
+        },
+        {
+          "count": 1,
+          "name": "Guerrilla Gorilla"
+        },
+        {
+          "count": 1,
+          "name": "Terminal Criticism"
+        }
+      ]
+    },
+    {
       "name": "Dimir Reanimator",
       "author": "MTGGoldfish",
       "colors": [
@@ -931,158 +1115,6 @@
         {
           "count": 2,
           "name": "Zhao, the Moon Slayer"
-        }
-      ]
-    },
-    {
-      "name": "4c Sacrifice",
-      "author": "MTGGoldfish",
-      "colors": [
-        "G",
-        "B",
-        "R"
-      ],
-      "tags": [
-        "standard"
-      ],
-      "main": [
-        {
-          "count": 4,
-          "name": "Biotech Specialist"
-        },
-        {
-          "count": 1,
-          "name": "Bitter Triumph"
-        },
-        {
-          "count": 1,
-          "name": "Smaug the Magnificent"
-        },
-        {
-          "count": 1,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 1,
-          "name": "Witherbloom Charm"
-        },
-        {
-          "count": 1,
-          "name": "Forest"
-        },
-        {
-          "count": 1,
-          "name": "Swamp"
-        },
-        {
-          "count": 4,
-          "name": "Gene Pollinator"
-        },
-        {
-          "count": 4,
-          "name": "Greedy Freebooter"
-        },
-        {
-          "count": 4,
-          "name": "Lively Dirge"
-        },
-        {
-          "count": 2,
-          "name": "Magda, the Hoardmaster"
-        },
-        {
-          "count": 4,
-          "name": "Stomping Ground"
-        },
-        {
-          "count": 4,
-          "name": "Obsessive Pursuit"
-        },
-        {
-          "count": 3,
-          "name": "Blooming Marsh"
-        },
-        {
-          "count": 4,
-          "name": "Starting Town"
-        },
-        {
-          "count": 4,
-          "name": "Torch the Tower"
-        },
-        {
-          "count": 4,
-          "name": "Blood Crypt"
-        },
-        {
-          "count": 2,
-          "name": "The Misty Mountains Cold"
-        },
-        {
-          "count": 4,
-          "name": "The Sackville-Bagginses"
-        },
-        {
-          "count": 1,
-          "name": "Thornspire Verge"
-        },
-        {
-          "count": 3,
-          "name": "Umbral Collar Zealot"
-        },
-        {
-          "count": 2,
-          "name": "Blazemire Verge"
-        },
-        {
-          "count": 1,
-          "name": "Mountain"
-        }
-      ],
-      "sideboard": [
-        {
-          "count": 1,
-          "name": "Bitter Triumph"
-        },
-        {
-          "count": 4,
-          "name": "Duress"
-        },
-        {
-          "count": 1,
-          "name": "Fire Magic"
-        },
-        {
-          "count": 1,
-          "name": "Shoot the Sheriff"
-        },
-        {
-          "count": 1,
-          "name": "Hostile Investigator"
-        },
-        {
-          "count": 1,
-          "name": "Storm, Windrider"
-        },
-        {
-          "count": 1,
-          "name": "Strategic Betrayal"
-        },
-        {
-          "count": 1,
-          "name": "Test of Courage"
-        },
-        {
-          "count": 2,
-          "name": "The Ooze"
-        },
-        {
-          "count": 1,
-          "name": "Guerrilla Gorilla"
-        },
-        {
-          "count": 1,
-          "name": "Terminal Criticism"
         }
       ]
     },

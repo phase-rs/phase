@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -87,6 +87,15 @@ afterEach(() => {
 });
 
 describe("PlayerHand slim hold patch", () => {
+  // The test DOM's hit test always finds nothing, which a hover rest reads as a miss. Without one it
+  // takes the card to be there.
+  beforeEach(() => {
+    Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: undefined });
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+
   it("keeps a low-hovered end card through jitter and a click, then hands off one strip away", () => {
     vi.useFakeTimers();
     setFifteenCardHand();
@@ -382,6 +391,37 @@ describe("handHoldPatchGeometry", () => {
       expect(xs[4]).toBe(to + 1);
       // Each one makes the browser lay the page out, inside the first frame of the lift.
       expect(hit.mock.calls.length).toBeLessThan(100);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
+  it("ignores a leaving card when looking for a neighbour's edge on the row", () => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x >= 100 && x < 100 + CARD_WIDTH ? card : null);
+    try {
+      handHoldPatchGeometry(layer, { x: 120, y: 600 }, card);
+      const alone = hit.mock.calls.length;
+      hit.mockClear();
+      // Its box still has an edge on the pointer's row, but it is fading out.
+      const leaving = document.createElement("div");
+      leaving.setAttribute("inert", "");
+      const neighbour = document.createElement("div");
+      neighbour.dataset.handCard = "";
+      neighbour.getBoundingClientRect = () => rect(500, 600, CARD_WIDTH, 190);
+      leaving.append(neighbour);
+      document.body.append(leaving);
+      try {
+        handHoldPatchGeometry(layer, { x: 120, y: 600 }, card);
+        expect(hit.mock.calls.length).toBeLessThanOrEqual(alone);
+      } finally {
+        leaving.remove();
+      }
     } finally {
       hit.mockRestore();
     }

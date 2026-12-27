@@ -74,11 +74,18 @@ function policyZone(placement: DraftCardPlacement | undefined): DraftWorkspaceZo
   return placement.zone === "deck" ? "deck" : "pool";
 }
 
-/** Project the workspace's virtual additions and the view's authority for the engine. */
+/** Project the workspace's Deck, its virtual additions and the view's authority for the engine. */
 export function workspacePolicyRequest(
   state: DraftWorkspaceState,
   view: WorkspacePolicyView,
 ): DraftWorkspacePolicyRequest {
+  const deckPoolCards = view.pool
+    .filter((card) => state.placements[card.instance_id]?.zone === "deck");
+  const deckBasicLands = [...new Set(
+    deckPoolCards
+      .filter((card) => card.land_kind === "basic")
+      .map((card) => card.name),
+  )];
   return {
     addable_cards: view.addable_cards,
     grantable_commander_fillers: view.grantable_commander_fillers ?? [],
@@ -87,6 +94,8 @@ export function workspacePolicyRequest(
       name: basic.name,
       zone: policyZone(state.placements[basic.instanceId]),
     })),
+    drafted_deck: deckPoolCards.map((card) => card.name),
+    ...(deckBasicLands.length > 0 ? { deck_basic_lands: deckBasicLands } : {}),
   };
 }
 
@@ -1296,6 +1305,8 @@ export function buildCardPoolBoardModel(
           setCode: card.set_code,
           collectorNumber: card.collector_number,
         };
+        // The Pool shows the copy that was opened, on its tile and in its preview.
+        const opened = zone === "sideboard" && card?.printing ? { printing: card.printing } : {};
         return [{
           key: instanceId,
           instanceId,
@@ -1304,11 +1315,11 @@ export function buildCardPoolBoardModel(
           image: {
             cardName: name,
             sourcePrinting,
-            ...(zone === "sideboard" && card?.printing ? { printing: card.printing } : {}),
+            ...opened,
             alt: name,
             draggable: false,
           },
-          preview: { name, sourcePrinting },
+          preview: { name, sourcePrinting, ...opened },
           isVirtualBasic: card === undefined,
           placement,
           order: placement.order,

@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
@@ -114,8 +115,7 @@ use crate::types::ability::{
     SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChangeOccurrence, ZoneChoiceCandidateSource,
-    ZoneOwner,
+    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -1004,7 +1004,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::Regenerate { target } => {
+        Effect::Regenerate { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -1402,9 +1402,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
-            // `ChooseFromZoneConstraint` (distinct card types / total mana value /
-            // shared-quality relation) is a leaf selection constraint, no AST.
-            constraint: _,
+            // Of the constraints only `MatchEachFilter` carries AST (its slot
+            // filters); the rest are leaf values.
+            constraint,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1421,6 +1421,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 acc = acc.or(scan_quantity_expr(split, mode));
             }
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             // Entry counters read what their counts read (mirrors ChangeZone).
             for (_counter_type, qty) in enter_with_counters {
                 acc = acc.or(scan_quantity_expr(qty, mode));
@@ -2028,10 +2036,28 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             reveal: _,
             destination: _,
             source_pool: _,
+            selection_constraint,
+            opponent_choice: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(filter, target_ctx, mode));
             acc = acc.or(scan_quantity_expr(count, mode));
+            match selection_constraint {
+                SearchSelectionConstraint::MatchEachFilter { filters } => {
+                    for f in filters {
+                        acc = acc.or(scan_target_filter(f, target_ctx, mode));
+                    }
+                }
+                SearchSelectionConstraint::None
+                | SearchSelectionConstraint::SharesQualities {
+                    qualities: _,
+                    relation: _,
+                }
+                | SearchSelectionConstraint::TotalManaValue {
+                    comparator: _,
+                    value: _,
+                } => {}
+            }
             acc
         }
         // CR 400.11b: identical scan shape to `SearchOutsideGame` — the only
@@ -2425,6 +2451,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             // matched per damage event), so it stays in the relaxed group like
             // `ForceAttack`.
             recipient_scope: _,
+            lifetime: _,
         } => {
             let mut acc = Axes::NONE;
             if let Some(x) = amount_dynamic {
@@ -2641,6 +2668,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if let Some(crate::types::ability::ChooseFromZoneConstraint::MatchEachFilter {
+                filters,
+            }) = constraint
+            {
+                for slot in filters {
+                    acc = acc.or(scan_target_filter(slot, target_ctx, mode));
+                }
+            }
             if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
                 qualities, relation: _,
             }) if qualities.iter().any(|quality| matches!(
@@ -4602,7 +4637,10 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
-        QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
+        QuantityRef::DieResultCount {
+            filter: _,
+            tally: _,
+        } => Axes::NONE,
         QuantityRef::CoinFlipCount { filter: _ } => Axes::NONE,
     }
 }
@@ -5710,7 +5748,7 @@ fn scan_trigger_definition(
         // CR 508.3a: later declarations derive their ordinals from this turn's
         // exact attack history, so the matcher can observe its growth.
         attack_declaration_ordinal,
-        zone_change_occurrence,
+        event_occurrence,
 
         // ---- read-free: the Room-half (door) STAMP — a matcher key like the
         //      filters above, at its most inert end. `RoomDoor` is a fieldless two-variant
@@ -5822,11 +5860,17 @@ fn scan_trigger_definition(
     } else {
         Axes::NONE
     };
-    // CR 603.2c: matching the first group reads the turn's zone changes,
-    // a journal omitted from the projected state.
-    matcher = matcher.or(match zone_change_occurrence.unwrap_or_default() {
-        ZoneChangeOccurrence::Any => Axes::NONE,
-        ZoneChangeOccurrence::FirstEachTurn => Axes::CONSERVATIVE,
+    matcher = matcher.or(match (event_occurrence.unwrap_or_default(), trigger_mode) {
+        (EventOccurrence::Any, _) => Axes::NONE,
+        // CR 603.2 + CR 119.3: settlement stamps the first gain or loss from the
+        // player's projected turn counter. Only zero vs positive matters, and
+        // further changes in the same direction cannot make it zero again this turn.
+        (EventOccurrence::FirstEachTurn, TriggerMode::LifeGained | TriggerMode::LifeLost) => Axes {
+            projected: true,
+            ..Axes::NONE
+        },
+        // CR 603.2c: the first graveyard group still depends on the zone-change journal.
+        (EventOccurrence::FirstEachTurn, _) => Axes::CONSERVATIVE,
     });
     for f in [valid_card, valid_target, valid_subject_player, valid_source]
         .into_iter()
@@ -6280,10 +6324,10 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` (same `counter_added_this_turn`
-        // board ledger) — `projected: true`. NOT the tapped sibling's `Axes::NONE`;
-        // this condition reads the counter journal, so the coverability/ordering
-        // detector must see the projected read (fail-open otherwise).
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — `projected: true`. NOT the
+        // tapped sibling's `Axes::NONE`; this condition reads the per-object counter
+        // placement tally, so the coverability/ordering detector must see the
+        // projected read (fail-open otherwise).
         TriggerCondition::FirstTimeObjectCountersAddedThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -6880,6 +6924,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
         StaticCondition::SourceIsEnchanted => Axes::NONE,
         StaticCondition::SourceIsMonstrous => Axes::NONE,
         StaticCondition::SourceIsHarnessed => Axes::NONE,
+        StaticCondition::SourceIsSolved => Axes::NONE,
         StaticCondition::SourceAttachedToCreature => Axes::NONE,
         StaticCondition::SourceMatchesFilter { filter } => {
             let mut acc = Axes::NONE;
@@ -7004,7 +7049,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
-        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source | crate::types::ability::ChosenColorBy::SourceLinked }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -8098,6 +8143,7 @@ pub(crate) fn bare_trigger_effect(def: &TriggerDefinition) -> Option<&Effect> {
         && def.unless_pay.is_none()
         && def.condition.is_none()
         && def.constraint.is_none()
+        && def.event_occurrence.unwrap_or_default() == EventOccurrence::Any
         && bare == *execute)
         .then_some(&*execute.effect)
 }
@@ -10504,6 +10550,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         card_types: _,
         power: _,
         toughness: _,
+        perpetual_base_pt: _,
         loyalty: _,
         printed_loyalty: _,
         trigger_printed_origins: _,
@@ -11046,6 +11093,11 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // anaphoric target, relaxed in the single-object group below. Among
         // reads the same battlefield population as All.
         | Effect::RemoveCounter { scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among, .. }
+        // CR 701.19a + CR 115.10a: mass regeneration (scope:All) reads the battlefield
+        // population (`regenerate::resolve` through
+        // `resolved_battlefield_population_ids`) and shields every member ⇒ census.
+        // scope:Single relaxes in the single-object group below.
+        | Effect::Regenerate { scope: EffectScope::All, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
         // all phased-in/-out permanents) and applies the effect to EVERY matching
@@ -11143,7 +11195,10 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::Pump { .. }
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
-        | Effect::Regenerate { .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
         | Effect::RemoveAllDamage { .. }
         | Effect::Counter { .. }
         | Effect::Token { .. }
@@ -11502,6 +11557,12 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::RemoveCounter {
             scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among,
             ..
+        }
+        // CR 701.19a + CR 115.10a: mass regeneration (scope:All) enumerates the
+        // battlefield population; parity with the effect_target_ctx member.
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            ..
         } => CensusRole::Census,
 
         // -- SetTapState (scope-DESTRUCTURED, exhaustive over EffectScope): scope:All is
@@ -11589,7 +11650,10 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::Pump { .. }
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
-        | Effect::Regenerate { .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
         | Effect::RemoveAllDamage { .. }
         | Effect::Counter { .. }
         | Effect::Token { .. }
@@ -12111,6 +12175,7 @@ pub(crate) fn static_condition_comparators(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::RecipientAttackingOwnerTarget { .. }
@@ -12552,6 +12617,8 @@ fn parsed_condition_comparators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::TurnWindow;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, CastManaObjectScope, CastManaSpentMetric,
@@ -12617,6 +12684,43 @@ mod tests {
         let triggers = printed_creature(name, oracle).triggers;
         let writes = triggers.iter().filter_map(own_counter_write).collect();
         (triggers.len(), writes)
+    }
+
+    /// Only Pridemate can write a counter on every projected gain.
+    #[test]
+    fn first_life_gain_is_not_a_bare_counter_write() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(crate::types::phase::Phase::PreCombatMain)
+            .with_library_top(P0, &["Plains"; 3]);
+        for _ in 0..4 {
+            s.add_basic_land(P0, ManaColor::White);
+        }
+        let mate = s.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, db);
+        let cleric = s.add_creature_from_oracle(P0, "Cleric of Life's Bond", 2, 2,
+            "Whenever another Cleric you control enters, you gain 1 life.\nWhenever you gain life for the first time each turn, put a +1/+1 counter on this creature.").id();
+        let spells = [(); 2].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+        let mut r = s.build();
+        for (id, expected) in [(mate, Some(1)), (cleric, None)] {
+            let trigger = r.state().objects[&id]
+                .base_trigger_definitions
+                .iter()
+                .find(|d| d.mode == TriggerMode::LifeGained)
+                .unwrap();
+            assert_eq!(own_counter_write(trigger), expected);
+        }
+        for spell in spells {
+            r.cast(spell).commit();
+            r.advance_until_stack_empty();
+        }
+        assert_eq!(r.life(P0), 26);
+        for (id, count) in [(mate, 2), (cleric, 1)] {
+            assert_eq!(
+                r.state().objects[&id].counters(crate::game::object_reads::Reader::Outside)
+                    [&CounterType::Plus1Plus1],
+                count
+            );
+        }
     }
 
     /// Ajani's Pridemate's trigger with one field changed by `edit`.
@@ -13575,6 +13679,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             }),
             "the prevention reader reads the recipient"
         );
@@ -15363,6 +15468,9 @@ mod tests {
             "GoadAll",
             "PumpAll",
             "PutCounterAll",
+            // CR 701.19a + CR 115.10a: mass regeneration, scope-gated on
+            // `EffectScope::All`.
+            "Regenerate",
             // CR 122.1 + CR 115.10a: mass counter removal (scope:All) enumerates the
             // battlefield population (`counters::counter_removal_targets` via
             // `resolved_battlefield_population_ids`). Scope-gated on `EffectScope::All`
@@ -15409,7 +15517,7 @@ mod tests {
             got, want,
             "census tag set drifted from the enumeration-derived mass-population set"
         );
-        assert_eq!(got.len(), 35, "exactly 35 mass-population census tags");
+        assert_eq!(got.len(), 36, "exactly 36 mass-population census tags");
     }
 
     /// With `SnapshotOrEvent` the DEFAULT, the obligation-(ii)-PROVEN census-role
@@ -15605,7 +15713,7 @@ mod tests {
             etc_census, ecr_census,
             "effect_census_role Census set diverged from effect_target_ctx"
         );
-        assert_eq!(ecr_census.len(), 35, "exactly 35 census members");
+        assert_eq!(ecr_census.len(), 36, "exactly 36 census members");
 
         // -- Behavioral: the two oracles agree on the Census/Relax boundary for every
         // discriminator. `census(e, true)` requires BOTH `effect_census_role == Census`
@@ -15729,6 +15837,20 @@ mod tests {
         );
         census(
             &removal(crate::types::ability::CounterRemovalScope::Single),
+            false,
+        );
+        census(
+            &Effect::Regenerate {
+                target: f(),
+                scope: EffectScope::All,
+            },
+            true,
+        );
+        census(
+            &Effect::Regenerate {
+                target: f(),
+                scope: EffectScope::Single,
+            },
             false,
         );
         assert_eq!(
@@ -15886,9 +16008,10 @@ mod tests {
     /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
     /// through its separate linked-exile donor lookup.
     /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
-    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
-    /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
-    /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
+    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is read
+    /// when the round opens and when a player leaves) and `switch_pt.rs` (O(1)
+    /// `state.battlefield.contains()` over the effect's own `ids`). Their variants
+    /// correctly RELAX in the oracle.
     ///
     /// NON-VACUITY: (i) deleting/adding any file in `CLASSIFIED` makes
     /// `matched != curated`; (ii) reverting a census-tag drops the variant from the
@@ -17076,15 +17199,29 @@ mod tests {
         group.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
         for (occurrence, reads) in [
             (None, HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::Any), HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::FirstEachTurn), HistoryReads::ALL),
+            (Some(EventOccurrence::Any), HistoryReads::NONE),
+            (Some(EventOccurrence::FirstEachTurn), HistoryReads::ALL),
         ] {
-            group.zone_change_occurrence = occurrence;
+            group.event_occurrence = occurrence;
             let axes =
                 scan_trigger_definition(&group, ScanMode::LoopFirewall, DefinitionPart::Whole);
             assert_eq!(trigger_definition_gate_history(&group), reads);
             assert_eq!(axes.history, reads);
             assert!(!axes.event);
+        }
+    }
+
+    /// CR 603.2: an unrelated turn history, such as declared attackers, is not a read.
+    #[test]
+    fn first_life_occurrence_reads_only_the_projected_turn_counter() {
+        for mode in [TriggerMode::LifeGained, TriggerMode::LifeLost] {
+            let mut def = TriggerDefinition::new(mode);
+            def.event_occurrence = Some(EventOccurrence::FirstEachTurn);
+            let axes = scan_trigger_definition(&def, ScanMode::LoopFirewall, DefinitionPart::Gate);
+            assert!(axes.projected);
+            assert_eq!(axes.history, HistoryReads::NONE);
+            assert!(!axes.sibling.is_read());
+            assert!(!axes.event && !axes.source_counters && !axes.that_player);
         }
     }
 
@@ -18775,6 +18912,7 @@ mod comparator_query_tests {
             },
             power: None,
             toughness: None,
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],

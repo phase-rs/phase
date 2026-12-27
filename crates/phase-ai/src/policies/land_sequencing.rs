@@ -3,8 +3,8 @@
 //! CR 305.1: every `PlayLand` candidate is otherwise unscored — `PlayLand` is
 //! declared in `BoardDevelopmentPolicy.decision_kinds()` but its `score()` only
 //! handles `CastSpell`/`PassPriority`, so equal priors made land choice a
-//! uniform sample. This policy scores the choice on three additive, card-local
-//! terms, every one of them read from the land face actually being played (the
+//! uniform sample. The ordinary verdict scores the choice on three additive,
+//! card-local terms, every one of them read from the land face actually being played (the
 //! front face, or an MDFC's land back face — CR 712.12):
 //!
 //! 1. **Bounce-land deprioritization** (#ai-suggestions "AI Cast & Bounce
@@ -21,6 +21,10 @@
 //!    "sacrifice it unless you pay" trigger (CR 118.12) — but only while a land
 //!    carrying neither rider is also playable, since a tapland that is the only
 //!    land is still the right play.
+//!
+//! At a searched root with a land preference (`PolicySweep::land_preference`),
+//! ranked lands keep the color demand term and pay one tempo charge when their
+//! forecast is below the best. Unranked lands keep the ordinary verdict.
 //!
 //! Every detector is structural, never name-matched, and reads only the
 //! candidate's own definitions plus one battlefield/hand scan, so the whole
@@ -45,7 +49,7 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use super::context::PolicyContext;
+use super::context::{LandEntry, LandKey, LandPreference, PolicyContext, PolicySweep};
 use super::mulligan::modal_back_face;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use crate::ability_chain::collect_chain_effects;
@@ -93,6 +97,41 @@ impl TacticalPolicy for LandSequencingPolicy {
         // Applies to every deck; the verdict's bounce-land guard self-gates.
         // activation-constant: land-play sequencing, universal.
         Some(1.0)
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
+        let (Some(preference), GameAction::PlayLand { object_id, .. }) =
+            (&sweep.land_preference, &ctx.candidate.action)
+        else {
+            return self.verdict(ctx);
+        };
+        let Some(&(_, key)) = preference.keys.iter().find(|(id, _)| id == object_id) else {
+            return self.verdict(ctx);
+        };
+        let color_fixes = land_face(&ctx.state.objects[object_id])
+            .map_or(0, |face| unmet_colors_covered(ctx, &face));
+        let penalties = &ctx.config.policy_penalties;
+        let delta = color_fixes as f64 * penalties.land_color_demand_unit
+            - if key < preference.best {
+                penalties.land_tempo_rider_penalty
+            } else {
+                0.0
+            };
+        let mut reason = PolicyReason::new("land_sequencing_ranked");
+        if let Some(enabled) = key.enabled_now {
+            reason = reason.with_fact("enabled_now", enabled as i64);
+        }
+        PolicyVerdict::score(
+            delta,
+            reason
+                .with_fact("tapped_left_behind", i64::from(key.tapped_left_behind.0))
+                .with_fact("untapped", i64::from(key.entry == LandEntry::Untapped))
+                .with_fact("color_fixes", color_fixes as i64),
+        )
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
@@ -423,6 +462,68 @@ fn type_filter_is_land(tf: &TypeFilter) -> bool {
     }
 }
 
+fn land_key(f: &engine::ai_support::LandPlayFacts) -> Option<LandKey> {
+    use engine::types::zones::EtbTapState;
+    let entry = match f.entry {
+        EtbTapState::Tapped => LandEntry::Tapped,
+        EtbTapState::Untapped => LandEntry::Untapped,
+        EtbTapState::Unspecified => return None,
+    };
+    Some(LandKey {
+        enabled_now: f.enabled_now.as_ref().map(Vec::len),
+        tapped_left_behind: std::cmp::Reverse(f.tapped_left_behind?),
+        entry,
+    })
+}
+
+/// CR 603.6a: an entry trigger would take the land straight back off the
+/// battlefield. A bounce land needs another land to return, and the "sacrifice
+/// it unless you pay" cost isn't forecast, so the ordinary verdict prices both.
+fn leaves_play_at_once(state: &GameState, player: PlayerId, land: ObjectId) -> bool {
+    state
+        .objects
+        .get(&land)
+        .and_then(land_face)
+        .is_some_and(|face| {
+            has_unless_pay_rider(&face)
+                || is_self_bounce_land(&face)
+                    && !state.battlefield.iter().any(|id| {
+                        let o = &state.objects[id];
+                        o.controller == player && o.card_types.core_types.contains(&CoreType::Land)
+                    })
+        })
+}
+
+pub(super) fn land_preference(
+    state: &GameState,
+    player: PlayerId,
+    analysis: &engine::ai_support::LandAnalysis,
+) -> Option<LandPreference> {
+    let mut keys = analysis
+        .lands
+        .iter()
+        .flatten()
+        .filter(|f| !leaves_play_at_once(state, player, f.land))
+        .filter_map(|f| Some((f.land, land_key(f)?)))
+        .collect::<Vec<_>>();
+    if keys.len() < 2 {
+        return None;
+    }
+    if keys.iter().any(|(_, key)| key.enabled_now.is_none()) {
+        for (_, key) in &mut keys {
+            key.enabled_now = None;
+        }
+    }
+    let best = keys.iter().map(|&(_, key)| key).max()?;
+    if analysis.other_root_action.is_some()
+        && best.entry == LandEntry::Tapped
+        && keys.iter().any(|(_, k)| k.entry == LandEntry::Untapped)
+    {
+        return None;
+    }
+    Some(LandPreference { keys, best })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +544,95 @@ mod tests {
     use engine::types::identifiers::{CardId, ObjectId};
     use engine::types::mana::{ManaCost, ManaCostShard};
     use engine::types::zones::Zone;
+
+    impl PolicySweep<'_> {
+        pub(crate) fn assert_land_verdicts(
+            &mut self,
+            context: &AiContext,
+            config: &AiConfig,
+            ids: &[ObjectId],
+            keys: &[LandKey],
+            name: &str,
+        ) -> Vec<Vec<(&'static str, i64)>> {
+            let mut ranked_facts = Vec::new();
+            let best = keys.iter().max();
+            let decision = self.decision;
+            let state = self.state;
+            for candidate in &decision.candidates {
+                let GameAction::PlayLand { object_id, .. } = candidate.action else {
+                    continue;
+                };
+                let policy = PolicyContext {
+                    state,
+                    decision,
+                    candidate,
+                    ai_player: AI,
+                    config,
+                    context,
+                    cast_facts: None,
+                    search_depth: super::super::context::SearchDepth::Root,
+                };
+                let PolicyVerdict::Score { delta, reason } =
+                    LandSequencingPolicy.verdict_in_sweep(&policy, self)
+                else {
+                    panic!("{name} rejected")
+                };
+                let index = ids.iter().position(|id| *id == object_id).unwrap();
+                if let (Some(best), Some(&key)) = (best, keys.get(index)) {
+                    let preference = self.land_preference.as_ref().unwrap();
+                    assert_eq!(preference.best, *best, "{name} {:?}", preference.keys);
+                    assert!(
+                        preference.keys.contains(&(object_id, key)),
+                        "{name} {object_id:?} {:?}",
+                        preference.keys
+                    );
+                    let colors = unmet_colors_covered(
+                        &policy,
+                        &land_face(&state.objects[&object_id]).unwrap(),
+                    );
+                    assert_eq!(reason.kind, "land_sequencing_ranked");
+                    let mut expected = vec![
+                        ("tapped_left_behind", key.tapped_left_behind.0.into()),
+                        ("untapped", (key.entry == LandEntry::Untapped).into()),
+                        ("color_fixes", colors as i64),
+                    ];
+                    if let Some(enabled) = key.enabled_now {
+                        expected.insert(0, ("enabled_now", enabled as i64));
+                    }
+                    assert_eq!(reason.facts, expected);
+                    ranked_facts.push(reason.facts);
+                    let penalties = &config.policy_penalties;
+                    assert_eq!(
+                        delta,
+                        colors as f64 * penalties.land_color_demand_unit
+                            - if key < *best {
+                                penalties.land_tempo_rider_penalty
+                            } else {
+                                0.0
+                            },
+                        "{name}"
+                    );
+                } else {
+                    let PolicyVerdict::Score {
+                        delta: old,
+                        reason: base,
+                    } = LandSequencingPolicy.verdict(&policy)
+                    else {
+                        panic!()
+                    };
+                    assert_eq!(
+                        (delta, reason.kind, &reason.facts),
+                        (old, base.kind, &base.facts),
+                        "{name}"
+                    );
+                    if let Some(preference) = &self.land_preference {
+                        assert!(preference.keys.iter().all(|(id, _)| *id != object_id));
+                    }
+                }
+            }
+            ranked_facts
+        }
+    }
 
     const AI: PlayerId = PlayerId(0);
 

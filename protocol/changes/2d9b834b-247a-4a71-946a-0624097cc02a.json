@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameState.counter_added_this_turn stores one entry per distinct counter placement with a repeat count; records no longer snapshot recipient power, toughness or counters"
+}

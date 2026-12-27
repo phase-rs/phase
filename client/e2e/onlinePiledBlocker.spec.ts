@@ -123,7 +123,7 @@ const cuesOf = (page: Page, kind: Cue["kind"]) => page.evaluate(
 const inside = ({ x, y }: Box, box: Box | null) => box !== null
   && x >= box.x && x <= box.x + box.width && y >= box.y && y <= box.y + box.height;
 
-test("online combat behind a burst of passes shows its hit and one death at the blocker's pile", async ({ page }) => {
+test("online combat behind a burst of passes shows its hit and one death at the blocker's pile", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("https://cards.scryfall.io/**", (route) => route.abort());

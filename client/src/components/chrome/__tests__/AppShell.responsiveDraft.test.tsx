@@ -60,6 +60,7 @@ function DraftChromeProbe() {
       <button type="button" onClick={() => setMode("phone-deckbuilding")}>Phone builder mode</button>
       <button type="button" onClick={() => setMode("tablet-drafting")}>Tablet mode</button>
       <button type="button" onClick={() => setMode("tablet-deckbuilding")}>Tablet builder mode</button>
+      <button type="button" onClick={() => setMode("sealed-opening")}>Sealed opening mode</button>
       <button type="button" onClick={() => setShowProgress(false)}>Hide progress</button>
       <button type="button" onClick={() => setMode("default")}>Default mode</button>
     </div>
@@ -194,6 +195,24 @@ describe("AppShell responsive draft chrome", () => {
     fireEvent.click(screen.getByRole("button", { name: "Default mode" }));
     await waitFor(() => expect(screen.getByTestId("social-bar")).toBeInTheDocument());
     expect(screen.getByRole("navigation", { name: "Desktop navigation" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Mobile navigation" })).toBeInTheDocument();
+  });
+
+  it("bounds the sealed opening below the default chrome row, clear of the tab bar", async () => {
+    render(
+      <MemoryRouter initialEntries={["/draft"]}>
+        <Routes>
+          <Route element={<AppShell />}>
+            <Route path="/draft" element={<DraftChromeProbe />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Sealed opening mode" }));
+    await waitFor(() => expect(document.querySelector(".menu-scene")).toHaveClass("h-dvh", "overflow-y-hidden"));
+    expect(document.querySelector("main.shell-content")).toHaveClass("overflow-hidden", "max-[820px]:pb-[76px]");
+    expect(screen.getByTestId("social-bar")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Mobile navigation" })).toBeInTheDocument();
   });
 });
