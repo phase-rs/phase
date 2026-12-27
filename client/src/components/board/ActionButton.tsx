@@ -878,7 +878,6 @@ export function ActionButton() {
             {/* Waiting offers no action: when priority arrives the button counts as a new offer, so a press made while Waiting still shows is dropped. */}
             <button {...corner("main", mainFace === "idle" ? "idle" : mainFace.label, mainFace === "idle" ? "idle" : mainFace.label, mainLooksOff ? "dim" : mainFace === "idle" ? "secondary" : mainFace.tone)}
               data-corner-pass-button=""
-              data-corner-guard-keys=""
               // `disabled` would take the focus off it (see disabledRows).
               disabled={primaryBlocked && !mainOff}
               aria-disabled={mainOff || undefined}

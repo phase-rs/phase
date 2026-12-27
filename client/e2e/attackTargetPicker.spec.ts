@@ -590,6 +590,7 @@ test.describe("short log behind a connection banner", () => {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top, bottom } });
     await page.setViewportSize({ width: 568, height });
+    await expect(page.locator("html")).toHaveCSS("--safe-top", `${top}px`);
     await sockets[0]!.close();
     await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible();
     await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
