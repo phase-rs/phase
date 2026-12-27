@@ -733,7 +733,7 @@ function readShard<S>(
     else loading.guards = null;
     return loading.pending;
   }
-  const pending = (async (): Promise<ShardRead<S>> => {
+  const read = async (): Promise<ShardRead<S>> => {
     await parsedShardSlots.acquire();
     try {
       const guards = load.guards;
@@ -749,8 +749,8 @@ function readShard<S>(
     } finally {
       parsedShardSlots.release();
     }
-  })().catch((): ShardRead<S> => ({ kind: "failed" }));
-  const load: ShardLoad<S> = { pending, guards: canStart ? [canStart] : null };
+  };
+  const load: ShardLoad<S> = { pending: read().catch(() => ({ kind: "failed" as const })), guards: canStart ? [canStart] : null };
   loads.set(url, load);
   void load.pending.then(() => {
     if (loads.get(url) === load) loads.delete(url);

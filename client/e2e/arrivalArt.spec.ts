@@ -20,6 +20,8 @@ const printings = { [oracle]: [{ id, set: "mdd", set_name: "Fixture", collector_
   frame: "2015", full_art: false, border_color: "black", frame_effects: [], faces }] };
 const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 const HAND = 10;
+const ART_RGB = [0xb0, 0x20, 0x80];
+const FRAME_RGB = [0x18, 0x35, 0x5a];
 
 function state() {
   const types = { core_types: ["Land"], supertypes: ["Basic"], subtypes: ["Plains"] };
@@ -58,9 +60,10 @@ async function load(page: Page, backend: Backend) {
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", data: [], has_more: false } }));
   await page.route("https://cards.scryfall.io/**", (route) => {
     const crop = new URL(route.request().url()).pathname.startsWith("/art_crop/");
+    const art = `rgb(${ART_RGB.join(",")})`, frame = `rgb(${FRAME_RGB.join(",")})`;
     return route.fulfill({ contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*" }, body: crop
-      ? '<svg xmlns="http://www.w3.org/2000/svg" width="410" height="299"><rect width="410" height="299" fill="#b02080"/></svg>'
-      : '<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="#18355a"/><rect x="39" y="78" width="410" height="299" fill="#b02080"/></svg>' });
+      ? `<svg xmlns="http://www.w3.org/2000/svg" width="410" height="299"><rect width="410" height="299" fill="${art}"/></svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="${frame}"/><rect x="39" y="78" width="410" height="299" fill="${art}"/></svg>` });
   });
   await page.addInitScript((cardAnimationStyle) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
@@ -80,10 +83,10 @@ async function load(page: Page, backend: Backend) {
 
 type Box = { x: number; y: number; w: number; h: number };
 type Sample = { flight: Box; art: Box; cropped: boolean };
-type Probe = { last?: Sample; released: boolean };
-type ProbeWindow = Window & { arrivalProbe?: Probe };
+type Probe = { sample?: Sample; released: boolean };
+type ProbeWindow = Window & { arrivalProbe?: () => Probe };
 
-/** Sample the scene's actual draw mesh or the browser's clipped DOM box, immediately before unveil. */
+/** Read the actual draw mesh or clipped DOM box after each stepped frame. */
 async function observe(page: Page, backend: Backend) {
   await page.evaluate(({ backend, hand }) => {
     type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number };
@@ -104,71 +107,122 @@ async function observe(page: Page, backend: Backend) {
       }
       if (!flights) throw new Error("Unable to observe the mounted WebGL scene");
     }
-    const probe: Probe = { released: false };
     const observedWindow: ProbeWindow = window;
-    observedWindow.arrivalProbe = probe;
-    const sample = () => {
+    observedWindow.arrivalProbe = () => {
       const tile = document.querySelector(`[data-permanent-card="${hand}"]`);
       const artNode = tile?.querySelector('img[alt="Plains"].object-cover');
-      if (tile && artNode && getComputedStyle(tile).visibility === "visible" && probe.last) {
-        probe.released = true;
-        return;
+      if (!tile || !artNode) return { released: false };
+      if (getComputedStyle(tile).visibility === "visible") return { released: true };
+      const art = artNode.getBoundingClientRect();
+      if (!art.width || !art.height) return { released: false };
+      const target = { x: art.x, y: art.y, w: art.width, h: art.height };
+      const mesh = flights?.flights.get(hand)?.card;
+      if (mesh && canvas) {
+        const origin = canvas.getBoundingClientRect();
+        const w = mesh.scale.x, h = mesh.scale.y;
+        return { released: false, sample: { art: target,
+          flight: { x: origin.left + mesh.position.x - w / 2, y: origin.top - mesh.position.y - h / 2, w, h },
+          cropped: mesh.material.uniforms.uFrontCrop.value.y < 0.45,
+        } };
       }
-      if (artNode) {
-        const art = artNode.getBoundingClientRect();
-        if (art.width && art.height) {
-          const target = { x: art.x, y: art.y, w: art.width, h: art.height };
-          const mesh = flights?.flights.get(hand)?.card;
-          if (mesh && canvas) {
-            const origin = canvas.getBoundingClientRect();
-            const w = mesh.scale.x, h = mesh.scale.y;
-            probe.last = { art: target, flight: { x: origin.left + mesh.position.x - w / 2, y: origin.top - mesh.position.y - h / 2, w, h },
-              cropped: mesh.material.uniforms.uFrontCrop.value.y < 0.45 };
-          } else if (backend === "classic") {
-            const node = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]:not([data-board-card-still])');
-            if (node?.style.transform && getComputedStyle(node).visibility === "visible") {
-              const rect = node.getBoundingClientRect();
-              const clip = node.style.clipPath.match(/^inset\((.*)\)$/)?.[1].split(" ").map(parseFloat);
-              const [top, right, bottom, left] = clip ?? [0];
-              // CSS may serialize an inset with 1–4 sides. This fixture's card lands upright.
-              const r = right ?? top, b = bottom ?? top, l = left ?? r;
-              const sx = rect.width / parseFloat(node.style.width), sy = rect.height / parseFloat(node.style.height);
-              probe.last = { art: target, flight: { x: rect.x + l * sx, y: rect.y + top * sy,
-                w: rect.width - (l + r) * sx, h: rect.height - (top + b) * sy }, cropped: clip !== undefined };
-            }
-          }
+      if (backend === "classic") {
+        const node = document.querySelector<HTMLElement>('[data-board-card-flight="resolve-permanent"]:not([data-board-card-still])');
+        if (node?.style.transform && getComputedStyle(node).visibility === "visible") {
+          const rect = node.getBoundingClientRect();
+          const clip = node.style.clipPath.match(/^inset\((.*)\)$/)?.[1].split(" ").map(parseFloat);
+          const [top, right, bottom, left] = clip ?? [0];
+          // CSS may serialize an inset with 1–4 sides. This fixture's card lands upright.
+          const r = right ?? top, b = bottom ?? top, l = left ?? r;
+          const sx = rect.width / parseFloat(node.style.width), sy = rect.height / parseFloat(node.style.height);
+          return { released: false, sample: { art: target, flight: { x: rect.x + l * sx, y: rect.y + top * sy,
+            w: rect.width - (l + r) * sx, h: rect.height - (top + b) * sy }, cropped: clip !== undefined } };
         }
       }
-      requestAnimationFrame(sample);
+      return { released: false };
     };
-    requestAnimationFrame(sample);
   }, { backend, hand: HAND });
+}
+
+async function expectArtPixels(page: Page, png: string) {
+  const bands = await page.evaluate(async ({ png, art, frame }) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    // At 50% even a wrongly centred crop can still hit the art. At 90% it
+    // samples the card below the art, without hitting the flight's clipped edge.
+    const bands = [0.5, 0.9].map((height) => {
+      const left = Math.floor(image.width * 0.4), right = Math.ceil(image.width * 0.6);
+      const top = Math.floor(image.height * (height - 0.03)), bottom = Math.ceil(image.height * (height + 0.03));
+      const { data } = context.getImageData(left, top, right - left, bottom - top);
+      const matches = (rgb: number[], offset: number) =>
+        rgb.every((c, channel) => Math.abs(data[offset + channel] - c) <= 24);
+      let artPixels = 0, framePixels = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (matches(art, i)) artPixels++;
+        if (matches(frame, i)) framePixels++;
+      }
+      return { height, artShare: artPixels / (data.length / 4), frameShare: framePixels / (data.length / 4) };
+    });
+    image.close();
+    return bands;
+  }, { png, art: ART_RGB, frame: FRAME_RGB });
+  for (const { height, artShare, frameShare } of bands) {
+    expect(frameShare, `frame colour at ${height * 100}% of art height`).toBeLessThan(0.1);
+    expect(artShare, `art colour at ${height * 100}% of art height`).toBeGreaterThan(0.9);
+  }
 }
 
 // Chromium needs explicit software WebGL opt-in on GPU-less workers.
 test.use({ launchOptions: { args: ["--enable-unsafe-swiftshader"] } });
 
 for (const backend of ["classic", "webgl"] as const) {
-  test(`${backend}: the last flight frame aligns with the tile art at release`, async ({ page }) => {
+  test(`${backend}: the last flight frame shows the art and aligns with the tile at release`, async ({ page }) => {
+    await page.clock.install();
     await load(page, backend);
     if (backend === "webgl") await expect(page.locator("[data-card-vfx-state=ready]")).toBeAttached();
     const hand = page.locator(`[data-hand-card][data-object-id="${HAND}"]`);
     await expect.poll(() => hand.evaluate((card) => Array.from(card.querySelectorAll("img"))
       .some((img) => img.complete && img.naturalWidth > 0 && img.src.includes("cards.scryfall.io")))).toBe(true);
     await page.addStyleTag({ content: "[data-card-preview]{display:none!important}" });
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 10_000));
+    await page.clock.runFor(2000);
     const { x, y } = await visibleHandCardPoint(hand);
     await observe(page, backend);
     await page.mouse.dblclick(x, y);
     await page.mouse.move(2, 2);
     const probe = () => page.evaluate(() => {
       const observedWindow: ProbeWindow = window;
-      return observedWindow.arrivalProbe;
+      return observedWindow.arrivalProbe!();
     });
-    await expect.poll(async () => (await probe())?.released).toBe(true);
-    const last = (await probe())!.last!;
+    const axes = ["x", "y", "w", "h"] as const;
+    const captured: { last?: Sample; png?: string } = {};
+    await expect.poll(async () => {
+      // Keep the page between frames during capture. Never accept pixels from
+      // the revealed tile, whose art would also match the flight's expected colour.
+      await page.clock.runFor(16);
+      const { sample, released } = await probe();
+      if (released && captured.last) return true;
+      if (!sample) return false;
+      let png: string | undefined;
+      if (sample.cropped && axes.every((axis) => Math.abs(sample.flight[axis] - sample.art[axis]) < 2)) {
+        // Clip to the flight's art box, not the tile's: the press scales it.
+        const { x, y, w, h } = sample.flight;
+        const left = Math.ceil(x), top = Math.ceil(y);
+        png = (await page.screenshot({ scale: "css", clip: {
+          x: left, y: top, width: Math.floor(x + w) - left, height: Math.floor(y + h) - top,
+        } })).toString("base64");
+        if ((await probe()).released) return !!captured.last;
+      }
+      captured.last = sample;
+      captured.png = png;
+      return false;
+    }, { intervals: [20] }).toBe(true);
+    const last = captured.last!;
     expect(last.cropped).toBe(true);
-    for (const axis of ["x", "y", "w", "h"] as const) {
+    for (const axis of axes) {
       expect(Math.abs(last.flight[axis] - last.art[axis]), axis).toBeLessThan(2);
     }
+    expect(captured.png, "screenshot of the last veiled flight frame").toBeDefined();
+    await expectArtPixels(page, captured.png!);
   });
 }
