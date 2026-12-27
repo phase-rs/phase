@@ -30,6 +30,28 @@ pub(crate) fn cant_block_object_mode(object: TargetFilter) -> StaticMode {
     }
 }
 
+/// CR 509.1b + CR 611.2c: "<population> can't block <source>" restricts one
+/// attacker, so it is carried by the source as "can't be blocked by
+/// <population>". Combat matches the population against each blocker as
+/// blocks are declared, which also reaches creatures that enter later
+/// (Sabertooth Alley Cat). `None` for any other mode, and for a subject that
+/// names particular objects ("target creature").
+pub(crate) fn source_cant_be_blocked_by_population(
+    mode: &StaticMode,
+    subject: &TargetFilter,
+) -> Option<StaticMode> {
+    let StaticMode::BlockRestriction {
+        filter: TargetFilter::Not { filter: object },
+    } = mode
+    else {
+        return None;
+    };
+    (matches!(object.as_ref(), TargetFilter::SelfRef) && subject.names_enumerable_population())
+        .then(|| StaticMode::CantBeBlockedBy {
+            filter: subject.clone(),
+        })
+}
+
 /// Lower a parsed rule-static predicate into the runtime static mode.
 ///
 /// `block_object` is the CR 509.1b OBJECT axis of a blocking prohibition —

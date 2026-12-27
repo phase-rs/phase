@@ -1148,6 +1148,37 @@ describe("WasmAdapter", () => {
     });
   });
 
+  it.each(["worker", "main thread"])("forwards viewer payment projections and submits the chooser’s action on %s", async path => {
+    const { paymentFrame, resolutionCases } = await import("./resolutionPaymentFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const [name, action] of resolutionCases) {
+      const { wait, chooser, viewers } = paymentFrame(name);
+      const envelope = (seat: number) => ({ state: { ...buildGameState(), waiting_for: wait }, derived: viewers[seat] });
+      const transition = { state: envelope(1), events: [], actions: [], autoPassRecommended: false };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope(0));
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope(0));
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [])).state];
+      for (const [id, state] of seats.entries()) {
+        expect(state.derived?.choice_presentation).toEqual(viewers[id].choice_presentation);
+      }
+      expect(seats[chooser].waiting_for).toEqual(wait);
+      const count = submit.mock.calls.length;
+      await adapter.submitAction(action, chooser);
+      expect(submit.mock.calls.slice(count)).toEqual([[chooser, action]]);
+    }
+  });
+
   it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
     "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
     const { kickerActions } = await import("./kickerFixture");

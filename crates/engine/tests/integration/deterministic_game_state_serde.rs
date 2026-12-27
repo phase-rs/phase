@@ -1029,6 +1029,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         ),
         (
             "src/game/zone_pipeline.rs",
+            "IndividuallyNamedCards",
+            None,
+            "ids",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/zone_pipeline.rs",
             "ZoneChangeCause",
             Some("Draw"),
             "seed_applied",
