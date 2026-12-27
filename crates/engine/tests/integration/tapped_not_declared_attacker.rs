@@ -520,6 +520,22 @@ fn an_enlisted_creature_triggers_and_the_declared_attacker_does_not() {
 fn the_waiting_attack_tap_keeps_its_origin_across_a_save() {
     let (mut table, watcher, attacker, helper) = enlist_prompt();
     restore(&mut table, |_| {});
+    let waiting: Vec<_> = table
+        .runner
+        .state()
+        .pending_attack_trigger_events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PermanentTapped {
+                object_id, origin, ..
+            } => Some((*object_id, *origin)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        waiting,
+        vec![(attacker, Some(TapOrigin::AttackDeclaration))]
+    );
     enlist(&mut table, helper);
 
     assert!(table.tapped(attacker) && table.tapped(helper));
@@ -619,7 +635,7 @@ fn several_declared_attackers_do_not_trigger() {
     table.assert_settled();
 }
 
-/// CR 508.1j: mana abilities that pay an attack tax tap their creatures for a
+/// CR 508.1i: mana abilities that pay an attack tax tap their creatures for a
 /// cost, in the same declaration that taps the attacker.
 #[test]
 fn creatures_tapped_to_pay_an_attack_tax_trigger() {
