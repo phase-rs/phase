@@ -2664,8 +2664,8 @@ pub fn candidate_actions_broad_with_probe(
         // subsets (mirroring crew/saddle) so the AI/MP legal-action set offers
         // them; measure each creature via the same current-power authority, and
         // evaluate acceptance through the same `satisfied_by` the payment
-        // validator uses, so all three seams agree. The `Fixed`/`VariableX`
-        // forms are handled by the range arm immediately below.
+        // validator uses, so all three seams agree. The `Fixed`/`VariableX`/
+        // `AnyNumber` forms are handled by the range arm immediately below.
         WaitingFor::PayCost {
             player,
             kind:
@@ -2684,7 +2684,7 @@ pub fn candidate_actions_broad_with_probe(
             |cards| GameAction::SelectCards { cards },
         ),
         // CR 107.3a + CR 118.3: mirror the Sacrifice/ExileFromZone arm above — the
-        // Fixed/VariableX tap-creatures forms select any count in [min_count, count]
+        // Fixed/VariableX/AnyNumber tap-creatures forms select any count in [min_count, count]
         // (a fixed requirement has min_count == count, degenerating to the single
         // exact-count candidate unchanged). Without this arm the AI can only ever
         // consider tapping every eligible creature for an X-sentinel cost, never a
@@ -2693,7 +2693,10 @@ pub fn candidate_actions_broad_with_probe(
             player,
             kind:
                 PayCostKind::TapCreatures {
-                    mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    mode:
+                        TapCreaturesSelectionMode::Fixed
+                        | TapCreaturesSelectionMode::VariableX
+                        | TapCreaturesSelectionMode::AnyNumber,
                     ..
                 },
             choices,

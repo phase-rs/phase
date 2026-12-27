@@ -2878,8 +2878,9 @@ function PayCostDispatch({ data, promptKey }: { data: PayCost["data"]; promptKey
     case "RemoveCounter":
       return <RemoveCounterModal key={promptKey} data={data} />;
     case "TapCreatures":
-      // Tap-creature costs are resolved by battlefield clicks + TargetingOverlay,
-      // not a modal (mirrors the pre-collapse behavior).
+    case "PutCounters":
+      // Tap-creature and put-counter costs are resolved by battlefield clicks +
+      // TargetingOverlay, not a modal (mirrors the pre-collapse behavior).
       return null;
     case "Behold":
       return <BeholdModal key={promptKey} data={data} action={data.kind.action} />;

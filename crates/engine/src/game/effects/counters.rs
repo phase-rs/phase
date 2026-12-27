@@ -4,6 +4,7 @@ use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::game::engine_replacement::CopyEntryResumption;
+use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::play_trace::AnswerOptionality;
@@ -244,6 +245,74 @@ pub(crate) fn place_counter_addition(
         events,
     )
     .0
+}
+
+/// CR 118.3 + CR 122.1: put a cost's counters on the permanent they were chosen for.
+pub(crate) fn place_cost_counters(
+    state: &mut GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> CounterAdditionOutcome {
+    place_counter_addition(
+        state,
+        player,
+        recipient,
+        counter_type,
+        count,
+        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
+        CounterCause::Other,
+        events,
+    )
+}
+
+/// CR 614.17b: whether `player` can put these counters on `recipient` to pay a
+/// cost. A player can't choose to pay a cost that includes an event that can't
+/// happen (Solemnity: "Counters can't be put on artifacts, creatures,
+/// enchantments, or lands.").
+pub(crate) fn cost_counters_can_be_put(
+    state: &GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+) -> bool {
+    state.objects.get(&recipient).is_some_and(|object| {
+        preview_counter_addition(
+            state,
+            player,
+            ObjectIncarnationRef::from_object(object),
+            counter_type,
+            count,
+            CounterCause::Other,
+        )
+        .is_some_and(|preview| !preview.is_prohibited())
+    })
+}
+
+/// CR 118.3 + CR 122.1 + CR 702.26b: the permanents `player` can put `leg`'s
+/// counters on: those they control that exist, match the cost, and can have the
+/// counters put on them. Each candidate previews the placement on a copy of the
+/// state, so they are found one at a time.
+pub(crate) fn counter_cost_recipients<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    leg: crate::types::ability::CountersOnChosenPermanentCost<'a>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let ctx = FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
+    state.battlefield.iter().copied().filter(move |&id| {
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.controller == player && object.is_phased_in_permanent())
+            && matches_target_filter(state, id, leg.filter, &ctx)
+            && cost_counters_can_be_put(state, player, id, leg.counter_type.clone(), leg.count)
+    })
 }
 
 // Keep the receipt window strictly inside the replacement boundary. A

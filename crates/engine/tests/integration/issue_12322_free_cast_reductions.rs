@@ -671,21 +671,18 @@ fn etali_refuses_a_conspire_spell_if_only_its_own_cost_can_be_paid() {
                 continue;
             };
             cast.accept();
-            // The engine doesn't ask for Scarscale Ritual's counter yet.
-            if name != "Scarscale Ritual" {
-                let cards = if name == "Shared Discovery" {
-                    bears.to_vec()
-                } else {
-                    vec![hand[0]]
-                };
-                let prompt = &cast.r.state().waiting_for;
-                assert!(
-                    matches!(prompt, WaitingFor::PayCost { player: P0, choices, .. }
-                        if cards.iter().all(|id| choices.contains(id))),
-                    "expected the cost of {name}, got {prompt:?}"
-                );
-                cast.act(GameAction::SelectCards { cards });
-            }
+            let cards = match name {
+                "Shared Discovery" => bears.to_vec(),
+                "Scarscale Ritual" => vec![bears[0]],
+                _ => vec![hand[0]],
+            };
+            let prompt = &cast.r.state().waiting_for;
+            assert!(
+                matches!(prompt, WaitingFor::PayCost { player: P0, choices, .. }
+                    if cards.iter().all(|id| choices.contains(id))),
+                "expected the cost of {name}, got {prompt:?}"
+            );
+            cast.act(GameAction::SelectCards { cards });
             let state = cast.r.state();
             assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
             assert!(state.objects[&island].tapped);

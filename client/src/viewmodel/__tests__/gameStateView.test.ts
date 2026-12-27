@@ -413,6 +413,66 @@ describe("getBoardChoiceView", () => {
     });
   });
 
+  it("maps a put-counters cost to a confirmed single pick on the battlefield", () => {
+    const choice = getBoardChoiceView(
+      {
+        type: "PayCost",
+        data: {
+          player: 0,
+          kind: { type: "PutCounters", counter_type: "M1M1", count: 1 },
+          choices: [4, 5],
+          count: 1,
+          min_count: 1,
+          resume: { type: "Spell", Spell: buildPendingCast({ object_id: 99 }) },
+        },
+      },
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    );
+
+    expect(choice).toEqual({
+      player: 0,
+      objectIds: [4, 5],
+      intent: "putCounters",
+      putCounters: { counterType: "M1M1", count: 1 },
+      selection: { type: "exactCount", count: 1 },
+      response: { type: "SelectCards" },
+      sourceId: 99,
+      cancelAction: { type: "CancelCast" },
+    });
+  });
+
+  it("lets a tap-any-number cost confirm any subset, including none", () => {
+    const choice = getBoardChoiceView(
+      {
+        type: "PayCost",
+        data: {
+          player: 0,
+          kind: { type: "TapCreatures", mode: "AnyNumber" },
+          choices: [4, 5],
+          count: 2,
+          min_count: 0,
+          resume: { type: "Spell", Spell: buildPendingCast({ object_id: 99 }) },
+        },
+      },
+      buildObjectMap(
+        buildGameObject({ id: 4, zone: "Battlefield" }),
+        buildGameObject({ id: 5, zone: "Battlefield" }),
+      ),
+    );
+
+    expect(choice).toMatchObject({
+      intent: "tap",
+      selection: { type: "rangeCount", min: 0, max: 2 },
+    });
+    if (!choice) return;
+    for (const picked of [[], [4], [4, 5]]) {
+      expect(canConfirmBoardChoice(choice, picked, undefined)).toBe(true);
+    }
+  });
+
   it("extracts sourceId for PayCost with CostResume::TurnFaceUp wire payload", () => {
     const choice = getBoardChoiceView(
       {

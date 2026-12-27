@@ -45,6 +45,12 @@ it("labels tap and untap directions with truthful descriptors", () => {
     type: "TapCreatures",
     direction: { type: "Untap" },
   })).toBeNull();
+  // Explosive Singularity: the engine's requirement tag tells the two labels apart.
+  expect(formatKnownCost({
+    type: "TapCreatures",
+    requirement: { requirement: "any_number" },
+    tap_display: { type: "Creature" },
+  })).toBe("Tap any number of untapped creatures");
   // Additional-cost choice labels carry the direction through the localized
   // cost template without frontend inference.
   const untapCost: AdditionalCost = {

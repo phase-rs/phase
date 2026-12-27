@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Lethal Sting's counter cost sends PayCostKind PutCounters; Burn at the Stake's tap cost sends TapCreaturesRequirement any_number and TapCreaturesSelectionMode AnyNumber, and its spell context carries cost_tapped_permanents. Older peers cannot decode these values."
+}
