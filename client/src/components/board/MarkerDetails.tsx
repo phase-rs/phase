@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, use
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import { KEYWORD_BADGE_ATTRIBUTE, MARKER_LIST_ATTRIBUTE, STATUS_BADGE_ATTRIBUTE } from "../../game/unTouch";
+import { KEYWORD_BADGE_ATTRIBUTE, MARKER_LIST_ATTRIBUTE, MARKER_LIST_GRACE_MS, STATUS_BADGE_ATTRIBUTE } from "../../game/unTouch";
 import { useLongPress } from "../../hooks/useLongPress";
 import { useLiveElementRects } from "../../hooks/useLiveElementRects";
 import { CARD_HOVER_EXEMPT_ATTRIBUTE } from "../../utils/cardHoverProbe";
@@ -132,7 +132,7 @@ export function MarkerDetails({ kind, cardName, triggerLabel, children, details,
     cancelClose();
     closeTimer.current = window.setTimeout(() => {
       if (!focusOrigin.current.keyboard) setHover(false);
-    }, 120);
+    }, MARKER_LIST_GRACE_MS);
   };
   useEffect(() => cancelClose, [cancelClose]);
 

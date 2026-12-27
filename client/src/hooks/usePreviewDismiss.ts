@@ -18,6 +18,9 @@ const HOVER_CHECK_MS = 300;
  * When `previewSticky` is true (set by long-press on touch devices), the
  * interval-based preview dismissal is skipped. A delayed capture-phase pointer listener
  * instead dismisses only a later interaction outside both a card and preview.
+ *
+ * The hover highlight has the same hazard and its own check on the same rhythm,
+ * whether or not a preview is open, pinned or sticky.
  */
 export function usePreviewDismiss() {
   const hoveredObjectId = useUiStore((s) => s.hoveredObjectId);

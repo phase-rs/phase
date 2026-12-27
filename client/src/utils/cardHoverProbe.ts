@@ -20,7 +20,8 @@ export function calloutPassesStillMouse(): boolean {
 
 /**
  * Whether the pointer is on this battlefield permanent, by the browser's `:hover`: its
- * markers and the attachments drawn inside it count. No other card answers for the id.
+ * markers and the attachments drawn inside it count, a marker's open list (drawn outside
+ * the card) does not. No other card answers for the id.
  */
 export function pointerOverPermanent(objectId: ObjectId): boolean {
   return document.querySelector(`[data-permanent-card="${objectId}"]:hover`) != null;

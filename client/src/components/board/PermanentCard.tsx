@@ -13,6 +13,7 @@ import { canPickBlocker, useBlockDraft } from "../../game/choiceDraft.ts";
 import {
   ATTACHMENT_CONTROL_ATTRIBUTE,
   MARKER_LIST_ATTRIBUTE,
+  MARKER_LIST_GRACE_MS,
   retainTouchTracking,
   UN_TOUCH_ATTRIBUTE,
   UN_TOUCH_INCARNATION_ATTRIBUTE,
@@ -45,7 +46,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { elementInCardHover, elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, type PreviewTiming, useUiStore } from "../../stores/uiStore.ts";
 import { ATTACK_MARK, ATTACK_RING, BLOCK_MARK, BLOCK_RING, TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildPTSources } from "../../viewmodel/attribution.ts";
@@ -126,6 +127,10 @@ function attachmentReachPx(card: Element): number {
 const HOVERED_CARD_Z_INDEX = 60;
 const HOVERED_ATTACHMENT_HOST_Z_INDEX = 80;
 const EMPTY_LINKED_EXILE_IDS: ObjectId[] = [];
+// A marker's list hangs off its marker with a strip of card between them. A preview asked for
+// as the pointer comes off either one waits out the list's own closing grace, so the pointer
+// reaching the other side first cancels it and the strip opens nothing in passing.
+const OFF_A_MARKER: PreviewTiming = { atLeastMs: MARKER_LIST_GRACE_MS };
 
 interface SeenTap {
   incarnation: number | undefined;
@@ -619,7 +624,10 @@ export const PermanentCard = memo(function PermanentCard({
     // refusal the neighbour's hover is dropped, so nothing else would close it.
     leaveInspect(objectId);
     if (nextObjectId != null && event.relatedTarget instanceof Element && elementInCardHover(event.relatedTarget)) {
-      inspectObject(nextObjectId);
+      // The native event is the pointerout itself: its target is what the pointer was on.
+      const left = event.nativeEvent.target;
+      const offMarker = left instanceof Element && !elementInCardHover(left);
+      inspectObject(nextObjectId, undefined, offMarker ? OFF_A_MARKER : undefined);
     }
   }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
@@ -630,13 +638,15 @@ export const PermanentCard = memo(function PermanentCard({
     const { target: from, relatedTarget: to, currentTarget: card } = event;
     if (!(from instanceof Element && to instanceof Element)) return;
     if (!card.contains(to) && !to.closest(`[${MARKER_LIST_ATTRIBUTE}]`)) return;
+    // Back from the list, which is outside the card on the page: no enter follows to highlight it again.
+    if (!card.contains(from) && to.closest("[data-permanent-card]") === card) hoverObject(objectId);
     const enteringFace = elementInCardHover(to);
     if (enteringFace === elementInCardHover(from)) return;
     if ((enteringFace ? to : from).closest("[data-card-hover]") !== card) return;
     if (retainTouchPreview(hoverOwner(objectId), enteringFace)) return;
-    if (enteringFace) inspectObject(objectId);
+    if (enteringFace) inspectObject(objectId, undefined, OFF_A_MARKER);
     else leaveInspect(objectId);
-  }, [inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
+  }, [hoverObject, inspectObject, isMobile, leaveInspect, objectId, retainTouchPreview]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,

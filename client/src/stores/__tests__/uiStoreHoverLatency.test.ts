@@ -154,4 +154,40 @@ describe("uiStore inspectObject hover latency", () => {
     useUiStore.getState().inspectObject(5, undefined, "immediate");
     expect(useUiStore.getState().inspectedObjectId).toBe(5);
   });
+
+  it("waits at least the asked time, also with no hover delay or with a shorter one", () => {
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(119);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(useUiStore.getState().inspectedObjectId).toBe(5);
+
+    useUiStore.getState().dismissPreview();
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 50 });
+    useUiStore.getState().inspectObject(6, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(119);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(useUiStore.getState().inspectedObjectId).toBe(6);
+  });
+
+  it("waits the hover delay when that is longer than the asked time", () => {
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(299);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(useUiStore.getState().inspectedObjectId).toBe(5);
+  });
+
+  it("cancels a show that waits at least so long when the cursor leaves first", () => {
+    vi.spyOn(document, "querySelector").mockReturnValue(null);
+    useUiStore.getState().inspectObject(5, undefined, { atLeastMs: 120 });
+    vi.advanceTimersByTime(60);
+    useUiStore.getState().inspectObject(null);
+    vi.advanceTimersByTime(500);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    expect(useUiStore.getState().isPreviewShownOrPending()).toBe(false);
+  });
 });

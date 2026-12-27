@@ -15,6 +15,7 @@ import type {
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
+import { MARKER_LIST_GRACE_MS } from "../../../game/unTouch.ts";
 import { usePreviewDismiss } from "../../../hooks/usePreviewDismiss.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -2566,10 +2567,10 @@ describe("PermanentCard", () => {
   });
 
   describe("marker hover", () => {
-    function renderMarkers() {
+    function renderMarkers(more: Parameters<typeof buildKeywordViews>[0] = {}) {
       const gameState = makeState();
       gameState.derived = {
-        ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }] }),
+        ...buildKeywordViews({ 1: [{ keyword: "Flying", origin: { kind: "printed" } }], ...more }),
         battlefield_statuses: { 1: [{ kind: "cant_be_blocked" }] },
       };
       setGameStoreForTest({ gameState });
@@ -2633,6 +2634,76 @@ describe("PermanentCard", () => {
         selector.endsWith(":hover") ? hit?.closest(selector.slice(0, -":hover".length)) ?? null : query(selector));
       return (next: Element | null) => { hit = next; };
     }
+
+    function cross(from: Element, to: Element, pointerType = "mouse") {
+      fireEvent.pointerOut(from, { pointerType, relatedTarget: to });
+      fireEvent.pointerOver(to, { pointerType, relatedTarget: from });
+    }
+
+    it("waits out the list's closing grace before the face previews after a keyword", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS - 1));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("opens no preview while the pointer crosses the face between a keyword and its list", () => {
+      const { face, symbol } = renderMarkers();
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      const list = screen.getByRole("tooltip");
+      cross(symbol, face);
+      act(() => vi.advanceTimersByTime(60));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      cross(face, list);
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(screen.getByRole("tooltip")).toBe(list);
+
+      cross(list, face);
+      act(() => vi.advanceTimersByTime(60));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      cross(face, symbol);
+      act(() => vi.advanceTimersByTime(400));
+      expectNoPreview();
+      expect(screen.getByRole("tooltip")).toBe(list);
+    });
+
+    it("gives the host's face the same grace after an attachment's keyword", () => {
+      const { face } = renderMarkers({ 2: [{ keyword: "Flying", origin: { kind: "printed" } }] });
+      const attachment = face.querySelector<HTMLElement>('[data-permanent-card="2"]')!;
+      const symbol = within(attachment).getByRole("img", { name: "Flying" });
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      expect(useUiStore.getState().hoveredObjectId).toBe(2);
+      cross(symbol, face);
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS - 1));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(useUiStore.getState().inspectedObjectId).toBe(1);
+    });
+
+    it("highlights the card again when the pointer comes back from the list", () => {
+      renderHook(usePreviewDismiss);
+      const { symbol } = renderMarkers();
+      const pointAt = mockHover(symbol);
+      fireEvent.pointerOver(symbol, { pointerType: "mouse" });
+      const list = screen.getByRole("tooltip");
+      pointAt(list);
+      cross(symbol, list);
+      // The list is drawn outside the card, so on it the card is not highlighted, as before.
+      act(() => vi.advanceTimersByTime(300));
+      expect(useUiStore.getState().hoveredObjectId).toBeNull();
+
+      pointAt(symbol);
+      cross(list, symbol);
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      act(() => vi.advanceTimersByTime(900));
+      expect(useUiStore.getState().hoveredObjectId).toBe(1);
+      expectNoPreview();
+    });
 
     it("keeps a direct keyword highlight until the card moves away without a leave", () => {
       renderHook(usePreviewDismiss);
@@ -2711,8 +2782,10 @@ describe("PermanentCard", () => {
     it("pins the keyword list without dismissing the Alt-pinned face preview", () => {
       renderHook(usePreviewDismiss);
       const { face, symbol } = renderMarkers();
+      const pointAt = mockHover(face);
       fireEvent.pointerOver(face, { pointerType: "mouse" });
       act(() => useUiStore.getState().setAltHeld(true));
+      pointAt(symbol);
       fireEvent.pointerOut(face, { pointerType: "mouse", relatedTarget: symbol });
       fireEvent.pointerOver(symbol, { pointerType: "mouse", relatedTarget: face });
       act(() => vi.advanceTimersByTime(60));
@@ -2724,8 +2797,11 @@ describe("PermanentCard", () => {
       expect(screen.getByRole("dialog")).toHaveTextContent("Flying");
       expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: 1 });
 
-      // The card moves away under the still mouse while the preview is pinned.
-      act(() => vi.advanceTimersByTime(240));
+      // The highlight check leaves a pinned preview alone, on the card and once the pointer is off it.
+      act(() => vi.advanceTimersByTime(600));
+      expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: 1 });
+      pointAt(null);
+      act(() => vi.advanceTimersByTime(300));
       expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 1, altHeld: true, hoveredObjectId: null });
     });
 
@@ -2735,6 +2811,8 @@ describe("PermanentCard", () => {
       expectNoPreview();
       fireEvent.pointerOut(symbol, { pointerType: "pen", relatedTarget: face });
       fireEvent.pointerOver(face, { pointerType: "pen", relatedTarget: symbol });
+      expect(useUiStore.getState().isPreviewShownOrPending()).toBe(true);
+      act(() => vi.advanceTimersByTime(MARKER_LIST_GRACE_MS));
       expect(useUiStore.getState().inspectedObjectId).toBe(1);
     });
 

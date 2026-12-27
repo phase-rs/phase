@@ -41,6 +41,7 @@ function selectAttackers(state: { attackTargetDraft: AttackTargetDraft | null },
   return { selectedAttackers, attackTargetDraft: { ...draft, assignments: new Map(kept) } };
 }
 export type PreviewPlacement = "cursor" | "side";
+export type PreviewTiming = "hover" | "immediate" | { atLeastMs: number };
 type PreviewInput = "touch" | "other";
 /** Where a preview was opened, for a surface that must close only its own. */
 export type PreviewSource = "playerHand" | "stack" | "pointerHover";
@@ -561,13 +562,14 @@ interface UiStoreActions {
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
-   *  "immediate" bypasses the hover delay; a request kept until dismissed is
-   *  `inspectObjectSticky`. A string target is a published card name without a
+   *  "immediate" bypasses the hover delay; `{ atLeastMs }` is a hover that waits at
+   *  least that long, and a leave before then cancels it; a request kept until
+   *  dismissed is `inspectObjectSticky`. A string target is a published card name without a
    *  game object. `pointerType` is the input that asked for the preview. */
   inspectObject: (
     target: ObjectId | string | null,
     faceName?: string,
-    timing?: "hover" | "immediate",
+    timing?: PreviewTiming,
     placement?: PreviewPlacement,
     source?: PreviewSource,
     owner?: string,
@@ -605,7 +607,7 @@ interface UiStoreActions {
   requestInspect: (
     id: ObjectId,
     faceName?: string,
-    timing?: "hover" | "immediate",
+    timing?: PreviewTiming,
     placement?: PreviewPlacement,
     source?: PreviewSource,
     pointerType?: string,
@@ -866,13 +868,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
         window.matchMedia("(hover: hover)").matches;
-      const delay =
+      const hoverDelay =
         canHover &&
-        timing === "hover" &&
+        timing !== "immediate" &&
         prefs.cardPreviewMode !== "shift" &&
         !get().isPreviewShownOrPending()
           ? prefs.cardPreviewHoverDelayMs
           : 0;
+      const delay = Math.max(hoverDelay, typeof timing === "object" ? timing.atLeastMs : 0);
       if (delay > 0) {
         set({ previewSource: source ?? null, previewOwner: owner ?? null });
         const show: PendingPreviewShow = {
