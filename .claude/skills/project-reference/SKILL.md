@@ -75,9 +75,9 @@ else
 fi
 
 # Full Rust verification: before marking an issue fixed-unreleased, after
-# non-trivial engine/runtime changes, before long handoffs, and before PR or
-# release boundaries. Parser changes invalidate card-data, but card-data is a
-# checkpoint resource, not a per-micro-edit throttle.
+# non-trivial engine/runtime changes, and before a release. Parser changes
+# invalidate card-data, but card-data is a checkpoint resource, not a
+# per-micro-edit throttle.
 if tilt get uiresource clippy >/dev/null 2>&1; then
   ./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data
 else
@@ -93,6 +93,8 @@ else
   (cd client && pnpm run type-check && pnpm lint)
 fi
 ```
+
+Opening or updating a PR is not by itself a reason for full verification: CI runs the full workspace suite on every PR push. Locally, run the checks the change's own risk calls for (see [engine-implementer Step 5](../engine-implementer/SKILL.md#step-5--verify-the-committed-candidate)). After merging `main` into a branch, re-run only the tests that cover conflicted files or behaviour the merge changed, plus `cargo fmt` and clippy; a clean merge needs nothing more before the push.
 
 After `tilt-wait.sh` returns non-zero, fetch details with `tilt logs <resource> --tail 50 --since 2m`. After direct cargo/pnpm failures, the output is already on stdout.
 
