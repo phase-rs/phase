@@ -4099,6 +4099,10 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
     if pending.object_id != spell_object {
         return false;
     }
+    let by_life = Some(symbols_paid_with_life(choices));
+    if let Some(counts) = casting_costs::life_counts_to_announce(state, player, pending, by_life) {
+        return !counts.is_empty();
+    }
     let Some(player_data) = state
         .players
         .iter()
@@ -29899,6 +29903,139 @@ pub(super) fn tap_cost_with_symbols_left_to_life(
     })
 }
 
+/// CR 107.4f: How many symbols `choices` pays with life.
+pub(super) fn symbols_paid_with_life(choices: &[crate::types::game_state::ShardChoice]) -> usize {
+    use crate::types::game_state::ShardChoice::PayLife;
+    let by_life = choices.iter().filter(|choice| matches!(choice, PayLife));
+    by_life.count()
+}
+
+/// CR 601.2b + CR 601.2f: The total cost of a spell with `by_life` of the Phyrexian symbols in
+/// its locked `cost` announced as life. The others are mana, and a minimum (Trinisphere) counts
+/// mana only.
+pub(super) fn total_with_life_announced(
+    state: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &ManaCost,
+    by_life: usize,
+) -> ManaCost {
+    let by_life = vec![crate::types::game_state::ShardChoice::PayLife; by_life];
+    let no_permission = crate::types::mana::LifePaymentColors::EMPTY;
+    let mut total = mana_payment::mana_cost_for_phyrexian_choices(cost, &by_life, no_permission);
+    if let ManaCost::Cost { shards, .. } = &mut total {
+        for shard in shards {
+            *shard = mana_payment::phyrexian_mana_equivalent(*shard).unwrap_or(*shard);
+        }
+    }
+    apply_cost_floor(state, player, spell_id, &mut total);
+    total
+}
+
+/// CR 601.2b + CR 601.2f: Where the Phyrexian symbols paid with life decide what a minimum
+/// (Trinisphere) adds to the total, how many the player has the life for. `None` elsewhere: life
+/// is then chosen during the payment. So it is with {X} (another path determines that total) and
+/// compleated (it counts the symbols paid with life in the payment).
+pub(crate) fn life_payments_under_minimum(
+    state: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &ManaCost,
+) -> Option<usize> {
+    let symbols = mana_payment::native_phyrexian_shards(cost).len();
+    let spell = state.objects.get(&spell_id).filter(|_| symbols > 0)?;
+    let least = total_with_life_announced(state, player, spell_id, cost, symbols);
+    let applies = spell.zone != Zone::Battlefield
+        && !casting_costs::cost_has_x(&spell.mana_cost)
+        && !spell.has_keyword(&Keyword::Compleated)
+        && least.mana_value() + symbols as u32 != cost.mana_value();
+    let affordable = super::life_costs::max_phyrexian_life_payments(state, player) as usize;
+    applies.then(|| symbols.min(affordable))
+}
+
+/// CR 601.2f-h: Where [`life_payments_under_minimum`] applies, how many Phyrexian symbols the
+/// player can announce to pay with life: every such number, the largest first, or only
+/// `announced`. Each is judged by its own total, with its life set aside.
+///
+/// The payment planner's "no" isn't always final: it leaves mana out that a player can make by
+/// hand (a second Krark-Clan Ironworks sacrifice). As for {X} ([`lowest_x_refusal_is_final`]),
+/// the cost before the announcement then decides.
+pub(super) fn life_counts_under_minimum<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &'a ManaCost,
+    announced: Option<usize>,
+    payable: impl Fn(&GameState, &ManaCost) -> bool + 'a,
+) -> Option<impl Iterator<Item = usize> + 'a> {
+    use super::mana_sources::{usable_mana_coverage, ManaCoverage};
+
+    let most = life_payments_under_minimum(state, player, spell_id, cost)?;
+    let is_payable = move |by_life: usize, total: &ManaCost| {
+        let life = PaymentReservation::life(2 * by_life as u32);
+        let mut scratch =
+            reserved_payment_state(state, player, &life).unwrap_or_else(|| state.clone());
+        // CR 601.2g: mana abilities can be activated before the payment.
+        scratch.waiting_for = WaitingFor::Priority { player };
+        super::layers::flush_layers(&mut scratch);
+        match life_after_auto_tap(&scratch, player, spell_id, total, &HashSet::new()) {
+            // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
+            Some(..0) if by_life > 0 => {
+                let mut damaging =
+                    super::mana_sources::activatable_mana_source_selections(&scratch, player);
+                damaging.retain(|source| {
+                    use super::mana_sources::ManaSourcePenalty as Penalty;
+                    matches!(
+                        source.penalty,
+                        Penalty::DealsDamageOnResolution { .. }
+                            | Penalty::PaysLifeOnActivation { .. }
+                    )
+                });
+                let damaging = damaging.iter().map(|source| source.source.object_id);
+                life_after_auto_tap(&scratch, player, spell_id, total, &damaging.collect())
+                    .is_some()
+            }
+            Some(_) => true,
+            None => payable(&scratch, total),
+        }
+    };
+    let may_pay_by_hand = std::cell::OnceCell::new();
+    let counts = (0..=most).rev();
+    let counts = counts.filter(move |by_life| announced.is_none_or(|only| only == *by_life));
+    Some(counts.filter(move |&by_life| {
+        // The cheaper question first.
+        *may_pay_by_hand.get_or_init(|| {
+            usable_mana_coverage(state, player, spell_id) == ManaCoverage::MayFallShort
+                && is_payable(0, cost)
+        }) || {
+            let total = total_with_life_announced(state, player, spell_id, cost, by_life);
+            is_payable(by_life, &total)
+        }
+    }))
+}
+
+/// The life total of `player` after auto-tap has made the mana for `cost` without the `excluded`
+/// sources, or `None` if it can't.
+pub(super) fn life_after_auto_tap(
+    state: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &ManaCost,
+    excluded: &HashSet<ObjectId>,
+) -> Option<i32> {
+    let mut tapped = state.clone();
+    let spell_meta = build_spell_meta(state, player, spell_id);
+    can_pay_mana_cost_after_auto_tap_with_context_in_place(
+        &mut tapped,
+        player,
+        Some(spell_id),
+        cost,
+        spell_meta.as_ref().map(PaymentContext::Spell).as_ref(),
+        excluded,
+    )
+    .then(|| super::players::team_life_total(&tapped, player))
+}
+
 fn auto_tap_probe(
     state: &GameState,
     player: PlayerId,
@@ -30827,6 +30964,29 @@ pub(super) fn can_feasibly_pay_mana_cost_with_options(
 }
 
 fn feasibly_payable_without_x(
+    state: &GameState,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    cost: &crate::types::mana::ManaCost,
+    probe: Option<&PriorityCastProbe>,
+    paused: PausedManaPayment,
+    capacity_use: super::mana_sources::CapacityUse,
+) -> bool {
+    let payable = |state: &GameState, cost: &ManaCost, probe| {
+        payable_by_auto_tap_or_by_hand(state, player, source_id, cost, probe, paused, capacity_use)
+    };
+    let counts = source_id.and_then(|sid| {
+        let payable = move |scratch: &GameState, total: &ManaCost| payable(scratch, total, None);
+        life_counts_under_minimum(state, player, sid, cost, None, payable)
+    });
+    match counts {
+        Some(mut counts) => counts.next().is_some(),
+        None => payable(state, cost, probe),
+    }
+}
+
+/// [`feasibly_payable_without_x`] for `cost` as it is.
+fn payable_by_auto_tap_or_by_hand(
     state: &GameState,
     player: PlayerId,
     source_id: Option<ObjectId>,
@@ -31810,7 +31970,7 @@ pub(super) enum ManaCostPayment<T> {
 /// CR 107.4f + CR 118.3b + CR 119.4 + CR 616.1: Pay the selected life
 /// components in order and return the suffix that remains after either kind of
 /// replacement pause. The caller owns the surrounding mana-payment root.
-fn pay_life_components(
+pub(super) fn pay_life_components(
     state: &mut GameState,
     player: PlayerId,
     amounts: &[u32],

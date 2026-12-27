@@ -21546,6 +21546,12 @@ pub(super) fn pay_and_push_with_lock(
     };
     let cost = &locked_cost;
 
+    let mut pending = probe;
+    pending.cost.clone_from(cost);
+    if let Some(waiting_for) = announce_life_under_minimum(state, player, &pending, events) {
+        return waiting_for;
+    }
+
     // CR 702.180a/b: Harmonize — offer optional creature tap to reduce generic mana cost.
     // CR 601.2b: Creature chosen and tapped as part of cost payment step.
     // CR 302.6: Summoning sickness does not restrict tapping for costs.
@@ -21611,6 +21617,136 @@ pub(super) fn pay_and_push_with_lock(
         lock,
         events,
     )
+}
+
+/// CR 601.2b + CR 601.2f: A minimum (Trinisphere) counts mana only, so the player announces which
+/// Phyrexian symbols life pays before the total of `pending` is determined. `None` where life is
+/// chosen during the payment.
+fn announce_life_under_minimum(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> Option<Result<WaitingFor, EngineError>> {
+    let counts = with_payment_root(state, Some(pending), |state| {
+        life_counts_to_announce(state, player, pending, None)
+    })?;
+    if counts.is_empty() {
+        let refused = EngineError::ActionNotAllowed("Cannot pay mana cost".to_string());
+        return Some(Err(refused));
+    }
+    if counts == [0] {
+        let pending = pending.clone();
+        return Some(pay_with_life_announced(state, player, pending, 0, events));
+    }
+    // The symbols are all the same, so the first ones are those that life pays.
+    let mut shards = mana_payment::native_phyrexian_announcement_options(&pending.cost);
+    for (nth, shard) in shards.iter_mut().enumerate() {
+        use crate::types::game_state::ShardOptions;
+        shard.options = if counts.iter().all(|&count| count > nth) {
+            ShardOptions::LifeOnly
+        } else if counts.iter().any(|&count| count > nth) {
+            ShardOptions::ManaOrLife
+        } else {
+            ShardOptions::ManaOnly
+        };
+    }
+    state.pending_cast = Some(Box::new(pending.clone()));
+    Some(Ok(WaitingFor::PhyrexianPayment {
+        player,
+        spell_object: pending.object_id,
+        shards,
+    }))
+}
+
+/// [`super::casting::life_counts_under_minimum`] for `pending`, whose cost is locked.
+pub(super) fn life_counts_to_announce(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    announced: Option<usize>,
+) -> Option<Vec<usize>> {
+    let (spell_id, variant) = (pending.object_id, pending.casting_variant);
+    let payable = |scratch: &GameState, total: &ManaCost| {
+        let tap_payment = available_tap_payment(scratch, player, spell_id, variant);
+        payment_planner_accepts(scratch, player, pending, total, tap_payment)
+    };
+    let cost = &pending.cost;
+    super::casting::life_counts_under_minimum(state, player, spell_id, cost, announced, payable)
+        .map(Iterator::collect)
+}
+
+/// Whether [`announce_life_under_minimum`] asks the prompt that `pending` is paused at.
+pub(super) fn announces_life_under_minimum(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> bool {
+    let (spell_id, cost) = (pending.object_id, &pending.cost);
+    super::casting::life_payments_under_minimum(state, player, spell_id, cost).is_some()
+}
+
+/// CR 601.2f-h: Continue the cast whose player has announced to pay `by_life` Phyrexian symbols
+/// with life. That life is paid, and the total is mana.
+fn pay_with_life_announced(
+    state: &mut GameState,
+    player: PlayerId,
+    mut pending: PendingCast,
+    by_life: usize,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let spell_id = pending.object_id;
+    pending.cost =
+        super::casting::total_with_life_announced(state, player, spell_id, &pending.cost, by_life);
+    // The total is final: nothing recomputes it from the cost with its Phyrexian symbols.
+    pending.base_cost = None;
+    pending.accepted_cost_reductions.clear();
+    let resume_at_resolution_depth = state.resolution_stack.len();
+    if let Some(remaining_life_payments) = super::casting::pay_life_components(
+        state,
+        player,
+        &vec![2; by_life],
+        events,
+        super::life_costs::pay_life_as_cast_or_activation_cost,
+    )? {
+        state.pending_deferred_life_cost_resume =
+            Some(crate::types::game_state::DeferredLifeCostResume::Cast {
+                player,
+                pending: Some(Box::new(pending)),
+                remaining_life_payments,
+                resume_at_resolution_depth,
+            });
+        return Ok(state.waiting_for.clone());
+    }
+    if pending.payment_mode == CastPaymentMode::Auto {
+        let (cost, none) = (&pending.cost, HashSet::new());
+        let life = super::players::team_life_total(state, player);
+        match super::casting::life_after_auto_tap(state, player, spell_id, cost, &none) {
+            // Auto-tap would take the player's last life, or finds no way: the player taps.
+            Some(left) if by_life > 0 && left <= 0 && left < life => {
+                pending.payment_mode = CastPaymentMode::Manual;
+            }
+            None if !super::casting::can_feasibly_pay_mana_cost(
+                state,
+                player,
+                Some(spell_id),
+                cost,
+            ) =>
+            {
+                pending.payment_mode = CastPaymentMode::Manual;
+            }
+            // The offer chose the mode for less mana than the minimum. A source that is
+            // sacrificed may be needed now, and the player chooses that one.
+            _ if by_life > 0 => {
+                let sources = mana_sources::activatable_mana_source_selections(state, player);
+                pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
+                    state, player, spell_id, cost, &sources,
+                );
+            }
+            _ => {}
+        }
+    }
+    finish_pending_cost_or_cast(state, player, pending, events)
 }
 
 /// Classifies the payment mode from effective keywords and eligible resources.
@@ -28649,17 +28785,25 @@ fn finalize_mana_payment_with_resume(
             ) {
                 return Ok(waiting);
             }
-        } else if let Some(waiting) = maybe_pause_for_phyrexian_choice(
-            state,
-            player,
-            source_id,
-            &mana_cost,
-            events,
-            None,
-            &HashSet::new(),
-            Some(&mana_resume),
-        ) {
-            return Ok(waiting);
+        } else {
+            // CR 601.2f-g: The total is determined before the mana window opens. Here a sacrifice
+            // for casualty has opened it early, so Trinisphere tapped in it no longer counts.
+            let pending = pending_ref.clone();
+            if let Some(waiting) = announce_life_under_minimum(state, player, &pending, events) {
+                return waiting;
+            }
+            if let Some(waiting) = maybe_pause_for_phyrexian_choice(
+                state,
+                player,
+                source_id,
+                &mana_cost,
+                events,
+                None,
+                &HashSet::new(),
+                Some(&mana_resume),
+            ) {
+                return Ok(waiting);
+            }
         }
     }
 
@@ -29262,6 +29406,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
         .take()
         .ok_or_else(|| EngineError::InvalidAction("No pending cast to finalize".to_string()))?;
     ensure_pending_spell_announcement_is_live(state, &pending)?;
+    if announces_life_under_minimum(state, player, &pending) {
+        let by_life = super::casting::symbols_paid_with_life(phyrexian_choices);
+        return pay_with_life_announced(state, player, *pending, by_life, events);
+    }
     let resumed_prepaid_actual_mana_spent = pending.prepaid_actual_mana_spent.take();
     let mut pending_for_restore = pending.clone();
     // CR 107.4f + CR 601.2h: a manually paid activation's choices are its

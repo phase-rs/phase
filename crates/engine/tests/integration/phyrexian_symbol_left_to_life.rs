@@ -12,9 +12,10 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
+use engine::types::game_state::ManaChoice;
 use engine::types::game_state::{ShardChoice, ShardOptions, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaSourcePenalty;
+use engine::types::mana::{ManaCost, ManaCostShard, ManaSourcePenalty, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
@@ -22,7 +23,7 @@ use engine::types::TargetRef;
 use crate::support::shared_card_db;
 
 use ShardChoice::{PayLife, PayMana};
-use ShardOptions::{LifeOnly, ManaOrLife};
+use ShardOptions::{LifeOnly, ManaOnly, ManaOrLife};
 
 struct Board {
     runner: GameRunner,
@@ -139,9 +140,17 @@ impl Board {
         self.runner.act(offer).expect("the offer is legal");
         for _ in 0..3 {
             let answer = match &self.runner.state().waiting_for {
-                WaitingFor::TargetSelection { player: P0, .. } => GameAction::ChooseTarget {
-                    target: Some(TargetRef::Object(self.creature)),
-                },
+                WaitingFor::TargetSelection { player: P0, .. } => {
+                    let targets = legal_actions(self.runner.state());
+                    let creature = GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(self.creature)),
+                    };
+                    if targets.contains(&creature) {
+                        creature
+                    } else {
+                        targets.into_iter().next().expect("the spell has a target")
+                    }
+                }
                 WaitingFor::PayCost {
                     player: P0,
                     choices,
@@ -543,6 +552,430 @@ fn the_last_resort_does_not_undercut_trinisphere() {
     let mut metamorph = board("Phyrexian Metamorph", &sources, 20);
     assert_eq!(metamorph.cast(&[LifeOnly], &[PayLife]), 2);
     assert_eq!(metamorph.mana_spent(), 3);
+}
+
+/// Casts the offered spell, announces `choices` at a prompt that shows `options`, and finishes
+/// the payment. Returns the mana spent and the life lost.
+fn cast_beside_trinisphere(
+    board: &mut Board,
+    options: &[ShardOptions],
+    choices: &[ShardChoice],
+) -> (u32, i32) {
+    let life = board.cast(options, choices);
+    (board.mana_spent(), life)
+}
+
+#[test]
+fn trinisphere_counts_only_mana() {
+    // The player announces life for a symbol first, then the total is determined, and it is
+    // three mana at least (CR 601.2b, CR 601.2f).
+    for (spell, symbols) in [("Dismember", 2), ("Gitaxian Probe", 1), ("Gut Shot", 1)] {
+        let mut permanents = vec!["Trinisphere"];
+        for _ in 0..3 {
+            assert!(board(spell, &permanents, 20).offer().is_none(), "{spell}");
+            permanents.push("Wastes");
+        }
+        let mut board = board(spell, &permanents, 20);
+        let paid = cast_beside_trinisphere(
+            &mut board,
+            &vec![LifeOnly; symbols],
+            &vec![PayLife; symbols],
+        );
+        assert_eq!(paid, (3, 2 * symbols as i32), "{spell}");
+    }
+}
+
+#[test]
+fn a_symbol_beside_trinisphere_can_be_paid_with_mana() {
+    let sources = ["Trinisphere", "Island", "Wastes", "Wastes"];
+    for (choice, life) in [(PayMana, 0), (PayLife, 2)] {
+        let mut probe = board("Gitaxian Probe", &sources, 20);
+        let paid = cast_beside_trinisphere(&mut probe, &[ManaOrLife], &[choice]);
+        assert_eq!(paid, (3, life));
+    }
+    // At 1 life there is nothing to ask.
+    let mut probe = board("Gitaxian Probe", &sources, 1);
+    probe.runner.act(probe.offer().unwrap()).unwrap();
+    let target = legal_actions(probe.runner.state()).swap_remove(0);
+    probe.answer(target);
+    assert_eq!(probe.mana_spent(), 3);
+    // With one black source, one symbol of Dismember at least is paid with life. At 3 life, the
+    // other one is not.
+    let sources = ["Trinisphere", "Swamp", "Wastes", "Wastes"];
+    for (life, options, choices) in [
+        (3, [LifeOnly, ManaOnly], [PayLife, PayMana]),
+        (20, [LifeOnly, ManaOrLife], [PayLife, PayMana]),
+        (20, [LifeOnly, ManaOrLife], [PayLife, PayLife]),
+    ] {
+        let mut dismember = board("Dismember", &sources, life);
+        let paid = cast_beside_trinisphere(&mut dismember, &options, &choices);
+        let by_life = choices.iter().filter(|choice| matches!(choice, PayLife));
+        assert_eq!(paid, (3, 2 * by_life.count() as i32));
+    }
+    // An announcement that the Swamp can't pay for is refused.
+    let mut dismember = board("Dismember", &sources, 20);
+    dismember.cast_to_prompt(&[LifeOnly, ManaOrLife]);
+    let only_mana = GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayMana, PayMana],
+    };
+    assert!(dismember.runner.act(only_mana).is_err());
+    let sources = ["Trinisphere", "Wastes", "Wastes", "Wastes"];
+    assert!(board("Dismember", &sources, 3).offer().is_none());
+    // A total that is higher anyway: Sphere of Resistance makes it {2}{B/P}{B/P}.
+    let sources = ["Trinisphere", "Sphere of Resistance", "Wastes", "Wastes"];
+    assert!(board("Dismember", &sources, 20).offer().is_none());
+    let sources = [&sources[..], &["Swamp"]].concat();
+    let mut dismember = board("Dismember", &sources, 20);
+    let paid =
+        cast_beside_trinisphere(&mut dismember, &[LifeOnly, ManaOrLife], &[PayLife, PayMana]);
+    assert_eq!(paid, (3, 2));
+}
+
+#[test]
+fn a_source_that_is_sacrificed_beside_trinisphere_is_the_players_choice() {
+    let sources = ["Trinisphere", "Lotus Petal", "Wastes", "Wastes"];
+    let mut probe = board("Gitaxian Probe", &sources, 20);
+    probe.cast_to_prompt(&[ManaOrLife]);
+    probe.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife],
+    });
+    assert!(matches!(
+        probe.runner.state().waiting_for,
+        WaitingFor::ManaSourceSelection { player: P0, .. }
+    ));
+    assert_eq!(probe.count(Zone::Battlefield, "Lotus Petal"), 1);
+    assert_eq!(probe.runner.life(P0), 18);
+}
+
+#[test]
+fn a_source_that_deals_damage_does_not_take_the_announced_life() {
+    // Ancient Tomb deals 2 damage, and life for both symbols is 4.
+    let sources = ["Trinisphere", "Ancient Tomb", "Wastes"];
+    assert!(board("Dismember", &sources, 5).offer().is_none());
+    let (options, choices) = ([LifeOnly, LifeOnly], [PayLife, PayLife]);
+    let mut dismember = board("Dismember", &sources, 7);
+    let paid = cast_beside_trinisphere(&mut dismember, &options, &choices);
+    assert_eq!(paid, (3, 6));
+    // With three other lands, the player chooses the lands where auto-tap would take the
+    // announced life (at 5 life) or the last life (at 6).
+    let sources = ["Trinisphere", "Ancient Tomb", "Forest", "Forest", "Forest"];
+    for life in [5, 6] {
+        let mut dismember = board("Dismember", &sources, life);
+        let before = dismember.resources();
+        for canceled in [true, false] {
+            dismember.cast_to_prompt(&options);
+            dismember.answer(GameAction::SubmitPhyrexianChoices {
+                choices: choices.to_vec(),
+            });
+            assert_eq!(dismember.runner.life(P0), life - 4);
+            if canceled {
+                dismember.answer(GameAction::CancelCast);
+                assert_eq!(dismember.resources(), before);
+            }
+        }
+        for _ in 0..3 {
+            dismember.tap_for_mana("Forest");
+        }
+        dismember.answer(GameAction::PassPriority);
+        assert_eq!(dismember.mana_spent(), 3);
+        assert_eq!(dismember.runner.life(P0), life - 4);
+    }
+}
+
+#[test]
+fn a_source_that_needs_mana_can_pay_beside_trinisphere() {
+    // Prismatic Lens: "{1}, {T}: Add one mana of any color." At 3 life, one symbol of Dismember
+    // has to be paid with mana, and only the Lens makes black.
+    let sources = [
+        "Trinisphere",
+        "Prismatic Lens",
+        "Island",
+        "Island",
+        "Wastes",
+    ];
+    let dismember = board("Dismember", &sources, 3);
+    assert_eq!(dismember.least_life(), Some(2));
+    assert!(board("Dismember", &sources[..3], 3).offer().is_none());
+    // The same after the player is asked: the Lens makes red for Gut Shot's symbol.
+    let sources = ["Trinisphere", "Prismatic Lens", "Forest", "Sol Ring"];
+    assert_eq!(board("Gut Shot", &sources, 20).least_life(), Some(0));
+    // Krark-Clan Ironworks: "Sacrifice an artifact: Add {C}{C}." Auto-tap doesn't use it.
+    let sources = ["Trinisphere", "Krark-Clan Ironworks", "Dimir Aqueduct"];
+    assert_eq!(board("Dismember", &sources, 3).least_life(), Some(2));
+}
+
+#[test]
+fn the_player_taps_by_hand_where_auto_tap_wastes_mana() {
+    // Celestial Prism: "{2}, {T}: Add one mana of any color." Auto-tap uses it for {2}{R} and
+    // comes up short. Birds of Paradise, Forest and Prismatic Lens pay.
+    let sources = [
+        "Trinisphere",
+        "Birds of Paradise",
+        "Celestial Prism",
+        "Forest",
+        "Prismatic Lens",
+    ];
+    let mut shot = board("Gut Shot", &sources, 20);
+    shot.cast_to_prompt(&[ManaOrLife]);
+    shot.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayMana],
+    });
+    let mut answer = |matches: fn(&GameAction) -> bool| {
+        let mut answers = legal_actions(shot.runner.state()).into_iter();
+        let answer = answers.find(&matches);
+        shot.answer(answer.expect("the answer is offered"));
+    };
+    answer(|answer| matches!(answer, GameAction::ActivateAbility { .. }));
+    answer(|answer| {
+        let red = ManaChoice::SingleColor(ManaType::Red);
+        matches!(answer, GameAction::ChooseManaColor { choice, .. } if *choice == red)
+    });
+    answer(|answer| matches!(answer, GameAction::PassPriority));
+    assert_eq!((shot.mana_spent(), shot.runner.life(P0)), (3, 20));
+}
+
+#[test]
+fn mana_made_by_hand_pays_beside_trinisphere() {
+    // The payment planner misses these payments: Ironworks sacrifices Memnite, one of that mana
+    // pays for Prophetic Prism's blue, and Ironworks sacrifices the Prism.
+    let (ironworks, altar) = ("Krark-Clan Ironworks", "Ashnod's Altar");
+    let (memnite, shores) = ("Memnite", "Unknown Shores");
+    for sources in [
+        &["Trinisphere", ironworks, memnite, "Prophetic Prism"][..],
+        &["Trinisphere", ironworks, memnite, shores],
+        &["Trinisphere", altar, memnite, memnite, shores],
+    ] {
+        let probe = board("Gitaxian Probe", sources, 20);
+        assert_eq!(probe.least_life(), Some(0), "{sources:?}");
+    }
+    // Terrarion: "{2}, {T}, Sacrifice this artifact: Add two mana in any combination of colors."
+    let sources = ["Trinisphere", "Terrarion", "Wastes", "Wastes", "Wastes"];
+    assert_eq!(board("Dismember", &sources, 3).least_life(), Some(0));
+    assert!(board("Dismember", &sources[..3], 3).offer().is_none());
+}
+
+#[test]
+fn a_spell_that_trinisphere_makes_unpayable_is_not_offered() {
+    // Phyrexian Metamorph costs {1}{U/P} beside two Helms of Awakening, so two mana and 2 life
+    // would pay without Trinisphere. Skirge Familiar ("Discard a card: Add {B}.") has no card
+    // to discard once the only one is being cast.
+    let helm = "Helm of Awakening";
+    let sources = [helm, helm, "Skirge Familiar", "Wastes", "Wastes"];
+    assert!(board("Phyrexian Metamorph", &sources, 20).offer().is_some());
+    let sources = [&["Trinisphere"], &sources[..]].concat();
+    assert!(board("Phyrexian Metamorph", &sources, 20).offer().is_none());
+}
+
+#[test]
+fn trinisphere_tapped_for_the_spell_still_counts() {
+    // Urza, Lord High Artificer: "Tap an untapped artifact you control: Add {U}." Trinisphere
+    // stops when it is tapped, but the total was determined before that (CR 601.2f).
+    let sources = [
+        "Trinisphere",
+        "Urza, Lord High Artificer",
+        "Forest",
+        "Forest",
+    ];
+    assert!(board("Gitaxian Probe", &sources[..3], 20).offer().is_none());
+    let mut probe = board("Gitaxian Probe", &sources, 20);
+    probe.cast_to_prompt(&[ManaOrLife]);
+    probe.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife],
+    });
+    let tap = legal_actions(probe.runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::ActivateAbility { .. }));
+    probe.answer(tap.expect("Urza's ability can be activated"));
+    if let WaitingFor::PayCost { choices, .. } = &probe.runner.state().waiting_for {
+        let cards = choices.clone();
+        probe.answer(GameAction::SelectCards { cards });
+    }
+    let state = probe.runner.state();
+    let tapped = |name| state.objects.values().any(|o| o.name == name && o.tapped);
+    assert!(tapped("Trinisphere"));
+    probe.answer(GameAction::PassPriority);
+    assert_eq!((probe.mana_spent(), probe.runner.life(P0)), (3, 18));
+}
+
+#[test]
+fn trinisphere_does_not_count_for_an_ability() {
+    // Birthing Pod: "{1}{G/P}, {T}, Sacrifice a creature: ..."
+    let sources = ["Trinisphere", "Birthing Pod", "Memnite", "Wastes"];
+    let mut runner = board("Dismember", &sources, 20).runner;
+    let activation = legal_actions(runner.state())
+        .into_iter()
+        .find(|action| matches!(action, GameAction::ActivateAbility { .. }));
+    runner
+        .act(activation.expect("Birthing Pod is offered"))
+        .expect("the offer is legal");
+    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        let answers = legal_actions(runner.state()).into_iter();
+        let mut answers = answers.filter(|answer| !matches!(answer, GameAction::CancelCast));
+        let answer = answers.next().expect("the activation can be completed");
+        runner.act(answer).expect("the answer is legal");
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.life(P0), 18);
+}
+
+/// P0's main phase with `permanents` and a spell in hand that `add_spell` makes, for cards that
+/// aren't in the fixture.
+fn board_with(permanents: &[&str], add_spell: impl FnOnce(&mut GameScenario) -> ObjectId) -> Board {
+    let db = shared_card_db().expect("the card fixture is committed");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain).with_life(P0, 20);
+    for name in permanents {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    let spell = add_spell(&mut scenario);
+    Board {
+        runner: scenario.build(),
+        spell,
+        creature: spell,
+    }
+}
+
+#[test]
+fn a_cost_reduction_that_costs_life_is_applied_once_beside_trinisphere() {
+    // Defiler of Instinct: "As an additional cost to cast red permanent spells, you may pay
+    // 2 life. Those spells cost {R} less to cast if you paid life this way." With three Helms of
+    // Awakening, Moltensteel Dragon ({4}{R/P}{R/P}) costs {1}{R/P}, and Trinisphere adds {1}.
+    let helm = "Helm of Awakening";
+    let mut sources = vec!["Trinisphere", "Defiler of Instinct", helm, helm, helm];
+    sources.extend(["Mountain"; 3]);
+    let mut dragon = board_with(&sources, |scenario| {
+        let mut dragon = scenario.add_creature_to_hand(P0, "Moltensteel Dragon", 4, 4);
+        dragon.with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::PhyrexianRed; 2],
+            generic: 4,
+        });
+        dragon.as_artifact_creature().id()
+    });
+    dragon.runner.act(dragon.offer().unwrap()).unwrap();
+    assert!(matches!(
+        dragon.runner.state().waiting_for,
+        WaitingFor::DefilerPayment { player: P0, .. }
+    ));
+    dragon.answer(GameAction::DecideOptionalCost { index: 0 });
+    dragon.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayMana],
+    });
+    assert_eq!((dragon.mana_spent(), dragon.runner.life(P0)), (3, 18));
+}
+
+#[test]
+fn a_spell_with_x_can_be_cast_beside_trinisphere() {
+    // Corrosive Gale costs {X}{G/P}: X is chosen first, and 3 mana pay for X = 3.
+    let text = "Corrosive Gale deals X damage to each creature with flying.";
+    let sources = ["Trinisphere", "Wastes", "Wastes", "Wastes"];
+    let gale = board_with(&sources, |scenario| {
+        let mut gale = scenario.add_spell_to_hand_from_oracle(P0, "Corrosive Gale", false, text);
+        gale.with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::PhyrexianGreen],
+            generic: 0,
+        });
+        gale.id()
+    });
+    assert_eq!(gale.least_life(), Some(2));
+}
+
+#[test]
+fn compleated_counts_the_symbol_beside_trinisphere() {
+    // Tamiyo, Compleated Sage costs {2}{G}{G/U/P}{U}, and {2} less here. "If life was paid, this
+    // planeswalker enters with two fewer loyalty counters."
+    let helm = "Helm of Awakening";
+    let sources = ["Trinisphere", helm, helm, "Forest", "Island"];
+    let mut tamiyo = board("Tamiyo, Compleated Sage", &sources, 20);
+    assert_eq!(tamiyo.cast(&[LifeOnly], &[PayLife]), 2);
+    let spell = &tamiyo.runner.state().objects[&tamiyo.spell];
+    assert_eq!(spell.phyrexian_life_paid, 1);
+}
+
+#[test]
+fn a_spell_with_casualty_costs_three_mana_beside_trinisphere() {
+    // Silverquill, the Disputant: "Each instant and sorcery spell you cast has casualty 1."
+    // The mana window is open once the creature is chosen, before the total is determined.
+    let silverquill = "Silverquill, the Disputant";
+    let sources = ["Trinisphere", silverquill, "Ancient Tomb", "Unknown Shores"];
+    let mut probe = board("Gitaxian Probe", &sources, 20);
+    probe.runner.act(probe.offer().unwrap()).unwrap();
+    while !matches!(
+        probe.runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ) {
+        // The first answers pay for casualty with Silverquill and choose a target.
+        let mut answers = legal_actions(probe.runner.state());
+        answers.retain(|answer| !matches!(answer, GameAction::CancelCast));
+        probe.answer(answers.swap_remove(0));
+    }
+    assert_eq!(probe.count(Zone::Battlefield, silverquill), 1);
+    probe.tap_for_mana("Ancient Tomb");
+    // "{1}, {T}: Add one mana of any color." leaves two mana, and that isn't enough.
+    let mut two_mana = GameRunner::from_state(probe.runner.state().clone());
+    let (.., grouped) = legal_actions_full(two_mana.state());
+    let blue = grouped.into_values().flatten().find(|action| {
+        matches!(action, GameAction::TapLandForMana { selection, .. }
+            if selection.mana_type == ManaType::Blue)
+    });
+    let blue = blue.expect("Unknown Shores makes blue mana");
+    two_mana.act(blue).expect("the tap is legal");
+    assert_eq!(two_mana.state().players[0].mana_pool.total(), 2);
+    assert!(two_mana.act(GameAction::PassPriority).is_err());
+    probe.answer(GameAction::PassPriority);
+    probe.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife],
+    });
+    probe.answer(GameAction::PassPriority);
+    assert_eq!((probe.mana_spent(), probe.runner.life(P0)), (3, 16));
+}
+
+#[test]
+fn life_instead_of_black_mana_counts_for_trinisphere() {
+    // K'rrik, Son of Yawgmoth: "For each {B} in a cost, you may pay 2 life rather than pay
+    // that mana." The {B} stays in the total: announced as mana, the symbols of Dismember make
+    // it three mana, and life can still pay two of them.
+    let sources = ["Trinisphere", "K'rrik, Son of Yawgmoth", "Wastes"];
+    let dismember = board("Dismember", &sources, 20);
+    assert_eq!(dismember.least_life(), Some(4));
+}
+
+#[test]
+fn a_black_symbol_added_to_the_cost_is_not_announced() {
+    // Derelor makes Dismember cost {1}{B}{B/P}{B/P}. K'rrik lets life pay that {B} as well, but
+    // the announcement is about the two printed symbols.
+    let krrik = "K'rrik, Son of Yawgmoth";
+    let sources = ["Trinisphere", krrik, "Swamp", "Swamp", "Swamp"];
+    for (choices, life) in [([PayLife, PayMana], 2), ([PayLife, PayLife], 4)] {
+        let mut dismember = board_with(&sources, |scenario| {
+            let text = "Black spells you cast cost {B} more to cast.";
+            scenario.add_creature_from_oracle(P0, "Derelor", 4, 4, text);
+            let db = shared_card_db().expect("the card fixture is committed");
+            scenario.add_real_card(P0, "Dismember", Zone::Hand, db)
+        });
+        dismember.cast_to_prompt(&[ManaOrLife, ManaOrLife]);
+        dismember.answer(GameAction::SubmitPhyrexianChoices {
+            choices: choices.to_vec(),
+        });
+        // K'rrik asks about the ordinary {B} during the payment.
+        while let WaitingFor::PhyrexianPayment { shards, .. } =
+            &dismember.runner.state().waiting_for
+        {
+            let choices = vec![PayMana; shards.len()];
+            dismember.answer(GameAction::SubmitPhyrexianChoices { choices });
+        }
+        let paid = (dismember.mana_spent(), 20 - dismember.runner.life(P0));
+        assert_eq!(paid, (3, life));
+    }
+}
+
+#[test]
+fn artifacts_tapped_for_a_spell_count_for_trinisphere() {
+    // Inspiring Statuary gives Dismember improvise: each artifact tapped pays for {1}.
+    let sources = ["Trinisphere", "Inspiring Statuary", "Memnite"];
+    let dismember = board("Dismember", &sources, 20);
+    assert_eq!(dismember.least_life(), Some(4));
+    let dismember = board("Dismember", &sources[..2], 20);
+    assert!(dismember.offer().is_none());
 }
 
 #[test]
