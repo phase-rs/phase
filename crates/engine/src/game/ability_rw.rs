@@ -2118,6 +2118,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::ActivatedAbilityIsNonMana
         | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
         // Both first-time siblings are terminal here: neither carries a legacy
         // player-filter/quantity ref, so the D5 legacy-batch-prompt flag is
         // identical either way (the read-vs-no-read divergence is only in
@@ -8142,6 +8143,9 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         | TriggerCondition::ActivatedAbilityIsNonMana
         | TriggerCondition::LoyaltyCountersRemovedAtLeast { minimum: _ }
         | TriggerCondition::FirstTimeObjectTappedThisTurn
+        // CR 508.1f: the triggering event's recorded origin is fixed and nothing
+        // writes it.
+        | TriggerCondition::TappedByAttackDeclaration
         | TriggerCondition::WasType { .. }
         | TriggerCondition::AttackedThisTurn
         | TriggerCondition::FirstCombatPhaseOfTurn

@@ -73839,6 +73839,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     description: None,
                     source_name: String::new(),
@@ -77489,6 +77490,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     player: None,
                     caused_by: None,
                     incarnation: Some(named),
+                    origin: None,
                 }),
             );
             state
@@ -78476,6 +78478,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(incarnation),
+                origin: None,
             };
             let context = ResolvingTriggerContext {
                 event: kind.is_multiple_of(2).then(|| tapped.clone()),
@@ -78780,6 +78783,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -78855,6 +78859,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             None,
         ));

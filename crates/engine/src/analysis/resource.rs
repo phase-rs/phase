@@ -27528,6 +27528,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: None,
         });
         state.deferred_triggers.projection_mut().clear();
         state

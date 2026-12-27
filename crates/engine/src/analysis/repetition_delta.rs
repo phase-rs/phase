@@ -6997,6 +6997,7 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 caused_by,
                 incarnation,
+                origin: _,
             } => {
                 if let Some(incarnation) = incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));

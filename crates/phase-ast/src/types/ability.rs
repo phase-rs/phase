@@ -45230,6 +45230,11 @@ pub enum TriggerCondition {
     /// resolution-time re-check stay correct.
     FirstTimeObjectTappedThisTurn,
 
+    /// CR 508.1f + CR 603.4: True iff the triggering event is a tap recorded as
+    /// part of declaring the permanent as an attacker ("if it's being declared
+    /// as an attacker"; the printed "isn't" form is `Not` around this leaf).
+    TappedByAttackDeclaration,
+
     /// CR 122.1 + CR 603.4: True iff the triggering object (the permanent that
     /// received one or more counters) has had counters put on it exactly once so
     /// far this turn — i.e. this is the first time. Read from
@@ -45703,6 +45708,11 @@ pub enum TriggerConditionAnchor<'a> {
     /// so `TriggerCondition::Not` cannot invert missing combat or target context
     /// into a firing trigger.
     SameAttackTargetCoAttacker,
+    /// CR 508.1f + CR 603.4: a tap event that records why the permanent became
+    /// tapped. Without that record the leaf is unanswerable (never false), so
+    /// `TriggerCondition::Not` cannot invert a missing record into a firing
+    /// trigger.
+    RecordedTapOrigin,
 }
 
 impl TriggerCondition {
@@ -45770,6 +45780,7 @@ impl TriggerCondition {
             | TriggerCondition::DealtDamageBySourceThisTurn
             | TriggerCondition::DealtDamageThisTurnBySource { .. }
             | TriggerCondition::FirstTimeObjectTappedThisTurn
+            | TriggerCondition::TappedByAttackDeclaration
             | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
             | TriggerCondition::WasType { .. }
             | TriggerCondition::LifeTotalGE { .. }
@@ -45843,7 +45854,7 @@ impl TriggerCondition {
     /// CR 603.4: the anchor this leaf needs resolved before it is answerable,
     /// when it needs one at all.
     ///
-    /// Five anchor kinds exist. A designation leaf (CR 109.4) tests a player's
+    /// A designation leaf (CR 109.4) tests a player's
     /// designation, so it needs its [`PlayerScope`] resolved. A combat-role
     /// identity leaf (CR 508.5) compares two scopes, so it needs both resolved.
     /// A self-linked leaf (CR 607.1c) reads this triggered ability's own
@@ -45851,7 +45862,9 @@ impl TriggerCondition {
     /// A loyalty-removal threshold leaf (CR 603.4) requires the exact loyalty
     /// activation event and its completed payment result. A same-attack-target
     /// co-attacker leaf (CR 506.6 + CR 508.1b) requires active combat and a
-    /// resolvable `AttackTarget` for the excluded attacking creature.
+    /// resolvable `AttackTarget` for the excluded attacking creature. A
+    /// tap-origin leaf (CR 508.1f) requires a tap event that recorded why the
+    /// permanent became tapped.
     ///
     /// Exhaustive by design — there is deliberately no wildcard arm. This is
     /// the guard that makes the polarity boundary gate in `game::triggers`
@@ -45882,6 +45895,9 @@ impl TriggerCondition {
                 scope: CoAttackerScope::SameAttackTarget,
                 ..
             } => Some(TriggerConditionAnchor::SameAttackTargetCoAttacker),
+            TriggerCondition::TappedByAttackDeclaration => {
+                Some(TriggerConditionAnchor::RecordedTapOrigin)
+            }
             TriggerCondition::GainedLife { .. }
             | TriggerCondition::LostLife
             | TriggerCondition::Descended
@@ -59657,6 +59673,19 @@ mod monarch_subject_axis_tests {
                 minimum: 1,
                 filter: None,
                 scope: CoAttackerScope::Any,
+            }
+            .evaluation_anchor(),
+            None
+        );
+        // CR 508.1f: the tap-origin leaf needs a recorded origin; the `Not` that
+        // negates it is a combinator, not a leaf.
+        assert_eq!(
+            TriggerCondition::TappedByAttackDeclaration.evaluation_anchor(),
+            Some(TriggerConditionAnchor::RecordedTapOrigin)
+        );
+        assert_eq!(
+            TriggerCondition::Not {
+                condition: Box::new(TriggerCondition::TappedByAttackDeclaration),
             }
             .evaluation_anchor(),
             None
