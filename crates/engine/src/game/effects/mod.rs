@@ -24415,6 +24415,11 @@ fn optional_instruction_is_infeasible(
             search_outside_game::optional_search_is_infeasible(state, ability)
         }
         Effect::PutSticker { .. } => stickers::optional_is_infeasible(state, ability),
+        // CR 608.2d + CR 400.7: "you may exile one of them" is impossible once none
+        // of them can be found.
+        effect if choose_from_zone::chooses_from_parent_targets(effect) => {
+            !choose_from_zone::zone_choice_has_candidates(state, ability)
+        }
         Effect::PutChosenCounter {
             target,
             target_condition,
@@ -35152,6 +35157,9 @@ fn resolve_chain_body(
                 // declines automatically rather than falling through to `resolve_effect`.
                 | Effect::SearchOutsideGame { .. }
         ))
+        // CR 118.12 + CR 608.2d: nor is an empty "one of them" pick an action
+        // taken, so its "If you do" rider stays gated.
+        || choose_from_zone::chooses_from_parent_targets(&ability.effect)
         // CR 608.2d + CR 608.2c: an impossible pick is a declined option, so its
         // "If you do" follow-ups are treated as not performed.
         || is_mandatory_direct_zone_pick(&ability.effect)
@@ -35671,6 +35679,20 @@ fn resolve_chain_body(
                 }
             }
         }
+    }
+
+    // CR 608.2d: "one of them" with one object left is a forced pick; run its
+    // move on that object without a prompt.
+    if let Some((only, mover)) = choose_from_zone::forced_parent_target_move(state, ability) {
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::ChooseFromZone,
+            source_id: ability.source_id,
+            subject: None,
+        });
+        let mut mover = mover.clone();
+        mover.set_unpinned_targets(vec![TargetRef::Object(only)]);
+        apply_parent_chain_context(&mut mover, ability, None, state);
+        return resolve_ability_chain_step(state, &mover, events, depth + 1);
     }
 
     // CR 115.10 + CR 115.10a + CR 608.2d: an untargeted `TargetOnly` ("choose a creature you
