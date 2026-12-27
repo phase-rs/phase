@@ -386,6 +386,7 @@ mod lost_mine_fungi_cavern_duration_runtime;
 mod lost_mine_storeroom_targeting_runtime;
 mod louisoix_sacrifice_counter;
 mod loyalty_ability_activated_trigger;
+mod loyalty_ability_of_any_permanent;
 mod loyalty_replacement_order_resume;
 mod luck_bobblehead_die_results;
 mod lurking_predators_1604_repro;
