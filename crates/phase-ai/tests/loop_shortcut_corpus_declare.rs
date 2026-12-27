@@ -361,8 +361,8 @@ fn assert_draw_frame(state: &GameState, library: usize, suggestion: u32) {
 /// draw step, while a human proposer is still offered the max safe count.
 #[test]
 fn an_ai_draw_loop_declares_a_count_that_leaves_its_next_draw() {
-    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
-    use engine::game::visibility::filter_state_for_viewer;
+    use engine::game::interaction::bind_interaction_authority;
+    use engine::game::{client_view, Viewer};
     use engine::types::interaction::{
         InteractionOpportunityResponse, InteractionResponseSpec, InteractionSessionId,
         InteractionShortcutCountSpec,
@@ -382,8 +382,7 @@ fn an_ai_draw_loop_declares_a_count_that_leaves_its_next_draw() {
     let mut probe = state.clone();
     bind_interaction_authority(&mut probe, InteractionSessionId("draw-buffer".to_string()))
         .expect("bind the interaction authority over the live offer");
-    let filtered = filter_state_for_viewer(&probe, P0);
-    let view = derive_viewer_interaction(&probe, &filtered, P0);
+    let view = client_view(&probe, &[], &[], Viewer::seat(P0)).interaction(&probe);
     let response = &view
         .opportunities
         .first()
