@@ -1378,8 +1378,8 @@ pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String
     format!("{value:?}")
 }
 
-/// CR 113.2c + CR 602.5c: identical abilities carrying concessions from
-/// different transient modifications have independent activation budgets.
+/// CR 113.2c + CR 602.5c: identical abilities granted by different transient
+/// modifications have independent activation budgets.
 pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
     let text = ability_text_fingerprint(definition);
     match definition.activated_ability_grant {

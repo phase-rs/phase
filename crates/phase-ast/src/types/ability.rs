@@ -6226,7 +6226,7 @@ pub struct ManaSpendConcession {
     pub permission: ManaSpendPermission,
 }
 
-/// CR 113.2c + CR 613.1f: Identity of an activated ability grant with a payment rider.
+/// CR 113.2c + CR 613.1f: Identity of one activated ability grant from a resolved effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ActivatedAbilityGrant {
     pub transient_id: u64,
@@ -41677,7 +41677,8 @@ pub struct AbilityDefinition {
     pub activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
     /// CR 609.4b: Rider carried from the resolving grant to its installed ability.
     pub activation_mana_spend_concession: Option<ManaSpendConcession>,
-    /// CR 113.2c: The installed grant instance covered by the payment concession.
+    /// CR 113.2c: The installed grant instance. Separates its activation limit
+    /// from identical grants and binds any payment concession to it.
     pub activated_ability_grant: Option<ActivatedAbilityGrant>,
     /// CR 602.2a: Who may begin to activate this ability. `None` = only the
     /// permanent's controller. `Some(All)` = any player. `Some(Opponent)` =

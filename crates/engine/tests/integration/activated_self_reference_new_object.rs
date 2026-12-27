@@ -1685,10 +1685,17 @@ fn self_ref_donor_completion_and_draw(stale: bool) {
                     .any(|m| matches!(m, ContinuousModification::GrantAbility { .. }))));
     } else {
         // CR 611.2c: AllOther snapshots only the independent marker.
-        assert_eq!(
-            runner.state().objects[&recipient].abilities.as_slice(),
-            &[marker]
-        );
+        // CR 113.2c: the installed ability also names the grant that installed it.
+        let granted: Vec<_> = runner.state().objects[&recipient]
+            .abilities
+            .iter()
+            .cloned()
+            .map(|mut ability| {
+                ability.activated_ability_grant = None;
+                ability
+            })
+            .collect();
+        assert_eq!(granted, [marker]);
         let outcome = runner.activate(recipient, 0).resolve();
         outcome.assert_life_delta(P0, 3);
         outcome.assert_life_delta(P1, 0);
