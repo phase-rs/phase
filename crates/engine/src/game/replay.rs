@@ -7782,6 +7782,9 @@ mod tests {
     const LETHAL_STING: &str = "As an additional cost to cast this spell, put a -1/-1 counter on a creature you control.\nDestroy target creature.";
     const BURN_AT_THE_STAKE: &str = "As an additional cost to cast this spell, tap any number of untapped creatures you control.\nBurn at the Stake deals damage to any target equal to three times the number of creatures tapped this way.";
     const SHOCK: &str = "Shock deals 2 damage to any target.";
+    /// The first format with these rules, and the last one without them.
+    const CURRENT: u32 = SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION;
+    const OLDER: u32 = CURRENT - 1;
     const THUNDEROUS_WRATH: &str = "Thunderous Wrath deals 5 damage to any target.\nMiracle {R} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
     const VISION_SKEINS: &str = "Each player draws two cards.";
     const REACH_THROUGH_MISTS: &str = "Draw a card.";
@@ -7824,7 +7827,7 @@ mod tests {
         assert!(
             matches!(&result, Err(ReplayError::Desync { index, message })
             if *index == step && message.contains(&format!(
-                "replay format version {SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION}"
+                "replay format version {CURRENT}"
             ))),
             "{result:?}"
         );
@@ -7833,7 +7836,7 @@ mod tests {
     /// CR 601.2g + CR 601.2h: an older recording is refused at the step that asks which
     /// creature gets Lethal Sting's counter.
     #[test]
-    fn a_format_20_counter_cost_is_refused_where_it_is_asked() {
+    fn an_older_counter_cost_is_refused_where_it_is_asked() {
         let (start, sting, victim) = holding_spell("Lethal Sting", LETHAL_STING, 2);
         let own = *start
             .battlefield
@@ -7849,35 +7852,35 @@ mod tests {
                 (p0, GameAction::SelectCards { cards: vec![own] }),
             ],
         );
-        assert_refused(replay_at(&start, &log, 20), 1);
-        assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
+        assert_refused(replay_at(&start, &log, OLDER), 1);
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
     }
 
     /// CR 118.3 + CR 601.2h: with no creature for the counter the older engine cast Lethal
     /// Sting at P1's only creature anyway and recorded the pass that followed.
     #[test]
-    fn a_format_20_counter_cost_nothing_can_pay_is_refused() {
+    fn an_older_counter_cost_nothing_can_pay_is_refused() {
         let (start, sting, _) = holding_spell("Lethal Sting", LETHAL_STING, 0);
         let p0 = PlayerId(0);
         let mut log = ReplayLog::new(two_player_header(start.rng_seed));
         log.push_action(p0, cast_of(&start, sting));
         log.push_action(p0, GameAction::PassPriority);
-        assert_refused(replay_at(&start, &log, 20), 0);
+        assert_refused(replay_at(&start, &log, OLDER), 0);
     }
 
     /// CR 601.2h: Burn at the Stake's cost has no payment, so it can no longer be cast.
     #[test]
-    fn a_format_20_cast_of_a_cost_without_payment_is_refused() {
+    fn an_older_cast_of_a_cost_without_payment_is_refused() {
         let (start, burn, victim) = holding_spell("Burn at the Stake", BURN_AT_THE_STAKE, 1);
         let p0 = PlayerId(0);
         let mut log = ReplayLog::new(two_player_header(start.rng_seed));
         log.push_action(p0, cast_of(&start, burn));
         log.push_action(p0, target(victim));
-        assert_refused(replay_at(&start, &log, 20), 0);
+        assert_refused(replay_at(&start, &log, OLDER), 0);
     }
 
     #[test]
-    fn a_format_20_cast_without_a_changed_cost_replays() {
+    fn an_older_cast_without_a_changed_cost_replays() {
         let (start, shock, victim) = holding_spell("Shock", SHOCK, 1);
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         let (live, log) = record_steps(
@@ -7890,7 +7893,7 @@ mod tests {
             ],
         );
         assert_eq!(live.objects[&victim].zone, Zone::Graveyard, "reach");
-        assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+        assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
     }
 
     /// P0 casts `cantrip`, and the miracle reveal prompt of `drawer`'s Thunderous Wrath is
@@ -7967,7 +7970,7 @@ mod tests {
     /// CR 117.5 + CR 117.3b + CR 702.94a: P1 answers a miracle prompt on P0's turn. An older
     /// recording gave P1 priority, so it is refused at each of the three answers.
     #[test]
-    fn a_format_20_miracle_answer_that_moves_priority_is_refused() {
+    fn an_older_miracle_answer_that_moves_priority_is_refused() {
         let reveal = at_miracle_reveal(2, "Vision Skeins", VISION_SKEINS, PlayerId(1));
         let offer = at_miracle_cast_offer();
         for (start, answer) in [
@@ -7976,15 +7979,15 @@ mod tests {
             (&offer, REFUSE),
         ] {
             let (live, log) = record_steps(start, &[(PlayerId(1), answer)]);
-            assert_refused(replay_at(start, &log, 20), 0);
-            assert_eq!(replay_at(start, &log, 21).expect("replays"), live);
+            assert_refused(replay_at(start, &log, OLDER), 0);
+            assert_eq!(replay_at(start, &log, CURRENT).expect("replays"), live);
         }
     }
 
     /// CR 117.5: on P0's turn, a player with an open reveal concedes. An older recording gave
     /// priority to the next player, which is P2 after P1 and P0 after P2.
     #[test]
-    fn a_format_20_concession_at_a_miracle_reveal_is_refused_when_priority_moves() {
+    fn an_older_concession_at_a_miracle_reveal_is_refused_when_priority_moves() {
         for (drawer, moves) in [(PlayerId(1), true), (PlayerId(2), false)] {
             let start = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
             let concede = GameAction::Concede { player_id: drawer };
@@ -7995,11 +7998,11 @@ mod tests {
                     player: PlayerId(0)
                 }
             );
-            assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
+            assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
             if moves {
-                assert_refused(replay_at(&start, &log, 20), 0);
+                assert_refused(replay_at(&start, &log, OLDER), 0);
             } else {
-                assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+                assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
             }
         }
     }
@@ -8007,7 +8010,7 @@ mod tests {
     /// CR 800.4j: Aeon Engine reversed the turn order, and P0 concedes at the offer for their own
     /// draw. Priority passes to P2; an older recording gave it to P1, the next seat.
     #[test]
-    fn a_format_20_concession_in_reversed_turn_order_is_refused() {
+    fn an_older_concession_in_reversed_turn_order_is_refused() {
         let drawer = PlayerId(0);
         let mut start = at_miracle_reveal(3, "Reach Through Mists", REACH_THROUGH_MISTS, drawer);
         start.turn_direction = crate::types::phase::TurnDirection::Reversed;
@@ -8019,13 +8022,13 @@ mod tests {
                 player: PlayerId(2)
             }
         );
-        assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
-        assert_refused(replay_at(&start, &log, 20), 0);
+        assert_eq!(replay_at(&start, &log, CURRENT).expect("replays"), live);
+        assert_refused(replay_at(&start, &log, OLDER), 0);
     }
 
     /// CR 800.4j: the active player has left, so priority goes where an older recording sent it.
     #[test]
-    fn a_format_20_miracle_prompt_after_the_active_player_left_replays() {
+    fn an_older_miracle_prompt_after_the_active_player_left_replays() {
         let (active, drawer) = (PlayerId(0), PlayerId(1));
         let concede = |player_id| (player_id, GameAction::Concede { player_id });
         let start = at_miracle_reveal(4, "Vision Skeins", VISION_SKEINS, drawer);
@@ -8036,7 +8039,7 @@ mod tests {
                 player: PlayerId(2)
             }
         );
-        assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+        assert_eq!(replay_at(&start, &log, OLDER).expect("replays"), live);
 
         let mut offer = at_miracle_reveal(3, "Vision Skeins", VISION_SKEINS, drawer);
         let reveal = miracle_cast(&offer);
@@ -8063,12 +8066,12 @@ mod tests {
         );
         let (live, log) = record_steps(&offer, &[(drawer, REFUSE)]);
         assert_eq!(live.waiting_for, WaitingFor::Priority { player: drawer });
-        assert_eq!(replay_at(&offer, &log, 20).expect("replays"), live);
+        assert_eq!(replay_at(&offer, &log, OLDER).expect("replays"), live);
     }
 
     /// The answerer is the player who would have had priority anyway, or the offer is taken.
     #[test]
-    fn a_format_20_miracle_answer_that_keeps_priority_replays() {
+    fn an_older_miracle_answer_that_keeps_priority_replays() {
         let own_draw =
             at_miracle_reveal(2, "Reach Through Mists", REACH_THROUGH_MISTS, PlayerId(0));
         let offer = at_miracle_cast_offer();
@@ -8078,7 +8081,7 @@ mod tests {
             (&offer, PlayerId(1), miracle_cast(&offer)),
         ] {
             let (live, log) = record_steps(start, &[(actor, answer)]);
-            assert_eq!(replay_at(start, &log, 20).expect("replays"), live);
+            assert_eq!(replay_at(start, &log, OLDER).expect("replays"), live);
         }
     }
 }
