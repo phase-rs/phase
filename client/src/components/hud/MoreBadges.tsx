@@ -39,6 +39,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
+      yieldEscapeToOtherDialogs={!!tabRef}
       returnFocus={tabRef && !dismissed ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
       renderTrigger={({ ref, open, toggle }) => (
         <button

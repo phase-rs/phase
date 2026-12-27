@@ -394,11 +394,13 @@ for (const { width, height, seats } of [
       await page.keyboard.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
       await expectAboveAtOverlap(picker, dialog);
-      await picker.getByRole("button", { name: "Close", exact: true }).click();
+      const closePicker = picker.getByRole("button", { name: "Close", exact: true });
+      await closePicker.focus();
+      await expect(closePicker).toBeFocused();
+      await page.keyboard.press("Escape");
       await expect(picker).toHaveCount(0);
-
-      await tapRow(page, row);
-      await expect(dialog).toHaveCount(1);
+      await expect(dialog).toBeVisible();
+      await expect(row).not.toBeFocused();
       await page.evaluate((seat) => {
         const button = document.querySelector(`[data-opponent-strip] button[data-player-hud="${seat}"]`)!;
         button.parentElement!.style.transform = "translateY(-200vh)";
