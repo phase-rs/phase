@@ -878,7 +878,9 @@ export function PlayerArea({
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea && landCount + supportCount > 0 ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea && supportCount > 0 ? "" : undefined}
+              data-rail-auto-columns={isOwnArea && landSupportRatio === DEFAULT_LAND_SUPPORT_RATIO ? "" : undefined}
+              className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>

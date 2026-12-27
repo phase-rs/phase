@@ -30,9 +30,9 @@ interface ActionRailStatusRowProps {
  * On short landscape screens the rail and the player HUD share the bottom edge,
  * and a row with no bound grew left over Undo and the life total. There
  * the chips go compact, the row is bounded to the room right of the HUD cluster,
- * and it wraps upward (`flex-wrap-reverse`) instead of sliding left. The rail and
- * the HUD are both draggable Flex Layout widgets, so the bound is measured from
- * where they are on screen, not from their docked homes.
+ * and it wraps upward (`flex-wrap-reverse`) instead of sliding left. On a docked
+ * board the bound ignores vertical separation: the HUD rides the middle row,
+ * and wrapping the rail cannot depend on the height of the row that yields to it.
  */
 export function ActionRailStatusRow({ playerHud, railMaxScale = Infinity }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
@@ -123,19 +123,32 @@ function useHudClearanceWidth(
     const boardColumn = playerHud.closest("[data-player-hud-anchor]")?.parentElement?.parentElement;
 
     const measure = () => {
+      let pinned = false;
+      let drawnScale = railScale;
+      if (rail && boardColumn?.hasAttribute("data-docked-rail-reserve")) {
+        const { transform } = getComputedStyle(rail);
+        const matrix = transform && transform !== "none" ? new DOMMatrixReadOnly(transform) : null;
+        pinned = !matrix || (matrix.e === 0 && matrix.f === 0);
+        drawnScale = matrix?.a ?? 1;
+      }
+      // Compare natural chip widths at the saved scale, not the painted cap
+      // (which can change when the wrapped rail grows).
+      const scale = pinned ? savedRailScale : railScale;
       let widestChip = 0;
       for (const chip of row.children) {
         // A chip's own sheet (the phase-stop sheet) mounts inside the row as a
         // fixed overlay; it is not a chip, so its width does not count.
         if (window.getComputedStyle(chip).position === "fixed") continue;
-        widestChip = Math.max(widestChip, chip.getBoundingClientRect().width);
+        const width = chip.getBoundingClientRect().width;
+        widestChip = Math.max(widestChip, pinned ? width / drawnScale * scale : width);
       }
       setMaxWidth(
         hudClearanceWidth(
           row.getBoundingClientRect(),
           measureHudCluster(playerHud, sideControls),
           widestChip,
-          railScale,
+          scale,
+          pinned,
         ),
       );
     };
@@ -180,7 +193,7 @@ function useHudClearanceWidth(
       window.removeEventListener("resize", measure);
       setMaxWidth(undefined);
     };
-  }, [enabled, row, playerHud, railScale]);
+  }, [enabled, row, playerHud, railScale, savedRailScale]);
 
   return maxWidth;
 }
@@ -206,6 +219,7 @@ function hudClearanceWidth(
   cluster: HudClusterBounds,
   widestChip: number,
   railScale: number,
+  pinned: boolean,
 ): number | undefined {
   // Only a cluster level with the row can be overlapped: a plate or rail
   // dragged apart vertically leaves the row free to grow. This reads the row
@@ -213,7 +227,7 @@ function hudClearanceWidth(
   // the bound, while one level with no line leaves the row on one line. Both
   // keep the row clear of the cluster, and each holds once reached, so the
   // bound never oscillates.
-  if (cluster.bottom <= row.top || cluster.top >= row.bottom) return undefined;
+  if (!pinned && (cluster.bottom <= row.top || cluster.top >= row.bottom)) return undefined;
   // The row is right-aligned in the rail, so its right edge stays put however
   // wide it gets. With no room right of the cluster, or less than the widest
   // chip needs, a bound would only stack chips that still overflow back over

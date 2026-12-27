@@ -275,6 +275,18 @@ describe("ActionRailStatusRow", () => {
     expect(row.style.maxWidth).toBe("302px");
   });
 
+  it("keeps docked chip wraps when only the middle row's height moves the HUD below them", () => {
+    const { playerHud, sideControls, middleRowWrapper } = mountPlayerHud();
+    middleRowWrapper.parentElement!.setAttribute("data-docked-rail-reserve", "");
+    const row = renderRow(playerHud);
+    expect(row.style.maxWidth).toBe("302px");
+
+    playerHud.getBoundingClientRect = () => new DOMRect(330, 352, 150, 46);
+    sideControls.getBoundingClientRect = () => new DOMRect(484, 348, 46, 54);
+    reportResize(middleRowWrapper);
+    expect(row.style.maxWidth).toBe("302px");
+  });
+
   it("follows the plate when it is dragged, and lets go once it is clear of the row", async () => {
     const { widget, playerHud, sideControls } = mountPlayerHud();
     const row = renderRow(playerHud);

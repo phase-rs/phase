@@ -1,7 +1,10 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useRailFootprintReserve } from "../useRailFootprintReserve.ts";
+
+const initialFlexLayout = usePreferencesStore.getState().flexLayout;
 
 function element(parent: HTMLElement, attributes: Record<string, string> = {}, tag = "div") {
   const node = document.createElement(tag);
@@ -31,7 +34,7 @@ function board(dragged = false) {
   const rowBox = vi.spyOn(creatures, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 325, 1000, 125));
   const cardBox = vi.spyOn(creature, "getBoundingClientRect").mockReturnValue(new DOMRect(110, 365, 80, 60));
   const mount = () => renderHook(() => useRailFootprintReserve({ current: area }, true, 0));
-  return { creatures, creature, support, rowBox, cardBox, mount };
+  return { creatures, creature, support, rail, rowBox, cardBox, mount };
 }
 
 describe("useRailFootprintReserve", () => {
@@ -53,6 +56,7 @@ describe("useRailFootprintReserve", () => {
     document.body.replaceChildren();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    usePreferencesStore.setState({ flexLayout: initialFlexLayout });
   });
 
   it("keeps docked room when row height and top change", () => {
@@ -80,9 +84,18 @@ describe("useRailFootprintReserve", () => {
     mount();
     expect(support.style.paddingRight).toBe("");
     support.dataset.railOccupied = "";
-    element(support, { "data-rail-attachment-peek": "12" });
+    element(support, { "data-rail-card-outset": "12" });
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(support.style.paddingRight).toBe("170px");
+  });
+
+  it("uses the independent layout cap rather than the saved or painted scale", () => {
+    usePreferencesStore.setState({ flexLayout: { ...initialFlexLayout, scales: { actionRail: 2 } } });
+    const { support, rail, mount } = board();
+    rail.style.setProperty("--rail-layout-scale-cap", "1.25");
+    support.dataset.railOccupied = "";
+    mount();
+    expect(support.style.paddingRight).toBe("196px");
   });
 
   it("lets a dragged rail keep making room on the nearer side based on the painted cards", () => {

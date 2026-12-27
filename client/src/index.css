@@ -3215,10 +3215,10 @@ button.permanent-count-badge:hover {
   min-width: fit-content;
 }
 
-/* Docked: give support its single-line basis, but let flex shrink it and wrap
-   if that line and the lands' minimum cannot both fit inside the rail gutter. */
-[data-rail-padded="dock"] [data-flex-zone="support-col"] { flex-basis: max-content; }
-[data-rail-padded="dock"] [data-flex-zone="lands-col"] { min-width: min-content; }
+/* The automatic split lends support the width for one line when it fits.
+   A custom split uses the stored ratio, not the cards' intrinsic basis. */
+[data-rail-padded="dock"][data-rail-auto-columns] [data-flex-zone="support-col"] { flex-basis: max-content; }
+[data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]) { min-width: min-content; }
 
 /* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
    (BattlefieldRow spaces them for it). */

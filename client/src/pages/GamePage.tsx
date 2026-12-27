@@ -1483,10 +1483,11 @@ function GamePageContent({
   const [sideControlsHost, setSideControlsHost] = useState<HTMLDivElement | null>(null);
   // With the slim bar the action rail stops growing where the bar beside it
   // would no longer hold its controls; the saved scale is left alone.
-  const [railMaxScale, setRailMaxScale] = useState(Infinity);
-  // The one drawn cap the rail, its status row and the HUD's docked buttons share:
-  // the layout's own cap and the largest scale whose content still fits the board.
-  const drawnRailScale = Math.min(railMaxScale, railFitScale);
+  const [railScaleLimits, setRailScaleLimits] = useState({ width: Infinity, cards: Infinity });
+  // The gutter may use the layout cap, but not the cap imposed by the cards
+  // that move when the gutter changes.
+  const layoutRailScale = Math.min(railScaleLimits.width, railFitScale);
+  const drawnRailScale = Math.min(layoutRailScale, railScaleLimits.cards);
   const playerHud = useMemo(
     () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={drawnRailScale} />,
     [sideControlsHost, drawnRailScale],
@@ -1823,7 +1824,10 @@ function GamePageContent({
       const boardCap = railClearsBoard()
         ? railScaleClearingBoard(rail, perspectivePlayerId)
         : Infinity;
-      setRailMaxScale(Math.max(1, Math.min(widthCap, boardCap)));
+      const widthLimit = Math.max(1, widthCap);
+      const cardLimit = Math.max(1, boardCap);
+      setRailScaleLimits((prior) => prior.width === widthLimit && prior.cards === cardLimit
+        ? prior : { width: widthLimit, cards: cardLimit });
       // A drag of the battlefield's split moves its cards without resizing the board around them.
       const ownArea = document.querySelector(`[data-testid="player-area-${perspectivePlayerId}"]`);
       if (ownArea) observer.observe(ownArea);
@@ -1934,7 +1938,7 @@ function GamePageContent({
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
       // A limit measured for this layout does not carry into one without the desktop rail.
-      setRailMaxScale(Infinity);
+      setRailScaleLimits({ width: Infinity, cards: Infinity });
     };
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
@@ -2438,7 +2442,8 @@ function GamePageContent({
           right: "calc(env(safe-area-inset-right) + var(--game-edge-right) + var(--game-right-rail-offset, 0px))",
           // Anchor box-scale to the docked corner so it grows inward, not off-screen.
           transformOrigin: "bottom right",
-        }}
+          "--rail-layout-scale-cap": Number.isFinite(layoutRailScale) ? layoutRailScale : undefined,
+        } as CSSProperties}
       >
         {slimBar && !isSpectatorMode && (
           // Outside data-mobile-action-right: growing upward from

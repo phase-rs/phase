@@ -38,9 +38,9 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, scale: num
     hintSlot = hint.getBoundingClientRect().height / scale
       + (parseFloat(columnStyle.rowGap) || 0) * (Number(columnStyle.zoom) || 1);
   }
-  // Project from the fixed transform origin at the saved scale, not the
-  // drawn scale: the narrow rail's drawn enlargement is capped by cards.
+  // Honour the pane/bar cap, but ignore the painted cap imposed by cards.
   const saved = usePreferencesStore.getState().flexLayout.scales?.actionRail ?? 1;
+  const projection = Math.min(saved, parseFloat(css.getPropertyValue("--rail-layout-scale-cap")) || Infinity);
   const originX = box.left + (parseFloat(css.transformOrigin) || 0) * scale;
   let reach = 0;
   for (const part of Array.from(rail.querySelectorAll(RAIL_PARTS))) {
@@ -48,10 +48,10 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, floor: number, scale: num
     const rect = part.getBoundingClientRect();
     if (!rect.width || !rect.height) continue;
     const drop = column?.contains(part) ? 0 : hintSlot;
-    const top = box.bottom + ((rect.top - box.bottom) / scale + drop) * saved;
-    const bottom = box.bottom + ((rect.bottom - box.bottom) / scale + drop) * saved;
-    const left = originX + (rect.left - originX) / scale * saved;
-    const right = originX + (rect.right - originX) / scale * saved;
+    const top = box.bottom + ((rect.top - box.bottom) / scale + drop) * projection;
+    const bottom = box.bottom + ((rect.bottom - box.bottom) / scale + drop) * projection;
+    const left = originX + (rect.left - originX) / scale * projection;
+    const right = originX + (rect.right - originX) / scale * projection;
     if (top < floor && bottom > pane.top && left < pane.right && (left + right) / 2 > pane.left + pane.width / 2) {
       reach = Math.max(reach, pane.right - left + RAIL_GAP_PX);
     }
@@ -74,13 +74,15 @@ function reserveDockedRows(area: HTMLElement, pane: HTMLElement, rail: HTMLEleme
         const width = Number(row.querySelector<HTMLElement>("[data-rail-line-width]")?.dataset.railLineWidth ?? 0);
         if (width > 0 && width / 2 + reach >= box.width / 2) padding = `${Math.ceil((reach - inset) / zoom)}px`;
       } else if (row.hasAttribute("data-rail-occupied") || row.querySelector("[data-command-dock]")) {
-        // The creature fitter owns its attachment envelope. In support rows
-        // the resting attachment can peek past the last slot.
-        let peek = 0;
-        row.querySelectorAll<HTMLElement>("[data-rail-attachment-peek]").forEach((part) => {
-          peek = Math.max(peek, Number(part.dataset.railAttachmentPeek));
+        padding = `${Math.ceil((reach - inset) / zoom)}px`;
+      }
+      if (padding) {
+        // Reserve the declared edge outsets, not the last card after wrapping.
+        let outset = 0;
+        row.querySelectorAll<HTMLElement>("[data-rail-card-outset]").forEach((part) => {
+          outset = Math.max(outset, Number(part.dataset.railCardOutset));
         });
-        padding = `${Math.ceil((reach - inset + peek) / zoom)}px`;
+        if (outset) padding = `${Math.ceil((reach - inset + outset) / zoom)}px`;
       }
     }
     if (row.style.paddingLeft) row.style.paddingLeft = "";
@@ -298,7 +300,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }
     });
     arrived.observe(area, { childList: true, subtree: true, attributes: true,
-      attributeFilter: ["class", "style", "data-docked-rail-reserve", "data-rail-line-width", "data-rail-attachment-peek", "data-rail-occupied"] });
+      attributeFilter: ["class", "style", "data-docked-rail-reserve", "data-rail-line-width", "data-rail-card-outset", "data-rail-occupied"] });
 
     resized.observe(pane);
     resized.observe(area);
