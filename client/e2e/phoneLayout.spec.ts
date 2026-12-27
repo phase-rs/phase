@@ -246,17 +246,28 @@ for (const { width, height } of PHONES) {
           await expect(button).toBeVisible();
           expect((await button.boundingBox())!.height, `${name} is 44px high`).toBeGreaterThanOrEqual(44);
         }
-        // A badge inside an opponent's tab keeps its own taps: the tab's added area lies under it.
-        const monarch = page.getByRole("img", { name: "Monarch" }).first();
+        // The tab takes taps in its 44px area; below it the whole badge row opens the list.
+        const monarch = seats > 2
+          ? page.getByTestId("tab-more-badges").locator('[aria-label="Monarch"]')
+          : page.getByRole("img", { name: "Monarch", exact: true }).first();
         await expect(monarch).toBeVisible();
-        const centre = await monarch.evaluate((el) => {
+        const point = await monarch.evaluate((el) => {
           const box = el.getBoundingClientRect();
-          return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          const row = el.closest('[data-testid="tab-more-badges"]');
+          return { x, y: row && document.elementFromPoint(x, y) !== row ? box.bottom - 2 : y };
         });
-        expect(await page.evaluate(({ x, y }) => {
-          const hit = document.elementFromPoint(x, y);
-          return !!hit && hit.closest("[role=img]")?.getAttribute("aria-label") === "Monarch";
-        }, centre)).toBe(true);
+        await page.touchscreen.tap(point.x, point.y);
+        const explanation = "The Monarch — draws an extra card at end of turn";
+        if (seats > 2) {
+          const list = page.getByRole("dialog", { name: "More badges" });
+          await expect(list.getByRole("img", { name: "Monarch" })).toBeVisible();
+          await expect(list.getByText(explanation, { exact: true })).toBeVisible();
+        } else {
+          // Two seats use the existing HUD plate, not opponent tabs.
+          await expect(page.getByRole("tooltip").filter({ hasText: explanation })).toBeVisible();
+        }
       });
     }
 

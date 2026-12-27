@@ -1,5 +1,5 @@
 import type { ParseKeys, TFunction } from "i18next";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HordeRulesPopover } from "./HordeRulesPopover.tsx";
@@ -40,18 +40,27 @@ export interface BadgeTouchProps {
   touch?: TooltipTouch;
 }
 
+export const BadgeDisplayContext = createContext<"tooltip" | "face" | "inline">("tooltip");
+
+function BadgeExplanation({ text }: { text: string }) {
+  return <span className="min-w-0 whitespace-pre-line text-[11px] leading-snug text-slate-200">{text}</span>;
+}
+
 interface StatusBadgeProps {
   label: string;
   value?: number | string;
   tone?: "neutral" | "amber";
+  description?: string;
 }
 
 export function StatusBadge({
   label,
   value,
   tone = "neutral",
+  description,
 }: StatusBadgeProps) {
-  return (
+  const mode = useContext(BadgeDisplayContext);
+  const chip = (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold tracking-[0.16em] uppercase ${
         tone === "amber"
@@ -63,6 +72,7 @@ export function StatusBadge({
       {value != null ? <span className="tabular-nums text-white">{value}</span> : null}
     </span>
   );
+  return mode === "inline" && description ? <>{chip}<BadgeExplanation text={description} /></> : chip;
 }
 
 /**
@@ -256,6 +266,7 @@ interface DungeonBadgeProps {
 
 export function DungeonBadge({ room }: DungeonBadgeProps) {
   const { t } = useTranslation("game");
+  const mode = useContext(BadgeDisplayContext);
   const chipRef = useRef<HTMLButtonElement>(null);
   // The panel portals to `document.body`, so containment has to be tested
   // against its own root as well as the chip — see the pointerdown handler.
@@ -325,6 +336,11 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     total: room.room_count,
   };
   const open = hoverOpen || pinned;
+  const glyph = <span aria-hidden className="text-[12px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">🏰</span>;
+  const chipClass = "relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200";
+  if (mode === "face") return <span role="img" className={chipClass}>{glyph}</span>;
+
+  const tooltip = t("badges.dungeonTooltip", labelArgs);
   return (
     <>
       <button
@@ -332,18 +348,19 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
         ref={chipRef}
         aria-label={t("badges.dungeonAriaLabel", labelArgs)}
         aria-expanded={open}
-        title={t("badges.dungeonTooltip", labelArgs)}
+        title={mode === "tooltip" ? tooltip : undefined}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onFocus={onEnter}
         onBlur={onLeave}
         onClick={() => setPinned((wasPinned) => !wasPinned)}
-        className="relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200"
+        className={chipClass}
       >
-        <span aria-hidden className="text-[12px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">🏰</span>
+        {glyph}
         <span className="relative truncate">{room.dungeon_name}</span>
         <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
       </button>
+      {mode === "inline" && <BadgeExplanation text={tooltip} />}
       {open && chipRef.current ? (
         <span onMouseEnter={onEnter} onMouseLeave={onLeave}>
           <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} />
@@ -564,6 +581,10 @@ const CONDITION_LABEL_KEY = {
  * becomes stacked rows (native `title` line breaks have no inline-HTML analog).
  */
 function BadgeTip({ text, touch, children }: { text: string; children: ReactNode } & BadgeTouchProps) {
+  const mode = useContext(BadgeDisplayContext);
+  if (mode === "face") return children;
+  if (mode === "inline") return <>{children}<BadgeExplanation text={text} /></>;
+
   const lines = text.split("\n");
   return (
     <span className="group relative inline-flex">
@@ -913,6 +934,7 @@ export function HordeRulesBadge({
   rules: readonly RuleSummaryLine[];
 }) {
   const { t } = useTranslation("game");
+  const mode = useContext(BadgeDisplayContext);
   const chipRef = useRef<HTMLSpanElement>(null);
   const [hoverOpen, setHoverOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
@@ -944,8 +966,8 @@ export function HordeRulesBadge({
         ref={chipRef}
         role="img"
         aria-label={t("badges.hordeRulesAriaLabel")}
-        onMouseEnter={onEnter}
-        onMouseLeave={onLeave}
+        onMouseEnter={mode === "tooltip" ? onEnter : undefined}
+        onMouseLeave={mode === "tooltip" ? onLeave : undefined}
         className="relative inline-flex h-6 min-w-6 shrink-0 cursor-help items-center justify-center overflow-hidden rounded-full px-1 text-[12px] leading-none ring-1 bg-amber-500 ring-amber-200/80 shadow-[0_0_14px_rgba(245,158,11,0.5)]"
       >
         <span
@@ -954,7 +976,8 @@ export function HordeRulesBadge({
         />
         <span className="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">📜</span>
       </span>
-      {hoverOpen && chipRef.current ? (
+      {mode === "inline" && <BadgeExplanation text={[deckLabel, ...rules.map(({ label, detail }) => `${label}: ${detail}`)].join("\n")} />}
+      {mode === "tooltip" && hoverOpen && chipRef.current ? (
         <HordeRulesPopover anchorEl={chipRef.current} deckLabel={deckLabel} rules={rules} />
       ) : null}
     </>

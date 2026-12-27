@@ -841,8 +841,8 @@ function OpponentTab({
       ? t("opponentHud.clickToViewThenTarget", { name: label })
       : t("opponentHud.clickToViewBoard", { name: label });
   const onTabClick = commitReady ? onTargetPlayer : onSelectFocus;
-  // Inline badges share the tab's tap; the phone row is a separate control.
-  const badgeTouch = phoneBadges || (isFocused && !isValidTarget) ? "toggle" : "ignore";
+  // Desktop inline badges share the tab's tap unless it is already focused and not a target.
+  const badgeTouch = isFocused && !isValidTarget ? "toggle" : "ignore";
   const liveSizeClass = splitOverview
     ? "max-w-[12rem] min-w-[4.75rem] flex-1"
     : "max-w-[16rem] min-w-[5.5rem] flex-1";
@@ -896,7 +896,8 @@ function OpponentTab({
   ].filter((badge) => badge !== null);
 
   const companionBadge = !compact && !isEliminated && !isPhasedOut && player.companion != null
-    ? <StatusBadge key="companion" label={t("badges.companion")} tone={player.companion.used ? "neutral" : "amber"} />
+    ? <StatusBadge key="companion" label={t("badges.companion")} tone={player.companion.used ? "neutral" : "amber"}
+        description={phoneBadges ? t(player.companion.used ? "zone.companionTitleUsed" : "zone.companionTitle", { name: player.companion.card.card.name }) : undefined} />
     : null;
 
   const statusCluster = (
@@ -1194,22 +1195,23 @@ function OpponentTabBadges({
     <div
       ref={rowRef}
       data-hud-tab-badges=""
-      className={`pointer-events-none absolute top-full left-px z-[2] mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      className={`pointer-events-none absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
       style={{
         "--tab-badge-size": `${TAB_BADGE_PX}px`,
         "--tab-more-size": `${TAB_MORE_PX}px`,
-        gap: TAB_GAP_PX,
         // The Aura stays in the corner, including its optional ×N count.
         right: auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length,
       } as CSSProperties}
     >
-      {badges.slice(0, visible).map((badge) => (
-        <span data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
-      ))}
-      {hidden > 0 && (
-        <MoreBadges count={hidden} label={t("badges.moreTitle")} testId="tab-more-badges" tabRef={tabRef}>
-          {badges.slice(visible).map((badge) => (
-            <span className="contents" data-hud-badge="" key={badge.key}>{badge}</span>
+      {count > 0 && (
+        <MoreBadges
+          count={hidden} label={t("badges.moreTitle")} testId="tab-more-badges" tabRef={tabRef}
+          faces={badges.slice(0, visible).map((badge) => (
+            <span aria-hidden data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
+          ))}
+        >
+          {badges.map((badge) => (
+            <div className="flex items-start gap-2" data-hud-badge="" key={badge.key}>{badge}</div>
           ))}
         </MoreBadges>
       )}

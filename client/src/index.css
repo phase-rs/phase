@@ -3332,16 +3332,15 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
 [data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
 [data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
 
-/* Only the badge faces take taps below the tab, not the rail or the slots. */
-[data-hud-tab-badges] > [data-hud-badge] {
+/* The tab's enlarged hit area stacks above this row's button. Only the button takes taps. */
+[data-hud-tab-badges] [data-hud-badge] {
+  pointer-events: none;
   display: flex;
   flex: 0 0 var(--tab-badge-size);
   min-width: 0;
 }
-[data-hud-tab-badges] [data-hud-badge] > :is(button, [role="img"]),
-[data-hud-tab-badges] [data-hud-badge] > .group > [role="img"],
+[data-hud-tab-badges] [data-hud-badge] > [role="img"],
 [data-hud-tab-badges] [data-hud-badge="companion"] > span {
-  pointer-events: auto;
   width: var(--tab-badge-size);
   min-width: 0;
   height: var(--tab-badge-size);
@@ -3350,7 +3349,6 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
   padding: 0;
   font-size: 8px;
 }
-[data-hud-tab-badges] [data-hud-badge] > button > span:not(:first-child) { display: none; }
 [data-hud-tab-badges] [data-hud-badge="companion"] > span > span,
 [data-hud-tab-badges] [role="img"] > .relative {
   max-width: 100%;
@@ -3360,8 +3358,8 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
 }
 [data-hud-tab-badges] [role="img"] > .inline-flex { display: block; }
 [data-hud-tab-badges] [role="img"] > .inline-flex img { display: inline-block; width: 7px; height: 7px; }
-[data-hud-tab-badges] > [data-testid="tab-more-badges"] {
-  pointer-events: auto;
+[data-hud-tab-badges] [data-tab-badge-count] {
+  pointer-events: none;
   min-width: var(--tab-more-size);
   width: var(--tab-more-size);
   height: var(--tab-badge-size);
