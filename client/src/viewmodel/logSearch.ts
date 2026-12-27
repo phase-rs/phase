@@ -13,7 +13,7 @@ export function segmentsToPlainText(
         case "CardName":
           return segment.value.name;
         case "PlayerName":
-          return boardNames ? shownPlayerName(boardNames, segment.value) : segment.value.name;
+          return shownPlayerName(boardNames, segment.value);
         case "Number":
           return String(segment.value);
         case "Mana":

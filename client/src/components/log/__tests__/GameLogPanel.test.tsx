@@ -654,7 +654,7 @@ describe("GameLogPanel", () => {
   it.each([false, true])("closes Log options when results arrive (final board available: %s)", (hasFinalBoard) => {
     render(<GameLogPanel />);
     fireEvent.click(screen.getByRole("button", { name: "Log options" }));
-    expect(screen.getByRole("dialog", { name: "Log options" })).toHaveFocus();
+    expect(within(screen.getByRole("region", { name: "Game log panel" })).getByRole("dialog", { name: "Log options" })).toHaveFocus();
 
     setGameStoreForTest({
       gameState: hasFinalBoard ? gameStateFactory.gameOver(0).build() : gameStateFactory.priority().build(),
@@ -909,7 +909,7 @@ describe("GameLogPanel", () => {
   });
 
   it.each([
-    ["no board override", undefined, "Engine name", "Opp 2"],
+    ["engine fallback with direction controls and breaks", undefined, "Engine name", "Opp 2"],
     ["valid board override", "Chandra", "Chandra", "Engine name"],
     ["short override with direction controls and breaks", "\u202eCha\r\n\u2028\u2029ndra\u202c", "Chandra", "Engine name"],
     ["long board override", `${"W".repeat(63)}\u202e\u202cHidden`, `${"W".repeat(63)}…`, "Hidden"],
@@ -918,7 +918,7 @@ describe("GameLogPanel", () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
     const names = useMultiplayerStore.getState().playerNames;
-    const actor = { type: "PlayerName", value: { player_id: 1, name: "Engine name" } } as const;
+    const actor = { type: "PlayerName", value: { player_id: 1, name: "\u2067En\v\f\u0085gine\r\n\u2028\u2029 name\u2069" } } as const;
     useMultiplayerStore.setState({ playerNames: raw === undefined ? new Map() : new Map([[1, raw]]) });
     useGameStore.setState({ gameMode: raw === undefined ? "local" : "online", logHistory: [
       entry(0, "", {

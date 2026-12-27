@@ -273,15 +273,9 @@ export function PopoverMenu({
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
-      // Outside clicks are going to a different surface, which owns focus.
-      changeOpen(false);
+      close();
     };
     const closeOnEscape = () => {
-      const focused = document.activeElement;
-      if (variant === "dialog" && focused !== triggerRef.current && !menuRef.current?.contains(focused)) {
-        changeOpen(false);
-        return;
-      }
       close();
       if (variant === "menu") focusTrigger();
     };
@@ -338,7 +332,7 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, changeOpen, close, focusTrigger, ownsActivationKeys, position, variant]);
+  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.

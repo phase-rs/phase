@@ -3,22 +3,19 @@ import i18n from "i18next";
 /** Longer than any real seat name; the lobby allows 20 characters. */
 const MAX_SHOWN_NAME_LENGTH = 64;
 const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\p{Cs}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
-const DIRECTION_CONTROLS_AND_LINE_BREAKS = /[\p{Bidi_Control}\n\v\f\r\u0085\u2028\u2029]/gu;
 
 /**
  * A direct P2P peer names itself without the lobby's checks, so its name can be
  * any JSON value, blank to the eye, or endless. `undefined` means the part that
- * would be shown has nothing to read. Keep display names single-line and
- * prevent direction controls from reaching standalone headings or copied text.
+ * would be shown has nothing to read. A shortened name loses its direction
+ * controls, because the cut could drop the one that ends an override.
  */
 function readableName(name: unknown): string | undefined {
   if (typeof name !== "string") return undefined;
   const characters = [...name];
-  const shortened = characters.length > MAX_SHOWN_NAME_LENGTH;
-  const shown = (shortened ? characters.slice(0, MAX_SHOWN_NAME_LENGTH).join("") : name)
-    .replace(DIRECTION_CONTROLS_AND_LINE_BREAKS, "");
+  const shown = characters.slice(0, MAX_SHOWN_NAME_LENGTH).join("");
   if (!shown.replace(INVISIBLE_CHARACTERS, "")) return undefined;
-  return shortened ? `${shown}…` : shown;
+  return characters.length > MAX_SHOWN_NAME_LENGTH ? `${shown.replace(/\p{Bidi_Control}/gu, "")}…` : name;
 }
 
 export function playerDisplayName(
@@ -39,11 +36,15 @@ export function setSyntheticViewerName(names: Map<number, string>, seat: number)
   syntheticViewerSeats.set(names, seat);
 }
 
-/** Player name for a third-person log sentence. */
+const LOG_NAME_CONTROLS = /[\p{Bidi_Control}\n\v\f\r\u0085\u2028\u2029]/gu;
+
+/** Single-line player name for log display, search and copy. */
 export function shownPlayerName(
-  names: ReadonlyMap<number, string>,
+  names: ReadonlyMap<number, string> | undefined,
   player: { player_id: number; name: string },
 ): string {
-  if (!names.has(player.player_id) || syntheticViewerSeats.get(names) === player.player_id) return player.name;
-  return playerDisplayName(names, player.player_id);
+  const name = names?.has(player.player_id) && syntheticViewerSeats.get(names) !== player.player_id
+    ? playerDisplayName(names, player.player_id)
+    : player.name;
+  return name.replace(LOG_NAME_CONTROLS, "");
 }

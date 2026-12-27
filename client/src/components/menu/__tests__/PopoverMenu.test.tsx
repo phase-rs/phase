@@ -318,17 +318,13 @@ describe("PopoverMenu", () => {
     expect(trigger).toHaveFocus();
   });
 
-  it.each(["pointer", "Escape"])("leaves focus on an outside control after %s", (dismissal) => {
-    openDialog();
-    render(<button type="button">Continue</button>);
-    const next = screen.getByRole("button", { name: "Continue" });
-    next.focus();
+  it("restores_trigger_focus_when_a_dialog_closes_from_an_outside_pointer", () => {
+    const { trigger } = openDialog();
 
-    if (dismissal === "pointer") fireEvent.pointerDown(next);
-    else fireEvent.keyDown(next, { key: "Escape" });
+    fireEvent.pointerDown(document.body);
 
     expect(screen.queryByRole("dialog", { name: "Layout" })).not.toBeInTheDocument();
-    expect(next).toHaveFocus();
+    expect(trigger).toHaveFocus();
   });
 
   it("restores_trigger_focus_when_a_dialog_closes_from_its_trigger", () => {
