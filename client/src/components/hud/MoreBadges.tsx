@@ -3,7 +3,7 @@ import { useContext, type ReactNode, type RefObject } from "react";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { BoardInputGatedContext } from "../board/BoardInteractionContext.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
-import { DialogHostBlocksBoardContext } from "../modal/dialogPeekContext.ts";
+import { BoardBlockingOverlayContext } from "../modal/dialogPeekContext.ts";
 import { BadgeDisplayContext } from "./HudBadges.tsx";
 
 const countClass = "flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200";
@@ -25,9 +25,9 @@ interface MoreBadgesProps {
 
 export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
   const boardInputGated = useContext(BoardInputGatedContext);
-  const dialogHostBlocksBoard = useContext(DialogHostBlocksBoardContext);
-  const blockedByDialog = !!tabRef && dialogHostBlocksBoard;
-  const dismissed = (!!tabRef && boardInputGated) || blockedByDialog;
+  const boardBlockingOverlay = useContext(BoardBlockingOverlayContext);
+  const blockedByOverlay = !!tabRef && boardBlockingOverlay;
+  const dismissed = (!!tabRef && boardInputGated) || blockedByOverlay;
 
   return (
     <PopoverMenu
@@ -36,7 +36,9 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       menuWidthPx={248}
       ownsActivationKeys
       matchTriggerScale
-      fadeOnClose={!blockedByDialog}
+      // On a short phone this panel can cross the peeked prompt's Restore tab (z-60).
+      panelLayerClassName={tabRef ? "z-[120] [@media(max-height:499px)]:z-[59]" : undefined}
+      fadeOnClose={!blockedByOverlay}
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}

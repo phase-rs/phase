@@ -60,6 +60,8 @@ interface PopoverMenuProps {
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
   matchTriggerScale?: boolean;
+  /** Override the viewport layer for the portaled panel. */
+  panelLayerClassName?: string;
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
@@ -106,6 +108,7 @@ export function PopoverMenu({
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
+  panelLayerClassName = "z-[120]",
   triggerClassName,
   renderTrigger,
   onOpenChange,
@@ -433,7 +436,7 @@ export function PopoverMenu({
               maxHeight: style.maxHeight,
               transformOrigin: style.origin,
             }}
-            className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
+            className={`fixed ${panelLayerClassName} flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar`}
           >
             {matchTriggerScale ? (
               <div className="shrink-0" style={{ zoom: style.contentScale }}>

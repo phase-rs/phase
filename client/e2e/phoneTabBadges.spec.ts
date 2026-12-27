@@ -148,6 +148,45 @@ function pilePrompt(state: BoardState): WaitingFor {
   };
 }
 
+test.describe("short landscape phone", () => {
+  test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
+
+  test("one touch restores a peeked prompt through the leftmost badge list", async ({ page }) => {
+    const state = crowdedState(4, 9);
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const { deliver } = await openOnlineFixture(page, state, {
+      database, playerCount: 4, preferences: { multiplayerBoardLayout: "focused" },
+    });
+    const tab = page.locator("[data-opponent-strip] button[data-player-hud]").first();
+    const row = tab.locator("..").getByTestId("tab-more-badges");
+
+    deliver({ ...state, waiting_for: pilePrompt(state) }, []);
+    const prompt = page.getByRole("dialog", { name: /^Separate into Two Piles/ });
+    await prompt.getByRole("button", { name: "Move dialog out of the way" }).tap();
+    const restore = page.getByRole("button", { name: "Restore dialog" });
+    await expect(restore).toBeVisible();
+    await expect(row).toBeEnabled();
+    await tapRow(page, row);
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    await expect(list).toBeVisible();
+
+    const button = (await restore.boundingBox())!;
+    const panel = (await list.boundingBox())!;
+    const x = button.x + button.width / 2;
+    const y = button.y + button.height / 2;
+    expect(x).toBeGreaterThan(panel.x);
+    expect(x).toBeLessThan(panel.x + panel.width);
+    expect(y).toBeGreaterThan(panel.y);
+    expect(y).toBeLessThan(panel.y + panel.height);
+    await page.touchscreen.tap(x, y);
+
+    await expect(restore).toHaveCount(0);
+    await expect(prompt).toBeInViewport();
+    await expect(row).toBeDisabled();
+    await expect(list).toHaveCount(0);
+  });
+});
+
 for (const { width, height, seats } of [
   { width: 390, height: 844, seats: 4 },
   { width: 320, height: 568, seats: 8 },
@@ -266,6 +305,43 @@ for (const { width, height, seats } of [
       await expect(map).toHaveCount(0);
       await row.press("Enter");
       await expect(list).toBeVisible();
+    });
+
+    test("an awaited remote seat closes the badge list and dungeon map", async ({ page }) => {
+      const state = dungeonState(seats);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const { sockets } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+      const dungeonName = /^Venturing in Tomb of Annihilation, /;
+      const map = page.getByRole("dialog", { name: dungeonName });
+
+      await expect(row).toBeEnabled();
+      await tapRow(page, row);
+      await list.getByRole("button", { name: dungeonName }).tap();
+      await expect(map).toBeVisible();
+      await expect(list).toBeVisible();
+
+      const full_key = { game_code: "GAME01", generation: 1 };
+      sockets[0].send(JSON.stringify({
+        type: "AwaitedSeats",
+        data: { full_key, seats: [{ player: 2, grace_seconds: 60 }] },
+      }));
+      const overlay = page.getByRole("heading", { name: "Opponent Disconnected" });
+      await expect(overlay).toBeVisible();
+      await expect(row).toBeDisabled();
+      await expect(row).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+
+      sockets[0].send(JSON.stringify({ type: "AwaitedSeats", data: { full_key, seats: [] } }));
+      await expect(overlay).toHaveCount(0);
+      await expect(row).toBeEnabled();
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
     });
 
     test("a blocking prompt dismisses the badge list and dungeon map, unlike targeting", async ({ page }) => {
