@@ -43,7 +43,7 @@ use super::stack_awareness::{
 pub(crate) const SINGLE_CARD_VALUE: f64 = 1.0;
 
 pub(crate) fn is_own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    engine::game::turn_control::turn_decision_maker(ctx.state) == ctx.ai_player
+    engine::game::turn_control::decides_turn(ctx.state, ctx.ai_player)
         && ctx.state.stack.is_empty()
         && matches!(
             ctx.state.phase,

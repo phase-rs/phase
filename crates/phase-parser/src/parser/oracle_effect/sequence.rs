@@ -1194,7 +1194,7 @@ fn parse_rest_on_bottom(input: &str) -> OracleResult<'_, DigRestOrder> {
             opt(tag(" revealed this way")),
         )),
         tag(" on the bottom"),
-        opt(preceded(
+        opt((
             tag(" of "),
             alt((
                 value((), tag("that library")),
@@ -3243,6 +3243,17 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         ))
         .parse(current_lower.as_str())
         .is_ok()
+        {
+            return None;
+        }
+        // CR 601.2c + CR 115.3: "choose T, then choose another T for each time
+        // ~ was kicked" is one target declaration. The clause parser's own
+        // combinator decides.
+        let sentence = take_until::<_, _, OracleError<'_>>(".")
+            .parse(trimmed_lower.as_str())
+            .map_or(trimmed_lower.as_str(), |(_, sentence)| sentence);
+        if super::lower::parse_choose_then_another_per_kick(&format!("{current_lower}, {sentence}"))
+            .is_ok()
         {
             return None;
         }
@@ -7497,6 +7508,14 @@ pub(super) fn apply_clause_continuation(
                 // `resolve_all` would default to scanning the battlefield and move
                 // nothing.
                 let mill_destination = *mill_destination;
+                // Known gap: the mill form has no carrier for card slots, so it
+                // still picks a single card.
+                let (quantity, budget) = match budget {
+                    Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
+                        (PutCount::up(1), None)
+                    }
+                    other => (quantity, other),
+                };
                 // CR 608.2d: the milled-set selection has no budget carrier.
                 if budget.is_some() {
                     defs.push(AbilityDefinition::new(
@@ -8828,7 +8847,10 @@ pub(super) fn unsupported_budgeted_keep(
         ChooseFromZoneConstraint::TotalManaValue {
             comparator: Comparator::LE,
             ..
-        } => !(up_to && keep_count.is_some_and(|keep| keep > 0)),
+        }
+        | ChooseFromZoneConstraint::MatchEachFilter { .. } => {
+            !(up_to && keep_count.is_some_and(|keep| keep > 0))
+        }
         ChooseFromZoneConstraint::TotalManaValue { .. }
         | ChooseFromZoneConstraint::DistinctCardTypes { .. }
         | ChooseFromZoneConstraint::SharesQualities { .. } => true,
@@ -8841,7 +8863,7 @@ pub(super) fn unsupported_budgeted_keep(
 pub(super) fn unsupported_budgeted_keep_effect() -> Effect {
     Effect::unimplemented(
         BUDGETED_KEEP_UNSUPPORTED_SHAPE,
-        "a total mana value budget on a keep this dig cannot enforce",
+        "a whole-set constraint on a keep this dig cannot enforce",
     )
 }
 
@@ -9581,6 +9603,13 @@ pub(super) fn parse_dig_from_among(
             (PutCount::up(1), after_put)
         };
 
+        // CR 608.2d: "a X card and/or a Y card" is one optional pick per
+        // description.
+        let slot_texts = nom_primitives::parse_article
+            .parse(after_put)
+            .ok()
+            .and_then(|(list, _)| super::search::split_and_or_card_slots(list));
+
         // Parse the filter from the remaining text (e.g., "creature cards with mana value 3 or less").
         let (filter, rest) = parse_dig_from_among_filter(filter_text, ctx);
         // CR 608.2d + CR 202.3: a whole-set budget on the kept cards follows
@@ -9609,6 +9638,31 @@ pub(super) fn parse_dig_from_among(
         // CR 107.3c: fail honestly instead of fabricating a raw-text placeholder.
         let filter =
             apply_where_x_to_filter(filter, WhereXBinding::bare(where_x_expression.as_deref()))?;
+        // The pool filter stays the whole-list parse above; the slots only
+        // bound how the chosen cards may be combined.
+        let (quantity, constraint) = match slot_texts {
+            None => (quantity, constraint),
+            Some(texts) => {
+                let mut slots = Vec::with_capacity(texts.len());
+                for text in texts {
+                    let (slot, rest) = parse_dig_from_among_filter(text, ctx);
+                    if !rest.trim().is_empty() || matches!(slot, TargetFilter::Any) {
+                        return Some(ContinuationAst::SelectionFilterUnreadable {
+                            gap: UNREADABLE_DIG_FILTER,
+                            fragment: original.to_owned(),
+                        });
+                    }
+                    slots.push(apply_where_x_to_filter(
+                        slot,
+                        WhereXBinding::bare(where_x_expression.as_deref()),
+                    )?);
+                }
+                (
+                    PutCount::up(slots.len() as u32),
+                    Some(ChooseFromZoneConstraint::MatchEachFilter { filters: slots }),
+                )
+            }
+        };
 
         // CR 110.2a + CR 708.2a/708.3: detect "under your control" / "face down" on
         // the full clause for the from-among put-step.
@@ -16181,6 +16235,9 @@ mod tests {
             comparator,
             value: 4,
         };
+        let slots = || ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Any, TargetFilter::Any],
+        };
 
         for (label, constraint, up_to, keep) in [
             ("no budget", None, true, Some(2)),
@@ -16191,6 +16248,7 @@ mod tests {
                 true,
                 Some(u32::MAX),
             ),
+            ("card slots up to two", Some(slots()), true, Some(2)),
         ] {
             assert!(
                 !unsupported_budgeted_keep(constraint.as_ref(), up_to, keep),
@@ -16203,6 +16261,9 @@ mod tests {
             ("GE up to two", total(Comparator::GE), true, Some(2)),
             ("LE exactly two", total(Comparator::LE), false, Some(2)),
             ("LE dynamic count", total(Comparator::LE), true, None),
+            ("card slots up to zero", slots(), true, Some(0)),
+            ("card slots exactly two", slots(), false, Some(2)),
+            ("card slots dynamic count", slots(), true, None),
             (
                 "distinct card types",
                 ChooseFromZoneConstraint::DistinctCardTypes {
@@ -21479,6 +21540,26 @@ mod tests {
                 .map(|(_, order)| order),
             Some(DigRestOrder::Preserve)
         );
+        // The library phrase may be left out ("on the bottom in a random order").
+        for (text, expected) in [
+            (
+                "put the rest on the bottom in a random order.",
+                DigRestOrder::Random,
+            ),
+            (
+                "put the rest on the bottom in any order",
+                DigRestOrder::PlayerChoice,
+            ),
+            ("put the rest on the bottom.", DigRestOrder::Preserve),
+        ] {
+            assert_eq!(
+                parse_put_rest_on_bottom_line(text)
+                    .ok()
+                    .map(|(_, order)| order),
+                Some(expected),
+                "{text}"
+            );
+        }
         // "of the revealed cards" names another pile; the same line without the
         // qualifier parses.
         assert!(parse_put_rest_on_bottom_line(
