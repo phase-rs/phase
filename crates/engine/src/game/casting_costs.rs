@@ -23261,15 +23261,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // `handle_cancel_cast` reverts before finalize — never spends the slot, matching
     // every sibling permission. As Foretold's grant rides `CastingVariant::Normal`,
     // so the `match casting_variant` above never covers it — this is a separate block.
-    // CR 400.7: a grant that left while its cast was paid for (As Foretold, a creature
-    // through Opalescence, sacrificed to Maestros Ascendancy) took its slot along; if it
-    // returns, it is a new object with its own.
-    if let Some(src) = alt_cost_grant_source.filter(|src| {
-        state
-            .objects
-            .get(src)
-            .is_some_and(|source| matches!(source.zone, Zone::Battlefield | Zone::Command))
-    }) {
+    if let Some(src) = alt_cost_grant_source {
         crate::game::ledger::consume_once_per_turn_permission(
             state,
             src,

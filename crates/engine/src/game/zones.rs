@@ -523,13 +523,23 @@ fn apply_zone_exit_cleanup(
         super::effects::remove_from_combat::remove_object_from_combat(state, object_id);
         crate::game::layers::mark_layers_full(state);
         super::layers::prune_host_left_effects(state, object_id);
-        release_once_per_turn_permissions(state, object_id);
     }
+    release_once_per_turn_permissions(state, object_id, from, to);
 }
 
 /// CR 400.7: a permission source's "once each turn" belongs to the departed
-/// object; a later object under the same id has its own.
-pub(crate) fn release_once_per_turn_permissions(state: &mut GameState, object_id: ObjectId) {
+/// object; a later object under the same id has its own. Runs on the entry too,
+/// because a cast whose cost sacrificed the source (As Foretold, a creature
+/// through Opalescence) records the use after that departure.
+pub(crate) fn release_once_per_turn_permissions(
+    state: &mut GameState,
+    object_id: ObjectId,
+    from: Zone,
+    to: Zone,
+) {
+    if from != Zone::Battlefield && to != Zone::Battlefield {
+        return;
+    }
     state.graveyard_cast_permissions_used.remove(&object_id);
     state
         .graveyard_cast_permissions_used_per_type
@@ -1740,9 +1750,7 @@ pub fn apply_resolved_zone_change(
     // CR 400.7: the same object-bound grant lifetime as the live cleanup
     // (issue #8795), through the shared authority.
     prune_object_bound_effects_on_exit(state, command.object.object_id, command.from, command.to);
-    if command.from == Zone::Battlefield {
-        release_once_per_turn_permissions(state, command.object.object_id);
-    }
+    release_once_per_turn_permissions(state, command.object.object_id, command.from, command.to);
     let object = state
         .objects
         .get_mut(&command.object.object_id)
