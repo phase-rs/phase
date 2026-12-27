@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
 
-import { AdapterError, type EngineAdapter, type GameState } from "../../../adapter/types";
+import { AdapterError, type EngineAdapter, type GameState, type WaitingFor } from "../../../adapter/types";
 import type { DownloadResult } from "../../../services/fileDownload";
 import { useGameStore } from "../../../stores/gameStore";
 import { useUiStore } from "../../../stores/uiStore";
@@ -153,5 +153,45 @@ describe("HelpSheet shortcut entries", () => {
 
     const title = screen.getByText("Toggle Click Mode");
     expect(within(title.closest("article")!).getByText("K")).toBeInTheDocument();
+  });
+});
+
+describe("HelpSheet prompt summary for a watcher", () => {
+  const mulliganPrompt: WaitingFor = {
+    type: "MulliganDecision",
+    data: {
+      pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }],
+      free_first_mulligan: false,
+    },
+  };
+
+  beforeEach(() => {
+    useUiStore.setState({ helpSheetOpen: true });
+    useGameStore.setState({
+      gameState: { turn_number: 1 } as GameState,
+      waitingFor: mulliganPrompt,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useUiStore.setState({ helpSheetOpen: false });
+    useGameStore.setState({ gameState: null, gameMode: null, waitingFor: null });
+  });
+
+  it("tells a watcher another player is deciding, not that it is their own hand", () => {
+    useGameStore.setState({ gameMode: "spectate" });
+    render(<HelpSheet />);
+
+    expect(screen.getByText("Waiting for another player to decide their opening hand.")).toBeInTheDocument();
+    expect(screen.queryByText("Choose whether to keep this opening hand or take a mulligan.")).not.toBeInTheDocument();
+  });
+
+  it("still asks seat 0 to decide their own opening hand", () => {
+    useGameStore.setState({ gameMode: "ai" });
+    render(<HelpSheet />);
+
+    expect(screen.getByText("Choose whether to keep this opening hand or take a mulligan.")).toBeInTheDocument();
+    expect(screen.queryByText("Waiting for another player to decide their opening hand.")).not.toBeInTheDocument();
   });
 });

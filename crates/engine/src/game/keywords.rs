@@ -2143,6 +2143,11 @@ pub fn activate_ninjutsu(
                     .to_string(),
             );
         }
+        // CR 702.26b + CR 702.49a: a phased-out permanent is on the battlefield, where
+        // ninjutsu doesn't function.
+        Some(super::casting::NonManaKeywordActivationBlock::PhasedOut) => {
+            return Err("Ninjutsu-family card not in hand or command zone".to_string());
+        }
     }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
