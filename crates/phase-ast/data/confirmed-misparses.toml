@@ -350,7 +350,8 @@ face = [
   { key = "cranial extraction", class = "dropped_qualifier", clauses = ["Choose a nonland card name.", "Search target player's graveyard, hand, and library for all cards with that name and exile them.", "Then that player shuffles."] },
   { key = "crashing boars", class = "wrong_player", clauses = ["Whenever this creature attacks, defending player chooses an untapped creature they control."] },
   { key = "crashing wave", class = "missing_effect", clauses = ["then distribute three stun counters among any number of tapped creatures your opponents control."] },
-  { key = "cream of the crop", class = "wrong_object", clauses = ["Whenever a creature you control enters, you may look at the top X cards of your library, where X is that creature's power.", "If you do, put one of those cards on top of your library and the rest on the bottom of your library in any order."] },
+  # With fewer than X cards in the library, the optional look is still offered.
+  { key = "cream of the crop", class = "cost_wrong", clauses = ["Whenever a creature you control enters, you may look at the top X cards of your library, where X is that creature's power."] },
   { key = "credit voucher", class = "wrong_count", clauses = ["Shuffle any number of cards from your hand into your library"] },
   { key = "crosis, the purger", class = "missing_effect", clauses = ["and discards all cards of that color."] },
   { key = "crovax", class = "trigger_wrong", clauses = ["Whenever a creature you control deals damage to a creature or player, you gain 1 life."] },
@@ -1211,7 +1212,6 @@ face = [
   { key = "mystifying maze", class = "wrong_player", clauses = ["At the beginning of the next end step, return it to the battlefield tapped under its owner's control."] },
   { key = "mythos of illuna", class = "missing_effect", clauses = ["If {R}{G} was spent to cast this spell, instead create a token that's a copy of that permanent, except the token has \"When this token enters, if it's a creature, it fights up to one target creature you don't control.\""] },
   { key = "nacatl war-pride", class = "missing_effect", clauses = ["This creature must be blocked by exactly one creature if able.", "Whenever this creature attacks, create X tokens that are copies of it and that are tapped and attacking, where X is the number of creatures defending player controls."] },
-  { key = "nael, avizoa aeronaut", class = "missing_effect", clauses = ["Put up to one of them on top of your library and the rest on the bottom in a random order."] },
   { key = "nagao, bound by honor", class = "wrong_duration", clauses = ["Bushido 1"] },
   { key = "nahiri's lithoforming", class = "missing_effect", clauses = ["You may play X additional lands this turn."] },
   { key = "nahiri, forged in fury", class = "missing_effect", clauses = ["You may cast Equipment spells this way without paying their mana costs."] },

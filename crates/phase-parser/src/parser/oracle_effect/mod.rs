@@ -59723,8 +59723,7 @@ fn parse_effect_chain_ir_body(
         // first imperative parser swallow the tail.
         if let Some(ref outer_condition) = condition {
             let body_chunks = split_clause_sequence(&text);
-            if body_chunks.len() > 1 {
-                refuse_token_result_reader!();
+            if matches!(body_chunks.len(), 1 | 2) {
                 // CR 118.12 + CR 608.2c: a body that is exactly one selection from
                 // among the looked-at cards and one rest instruction continues the
                 // optional look, whose optional Dig is the "If you do" gate.
@@ -59736,20 +59735,27 @@ fn parse_effect_chain_ir_body(
                             parse_followup_continuation_ast(&body.text, &look, &mut candidate_ctx)
                         })
                         .collect::<Option<Vec<_>>>()
-                        .filter(|continuations| {
-                            matches!(
-                                continuations.as_slice(),
-                                [
-                                    ContinuationAst::DigFromAmong {
-                                        enters_under,
-                                        face_down_profile,
-                                        ..
-                                    },
-                                    ContinuationAst::PutRest { .. }
-                                ] if dig_patch_represents_from_among(enters_under, face_down_profile)
-                            )
+                        .filter(|continuations| match continuations.as_slice() {
+                            // "put one of those cards on top ... and the rest on the
+                            // bottom ...": one clause holds the keep and the rest.
+                            [ContinuationAst::DigFromAmong {
+                                destination: Some(Zone::Library),
+                                rest_destination: Some(Zone::Library),
+                                filter: TargetFilter::Any,
+                                reveal_verb: false,
+                                ..
+                            }] => true,
+                            [ContinuationAst::DigFromAmong {
+                                enters_under,
+                                face_down_profile,
+                                ..
+                            }, ContinuationAst::PutRest { .. }] => {
+                                dig_patch_represents_from_among(enters_under, face_down_profile)
+                            }
+                            _ => false,
                         });
                     if let Some(continuations) = continuations {
+                        refuse_token_result_reader!();
                         *ctx = candidate_ctx;
                         let last = body_chunks.len() - 1;
                         for (index, (body, continuation)) in
@@ -59774,6 +59780,9 @@ fn parse_effect_chain_ir_body(
                         continue;
                     }
                 }
+            }
+            if body_chunks.len() > 1 {
+                refuse_token_result_reader!();
                 if has_player_anaphoric_reference(&text.to_lowercase()) {
                     ctx.enclosing_declared_player = declared_player_reference(
                         builder.clauses(),

@@ -2695,7 +2695,6 @@ per-player target announcement.
 - Moonring Mirror
 - Munda, Ambush Leader
 - Muse Vortex
-- Nael, Avizoa Aeronaut
 - Nahiri, the Lithomancer
 - Nascent Metamorph
 - Nature's Kiss
