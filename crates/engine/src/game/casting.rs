@@ -16971,10 +16971,10 @@ fn collect_battlefield_cost_modifiers(
             // CR 611.2c + CR 604.1: only player-wide grants are read off the
             // TCE. An object-bound grant is grafted onto its recipient by the
             // layer-6 apply, so `game_functioning_statics` already yields it
-            // and the static pass owns it — reading it here too double-counts
-            // (Will X=2 reducing {3} to {0}), and reading it after its
-            // recipient stops functioning would re-scope an object-bound
-            // definition into a board-wide discount on unrelated spells.
+            // and the static pass owns it — reading it here too double-counts,
+            // and reading it after its recipient stops functioning would
+            // re-scope an object-bound definition into a board-wide discount on
+            // unrelated spells.
             if !matches!(tce.affected, TargetFilter::SpecificPlayer { .. }) {
                 continue;
             }

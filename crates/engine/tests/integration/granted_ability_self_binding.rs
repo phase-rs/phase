@@ -2508,12 +2508,14 @@ mod concretizer_seams {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: other,
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
         ];
         let st = runner.state();

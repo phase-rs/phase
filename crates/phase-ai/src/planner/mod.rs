@@ -1369,7 +1369,7 @@ impl<'a> PlannerServices<'a> {
             .collect()
     }
 
-    fn candidate_is_valid(
+    pub(crate) fn candidate_is_valid(
         state: &GameState,
         candidate: &CandidateAction,
         prompt_answers: PromptAnswerValidation,
