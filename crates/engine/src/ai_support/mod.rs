@@ -1892,8 +1892,10 @@ pub fn shortened_priority_state(
 
 /// CR 732.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
 /// period that draws from the proposer's library, the most repetitions that leave it the cards
-/// its draw steps take up to and including its next turn's (CR 504.1 + CR 704.5b).
-/// `None` for a `WithoutEnd` suggestion, or when no repetition leaves those cards.
+/// its draw steps take up to and including its next turn's (CR 504.1 + CR 704.5b); for a bounded
+/// period whose only gain for it is mana, the count [`mana_loop_count`] reads.
+/// `None` for a `WithoutEnd` suggestion, when no repetition leaves those cards, or when no count
+/// gives the mana a use.
 pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
     use crate::analysis::decision_template::IterationCount;
     use crate::analysis::resource::SignatureScope;
@@ -1924,7 +1926,7 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
                 .get(&proposer)
                 .is_some_and(|moved| *moved < 0)
     }) else {
-        return Some(suggestion);
+        return mana_loop_count(window, proposer, schema, certificate, period, suggestion);
     };
     let library = i64::try_from(window.library_of(proposer).len()).unwrap_or(i64::MAX);
     let buffer = i64::try_from(draw_buffer(window, proposer)).unwrap_or(i64::MAX);
@@ -1942,9 +1944,172 @@ pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
         // The counting replay counted this offer from its frame and recorded each repetition's
         // library; a repetition past the record keeps nothing.
         SignatureScope::OneRepetition => period
-            .replayed_library(n)
-            .is_some_and(|cards| i64::from(cards) >= buffer),
+            .replayed_reading(n)
+            .is_some_and(|reading| i64::from(reading.library) >= buffer),
     })
+}
+
+/// CR 732.2a: for a bounded offer whose only gain for `proposer` is mana, made by more than its
+/// mana abilities, the fewest repetitions after which a play outside the period that can spend
+/// mana is playable, read from the mana and life the offer's record states for each repetition;
+/// `None` when no count up to `suggestion` makes one playable. Every other offer keeps
+/// `suggestion`, as does one where such a play is already playable at the decline, the mana can
+/// outlast the moment, or the record does not state a repetition the scan reaches.
+fn mana_loop_count(
+    window: &GameState,
+    proposer: PlayerId,
+    schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
+    certificate: &crate::analysis::loop_check::LoopCertificate,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+    suggestion: u32,
+) -> Option<u32> {
+    use crate::analysis::resource::{PeriodSignature, ResourceAxis};
+    use crate::game::period_confirm::PeriodPerformance;
+
+    let Some(signature) = (certificate.per_cycle.as_ref())
+        .and_then(PeriodSignature::bounding)
+        .filter(|signature| {
+            let axes = signature.period.delta.unbounded_axes_for(proposer);
+            !axes.is_empty()
+                && axes
+                    .iter()
+                    .all(|axis| matches!(axis, ResourceAxis::Mana(_)))
+        })
+    else {
+        return Some(suggestion);
+    };
+    // CR 605.3a: mana a period of mana abilities alone makes is made while paying.
+    let mana_abilities_only = period.performance() == Some(PeriodPerformance::ManaAbilitiesOnly);
+    if !schema.is_bounded() || mana_abilities_only || !mana_ends_with_the_moment(window, proposer) {
+        return Some(suggestion);
+    }
+    for n in 0..=suggestion {
+        let Some(frame) = count_frame(window, proposer, signature.scope, period, n) else {
+            return Some(suggestion);
+        };
+        if spends_outside(proposer, period, &frame) {
+            return Some(if n == 0 { suggestion } else { n });
+        }
+    }
+    None
+}
+
+/// Whether the mana `proposer` holds at `window` can be spent only at `window`'s priority: no
+/// sorcery-speed play waits on the stack below it (CR 307.1 + CR 116.2a), and its pool empties
+/// as the step ends (CR 500.5), no unit of it kept and no effect keeping or changing it.
+fn mana_ends_with_the_moment(window: &GameState, proposer: PlayerId) -> bool {
+    let kept = (window.players.iter())
+        .find(|player| player.id == proposer)
+        .is_some_and(|player| player.mana_pool.count_where(|shape| shape.expiry.is_some()) > 0);
+    window.stack.is_empty()
+        && !kept
+        && crate::game::turns::scan_step_end_mana_handlers(window, proposer).is_empty()
+}
+
+/// `window` with what `proposer` held after repetition `n` of the offer's count applied: its
+/// life, and its pool gaining units of the one shape of each type it already holds; `None` when
+/// the record does not state that repetition or what its units could pay.
+fn count_frame(
+    window: &GameState,
+    proposer: PlayerId,
+    scope: crate::analysis::resource::SignatureScope,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+    n: u32,
+) -> Option<GameState> {
+    use crate::analysis::resource::{SignatureScope, MANA_INDEX};
+
+    if n == 0 {
+        return Some(window.clone());
+    }
+    let reading = match scope {
+        SignatureScope::OneRepetition => period.replayed_reading(n)?,
+        // Their signature sums mana over seats, so it states no seat's pool.
+        SignatureScope::EveryRepetition | SignatureScope::Unbounded => return None,
+    };
+    let mut frame = window.clone();
+    let player = frame
+        .players
+        .iter_mut()
+        .find(|player| player.id == proposer)?;
+    player.life = reading.life;
+    for (color, wanted) in MANA_INDEX.into_iter().zip(reading.mana) {
+        let held = player.mana_pool.count_color(color);
+        let wanted = usize::try_from(wanted).ok()?;
+        if wanted == held {
+            continue;
+        }
+        if wanted < held {
+            return None;
+        }
+        let shape = {
+            let mut shapes = (player.mana_pool.shapes())
+                .filter(|(shape, _)| shape.color == color)
+                .map(|(shape, _)| shape);
+            match (shapes.next(), shapes.next()) {
+                (Some(shape), None) => shape.clone(),
+                _ => return None,
+            }
+        };
+        for _ in held..wanted {
+            player
+                .mana_pool
+                .add(shape.clone().with_pip(crate::types::mana::ManaPipId(0)));
+        }
+    }
+    Some(frame)
+}
+
+/// Whether `proposer`'s priority at `frame` lists a play outside `period` that can spend mana. A
+/// listed play is the period's when it is a recorded one: the same ability of the same source, or
+/// a cast of the same card, which is a new object each repetition (CR 400.7).
+fn spends_outside(
+    proposer: PlayerId,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+    frame: &GameState,
+) -> bool {
+    let (probe, actions) = shortcut_probe(frame, proposer);
+    let own: Vec<GameAction> = period.proposer_plays(proposer, frame).collect();
+    let is_own = |action: &GameAction| {
+        own.iter().any(|play| match (play, action) {
+            (
+                GameAction::ActivateAbility {
+                    source_id,
+                    ability_index,
+                    ..
+                },
+                GameAction::ActivateAbility {
+                    source_id: listed_source,
+                    ability_index: listed_index,
+                    ..
+                },
+            ) => source_id == listed_source && ability_index == listed_index,
+            (
+                GameAction::CastSpell { card_id, .. },
+                GameAction::CastSpell {
+                    card_id: listed_card,
+                    ..
+                },
+            ) => card_id == listed_card,
+            _ => play == action,
+        })
+    };
+    (actions.iter())
+        .any(|action| !is_own(action) && play_can_spend_mana(probe.state(), proposer, action))
+}
+
+/// Whether taking `play` at `state` can spend `player`'s mana.
+fn play_can_spend_mana(state: &GameState, player: PlayerId, play: &GameAction) -> bool {
+    match classify_flat_priority_action(play) {
+        FlatPriorityActionClass::Pass => false,
+        FlatPriorityActionClass::ActivateAbility {
+            source_id,
+            ability_index,
+        } => casting::activation_can_spend_mana(state, player, source_id, ability_index),
+        // CR 601.2b + CR 601.2f: a spell's total cost is fixed only as it is cast.
+        FlatPriorityActionClass::CastSpell | FlatPriorityActionClass::EndContinuousEffect => true,
+        // CR 116.2a: playing a land is a special action that costs nothing.
+        FlatPriorityActionClass::Other => !matches!(play, GameAction::PlayLand { .. }),
+    }
 }
 
 /// The cards `proposer`'s library must hold at `window` for the draws the turn structure makes

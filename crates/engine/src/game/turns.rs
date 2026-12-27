@@ -1638,9 +1638,8 @@ pub(crate) fn resume_deferred_step_triggers(
 /// CR 703.4q + CR 616.1 + CR 611.2b: Scan active step-end mana handlers for
 /// `player_id`. Combines printed statics on battlefield permanents and
 /// spell-installed riders via `transient_continuous_effects` keyed on
-/// `SpecificPlayer`. Inlined here (rather than a separate `static_abilities`
-/// helper) because the only consumer is the drain loop above.
-fn scan_step_end_mana_handlers(
+/// `SpecificPlayer`.
+pub(crate) fn scan_step_end_mana_handlers(
     state: &GameState,
     player_id: PlayerId,
 ) -> Vec<crate::types::game_state::StepEndManaScanEntry> {

@@ -9148,6 +9148,7 @@ impl Measured {
             start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
             settles,
             budget: (second.advanced_by(&growth, 1), growth),
+            mana_budget: seat_mana_budget(frames),
             stride: Stride::Steady {
                 template: self.slice,
                 template_marks: self.marks,
@@ -9173,7 +9174,48 @@ pub struct CertifiedDelta {
     /// The life rates `repetition_budget` reads: a repetition's gain and the rise per later
     /// repetition.
     budget: (ResourceVector, ResourceVector),
+    /// Each seat's mana by type, as `budget` states the mana summed over seats: a repetition's
+    /// gain and the rise per later repetition; empty for a law whose [`CertifiedDelta::rate`]
+    /// reads no mana.
+    mana_budget: (BTreeMap<PlayerId, [i64; 6]>, BTreeMap<PlayerId, [i64; 6]>),
     stride: Stride,
+}
+
+/// What a repetition changes for one seat: its library's cards, its life, and its pool's mana by
+/// type, indexed as `resource::MANA_INDEX`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Rate {
+    pub(crate) library: i64,
+    pub(crate) life: i64,
+    pub(crate) mana: [i64; 6],
+}
+
+/// Each seat's [`CertifiedDelta::mana_budget`] across `frames`, derived as `budget` is: the second
+/// repetition's gain advanced by its rise over the first, and that rise.
+fn seat_mana_budget(
+    frames: [&GameState; 3],
+) -> (BTreeMap<PlayerId, [i64; 6]>, BTreeMap<PlayerId, [i64; 6]>) {
+    let [s0, s1, s2] = frames.map(|state| {
+        (state.players.iter())
+            .map(|player| {
+                (
+                    player.id,
+                    crate::analysis::resource::pool_by_color(&player.mana_pool),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    });
+    let held =
+        |pools: &BTreeMap<PlayerId, [i64; 6]>, seat| pools.get(&seat).copied().unwrap_or_default();
+    s2.keys()
+        .map(|&seat| {
+            let (first, second, third) = (held(&s0, seat), held(&s1, seat), held(&s2, seat));
+            let rise: [i64; 6] =
+                std::array::from_fn(|i| (third[i] - second[i]) - (second[i] - first[i]));
+            let gain = std::array::from_fn(|i| third[i] - second[i] + rise[i]);
+            ((seat, gain), (seat, rise))
+        })
+        .unzip()
 }
 
 /// How a take commits the repetitions between its first and last applied one.
@@ -11063,6 +11105,7 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
         start_lengths: JournalLengths::of(&s2.resolved_rules_journal),
         settles: settles(frames, &second, &strides),
         budget: (later.advanced_by(&growth, 1), growth),
+        mana_budget: Default::default(),
         stride: Stride::Occurrences(OccurrenceDelta {
             remainder,
             predecessor: destination.footprints[1].clone(),
@@ -12608,14 +12651,27 @@ impl CertifiedDelta {
         (&self.budget.0, &self.budget.1)
     }
 
-    /// `seat`'s library change over the first repetition the delta applies and its rise
-    /// per later repetition; `None` for a law that does not state it.
-    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
-        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
+    /// `seat`'s change over the first repetition the delta applies and its rise per later
+    /// repetition; `None` for a law that does not state them.
+    pub(crate) fn rate(&self, seat: PlayerId) -> Option<(Rate, Rate)> {
+        let of = |vector: &ResourceVector, mana: &BTreeMap<PlayerId, [i64; 6]>| Rate {
+            library: vector.library_delta.get(&seat).copied().unwrap_or(0),
+            life: vector.life.get(&seat).copied().unwrap_or(0),
+            mana: mana.get(&seat).copied().unwrap_or_default(),
+        };
+        let gain = of(&self.budget.0, &self.mana_budget.0);
+        let rise = of(&self.budget.1, &self.mana_budget.1);
         match &self.stride {
             Stride::Steady { leaf, .. } => match leaf {
-                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
-                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
+                GrowthLeaf::Linear => Some((gain, rise)),
+                GrowthLeaf::Constant => Some((
+                    Rate {
+                        library: gain.library - rise.library,
+                        life: gain.life - rise.life,
+                        mana: std::array::from_fn(|i| gain.mana[i] - rise.mana[i]),
+                    },
+                    Rate::default(),
+                )),
                 GrowthLeaf::SelfMultiplying => None,
             },
             Stride::Grouped(_) | Stride::Occurrences(_) => None,
@@ -13491,6 +13547,7 @@ impl Groups {
             start_lengths: JournalLengths::of(&live.resolved_rules_journal),
             settles: Settles::AtEachPoint,
             budget,
+            mana_budget: Default::default(),
             stride: Stride::Grouped(GroupedDelta {
                 groups,
                 orders,
@@ -15581,6 +15638,7 @@ mod tests {
             start_lengths: JournalLengths::of(&end.resolved_rules_journal),
             settles: Settles::AtEachPoint,
             budget: Default::default(),
+            mana_budget: Default::default(),
             stride: Stride::Steady {
                 template,
                 template_marks: Marks::of(&start),

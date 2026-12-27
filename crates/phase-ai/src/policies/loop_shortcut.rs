@@ -44,8 +44,9 @@
 //! committed board progress needing no crown whoever is latched. A reject that ignored the count
 //! would therefore be wrong for the class. The AI candidate generator itself proposes
 //! `Fixed` at `ai_support::proposer_count`'s count — the published SUGGESTION, or fewer for a
-//! period that draws from the proposer's library — which is at or below the published
-//! capacity; `Fixed(n)` is additionally reachable through the
+//! period that draws from the proposer's library, or for a bounded period whose only gain is mana
+//! the fewest repetitions after which a play outside it can spend that mana, when no such play is
+//! playable at the decline — which is at or below the published capacity; `Fixed(n)` is additionally reachable through the
 //! public `GameAction` surface. `handle_declare_shortcut` checks the declared count against the
 //! global cap and against the offer's own `deliverable_capacity`; what it
 //! never checks is the declared shape against the schema's *suggested* `iteration_count` (the
@@ -1892,9 +1893,20 @@ mod tests {
     /// Activates `abilities` of `source` in turn, passing priority until the stack is empty after
     /// each, and returns the state at the engine's first shortcut offer.
     fn activate_to_offer(
+        runner: engine::game::scenario::GameRunner,
+        source: ObjectId,
+        abilities: &[usize],
+    ) -> GameState {
+        activate_over_to_offer(runner, source, abilities, 0)
+    }
+
+    /// [`activate_to_offer`], passing priority after each activation only until the stack is back
+    /// to the `floor` entries below it.
+    fn activate_over_to_offer(
         mut runner: engine::game::scenario::GameRunner,
         source: ObjectId,
         abilities: &[usize],
+        floor: usize,
     ) -> GameState {
         for &ability_index in abilities.iter().cycle().take(24) {
             runner
@@ -1907,7 +1919,7 @@ mod tests {
             loop {
                 let state = runner.state();
                 match &state.waiting_for {
-                    WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                    WaitingFor::Priority { .. } if state.stack.len() <= floor => break,
                     WaitingFor::Priority { .. } | WaitingFor::ManaPayment { .. } => {
                         runner
                             .act(GameAction::PassPriority)
@@ -1991,9 +2003,11 @@ mod tests {
     /// CR 605.3a + CR 603.3: Basalt Monolith ("{T}: Add {C}{C}{C}." and "{3}: Untap this
     /// artifact.") under Power Artifact, with P1's Burning-Tree Shaman dealing 1 damage for each
     /// non-mana ability, banks two mana a repetition through an untap no payment can activate,
-    /// so the offered count is declared and the count that kills the proposer is still refused.
+    /// so a count is declared and the count that kills the proposer is still refused. The count
+    /// is the one Darksteel Colossus ({11}) needs: the offer frame holds 6 mana and each
+    /// repetition nets {C}{C}, so 3.
     #[test]
-    fn a_count_whose_mana_needs_a_nonmana_ability_is_declared() {
+    fn a_count_of_mana_is_declared_at_what_the_next_play_needs() {
         use engine::game::period_confirm::PeriodPerformance;
         use engine::game::scenario::GameScenario;
         use engine::game::scenario_db::GameScenarioDbExt;
@@ -2009,7 +2023,7 @@ mod tests {
         let monolith = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, &db);
         let artifact = scenario.add_real_card(P0, "Power Artifact", Zone::Battlefield, &db);
         scenario.add_real_card(P0, "Plains", Zone::Battlefield, &db);
-        scenario.add_real_card(P0, "Darksteel Colossus", Zone::Hand, &db);
+        let colossus = scenario.add_real_card(P0, "Darksteel Colossus", Zone::Hand, &db);
         scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, &db);
         scenario.with_library_top(P0, &["Wastes"; 10]);
         scenario.with_library_top(P1, &["Wastes"; 10]);
@@ -2068,7 +2082,7 @@ mod tests {
             "{mode:?}"
         );
         let declare = GameAction::DeclareShortcut {
-            count: schema.iteration_count.clone(),
+            count: IterationCount::Fixed(3),
             template: schema.suggestion(offer_period(&state).1).cloned(),
         };
         assert_eq!(
@@ -2086,7 +2100,27 @@ mod tests {
                 .into_iter()
                 .map(|(action, _)| action)
                 .collect();
-        assert_eq!(worker, vec![declare]);
+        assert_eq!(worker, vec![declare.clone()]);
+        // CR 704.5a: the three repetitions cost P0 3 of its 19 life, and leave it the 11 mana
+        // Darksteel Colossus costs.
+        let mut after = state.clone();
+        engine::game::engine::apply(&mut after, P0, declare).expect("the declare");
+        while let WaitingFor::RespondToShortcut { player, .. } = after.waiting_for {
+            engine::game::engine::apply(
+                &mut after,
+                player,
+                GameAction::RespondToShortcut {
+                    response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                },
+            )
+            .expect("the accept");
+        }
+        assert_eq!(after.players[0].life, 16);
+        let next = choose_action(&after, P0, &config, &mut SmallRng::seed_from_u64(0));
+        assert!(
+            matches!(next, Some(GameAction::CastSpell { object_id, .. }) if object_id == colossus),
+            "{next:?}"
+        );
     }
 
     /// CR 605.3a + CR 106.4: Treasonous Ogre ("Pay 3 life: Add {R}.") makes its mana with a mana
@@ -2499,7 +2533,7 @@ mod tests {
         }
     }
 
-    /// The Monolith board of [`a_count_whose_mana_needs_a_nonmana_ability_is_declared`]: Basalt
+    /// The Monolith board of [`a_count_of_mana_is_declared_at_what_the_next_play_needs`]: Basalt
     /// Monolith under Power Artifact, a Plains and Darksteel Colossus for `monolith_side`, and
     /// Burning-Tree Shaman for the other seat, on P0's turn under Tournament.
     fn tournament_monolith_board(
@@ -2917,6 +2951,388 @@ mod tests {
         );
         for (difficulty, seed, action) in every_answer(&state) {
             assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
+        }
+    }
+
+    /// The plays P0's priority lists after `state`'s offer is declined, each named by its kind and
+    /// card.
+    fn listed_after_decline(state: &GameState) -> Vec<String> {
+        let mut after = state.clone();
+        engine::game::engine::apply(&mut after, P0, GameAction::DeclineShortcut)
+            .expect("the decline");
+        engine::ai_support::legal_actions(&after)
+            .into_iter()
+            .filter_map(|action| {
+                let (kind, id) = match action {
+                    GameAction::CastSpell { object_id, .. } => ("cast", object_id),
+                    GameAction::ActivateAbility { source_id, .. } => ("activate", source_id),
+                    GameAction::PlayLand { object_id, .. } => ("play", object_id),
+                    _ => return None,
+                };
+                Some(format!("{kind} {}", after.objects[&id].name))
+            })
+            .collect()
+    }
+
+    /// `state`'s offer serialized and restored with its record cut to its first `keep` entries.
+    fn restored_with_record(state: &GameState, keep: usize) -> GameState {
+        fn cut(value: &mut serde_json::Value, keep: usize) -> usize {
+            match value {
+                serde_json::Value::Object(map) => map
+                    .iter_mut()
+                    .map(|(key, value)| match value {
+                        serde_json::Value::Array(readings) if key == "readings" => {
+                            readings.truncate(keep);
+                            1
+                        }
+                        value => cut(value, keep),
+                    })
+                    .sum(),
+                serde_json::Value::Array(values) => {
+                    values.iter_mut().map(|value| cut(value, keep)).sum()
+                }
+                _ => 0,
+            }
+        }
+        let mut value = serde_json::to_value(state).expect("the offer serializes");
+        assert_eq!(
+            cut(&mut value, keep),
+            1,
+            "reach: the offer carries one record"
+        );
+        serde_json::from_value::<engine::types::game_state::PersistedGameState>(value)
+            .expect("the offer deserializes")
+            .into_game_state()
+            .expect("the offer restores")
+    }
+
+    /// How a row of [`a_mana_loop_is_shortened_only_when_nothing_outside_it_can_spend_the_mana`]
+    /// runs the Monolith loop.
+    #[derive(Clone, Copy)]
+    enum MonolithDrive {
+        /// From an empty stack.
+        Alone,
+        /// Over P0's own Lightning Bolt at P1, cast holding priority (CR 117.3c).
+        OverBolt,
+    }
+
+    /// One row: P0's board beside the Monolith loop, P1's beside Burning-Tree Shaman, the plays
+    /// listed after a decline (reach), the offer's suggestion, the count the proposer is shown
+    /// (`None`: only the decline), and whether every difficulty and seed is asked.
+    struct MonolithRow {
+        name: &'static str,
+        phase: engine::types::phase::Phase,
+        drive: MonolithDrive,
+        life: i32,
+        lands: &'static [&'static str],
+        hand: &'static [&'static str],
+        mine: &'static [&'static str],
+        theirs: &'static [&'static str],
+        listed: &'static [&'static str],
+        suggestion: u32,
+        shown: Option<u32>,
+        every_difficulty: bool,
+    }
+
+    /// The Monolith loop of [`a_count_of_mana_is_declared_at_what_the_next_play_needs`] driven to
+    /// its offer on `row`'s board.
+    fn monolith_row_offer(
+        db: &engine::database::card_db::CardDatabase,
+        row: &MonolithRow,
+    ) -> GameState {
+        use engine::game::scenario::GameScenario;
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::LoopDetectionMode;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(row.phase);
+        scenario.with_life(P0, row.life);
+        let monolith = scenario.add_real_card(P0, "Basalt Monolith", Zone::Battlefield, db);
+        let artifact = scenario.add_real_card(P0, "Power Artifact", Zone::Battlefield, db);
+        for land in row.lands {
+            scenario.add_real_card(P0, land, Zone::Battlefield, db);
+        }
+        let bolt = matches!(row.drive, MonolithDrive::OverBolt)
+            .then(|| scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db));
+        for card in row.hand {
+            scenario.add_real_card(P0, card, Zone::Hand, db);
+        }
+        for card in row.mine {
+            scenario.add_real_card(P0, card, Zone::Battlefield, db);
+        }
+        scenario.add_real_card(P1, "Burning-Tree Shaman", Zone::Battlefield, db);
+        for card in row.theirs {
+            scenario.add_real_card(P1, card, Zone::Battlefield, db);
+        }
+        scenario.with_library_top(P0, &["Wastes"; 10]);
+        scenario.with_library_top(P1, &["Wastes"; 10]);
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        engine::game::effects::attach::attach_to(runner.state_mut(), artifact, monolith);
+        let floor = match bolt {
+            Some(bolt) => {
+                runner.cast(bolt).target_player(P1).commit();
+                1
+            }
+            None => 0,
+        };
+        let abilities = [
+            activated_ability(runner.state(), monolith, true),
+            activated_ability(runner.state(), monolith, false),
+        ];
+        activate_over_to_offer(runner, monolith, &abilities, floor)
+    }
+
+    /// CR 732.2a + CR 106.4 + CR 500.5: the Monolith loop's mana is shown at the fewest
+    /// repetitions after which a play outside the loop that can spend mana is playable, only when
+    /// none is playable at the decline and the mana empties with the moment; otherwise at the
+    /// suggestion, and with no such play at any count, only the decline. Every cast counts as a
+    /// spend (CR 601.2f); a free activation, an untaxed loyalty ability and a land play
+    /// (CR 116.2a) do not, and Eidolon of Obstruction's tax ("Loyalty abilities of planeswalkers
+    /// your opponents control cost {1} more to activate.") makes Jace Beleren's a spend. A record
+    /// cut short keeps the suggestion.
+    #[test]
+    fn a_mana_loop_is_shortened_only_when_nothing_outside_it_can_spend_the_mana() {
+        use engine::types::phase::Phase;
+
+        let main = Phase::PreCombatMain;
+        let row = |name: &'static str,
+                   lands: &'static [&'static str],
+                   hand: &'static [&'static str],
+                   mine: &'static [&'static str],
+                   theirs: &'static [&'static str],
+                   listed: &'static [&'static str],
+                   shown: Option<u32>| MonolithRow {
+            name,
+            phase: main,
+            drive: MonolithDrive::Alone,
+            life: 20,
+            lands,
+            hand,
+            mine,
+            theirs,
+            listed,
+            suggestion: 18,
+            shown,
+            every_difficulty: false,
+        };
+        const COLOSSUS: &[&str] = &["Darksteel Colossus"];
+        let rows = [
+            MonolithRow {
+                every_difficulty: true,
+                ..row(
+                    "no play needs the mana",
+                    &["Plains"],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )
+            },
+            MonolithRow {
+                life: 4,
+                suggestion: 2,
+                ..row(
+                    "no count past the suggestion",
+                    &["Plains"],
+                    COLOSSUS,
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )
+            },
+            MonolithRow {
+                every_difficulty: true,
+                ..row(
+                    "an X spell",
+                    &["Mountain"],
+                    &["Blaze"],
+                    &[],
+                    &[],
+                    &["cast Blaze"],
+                    Some(18),
+                )
+            },
+            row(
+                "an overload spell",
+                &["Island"],
+                &["Cyclonic Rift"],
+                &[],
+                &[],
+                &["cast Cyclonic Rift"],
+                Some(18),
+            ),
+            row(
+                "an entwine spell",
+                &["Swamp"],
+                &["Betrayal of Flesh"],
+                &[],
+                &[],
+                &["cast Betrayal of Flesh"],
+                Some(18),
+            ),
+            row(
+                "a free spell",
+                &["Plains"],
+                &["Darksteel Colossus", "Ornithopter"],
+                &[],
+                &[],
+                &["cast Ornithopter"],
+                Some(18),
+            ),
+            MonolithRow {
+                every_difficulty: true,
+                ..row(
+                    "a free activation",
+                    &["Plains"],
+                    COLOSSUS,
+                    &["Prodigal Pyromancer"],
+                    &[],
+                    &["activate Prodigal Pyromancer"],
+                    Some(3),
+                )
+            },
+            row(
+                "an untaxed loyalty ability",
+                &["Plains"],
+                COLOSSUS,
+                &["Jace Beleren"],
+                &[],
+                &["activate Jace Beleren"],
+                Some(3),
+            ),
+            MonolithRow {
+                every_difficulty: true,
+                ..row(
+                    "a taxed loyalty ability",
+                    &["Plains"],
+                    COLOSSUS,
+                    &["Jace Beleren"],
+                    &["Eidolon of Obstruction"],
+                    &["activate Jace Beleren"],
+                    Some(18),
+                )
+            },
+            row(
+                "a land play",
+                &["Plains"],
+                &["Darksteel Colossus", "Plains"],
+                &[],
+                &[],
+                &["play Plains"],
+                Some(3),
+            ),
+            MonolithRow {
+                drive: MonolithDrive::OverBolt,
+                every_difficulty: true,
+                ..row(
+                    "a stack below the offer",
+                    &["Mountain", "Mountain"],
+                    &["Blaze"],
+                    &[],
+                    &[],
+                    &[],
+                    Some(18),
+                )
+            },
+            MonolithRow {
+                phase: Phase::Upkeep,
+                every_difficulty: true,
+                ..row(
+                    "mana that empties in the upkeep",
+                    &["Mountain"],
+                    &["Blaze"],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )
+            },
+            MonolithRow {
+                phase: Phase::Upkeep,
+                every_difficulty: true,
+                ..row(
+                    "mana that outlasts the upkeep",
+                    &["Mountain"],
+                    &["Blaze"],
+                    &["Upwelling"],
+                    &[],
+                    &[],
+                    Some(18),
+                )
+            },
+        ];
+        let db = integration_card_db();
+        // Every row is read before the assertion, so a failure names each row it reaches.
+        let mut failures = Vec::new();
+        for row in &rows {
+            let state = monolith_row_offer(&db, row);
+            let name = row.name;
+            let stack = match row.drive {
+                MonolithDrive::Alone => 0,
+                MonolithDrive::OverBolt => 1,
+            };
+            let reach = (schema_of(&state).iteration_count.clone(), state.stack.len());
+            if reach != (IterationCount::Fixed(row.suggestion), stack) {
+                failures.push(format!("{name}: reach {reach:?}"));
+            }
+            let listed = listed_after_decline(&state);
+            if !row
+                .listed
+                .iter()
+                .all(|play| listed.iter().any(|l| l == play))
+            {
+                failures.push(format!("{name}: listed {listed:?}"));
+            }
+            let answer = match row.shown {
+                Some(count) => GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(count),
+                    template: schema_of(&state)
+                        .suggestion(offer_period(&state).1)
+                        .cloned(),
+                },
+                None => GameAction::DeclineShortcut,
+            };
+            let mut expected = vec![answer.clone()];
+            if row.shown.is_some() {
+                expected.push(GameAction::DeclineShortcut);
+            }
+            let candidates = issued(&state);
+            if candidates != expected {
+                failures.push(format!("{name}: issued {candidates:?}"));
+            }
+            if row.every_difficulty {
+                failures.extend(
+                    every_answer(&state)
+                        .into_iter()
+                        .filter(|(_, _, action)| *action != Some(answer.clone()))
+                        .map(|(difficulty, seed, action)| {
+                            format!("{name}: {difficulty:?} seed {seed} answers {action:?}")
+                        }),
+                );
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+
+        // The Colossus board's offer, restored with a record that stops short of the third
+        // repetition, or holds none, keeps the suggestion.
+        let colossus_row = row("", &["Plains"], COLOSSUS, &[], &[], &[], Some(3));
+        let state = monolith_row_offer(&db, &colossus_row);
+        let at = |state: &GameState, count| {
+            vec![
+                GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(count),
+                    template: schema_of(state).suggestion(offer_period(state).1).cloned(),
+                },
+                GameAction::DeclineShortcut,
+            ]
+        };
+        assert_eq!(issued(&state), at(&state, 3));
+        for keep in [2, 0] {
+            let restored = restored_with_record(&state, keep);
+            assert_eq!(issued(&restored), at(&restored, 18), "keep {keep}");
         }
     }
 }

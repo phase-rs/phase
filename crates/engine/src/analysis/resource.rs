@@ -253,7 +253,7 @@ impl Drop for CostTimer {
 ///
 /// Matches `ManaColor::ALL` (WUBRG) with colorless appended, so index `i` of the
 /// mana array is `MANA_INDEX[i]`.
-const MANA_INDEX: [ManaType; 6] = [
+pub(crate) const MANA_INDEX: [ManaType; 6] = [
     ManaType::White,
     ManaType::Blue,
     ManaType::Black,
@@ -261,6 +261,11 @@ const MANA_INDEX: [ManaType; 6] = [
     ManaType::Green,
     ManaType::Colorless,
 ];
+
+/// CR 106.4: the mana in `pool` by type, indexed as [`MANA_INDEX`].
+pub(crate) fn pool_by_color(pool: &crate::types::mana::ManaPool) -> [i64; 6] {
+    MANA_INDEX.map(|color| pool.count_color(color) as i64)
+}
 
 /// CR 122.1: classification of the object/player a counter sits on, so a counter
 /// axis is keyed by *what kind of thing accumulates it* (a +1/+1 loop on a
@@ -2817,8 +2822,8 @@ impl ResourceVector {
 
         // CR 106.1: floating mana, summed across every player's pool.
         for player in &state.players {
-            for (i, color) in MANA_INDEX.iter().enumerate() {
-                v.mana[i] += player.mana_pool.count_color(*color) as i64;
+            for (slot, held) in v.mana.iter_mut().zip(pool_by_color(&player.mana_pool)) {
+                *slot += held;
             }
             // CR 119.1: per-player life.
             v.life.insert(player.id, player.life as i64);
