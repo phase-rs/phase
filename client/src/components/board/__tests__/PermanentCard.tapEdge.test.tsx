@@ -256,6 +256,33 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });
 
+  it("keeps a merged Island pile at rest while its representative phases in", async () => {
+    seedCollapsedLands(false);
+    const merged = useGameStore.getState().gameState!;
+    publish(merged.battlefield.map((id): GameObject => id === 7
+      ? { ...merged.objects[id], phase_status: { status: "PhasedOut", cause: "Directly" } }
+      : merged.objects[id]), []);
+    const { container } = render(<GroupedLands />);
+    expect(container.querySelector('[data-permanent-card="7"] [data-phased-out]')).not.toBeNull();
+    turnBannerPaint.setState(true, true);
+    try {
+      await act(async () => {
+        await processRemoteUpdate({
+          state: merged, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
+        }, [{ type: "PermanentPhasedIn", data: { object_id: 7 } }]);
+      });
+
+      const pile = container.querySelector('[data-permanent-card="7"][data-grouped-ids="7 8 9 10 11"]')!;
+      expect(pile).not.toBeNull();
+      expect(drawn.card.animate?.opacity).toBe(1);
+      expect(pile.querySelector("[data-phased-out], [data-phasing-waiting]")).toBeNull();
+      act(() => turnBannerPaint.setState(false, true));
+      expect(pile.querySelector("[data-phasing-sweep]")).toBeNull();
+    } finally {
+      act(() => turnBannerPaint.setState(false, true));
+    }
+  });
+
   it("keeps the queued look and sweep on a land remounted by a phase-out split", async () => {
     seed(false, 1, true, []);
     const before = useGameStore.getState().gameState!;

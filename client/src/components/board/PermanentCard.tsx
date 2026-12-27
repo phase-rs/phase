@@ -668,7 +668,8 @@ export const PermanentCard = memo(function PermanentCard({
   const incarnation = obj?.incarnation;
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
   const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
-  const cue = usePhasingCues((cues) => cues.get(objectId));
+  // A collapsed pile shares one face; the representative's cue belongs to it alone.
+  const cue = usePhasingCues((cues) => coveredIds && coveredIds.length > 1 ? undefined : cues.get(objectId));
   const effectsEnabled = !reduceMotion && effectPace > 0;
   const canAnimateTap = tapVisible && effectsEnabled;
   const phaseCue = effectsEnabled && cue && obj?.zone === "Battlefield"
