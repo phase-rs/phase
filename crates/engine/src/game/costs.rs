@@ -1116,6 +1116,7 @@ fn move_self_activation_cost(
                 // A self-move is one object, so no group can form.
                 deferred_cost_events: Vec::new(),
                 departure_record_indices: Vec::new(),
+                completed_action: None,
                 departure_snapshots: Vec::new(),
             });
             // A mandatory replacement may have delivered this cost move and
@@ -3076,10 +3077,7 @@ fn pay_ability_cost_inner(
                 return Ok(payment_failed("Cannot unattach: source is not attached"));
             }
             if let Some(old_target) = super::effects::attach::unattach(state, source_id) {
-                events.push(GameEvent::Unattached {
-                    attachment_id: source_id,
-                    old_target,
-                });
+                events.push(GameEvent::unattached(state, source_id, old_target));
             }
         }
         // CR 606.4: Loyalty abilities use loyalty counter adjustment as their cost.
@@ -3412,6 +3410,7 @@ fn pay_ability_cost_inner(
                             // CR 603.10a simultaneous-departure group can form.
                             deferred_cost_events: Vec::new(),
                             departure_record_indices: Vec::new(),
+                            completed_action: None,
                             departure_snapshots: Vec::new(),
                         });
                         if state.pending_replacement.is_some() {

@@ -6,17 +6,29 @@
 //!
 //! Oracle text and rulings verified on Scryfall (Moraug, Fury of Akoum;
 //! All-Out Assault; Take the Bait; Full Throttle).
+//!
+//! phase-rs/phase#12742: "if it's your combat phase" (Great Train Heist) and
+//! "if it's a main phase" (Sokenzan, Valor's Reach) gate the added phase.
 
+use engine::database::synthesis::synthesize_planechase;
 use engine::game::combat::AttackTarget;
+use engine::game::deck_loading::create_planar_deck_card;
+use engine::game::engine::apply;
+use engine::game::planechase::{restamp_planar_objects_to_controller, PlanarDieFace};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::EffectKind;
+use engine::parser::oracle::parse_oracle_text;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
+use engine::types::card_type::{CardType, CoreType};
 use engine::types::events::GameEvent;
-use engine::types::game_state::{ExtraPhase, GameState, WaitingFor};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, ExtraPhase, GameRng, GameState, WaitingFor};
 use engine::types::identifiers::{ExtraPhaseId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::ManaCost;
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseGroup, TurnSegment};
+use engine::types::player::PlayerId;
 
 const MORAUG: &str = "Each creature you control gets +1/+0 for each time it has attacked this turn.
 Landfall — Whenever a land you control enters, if it's your main phase, there's an additional combat phase after this phase. At the beginning of that combat, untap all creatures you control.";
@@ -399,4 +411,514 @@ fn full_throttle_in_an_opponents_main_phase_adds_two_combats_to_that_turn() {
         "two added combats, then P0's regular combat; entered {entered:?}"
     );
     assert_eq!(runner.state().active_player, P0);
+}
+
+const GREAT_TRAIN_HEIST: &str = "Spree (Choose one or more additional costs.)
++ {2}{R} — Untap all creatures you control. If it's your combat phase, there is an additional combat phase after this phase.
++ {2} — Creatures you control get +1/+0 and gain first strike until end of turn.
++ {R} — Choose target opponent. Whenever a creature you control deals combat damage to that player this turn, create a tapped Treasure token.";
+
+const SOKENZAN: &str = "All creatures get +1/+1 and have haste.
+Whenever chaos ensues, untap all creatures that attacked this turn. If it's a main phase, there is an additional combat phase after this phase, followed by an additional main phase.";
+
+const VALORS_REACH: &str = "Whenever your team attacks with exactly two creatures, those creatures gain double strike until end of turn.
+Whenever chaos ensues, untap up to two target creatures your team controls. If it's a main phase, there is an additional combat phase after this phase, followed by an additional main phase.";
+
+const PATH_OF_THE_ENIGMA: &str = "Target player draws four cards.
+Will of the Planeswalkers — Starting with you, each player votes for planeswalk or chaos. If planeswalk gets more votes, planeswalk. If chaos gets more votes or the vote is tied, chaos ensues.";
+
+const LEYLINE_OF_ANTICIPATION: &str =
+    "If this card is in your opening hand, you may begin the game with it on the battlefield.
+You may cast spells as though they had flash.";
+
+const P2: PlayerId = PlayerId(2);
+
+fn tap(runner: &mut GameRunner, object: ObjectId) {
+    runner.state_mut().objects.get_mut(&object).unwrap().tapped = true;
+}
+
+fn is_tapped(runner: &GameRunner, object: ObjectId) -> bool {
+    runner.state().objects[&object].tapped
+}
+
+/// Whether `player` holds priority in `phase` with an empty stack.
+fn has_priority_in(runner: &GameRunner, phase: Phase, player: PlayerId) -> bool {
+    runner.state().phase == phase
+        && runner.state().stack.is_empty()
+        && matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: holder } if holder == player
+        )
+}
+
+fn add_heist(scenario: &mut GameScenario, player: PlayerId) -> (ObjectId, [ObjectId; 4]) {
+    let heist = scenario
+        .add_spell_to_hand_from_oracle(player, "Great Train Heist", true, GREAT_TRAIN_HEIST)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let mountains = std::array::from_fn(|_| scenario.add_basic_land(player, ManaColor::Red));
+    (heist, mountains)
+}
+
+struct HeistBoard {
+    runner: GameRunner,
+    attacker: ObjectId,
+    witness: ObjectId,
+    heist: ObjectId,
+    mountains: [ObjectId; 4],
+}
+
+/// P0's precombat main phase of a three-player game: P0 has an attacker, and
+/// `caster` holds Great Train Heist, four Mountains and a tapped creature.
+fn heist_board(caster: PlayerId) -> HeistBoard {
+    let mut scenario = GameScenario::new_n_player(3, 12742);
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
+    let witness = scenario.add_creature(caster, "Tapped Witness", 1, 1).id();
+    let (heist, mountains) = add_heist(&mut scenario, caster);
+    let mut runner = scenario.build();
+    tap(&mut runner, witness);
+    HeistBoard {
+        runner,
+        attacker,
+        witness,
+        heist,
+        mountains,
+    }
+}
+
+/// Casts the first mode and checks that it was paid for and that its untap
+/// resolved.
+fn cast_heist_and_resolve(board: &mut HeistBoard) {
+    board.runner.cast(board.heist).modes(&[0]).resolve();
+    assert!(board.runner.state().stack.is_empty(), "the Heist resolved");
+    assert!(board
+        .mountains
+        .iter()
+        .all(|land| is_tapped(&board.runner, *land)));
+    assert!(
+        !is_tapped(&board.runner, board.witness),
+        "the Heist untapped its controller's creature"
+    );
+}
+
+/// CR 500.8 + CR 506.1: in every step of its controller's combat phase, Great
+/// Train Heist adds a combat phase after that phase. Ruling: "you will move
+/// directly from the end of combat step of one combat phase to the beginning of
+/// combat step of the next one."
+#[test]
+fn great_train_heist_adds_a_combat_in_each_step_of_its_controllers_combat() {
+    for step in PhaseGroup::Combat.steps() {
+        let step = *step;
+        let mut board = heist_board(P0);
+        let attacker = board.attacker;
+        drive_until(&mut board.runner, &[attacker], |r| {
+            has_priority_in(r, step, P0)
+        });
+        cast_heist_and_resolve(&mut board);
+
+        assert_eq!(
+            scheduled(board.runner.state()),
+            vec![added(
+                Phase::EndCombat,
+                TurnSegment::Phase(PhaseGroup::Combat)
+            )],
+            "cast in {step:?}"
+        );
+        let entered = drive_until(&mut board.runner, &[], |r| r.state().phase == Phase::End);
+        assert_eq!(
+            milestones(&entered),
+            vec![Phase::BeginCombat, Phase::PostCombatMain, Phase::End],
+            "cast in {step:?}; entered {entered:?}"
+        );
+    }
+}
+
+/// CR 608.2c: outside a combat phase the Heist untaps but adds nothing.
+#[test]
+fn great_train_heist_outside_a_combat_phase_adds_nothing() {
+    for phase in [Phase::PreCombatMain, Phase::PostCombatMain, Phase::End] {
+        let mut board = heist_board(P0);
+        drive_until(&mut board.runner, &[], |r| has_priority_in(r, phase, P0));
+        cast_heist_and_resolve(&mut board);
+
+        assert!(
+            board.runner.state().extra_phases.is_empty(),
+            "cast in {phase:?}"
+        );
+        drive_until(&mut board.runner, &[], |r| r.state().phase == Phase::End);
+        assert_eq!(
+            board
+                .runner
+                .state()
+                .steps_started_this_turn
+                .count(Phase::BeginCombat),
+            1,
+            "cast in {phase:?}"
+        );
+    }
+}
+
+/// CR 109.5 + CR 102.1: in an opponent's combat phase it is not "your combat
+/// phase".
+#[test]
+fn great_train_heist_in_an_opponents_combat_adds_nothing() {
+    let mut board = heist_board(P1);
+    let attacker = board.attacker;
+    drive_until(&mut board.runner, &[attacker], |r| {
+        has_priority_in(r, Phase::DeclareBlockers, P0)
+    });
+    board
+        .runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes");
+    assert!(has_priority_in(&board.runner, Phase::DeclareBlockers, P1));
+    cast_heist_and_resolve(&mut board);
+
+    assert!(board.runner.state().extra_phases.is_empty());
+    let entered = drive_until(&mut board.runner, &[], |r| r.state().phase == Phase::End);
+    assert_eq!(
+        milestones(&entered),
+        vec![Phase::PostCombatMain, Phase::End],
+        "entered {entered:?}"
+    );
+}
+
+/// Passes a Two-Headed Giant turn until the active team has priority in its
+/// declare blockers step, with `attacker` attacking P2.
+fn drive_team_to_declare_blockers(runner: &mut GameRunner, attacker: ObjectId) {
+    for _ in 0..20 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().phase == Phase::DeclareBlockers => return,
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the team passes");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: vec![(attacker, AttackTarget::Player(P2))],
+                        bands: vec![],
+                    })
+                    .expect("the attack is legal");
+            }
+            ref other => panic!("unexpected prompt before declare blockers: {other:?}"),
+        }
+    }
+    panic!("the declare blockers step was never reached");
+}
+
+/// CR 805.4 + CR 805.4a: a shared team turn belongs to the whole team, so the
+/// active player's teammate is in "your combat phase"; an opposing player is
+/// not.
+#[test]
+fn great_train_heist_cast_by_a_teammate_adds_a_combat_to_the_team_turn() {
+    for (caster, on_active_team) in [(P1, true), (P2, false)] {
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 12742);
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
+        let witness = scenario.add_creature(caster, "Tapped Witness", 1, 1).id();
+        let (heist, mountains) = add_heist(&mut scenario, caster);
+        let mut runner = scenario.build();
+        tap(&mut runner, witness);
+
+        drive_team_to_declare_blockers(&mut runner, attacker);
+        if !on_active_team {
+            runner.pass_holding_team().expect("the active team passes");
+        }
+        assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+        assert_eq!(runner.state().active_player, P0);
+
+        let card_id = runner.state().objects[&heist].card_id;
+        apply(
+            runner.state_mut(),
+            caster,
+            GameAction::CastSpell {
+                object_id: heist,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+        .expect("the caster's team has priority");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModeChoice { player, .. } if player == caster
+        ));
+        runner
+            .act(GameAction::SelectModes { indices: vec![0] })
+            .expect("the first mode is legal");
+        assert_eq!(runner.state().stack.len(), 1);
+        assert!(mountains.iter().all(|land| is_tapped(&runner, *land)));
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty(), "the Heist resolved");
+        assert!(!is_tapped(&runner, witness));
+
+        let expected = if on_active_team {
+            vec![added(
+                Phase::EndCombat,
+                TurnSegment::Phase(PhaseGroup::Combat),
+            )]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(scheduled(runner.state()), expected, "cast by {caster:?}");
+    }
+}
+
+/// Puts the plane `name` face up with P0 as planar controller.
+fn install_plane(runner: &mut GameRunner, name: &str, oracle_text: &str) {
+    let parsed = parse_oracle_text(oracle_text, name, &[], &["Plane".to_string()], &[]);
+    let mut face = CardFace {
+        name: name.to_string(),
+        card_type: CardType {
+            core_types: vec![CoreType::Plane],
+            ..Default::default()
+        },
+        triggers: parsed.triggers,
+        static_abilities: parsed.statics,
+        ..CardFace::default()
+    };
+    synthesize_planechase(&mut face);
+
+    let state = runner.state_mut();
+    let plane = create_planar_deck_card(state, &face, P0);
+    state.planar_deck.retain(|id| *id != plane);
+    state.objects.get_mut(&plane).unwrap().face_down = false;
+    state.command_zone.push_back(plane);
+    state.planar_controller = Some(P0);
+    restamp_planar_objects_to_controller(state);
+    engine::game::layers::mark_layers_full(state);
+}
+
+struct PlaneBoard {
+    runner: GameRunner,
+    attacker: ObjectId,
+    witness: ObjectId,
+    path: ObjectId,
+    islands: [ObjectId; 5],
+}
+
+/// P0's precombat main phase of a three-player Planechase game on `plane`. P0
+/// has an attacker, a tapped creature, Leyline of Anticipation, Path of the
+/// Enigma and five Islands.
+fn plane_board(plane: &str, oracle_text: &str) -> PlaneBoard {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::planechase(), 3, 12742);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Filler"; 8]);
+    }
+    let attacker = scenario.add_creature(P0, "Attacker", 2, 2).id();
+    let witness = scenario.add_creature(P0, "Tapped Witness", 1, 1).id();
+    scenario.add_enchantment_from_oracle(P0, "Leyline of Anticipation", LEYLINE_OF_ANTICIPATION);
+    let path = scenario
+        .add_spell_to_hand_from_oracle(P0, "Path of the Enigma", false, PATH_OF_THE_ENIGMA)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 4,
+        })
+        .id();
+    let islands = std::array::from_fn(|_| scenario.add_basic_land(P0, ManaColor::Blue));
+    let mut runner = scenario.build();
+    install_plane(&mut runner, plane, oracle_text);
+    tap(&mut runner, witness);
+    PlaneBoard {
+        runner,
+        attacker,
+        witness,
+        path,
+        islands,
+    }
+}
+
+/// CR 901.9: `player` rolls the planar die and gets chaos, using a seed found
+/// on a cloned game.
+fn roll_chaos(runner: &mut GameRunner, player: PlayerId) -> Vec<GameEvent> {
+    let rolled_chaos = |events: &[GameEvent]| {
+        events.iter().any(|event| {
+            matches!(event, GameEvent::PlanarDieRolled { player_id, face }
+                if *player_id == player && *face == PlanarDieFace::Chaos)
+        })
+    };
+    let seed = (0..512)
+        .find(|seed| {
+            let mut probe = GameRunner::from_state(runner.state().clone());
+            probe.state_mut().rng = GameRng::seed_from_u64(*seed);
+            probe
+                .act(GameAction::RollPlanarDie)
+                .is_ok_and(|result| rolled_chaos(&result.events))
+        })
+        .expect("some seed rolls chaos");
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    let events = runner
+        .act(GameAction::RollPlanarDie)
+        .expect("the planar die roll is legal")
+        .events;
+    assert!(rolled_chaos(&events));
+    events
+}
+
+fn chaos_ensued(events: &[GameEvent]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, GameEvent::ChaosEnsued { .. }))
+}
+
+/// Resolves the stack, voting "chaos" and choosing `targets` in order.
+/// Returns the events and the number of votes cast.
+fn resolve_chaos(runner: &mut GameRunner, targets: &[ObjectId]) -> (Vec<GameEvent>, usize) {
+    let mut targets = targets.iter();
+    let mut events = Vec::new();
+    let mut votes = 0;
+    for _ in 0..40 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => {
+                assert!(targets.next().is_none(), "every target was asked for");
+                return (events, votes);
+            }
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::VoteChoice { .. } => {
+                votes += 1;
+                GameAction::ChooseOption {
+                    choice: "chaos".to_string(),
+                }
+            }
+            WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(
+                    *targets.next().expect("a declared target"),
+                )),
+            },
+            ref other => panic!("unexpected prompt while resolving: {other:?}"),
+        };
+        events.extend(runner.act(action).expect("the action is legal").events);
+    }
+    panic!("the stack never emptied");
+}
+
+/// CR 901.9b: casts Path of the Enigma in `step` and wins the vote for chaos.
+fn cast_path_and_resolve(board: &mut PlaneBoard, step: Phase, targets: &[ObjectId]) {
+    let attacker = board.attacker;
+    drive_until(&mut board.runner, &[attacker], |r| {
+        has_priority_in(r, step, P0)
+    });
+    assert!(is_tapped(&board.runner, attacker), "the attacker attacked");
+    board.runner.cast(board.path).target_player(P0).commit();
+    assert!(board
+        .islands
+        .iter()
+        .all(|land| is_tapped(&board.runner, *land)));
+    let (events, votes) = resolve_chaos(&mut board.runner, targets);
+    assert_eq!(votes, 3, "each player voted");
+    assert!(chaos_ensued(&events));
+    assert!(!is_tapped(&board.runner, attacker));
+}
+
+fn main_phase_pair(anchor: Phase) -> Vec<ExtraPhase> {
+    vec![
+        added(anchor, TurnSegment::Phase(PhaseGroup::PostcombatMain)),
+        added(anchor, TurnSegment::Phase(PhaseGroup::Combat)),
+    ]
+}
+
+/// CR 505.1: Sokenzan's chaos ability in the first main phase adds both phases.
+#[test]
+fn sokenzan_chaos_in_the_first_main_phase_adds_a_combat_and_a_main_phase() {
+    let mut board = plane_board("Sokenzan", SOKENZAN);
+    let mut events = roll_chaos(&mut board.runner, P0);
+    events.extend(resolve_chaos(&mut board.runner, &[]).0);
+    assert!(chaos_ensued(&events));
+    assert_eq!(
+        scheduled(board.runner.state()),
+        main_phase_pair(Phase::PreCombatMain)
+    );
+}
+
+/// CR 505.1 + CR 505.1a: the second main phase is a main phase too.
+#[test]
+fn sokenzan_chaos_in_the_second_main_phase_adds_a_combat_and_a_main_phase() {
+    let mut board = plane_board("Sokenzan", SOKENZAN);
+    let attacker = board.attacker;
+    drive_until(&mut board.runner, &[attacker], |r| {
+        has_priority_in(r, Phase::PostCombatMain, P0)
+    });
+    assert!(is_tapped(&board.runner, attacker));
+    let mut events = roll_chaos(&mut board.runner, P0);
+    events.extend(resolve_chaos(&mut board.runner, &[]).0);
+    assert!(chaos_ensued(&events));
+    assert!(!is_tapped(&board.runner, attacker));
+    assert_eq!(
+        scheduled(board.runner.state()),
+        main_phase_pair(Phase::PostCombatMain)
+    );
+    let entered = drive_until(&mut board.runner, &[], |r| r.state().phase == Phase::End);
+    assert_eq!(
+        milestones(&entered),
+        vec![Phase::BeginCombat, Phase::PostCombatMain, Phase::End],
+        "entered {entered:?}"
+    );
+}
+
+/// CR 311.5: the planar controller follows the active player, and "a main
+/// phase" is any player's.
+#[test]
+fn sokenzan_chaos_in_another_players_main_phase_adds_to_that_turn() {
+    let mut board = plane_board("Sokenzan", SOKENZAN);
+    drive_until(&mut board.runner, &[], |r| {
+        r.state().active_player == P1 && has_priority_in(r, Phase::PreCombatMain, P1)
+    });
+    assert_eq!(board.runner.state().planar_controller, Some(P1));
+    let mut events = roll_chaos(&mut board.runner, P1);
+    events.extend(resolve_chaos(&mut board.runner, &[]).0);
+    assert!(chaos_ensued(&events));
+    assert_eq!(
+        scheduled(board.runner.state()),
+        main_phase_pair(Phase::PreCombatMain)
+    );
+}
+
+/// CR 608.2c: chaos outside a main phase untaps but adds no phase.
+#[test]
+fn sokenzan_chaos_outside_a_main_phase_adds_nothing() {
+    for step in [Phase::DeclareAttackers, Phase::End] {
+        let mut board = plane_board("Sokenzan", SOKENZAN);
+        cast_path_and_resolve(&mut board, step, &[]);
+        assert!(
+            board.runner.state().extra_phases.is_empty(),
+            "chaos in {step:?}"
+        );
+    }
+}
+
+/// CR 505.1a: Valor's Reach in the second main phase untaps its targets and
+/// adds both phases.
+#[test]
+fn valors_reach_chaos_in_the_second_main_phase_adds_a_combat_and_a_main_phase() {
+    let mut board = plane_board("Valor's Reach", VALORS_REACH);
+    let (attacker, witness) = (board.attacker, board.witness);
+    drive_until(&mut board.runner, &[attacker], |r| {
+        has_priority_in(r, Phase::PostCombatMain, P0)
+    });
+    assert!(is_tapped(&board.runner, attacker));
+    let mut events = roll_chaos(&mut board.runner, P0);
+    events.extend(resolve_chaos(&mut board.runner, &[attacker, witness]).0);
+    assert!(chaos_ensued(&events));
+    assert!(!is_tapped(&board.runner, attacker));
+    assert!(!is_tapped(&board.runner, witness));
+    assert_eq!(
+        scheduled(board.runner.state()),
+        main_phase_pair(Phase::PostCombatMain)
+    );
+}
+
+/// CR 608.2c: Valor's Reach outside a main phase untaps but adds no phase.
+#[test]
+fn valors_reach_chaos_outside_a_main_phase_adds_nothing() {
+    let mut board = plane_board("Valor's Reach", VALORS_REACH);
+    let targets = [board.attacker, board.witness];
+    cast_path_and_resolve(&mut board, Phase::DeclareAttackers, &targets);
+    assert!(!is_tapped(&board.runner, board.witness));
+    assert!(board.runner.state().extra_phases.is_empty());
 }

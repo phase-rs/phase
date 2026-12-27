@@ -5,6 +5,7 @@
 
 use super::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, PlayerAnaphor};
+use crate::parser::oracle_target::type_filter_admits_permanent_noun;
 use crate::types::ability::{
     AbilityCost, ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec,
     ObjectScope, OpponentMayScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr, QuantityRef,
@@ -433,6 +434,9 @@ pub enum PriorTriggerBodyTargets {
 pub enum DemonstrativeObjectPin {
     Object(TargetFilter),
     EventManaValue(Vec<TypeFilter>),
+    /// CR 608.2k: the permanent the trigger event happened to; only a noun
+    /// that can name a permanent takes it.
+    EventPermanent,
 }
 
 impl DemonstrativeObjectPin {
@@ -443,6 +447,26 @@ impl DemonstrativeObjectPin {
     pub(crate) fn object_filter(&self) -> Option<&TargetFilter> {
         match self {
             Self::Object(filter) => Some(filter),
+            Self::EventManaValue(_) | Self::EventPermanent => None,
+        }
+    }
+
+    /// The object a demonstrative with the parsed type phrase `noun` names.
+    pub(crate) fn object_named_by(&self, noun: &TargetFilter) -> Option<TargetFilter> {
+        match self {
+            Self::Object(filter) => Some(filter.clone()),
+            Self::EventPermanent => match noun {
+                TargetFilter::Typed(typed)
+                    if !typed.type_filters.is_empty()
+                        && typed
+                            .type_filters
+                            .iter()
+                            .all(type_filter_admits_permanent_noun) =>
+                {
+                    Some(TargetFilter::TriggeringSource)
+                }
+                _ => None,
+            },
             Self::EventManaValue(_) => None,
         }
     }
@@ -1048,6 +1072,9 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// CR 110.2a: the player instructed to put an object onto the battlefield
+    /// when no control clause is printed. None keeps each object's owner.
+    pub instructed_entry_controller: Option<ControllerRef>,
     /// Trigger-established scope for “that opponent” controller phrases.
     pub relative_opponent_scope: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
@@ -1632,13 +1659,11 @@ pub struct ParseContext {
     /// Seeded per chunk from the chain; `None` on every standalone parse and in a
     /// nested chain until its own builder holds such a clause. Never serialized.
     pub chain_prior_mass_tap_selection: Option<TargetFilter>,
-    /// True when the SAME chain's most recent producer was a self-library peek
-    /// (look at the top N cards of YOUR library without exiling/moving them).
-    /// The bare "from among them" cast anaphor that follows must route to the
-    /// one-shot during-resolution cast (CR 608.2g), not the exile-and-grant
-    /// lingering path. Mirrors `chain_prior_publishers`.
-    // CR 608.2g + CR 701.20e
-    pub chain_prior_self_library_peek: bool,
+    /// True when the SAME chain looked at the top cards of YOUR library, or the
+    /// clause right before this one revealed them, without moving them. The
+    /// batch cast that follows must route to the one-shot during-resolution
+    /// cast (CR 608.2g), not the exile-and-grant lingering path.
+    pub chain_prior_self_library_cast_batch: bool,
     /// CR 608.2c: the stop filter of the most recent earlier same-chain
     /// `ExileFromTopUntil { NextMatches }` loop. The loop ends on its last
     /// match, so the cards it exiled that match this filter are exactly the
@@ -1719,6 +1744,13 @@ pub struct ParseContext {
 }
 
 impl ParseContext {
+    pub(crate) fn entry_controller_for(&self, destination: Zone) -> Option<ControllerRef> {
+        self.instructed_entry_controller
+            .as_ref()
+            .filter(|_| destination == Zone::Battlefield)
+            .cloned()
+    }
+
     /// CR 110.1 + CR 701.41a: is the object whose text is being parsed an
     /// instant or sorcery — i.e. NOT a permanent card? A permanent is a card on
     /// the battlefield (CR 110.1), and instants and sorceries are the card types
@@ -1878,6 +1910,7 @@ impl ParseContext {
     /// and therefore keeps that authority (see [`TriggerZoneChangeProvenance`]).
     pub fn clone_for_independent_body(&self) -> Self {
         Self {
+            instructed_entry_controller: None,
             life_gain_player: None,
             trigger_zone_change: TriggerZoneChangeProvenance::none(),
             // CR 603.12: the independent body's trigger event is not the
@@ -1889,7 +1922,7 @@ impl ParseContext {
             demonstrative_object_ref: self
                 .demonstrative_object_ref
                 .as_ref()
-                .filter(|pin| matches!(pin.as_ref(), DemonstrativeObjectPin::Object(_)))
+                .filter(|pin| !matches!(pin.as_ref(), DemonstrativeObjectPin::EventManaValue(_)))
                 .cloned(),
             return_mana_value_comparand: None,
             ..self.clone()
@@ -1909,6 +1942,7 @@ impl ParseContext {
     /// in the body. In place rather than a clone: the delayed body is parsed on
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
+        self.instructed_entry_controller = None;
         self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;

@@ -1,7 +1,11 @@
+import { useTranslation } from "react-i18next";
+
+import { useCardSupport } from "../../../hooks/useCardSupport";
 import { useEngineCardData } from "../../../hooks/useEngineCardData";
 import { formatTypeLine } from "../../../viewmodel/cardProps";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { getCardImageSrcSetProps } from "../../card/cardImageSrcSet";
+import { UnsupportedGapList } from "../../deck-builder/UnsupportedGapList";
 import { RichLabel } from "../../mana/RichLabel";
 import { useDraftCardFace } from "../DraftCardFace";
 
@@ -34,6 +38,8 @@ function InspectedCard({ card }: { card: CardHoverInfo }) {
   // The owner's opened printing, as the board card it came from shows it.
   const { src, rungs, displayName } = useDraftCardFace(card.name, card.sourcePrinting, card.printing);
   const face = useEngineCardData(card.name);
+  const support = useCardSupport(card.name);
+  const { t } = useTranslation("draft");
   const faces = face ? [face, ...(face.other_faces ?? [])] : [];
   return (
     <figure data-card-inspector={card.name} className="flex gap-3">
@@ -58,6 +64,14 @@ function InspectedCard({ card }: { card: CardHoverInfo }) {
       </div>
       <figcaption className="flex min-w-0 flex-1 flex-col gap-1 text-xs">
         {!face && <h3 className="font-display text-sm font-semibold text-fg">{displayName}</h3>}
+        {support !== null && support.status !== "supported" && (
+          <div data-card-inspector-support={support.status} className="rounded border border-amber-400/30 bg-amber-500/10 p-1.5">
+            <p className="mb-1 text-amber-200">
+              {t(support.status === "unknown" ? "cardSupport.unknown" : "cardSupport.unsupported")}
+            </p>
+            {support.status === "unsupported" && <UnsupportedGapList card={support.card} />}
+          </div>
+        )}
         {faces.map((part) => (
           <section key={part.name} className="flex flex-col gap-1 [&+section]:mt-2">
             <h3 className="font-display text-sm font-semibold text-fg">{part.name}</h3>

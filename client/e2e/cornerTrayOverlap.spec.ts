@@ -670,9 +670,10 @@ test("moving the lands and support divider adds the row's room for the rail and 
   await page.keyboard.press("Control+Shift+L");
   const splitter = page.locator("[data-flex-splitter='lands-support']");
   const drag = async (x: number) => {
-    const box = (await splitter.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    // Hovering waits until the handle holds still and is what lies under the pointer.
+    await splitter.hover();
     await page.mouse.down();
+    const box = (await splitter.boundingBox())!;
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
   };
@@ -704,6 +705,8 @@ test("moving the lands and support divider adds the row's room for the rail and 
   await page.mouse.down();
   await page.mouse.move(panelX, row.y + row.height / 2 - from.height / 2 + 12, { steps: 12 });
   await page.mouse.up();
+  // The room comes a moment after the rail is let go, and it moves the divider's handle: press only after it.
+  await expect.poll(room, "room once the rail lies over the support cards").not.toBe("");
   for (const [x, padded] of [[200, true], [1360, false], [200, true]] as const) {
     await drag(x);
     // The split moves first: dragging right narrows the support column, dragging left widens it.
