@@ -471,12 +471,12 @@ const stale: Array<[string, () => void]> = [
   ["a takeback", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
   ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
   ["the Equipment leaving", () => useGameStore.setState({ gameState: table() })],
-  ["the Equipment coming off", () => useGameStore.setState({ gameState: loose() })],
   ["its host leaving", () => useGameStore.setState({
     gameState: table(card(BEARS, "Grizzly Bears", { zone: "Graveyard" }), card(CARD, SPLITTER)),
   })],
 ];
 const interruptions: Array<[string, () => void]> = [
+  ["the Equipment coming off", () => useGameStore.setState({ gameState: loose() })],
   ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
   ["a display change", () => usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" })],
   ...stopMotion,
@@ -1105,13 +1105,23 @@ describe("AttachLayer", () => {
     expect(whole()).toBeNull();
   });
 
-  it("just shows a card that attaches again on its way", async () => {
-    await equip();
+  it("ends the flight and pays all three readings once on a mid-flight re-equip", async () => {
+    await board(loose());
+    const first = equipped();
+    commit(first, [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(100);
+    expect(drawn()).toHaveLength(1);
+    expect(numbers()).toEqual([]);
 
-    commit(equipped(GIANT), [unattached(BEARS), attached(GIANT)]);
+    commit(equipped(GIANT), [
+      unattached(BEARS), attached(GIANT),
+      reading(BEARS, -2, 0, first.objects[BEARS]), reading(GIANT, 2, 0),
+    ]);
     await pass(50);
 
     expectAtRest();
+    expect(numbers()).toEqual(["+2/+0", "−2/+0", "+2/+0"]);
   });
 
   it("ends with the layer", async () => {

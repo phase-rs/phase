@@ -647,10 +647,12 @@ export function AttachLayer() {
           const object = after?.objects[move.id];
           const reattached = attachment?.id === move.id;
           if (reattached) interrupted = true;
-          if (!after || !object || !isAttachedTo(after, viewing, move.id, move.host.id)
+          const host = after?.objects[move.host.id];
+          if (!after || object?.zone !== "Battlefield" || host?.zone !== "Battlefield"
             || (object.incarnation ?? 0) !== move.incarnation
-            || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move, false);
-          else if (reattached || faceKey(object) !== move.face) release(move);
+            || (host.incarnation ?? 0) !== move.host.incarnation) release(move, false);
+          else if (reattached || !isAttachedTo(after, viewing, move.id, move.host.id)
+            || faceKey(object) !== move.face) release(move);
         }
         // Marked damage changes the display, not the attachment's P/T gain.
         for (const payoff of payoffs.values()) {
