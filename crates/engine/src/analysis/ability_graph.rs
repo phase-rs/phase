@@ -68,8 +68,8 @@ use crate::types::zones::Zone;
 const CONTROLLER: PlayerId = PlayerId(0);
 const OPPONENT: PlayerId = PlayerId(1);
 
-/// WUBRG + colorless index order, mirroring `resource::MANA_INDEX` (private
-/// there). Index `i` of a [`ResourceVector::mana`] array is `MANA_COLORS[i]`.
+/// WUBRG + colorless index order, mirroring `resource::MANA_INDEX`. Index `i` of a
+/// [`ResourceVector::mana`] array is `MANA_COLORS[i]`.
 const MANA_COLORS: [ManaType; 6] = [
     ManaType::White,
     ManaType::Blue,
