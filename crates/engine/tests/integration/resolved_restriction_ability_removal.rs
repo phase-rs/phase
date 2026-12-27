@@ -3339,7 +3339,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
     runner.state_mut().players[0].mana_pool.clear();
     let mut expired = GameRunner::from_state(runner.state().clone());
     float_mana(&mut runner, P0, &[Blue, Blue]);
-    // CR 601.2f + CR 611.2a: P0's discount still reduces Think Twice from {1}{U} to {U}.
+    // CR 611.2c + CR 601.2f: the reduction is P0's, not the Wizard's; Think Twice costs {U}.
     let outcome = runner.cast(probe).resolve();
     outcome.assert_zone(&[probe], Zone::Graveyard);
     outcome.assert_hand_drawn(P0, 1);

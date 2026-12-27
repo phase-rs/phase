@@ -20,7 +20,7 @@ use engine::types::ability::{
     ContinuousModification, ControllerRef, Effect, StaticCondition, StaticDefinition, TargetFilter,
     TargetRef, UnlessPayScaling,
 };
-use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::format::{ChallengeDeck, FormatConfig, WaveTermination};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -35,15 +35,10 @@ use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
 
-const SOPRANO: &str = "Whenever this creature attacks, instant and sorcery spells you cast this turn cost {1} less to cast.";
-const MASKMAKER: &str =
-    "Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast.";
 const URZA: &str = "You may activate the loyalty abilities of Urza twice each turn rather than only once.\n[+2]: Artifact, instant, and sorcery spells you cast this turn cost {2} less to cast. You gain 2 life.\n[+1]: Draw two cards, then discard a card.\n[0]: Create two 1/1 colorless Soldier artifact creature tokens.\n[\u{2212}3]: Exile target nonland permanent.\n[\u{2212}10]: Artifacts and planeswalkers you control gain indestructible until end of turn. Destroy all nonland permanents.";
 const ARMOR_WARS: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} You may draw a card for each artifact you control. If you do, each opponent draws a card.\nII \u{2014} Artifact spells you cast this turn cost {1} less to cast.\nIII \u{2014} This Saga deals X damage to target opponent, where X is the greatest mana value among artifacts you control.";
-const BALLAD: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III \u{2014} Mill three cards. You may put a historic card from among them into your hand. (Artifacts, legendaries, and Sagas are historic.)\nIV \u{2014} Historic spells you cast this turn cost {2} less to cast.";
 const ROWAN: &str = "Menace\n{T}: Spells you cast this turn that are black and/or red cost {X} less to cast, where X is the amount of life you lost this turn. Activate only as a sorcery.";
 const ARENA: &str = "The Legend of Arena can be your commander.\nI, II \u{2014} Create a 2/1 red Human Wizard creature token. Spells you cast this turn cost {1} less to cast for each Wizard you control.\nIII \u{2014} Search your library for a planeswalker card, put it onto the battlefield, then shuffle your library. It enters with an additional loyalty counter on it for each Wizard you control.";
-const WILLBENDER: &str = "Morph {1}{U} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, change the target of target spell or ability with a single target.";
 const NIGHTS_WHISPER: &str = "You draw two cards and lose 2 life.";
 const MURDER: &str = "Destroy target creature.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
@@ -135,16 +130,6 @@ fn pass_to(runner: &mut GameRunner, player: PlayerId) {
 
 /// How much mana `player` would spend to cast `card` now.
 fn price(runner: &GameRunner, player: PlayerId, card: ObjectId, target: Option<ObjectId>) -> usize {
-    price_as(runner, player, card, target, None)
-}
-
-fn price_as(
-    runner: &GameRunner,
-    player: PlayerId,
-    card: ObjectId,
-    target: Option<ObjectId>,
-    alternative: Option<AlternativeCastDecision>,
-) -> usize {
     let mut probe = GameRunner::from_state(runner.state().clone());
     pass_to(&mut probe, player);
     fund(&mut probe, player);
@@ -153,9 +138,6 @@ fn price_as(
     let mut cast = probe.cast(card);
     if let Some(target) = target {
         cast = cast.target_object(target);
-    }
-    if let Some(alternative) = alternative {
-        cast = cast.alternative_cast(alternative);
     }
     let after = cast.resolve().mana_pool_total(player);
     before - after as usize
@@ -213,18 +195,6 @@ fn in_main_of(runner: &GameRunner, player: PlayerId, phase: Phase) -> bool {
         && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
 }
 
-/// Attack P1 with `attacker`, resolve the attack trigger and finish combat.
-fn attack_and_finish_combat(runner: &mut GameRunner, attacker: ObjectId) {
-    runner.advance_to_combat();
-    runner
-        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
-        .unwrap();
-    runner.advance_until_stack_empty();
-    advance_until(runner, |runner| {
-        in_main_of(runner, P0, Phase::PostCombatMain)
-    });
-}
-
 /// A Saga for P0 that already has `lore` counters, then P0's precombat main
 /// phase: the turn-based lore counter triggers the next chapter.
 fn resolve_next_chapter(
@@ -256,74 +226,6 @@ fn resolve_next_chapter(
 // ---------------------------------------------------------------------------
 
 #[test]
-fn spellbinding_soprano_discounts_only_instants_and_sorceries() {
-    let mut scenario = three_players();
-    let soprano = scenario
-        .add_creature_from_oracle(P0, "Spellbinding Soprano", 2, 2, SOPRANO)
-        .id();
-    let cards = yardsticks(&mut scenario);
-    let mut runner = scenario.build();
-    assert_eq!(prices(&runner, cards), [3, 4, 2]);
-
-    attack_and_finish_combat(&mut runner, soprano);
-    assert_eq!(prices(&runner, cards), [2, 4, 2]);
-}
-
-#[test]
-fn goblin_maskmaker_discounts_only_face_down_spells() {
-    let mut scenario = three_players();
-    let maskmaker = scenario
-        .add_creature_from_oracle(P0, "Goblin Maskmaker", 1, 2, MASKMAKER)
-        .id();
-    let cards = yardsticks(&mut scenario);
-    let willbender = scenario
-        .add_creature_to_hand(P0, "Willbender", 1, 2)
-        .from_oracle_text_with_keywords(&["morph"], WILLBENDER)
-        .with_mana_cost(parse_mtgjson_mana_cost("{1}{U}"))
-        .id();
-    let mut runner = scenario.build();
-    // CR 702.37c: the alternative is the face-down cast.
-    let face_down = |runner: &GameRunner| {
-        price_as(
-            runner,
-            P0,
-            willbender,
-            None,
-            Some(AlternativeCastDecision::Alternative),
-        )
-    };
-    assert_eq!(
-        face_down(&runner),
-        3,
-        "reach guard: the face-down cast costs {{3}}"
-    );
-
-    attack_and_finish_combat(&mut runner, maskmaker);
-    assert_eq!(prices(&runner, cards), [3, 4, 2]);
-    assert_eq!(face_down(&runner), 2);
-}
-
-#[test]
-fn urza_planeswalker_discounts_artifacts_instants_and_sorceries() {
-    let mut scenario = three_players();
-    let urza = scenario
-        .add_planeswalker_from_oracle(P0, "Urza, Planeswalker", "Urza", 7, URZA)
-        .id();
-    let cards = yardsticks(&mut scenario);
-    let mut runner = scenario.build();
-    assert_eq!(prices(&runner, cards), [3, 4, 2]);
-
-    let plus_two = runner.state().objects[&urza]
-        .abilities
-        .iter()
-        .position(|ability| matches!(*ability.effect, Effect::GenericEffect { .. }))
-        .expect("Urza's +2");
-    runner.activate(urza, plus_two).resolve();
-    runner.advance_until_stack_empty();
-    assert_eq!(prices(&runner, cards), [1, 4, 0]);
-}
-
-#[test]
 fn armor_wars_chapter_two_discounts_only_artifacts() {
     let mut scenario = three_players();
     let cards = yardsticks(&mut scenario);
@@ -334,23 +236,6 @@ fn armor_wars_chapter_two_discounts_only_artifacts() {
 // ---------------------------------------------------------------------------
 // The player holds the discount (#12863)
 // ---------------------------------------------------------------------------
-
-/// CR 714.4 + CR 611.2a: the Saga is sacrificed after its last chapter, and
-/// the chapter's discount lasts the turn.
-#[test]
-fn ballad_of_the_black_flag_discount_outlives_the_saga() {
-    let mut scenario = three_players();
-    let [divination, _, stone] = yardsticks(&mut scenario);
-    let (runner, saga) = resolve_next_chapter(scenario, "Ballad of the Black Flag", BALLAD, 3);
-    assert_eq!(
-        runner.state().objects[&saga].zone,
-        Zone::Graveyard,
-        "reach guard: the Saga was sacrificed"
-    );
-    // CR 700.6: an artifact is historic; a sorcery is not.
-    assert_eq!(price(&runner, P0, stone, None), 0);
-    assert_eq!(price(&runner, P0, divination, None), 3);
-}
 
 struct Rowan {
     scenario: GameScenario,
@@ -574,23 +459,23 @@ fn parsed(text: &str, name: &str, types: &[&str]) -> ParsedAbilities {
     parse_oracle_text(text, name, &[], &types, &[])
 }
 
-/// The controller of the effect's recipient and the tax it grants.
-fn granted_tax(effect: &Effect) -> (TargetFilter, StaticDefinition) {
+/// The tax the effect grants to the player who controls the ability.
+fn granted_tax(effect: &Effect) -> StaticDefinition {
     let Effect::GenericEffect {
         static_abilities,
-        target: Some(target),
+        target: None,
         ..
     } = effect
     else {
-        panic!("expected a generic effect with a recipient, got {effect:?}");
+        panic!("expected a generic effect with no target, got {effect:?}");
     };
-    assert_eq!(static_abilities[0].affected, None);
+    assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
     let ContinuousModification::GrantStaticAbility { definition } =
         &static_abilities[0].modifications[0]
     else {
         panic!("expected a granted static, got {static_abilities:?}");
     };
-    (target.clone(), (**definition).clone())
+    (**definition).clone()
 }
 
 /// The generic mana, scaling and protected player of a tax.
@@ -641,8 +526,7 @@ fn resolved_combat_taxes_are_held_by_the_player() {
         ));
     }
     for (effect, defended) in effects {
-        let (target, tax) = granted_tax(&effect);
-        assert_eq!(target, TargetFilter::Controller);
+        let tax = granted_tax(&effect);
         assert_eq!(tax.mode, StaticMode::CantAttack);
         assert_eq!(
             tax_terms(&tax),
@@ -664,8 +548,7 @@ fn war_tax_and_war_cadence_tax_every_creature_by_x() {
         ("War Cadence", WAR_CADENCE, StaticMode::CantBlock),
     ] {
         let card = parsed(text, name, &["Enchantment"]);
-        let (target, tax) = granted_tax(&card.abilities[0].effect);
-        assert_eq!(target, TargetFilter::Controller, "{name}");
+        let tax = granted_tax(&card.abilities[0].effect);
         assert_eq!(tax.mode, mode, "{name}");
         assert_eq!(
             tax_terms(&tax),

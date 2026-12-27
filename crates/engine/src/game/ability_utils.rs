@@ -20,8 +20,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -4663,7 +4663,7 @@ pub(crate) fn declared_slots_ahead_of(root: &ResolvedAbility, base: &ResolvedAbi
 /// mirror them. Takes the parent's context rather than the parent so callers
 /// holding `&mut` to the parent's `sub_ability` can still ask.
 fn is_paid_instead_sub(parent_context: &SpellContext, sub: &ResolvedAbility) -> bool {
-    parent_context.additional_cost_paid
+    parent_context.replacing_cost_paid()
         && matches!(
             sub.condition,
             Some(AbilityCondition::AdditionalCostPaidInstead)
@@ -11120,7 +11120,7 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
         }
         // CR 115.4 + CR 615.7: a single, declared recipient for a finite
         // "next N damage" shield uses the same creature/player/planeswalker/
-        // battle domain as any other damage target. Broadcast and source-scoped
+        // battle domain as any other damage target. Broadcast and target-source
         // prevention do not declare a recipient slot.
         Effect::PreventDamage {
             amount,
@@ -11133,6 +11133,15 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
+        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
+        // damage to any target" (Martyr's Cause).
+        Effect::PreventDamage {
+            recipient_scope: EffectScope::Single,
+            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+            lifetime: RedirectionLifetime::OneOpportunity,
+            target,
+            ..
+        } => is_any_target_filter(target),
         // CR 609.7a + CR 614.9: only the role declared at THIS slot decides; a
         // declared source is never narrowed because a sibling recipient is `Any`.
         Effect::CreateDamageReplacement { .. } => match slot {
@@ -11185,7 +11194,7 @@ fn defers_conditional_target_selection(sub: &ResolvedAbility) -> bool {
         .is_some_and(AbilityCondition::has_when_you_do_marker)
         || matches!(
             &sub.condition,
-            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.additional_cost_paid
+            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.replacing_cost_paid()
         )
         // CR 608.2d + CR 601.2c + CR 700.2: sticker and bare-object choices are
         // made as the effect is applied and defer only their own picks, not the

@@ -8150,6 +8150,15 @@ fn resolve_ref_exact(
             .as_ref()
             .filter(|_| ctx.entering.is_none())
             .map(|source| usize_to_i32_saturating(source.source_read(state).kickers_paid().len()))
+            // CR 601.2b + CR 702.33d: the resolving spell's own announcement,
+            // which precedes the object stamp while targets are declared.
+            .or_else(|| {
+                ability
+                    .filter(|_| ctx.entering.is_none())
+                    .map(|ability| ability.context.kickers_paid.len())
+                    .filter(|&kicks| kicks > 0)
+                    .map(usize_to_i32_saturating)
+            })
             .or_else(|| {
                 state
                     .objects
@@ -16728,6 +16737,7 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 4;
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -18151,6 +18161,35 @@ mod tests {
             qty: QuantityRef::KickerCount,
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), obj_id), 3);
+    }
+
+    /// CR 601.2b: the announcement is read before the object stamp.
+    #[test]
+    fn kicker_count_prefers_the_abilitys_own_announcement() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1000),
+            PlayerId(0),
+            "Multikicked".to_string(),
+            Zone::Stack,
+        );
+        state.objects.get_mut(&obj_id).unwrap().kickers_paid = vec![KickerVariant::First];
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::KickerCount,
+        };
+        let mut ability = ResolvedAbility::new(
+            crate::types::ability::Effect::TargetOnly {
+                target: crate::types::ability::TargetFilter::Any,
+            },
+            vec![],
+            obj_id,
+            PlayerId(0),
+        );
+        // An empty announcement falls back to the object.
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 1);
+        ability.context.kickers_paid = vec![KickerVariant::First; 2];
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 2);
     }
 
     #[test]
@@ -27247,6 +27286,7 @@ mod tests {
     fn resolve_event_context_amount_from_damage() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27330,6 +27370,7 @@ mod tests {
             PlayerId(0),
         );
         let damage_dealt = |amount: u32| crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -27442,6 +27483,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27465,6 +27507,7 @@ mod tests {
         let scoped_player = PlayerId(1);
         state.last_effect_counts_by_player = HashMap::from([(scoped_player, 9)]);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(scoped_player),
             amount: 2,
@@ -27501,6 +27544,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = Some(7);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -27525,6 +27569,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = Some(17);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27550,6 +27595,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27683,6 +27729,7 @@ mod tests {
         state.die_result_this_resolution = Some(17);
         state.current_trigger_match_count = Some(3);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27818,6 +27865,7 @@ mod tests {
             .unwrap()
             .set_toughness(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,
@@ -28059,6 +28107,7 @@ mod tests {
             .unwrap()
             .set_power(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -28155,6 +28204,7 @@ mod tests {
             source.mana_cost = ManaCost::generic(8);
         }
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -31908,6 +31958,7 @@ mod tests {
         // CR 120.1: the dealer is the event's `source_id`, the recipient its
         // `target` — the whole point of the distinction under test.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Object(recipient),
             amount: 3,

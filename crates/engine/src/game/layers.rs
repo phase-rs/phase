@@ -3893,8 +3893,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     obj.set_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
     // CR 208.4b + CR 613.4b: layer 7b starts from the printed/copiable base;
     // later 7b setters update this carrier while 7c leaves it unchanged.
-    obj.set_layer_base_power(obj.copiable_base_power(Reader::Bookkeeping));
-    obj.set_layer_base_toughness(obj.copiable_base_toughness(Reader::Bookkeeping));
+    obj.reset_layer_base_pt();
     obj.set_loyalty(obj.base_loyalty);
     obj.card_types = obj.base_card_types.clone();
     obj.mana_cost = obj.base_mana_cost.clone();
@@ -4061,8 +4060,7 @@ fn reset_remote_layer_recipients(state: &mut GameState, recipients: im::HashSet<
         object.color = object.base_color.clone();
         object.set_power(object.copiable_base_power(Reader::Bookkeeping));
         object.set_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
-        object.set_layer_base_power(object.copiable_base_power(Reader::Bookkeeping));
-        object.set_layer_base_toughness(object.copiable_base_toughness(Reader::Bookkeeping));
+        object.reset_layer_base_pt();
         // After both restores: it re-adds the fused right half's types and colours.
         object.restore_fused_split_characteristics();
         reset_ids.push(id);
@@ -4972,6 +4970,9 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | FilterProp::Cmc { value, .. }
             | FilterProp::PtComparison { value, .. },
         ) => quantity_expr_reads_zone(value, zone),
+        // CR 607.2a + CR 611.3a: the names are read from the linked cards in
+        // exile each time, so exile membership changes can change the answer.
+        FilterGrammarNode::Prop(FilterProp::SameNameAsExiledBySource) => zone == Zone::Exile,
         FilterGrammarNode::Filter(_) | FilterGrammarNode::Prop(_) => false,
         // No wildcard: a missed reader leaves a stale board, so a new variant
         // must be classified here. The walker already routes nested filters.
@@ -8643,8 +8644,11 @@ pub(crate) fn apply_prototype_characteristics(
             continue;
         };
         obj.mana_cost = form.mana_cost;
-        obj.set_power(Some(form.power));
-        obj.set_toughness(Some(form.toughness));
+        obj.set_power_with_perpetual_bonus(form.power);
+        obj.set_toughness_with_perpetual_bonus(form.toughness);
+        // CR 208.4b + CR 718.3b: base power and toughness are the prototype's.
+        obj.set_layer_base_power(Some(form.power));
+        obj.set_layer_base_toughness(Some(form.toughness));
         obj.color = form.colors;
     }
 }
@@ -15408,13 +15412,13 @@ fn apply_continuous_effect_filtered(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                obj.set_power(Some(*value));
+                obj.set_power_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base power,
                 // not only the post-layer live power field.
                 obj.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                obj.set_toughness(Some(*value));
+                obj.set_toughness_with_perpetual_bonus(*value);
                 // CR 613.4b: a fixed set effect changes current base toughness.
                 obj.set_layer_base_toughness(Some(*value));
             }
@@ -15665,7 +15669,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicPower { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4a: a characteristic-defining power sets the
                     // current base power before layer-7b set effects run.
                     obj.set_layer_base_power(Some(val));
@@ -15673,7 +15677,7 @@ fn apply_continuous_effect_filtered(
             }
             ContinuousModification::SetDynamicToughness { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4a: a dynamic characteristic-defining toughness sets
                     // the current base toughness before layer-7b effects.
                     obj.set_layer_base_toughness(Some(val));
@@ -15682,7 +15686,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base power to dynamic value (e.g., Biomass Mutation).
             ContinuousModification::SetPowerDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_power(Some(val));
+                    obj.set_power_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters share the same
                     // authoritative current-base carrier as fixed setters.
                     obj.set_layer_base_power(Some(val));
@@ -15691,7 +15695,7 @@ fn apply_continuous_effect_filtered(
             // CR 613.4b: Layer 7b — set base toughness to dynamic value.
             ContinuousModification::SetToughnessDynamic { .. } => {
                 if let Some(val) = dynamic_pt {
-                    obj.set_toughness(Some(val));
+                    obj.set_toughness_with_perpetual_bonus(val);
                     // CR 613.4b: dynamic layer-7b setters update the authoritative
                     // current-base carrier just like fixed setters.
                     obj.set_layer_base_toughness(Some(val));
@@ -16684,6 +16688,18 @@ mod tests {
                 "phase {phase:?} with {begin_combat_starts} BeginCombat start(s)"
             );
         }
+    }
+
+    /// CR 607.2a + CR 611.3a: a filter naming the linked exiled cards reads exile
+    /// membership, and no other zone's.
+    #[test]
+    fn linked_exile_name_filter_reads_exile_membership() {
+        use crate::types::ability::{FilterProp, TargetFilter, TypedFilter};
+        let filter = TargetFilter::Typed(
+            TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
+        );
+        assert!(target_filter_reads_zone(&filter, Zone::Exile));
+        assert!(!target_filter_reads_zone(&filter, Zone::Graveyard));
     }
 
     /// CR 201.5a: the predicate is true exactly for grant bodies that name their granter.
@@ -33842,15 +33858,16 @@ mod tests {
             assert_eq!((few_previews, many_previews), (previews, previews));
             many - few
         };
-        // n lands take n * n previews. Each has two effects, the animation, which
-        // Ashaya waits for, and "It's still a land", so there are 2n steps before
-        // Ashaya's, and each previews the animations still pending.
-        let two_lands = extra_scans(2, 4);
+        // n lands take n * (n + 1) / 2 previews. Each has one effect, the
+        // animation (its "It's still a land" is part of it), which Ashaya waits
+        // for, so there are n steps before Ashaya's, and each previews the
+        // animations still pending.
+        let two_lands = extra_scans(2, 3);
         assert!(
             two_lands > 0,
             "the ordinary scans do grow with the battlefield"
         );
-        assert_eq!(extra_scans(6, 36), two_lands);
+        assert_eq!(extra_scans(6, 21), two_lands);
     }
 
     /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted
@@ -36417,6 +36434,7 @@ mod tests {
             card_types: state.objects[&source].card_types.clone(),
             power: Some(3),
             toughness: Some(3),
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],
@@ -39680,6 +39698,7 @@ mod tests {
                     card_types: CardType::default(),
                     power: None,
                     toughness: None,
+                    perpetual_base_pt: None,
                     loyalty: None,
                     printed_loyalty: None,
                     keywords: Vec::new(),

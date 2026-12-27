@@ -103,6 +103,7 @@ fn damage(events: &[GameEvent], gull: ObjectId, recipient: TargetRef) -> usize {
         .iter()
         .filter(|event| {
             matches!(event, GameEvent::DamageDealt {
+        damage_batch_id: _,
         source_id, target, amount: 1, is_combat: true, excess: _, source_incarnation: _, target_incarnation: _,
     } if *source_id == gull && *target == recipient)
         })

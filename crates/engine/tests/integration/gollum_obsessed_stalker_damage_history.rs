@@ -472,6 +472,13 @@ fn row(state: &GameState, source: ObjectId) -> &PlayerDamageHistoryEntry {
         .expect("combat hit recorded")
 }
 
+fn assert_wire_omits_damage_journals(wire: &serde_json::Value) {
+    assert!(wire.get("objects").is_some());
+    for journal in ["player_damage_history", "damage_dealt_this_turn"] {
+        assert!(wire.get(journal).is_none(), "the wire omits {journal}");
+    }
+}
+
 #[test]
 fn equal_damage_sources_redact_independently_on_the_wire() {
     use engine::types::card_type::CoreType;
@@ -498,8 +505,8 @@ fn equal_damage_sources_redact_independently_on_the_wire() {
     let state = runner.state();
     let before = state.player_damage_history.clone();
     assert_eq!(before.len(), 2);
-    let bytes = serde_json::to_vec(&filter_state_for_viewer(state, P1)).unwrap();
-    let view: GameState = serde_json::from_slice(&bytes).unwrap();
+    let view = filter_state_for_viewer(state, P1);
+    assert_wire_omits_damage_journals(&serde_json::to_value(&view).unwrap());
     assert_eq!(view.player_damage_history.len(), 2);
     let anonymous = row(&view, ObjectId(0));
     assert_eq!(anonymous.source_name, HIDDEN_CARD_NAME);
@@ -668,8 +675,9 @@ fn check_manifest_choice(after_cleanup: bool) {
             assert_eq!(state.objects[&chosen].zone, Zone::Battlefield);
             assert!(state.objects[&chosen].face_down);
 
-            let bytes = serde_json::to_string(&filter_state_for_viewer(state, P1)).unwrap();
-            let view: GameState = serde_json::from_str(&bytes).unwrap();
+            let view = filter_state_for_viewer(state, P1);
+            let bytes = serde_json::to_string(&view).unwrap();
+            assert_wire_omits_damage_journals(&serde_json::from_str(&bytes).unwrap());
             assert!(view.objects[&chosen].face_down);
             assert_eq!(view.objects[&other].zone, Zone::Hand);
             assert!(!bytes.contains(GOLLUM));

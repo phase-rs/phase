@@ -30804,9 +30804,9 @@ fn battlefield_cost_increase_applies_before_reduction_floor() {
 /// CR 601.2f + CR 611.2c + CR 611.2d + CR 119.3 + CR 105.2: End-to-end Rowan,
 /// Scion of War. Parsing the activated ability, resolving its `GenericEffect`
 /// through the real effect pipeline, and re-evaluating layers must install a
-/// turn-duration `ModifyCost` static on the player that reduces black/red spells
-/// by exactly the controller's life LOST this turn AT THE MOMENT THE ABILITY
-/// RESOLVED — and leave other-color spells untouched.
+/// turn-duration `ModifyCost` grant for Rowan's controller that reduces
+/// black/red spells by exactly the controller's life LOST this turn AT THE
+/// MOMENT THE ABILITY RESOLVED — and leave other-color spells untouched.
 ///
 /// CR 611.2d: the variable X in a resolution-created continuous effect is
 /// determined once, on resolution. The reduction must be snapshotted then;
@@ -66101,6 +66101,7 @@ fn an_activation_journal_row_round_trips() {
             ActivationTargetFact::Object {
                 id: target,
                 lki: Box::new(state.objects[&target].snapshot_public_characteristics()),
+                zone: Zone::Graveyard,
             },
         ],
     };

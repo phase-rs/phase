@@ -1927,7 +1927,7 @@ mod tests {
         DungeonId::BaldursGateWilderness,
     ];
 
-    /// CR 611.2: Moonrise Towers' cost grant is held by the player, not by the
+    /// CR 611.2: Moonrise Towers' cost grant binds the controller, not the
     /// room sentinel — installation must take the player arm (a `SelfRef`
     /// grant would resolve to a sentinel no graft can ever land on, leaving
     /// the reduction readable by neither cost path).
@@ -1945,15 +1945,20 @@ mod tests {
                 static_abilities,
                 ..
             } => {
-                assert_eq!(*target, Some(TargetFilter::Controller));
+                assert_eq!(
+                    *target, None,
+                    "the room trigger declares no target, got {target:?}"
+                );
                 assert!(
                     !static_abilities.is_empty(),
                     "Moonrise Towers must grant a cost reduction"
                 );
                 for static_ability in static_abilities {
                     assert_eq!(
-                        static_ability.affected, None,
-                        "a player-held grant names no affected object"
+                        static_ability.affected,
+                        Some(TargetFilter::Controller),
+                        "room cost grants bind the controller, got {:?}",
+                        static_ability.affected
                     );
                 }
             }
@@ -2439,17 +2444,15 @@ mod tests {
                     Some((
                         CostModifyMode::Reduce,
                         ManaCost::Cost { generic, .. },
-                        Some(spell_filter),
+                        Some(TargetFilter::Or { filters }),
                     )) => {
                         assert_eq!(*generic, 3);
                         assert_eq!(
-                            *spell_filter,
-                            TargetFilter::Or {
-                                filters: vec![
-                                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
-                                    TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
-                                ],
-                            },
+                            *filters,
+                            vec![
+                                TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                            ],
                             "only instant and sorcery spells are reduced"
                         );
                     }
