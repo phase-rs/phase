@@ -58,7 +58,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
   TokenCreated: presentTokenCreated,
   CardsRevealed: presentCardsRevealed,
   AbilityActivated: presentActivationCopy,
-  PlayerPerformedAction: ({ event }, { reduceMotion, pace }) => {
+  PlayerPerformedAction: ({ event }, { reduceMotion, pace, snapshotSeq }) => {
     if (event.type !== "PlayerPerformedAction" || event.data.action !== "ShuffledLibrary" || reduceMotion || pace <= 0) return;
     const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
     const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
@@ -67,7 +67,7 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
     const seat = resolvePileSeat(state, "library", event.data.player_id);
     const library = state?.players[seat]?.library;
     if (!library || library.length < 2 || isLibraryCardRevealedToViewer(state, library[0], getPlayerId())) return;
-    startLibraryRiffle(seat, 600 * Math.max(1, effectsPace));
+    startLibraryRiffle(seat, 600 * Math.max(1, effectsPace), snapshotSeq);
   },
 };
 

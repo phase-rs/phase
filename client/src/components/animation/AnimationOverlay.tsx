@@ -47,12 +47,13 @@ import type {
 import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
-import { getPerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { getPerspectivePlayerId, getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { clearLibraryRiffles } from "../../stores/libraryRiffleStore.ts";
+import { clearLibraryRiffles, finishLibraryRiffle, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { isLibraryCardRevealedToViewer } from "../../viewmodel/gameStateView.ts";
 import { cancelCardSlams } from "./CardSlamAnimation.tsx";
 import { CardRevealBurst } from "./CardRevealBurst.tsx";
 import { BoardFlightStill, CastArcAnimation } from "./CastArcAnimation.tsx";
@@ -547,6 +548,13 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
       if (next.pendingUndoId !== previous.pendingUndoId
           || next.rewindCount !== previous.rewindCount
           || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+      if (next.lastCommittedSeq <= previous.lastCommittedSeq) return;
+      // The pre-shuffle face may be stale; only a newer commit can retire the riffle.
+      for (const [seat, riffle] of useLibraryRiffleStore.getState().bySeat) {
+        const top = next.gameState?.players[seat]?.library?.[0];
+        if (next.lastCommittedSeq > riffle.snapshotSeq && top != null
+          && isLibraryCardRevealedToViewer(next.gameState, top, getPlayerId())) finishLibraryRiffle(seat, riffle.id);
+      }
     });
     return () => {
       unsubscribeAnimation();

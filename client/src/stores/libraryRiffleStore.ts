@@ -4,17 +4,18 @@ interface LibraryRiffleEntry {
   id: number;
   startedAt: number;
   duration: number;
+  snapshotSeq: number;
 }
 
 export const useLibraryRiffleStore = create<{ bySeat: ReadonlyMap<number, LibraryRiffleEntry> }>(() => ({ bySeat: new Map() }));
 let nextId = 0;
 
-export function startLibraryRiffle(seat: number, duration: number): void {
+export function startLibraryRiffle(seat: number, duration: number, snapshotSeq: number): void {
   const { bySeat } = useLibraryRiffleStore.getState();
   const startedAt = performance.now();
   const previous = bySeat.get(seat);
   if (previous && startedAt - previous.startedAt < previous.duration) return;
-  useLibraryRiffleStore.setState({ bySeat: new Map(bySeat).set(seat, { id: ++nextId, startedAt, duration }) });
+  useLibraryRiffleStore.setState({ bySeat: new Map(bySeat).set(seat, { id: ++nextId, startedAt, duration, snapshotSeq }) });
 }
 
 export function clearLibraryRiffles(): void {

@@ -9,7 +9,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { useLibraryRiffleStore } from "../../../stores/libraryRiffleStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildLegalActionsResult, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AnimationOverlay } from "../../animation/AnimationOverlay.tsx";
 import { LibraryPile } from "../LibraryPile.tsx";
@@ -119,6 +119,23 @@ it("covers the stale searched face before the hidden top commits", () => {
   expect(riffle()).toBeInTheDocument();
   expect(within(riffle()!.parentElement!).getByRole("img", { name: "Card back" })).toBeInTheDocument();
   expect(screen.queryByRole("img", { name: "Forest" })).not.toBeInTheDocument();
+});
+
+it("retires a running riffle when a later commit reveals the library top", () => {
+  start();
+  const legalResult = buildLegalActionsResult();
+  const commit = (faceUp: boolean, snapshotSeq: number) => act(() => {
+    useGameStore.getState().commitEngineSnapshot({ state: boardState(faceUp, 3), legalResult, seq: snapshotSeq });
+  });
+
+  commit(false, seq);
+  expect(riffle()).toBeInTheDocument();
+  now += 100;
+  commit(true, seq + 1);
+  expect(riffle()).toBeNull();
+  expect(screen.getByRole("img", { name: "Forest" })).toBeInTheDocument();
+  commit(false, seq + 2);
+  expect(riffle()).toBeNull();
 });
 
 it.each([

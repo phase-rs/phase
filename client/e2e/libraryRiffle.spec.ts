@@ -71,7 +71,7 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
   const riffleSelector = `${pileSelector} > [data-library-riffle]`;
   // Arm before Confirm so slow test-driver round trips cannot miss the live frames.
   const observation = await page.evaluateHandle((selector) => {
-    const proof = { appeared: false, ended: false, duration: 0, moved: false, hitsPile: false, intercepts: false };
+    const proof = { appeared: false, ended: false, duration: 0, moved: false, hitsPile: false, intercepts: false, committed: false };
     let wrapper: Element | null = null;
     let initialTransform: string | undefined;
     const deadline = performance.now() + 30_000;
@@ -85,6 +85,7 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
       const pile = wrapper?.parentElement;
       if (wrapper && back && pile) {
         proof.appeared = true;
+        proof.committed ||= pile.querySelector("[data-pile-count]")?.textContent === "3";
         proof.duration ||= Math.min(...getComputedStyle(wrapper).animationDuration.split(",").map(parseFloat));
         const transform = getComputedStyle(back).transform;
         initialTransform ??= transform;
@@ -106,7 +107,7 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
   await expect.poll(() => observation.evaluate((proof) => proof.appeared), { timeout: 10_000 }).toBe(true);
   await expect.poll(() => observation.evaluate((proof) => proof.ended), { timeout: 5_000 }).toBe(true);
   const proof = await observation.jsonValue();
-  expect(proof).toMatchObject({ moved: true, hitsPile: true, intercepts: false });
+  expect(proof).toMatchObject({ moved: true, hitsPile: true, intercepts: false, committed: true });
   expect(proof.duration).toBeGreaterThanOrEqual(0.6);
   await expect(page.locator(`${pileSelector} [data-pile-count]`)).toHaveText("3");
   await expect(page.locator(riffleSelector)).toHaveCount(0);
