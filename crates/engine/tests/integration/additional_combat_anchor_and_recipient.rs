@@ -681,16 +681,22 @@ fn great_train_heist_watches_both_combats_but_not_the_next_turn() {
 /// CR 608.2c + CR 700.2c: one target, with modes in printed order.
 #[test]
 fn great_train_heist_all_modes_keep_the_opponent_bound() {
-    let (scenario, heist, bears) = heist_combat(7);
+    let (mut scenario, heist, bears) = heist_combat(7);
+    let giant = scenario.add_real_card(
+        P0,
+        "Hill Giant",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
     let mut runner = scenario.build();
     tap(&mut runner, bears);
     let cast = runner
         .cast(heist)
         .modes(&[2, 1, 0])
-        .target_player(P1)
+        .target_player(P2)
         .commit();
     let root = cast.state().stack.back().unwrap().ability().unwrap();
-    assert_eq!(declared_targets_in_chain(root), [TargetRef::Player(P1)]);
+    assert_eq!(declared_targets_in_chain(root), [TargetRef::Player(P2)]);
     let instructions: Vec<_> =
         std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
             .map(|node| EffectKind::from(&node.effect))
@@ -710,7 +716,21 @@ fn great_train_heist_all_modes_keep_the_opponent_bound() {
     assert!(!is_tapped(&runner, bears));
     assert_eq!(runner.state().extra_phases.len(), 1);
     assert!(runner.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
-    unblocked_damage(&mut runner, &[bears], P1, 3);
+    // The Bears hit the chosen opponent and the Giant hits the other one.
+    let (chosen, other) = (runner.life(P2), runner.life(P1));
+    runner
+        .declare_attackers(&[
+            (bears, AttackTarget::Player(P2)),
+            (giant, AttackTarget::Player(P1)),
+        ])
+        .unwrap();
+    drive_until(&mut runner, &[], |r| {
+        has_priority_in(r, Phase::DeclareBlockers, P0)
+    });
+    runner.combat_damage();
+    assert!(has_priority_in(&runner, Phase::EndCombat, P0));
+    assert_eq!(runner.life(P2), chosen - 3);
+    assert_eq!(runner.life(P1), other - 4);
     assert_treasures(&runner, 1);
 }
 

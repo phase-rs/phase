@@ -17732,6 +17732,9 @@ fn parse_damage_to_qualifier_with_rest(
     .parse(rest)
 }
 
+/// CR 608.2c + CR 603.7a: "to that player" at a clause end names the player the
+/// creating spell or ability chose (Great Train Heist). Read only under
+/// `TriggerConditionScope::Delayed`; the caller binds it as `ParentTarget`.
 fn parse_damage_to_that_player(after_damage: &str) -> OracleResult<'_, ()> {
     let (rest, _) = (tag::<_, _, OracleError<'_>>("to "), tag("that player"))
         .parse(after_damage.trim_start())?;

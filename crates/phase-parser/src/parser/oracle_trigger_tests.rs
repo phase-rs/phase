@@ -6694,6 +6694,9 @@ fn printed_combat_damage_recipients() {
 
 #[test]
 fn delayed_player_recipient_ends_at_a_clause_boundary() {
+    // Synthetic tails: no printed delayed trigger continues past "to that
+    // player". The nearest printed card, Great Train Heist ("... deals combat
+    // damage to that player this turn, ..."), ends the clause there.
     assert!(parse_damage_to_that_player(" to that player,").is_ok());
     assert!(parse_damage_to_that_player(" to that player's creatures").is_err());
     assert!(parse_damage_to_that_player(" to that player or a planeswalker").is_err());
