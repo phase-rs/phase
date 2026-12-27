@@ -354,7 +354,7 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
     // patterns below would grant the keyword to every spell.
     match parse_nth_qualified_spell_filter(subject) {
         NthQualifiedSpell::NotApplicable => {}
-        spell => {
+        spell @ (NthQualifiedSpell::Supported { .. } | NthQualifiedSpell::UnsupportedQualifier) => {
             return nth_qualified_spell_grant(
                 spell,
                 StaticMode::CastWithKeyword { keyword },

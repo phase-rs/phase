@@ -25485,7 +25485,22 @@ fn nth_spell_trigger(
     payload: &str,
     timing: NthEventTimingKind,
 ) -> (TriggerMode, TriggerDefinition) {
-    let filter = match parse_cast_spell_quality(payload) {
+    let (quality, origin) = match split_cast_origin(payload) {
+        Ok((quality, origin)) => (parse_cast_spell_quality(quality), origin),
+        Err(unread) => return unread_trigger(lower, unread),
+    };
+    // CR 601.2a: the count needs the origin too, so it goes into the filter as the
+    // recorded cast origin. No printed nth-spell trigger excludes or lists zones.
+    let quality = match &origin {
+        OriginConstraint::Any => quality,
+        OriginConstraint::Equals(zone) => {
+            quality.with_property(FilterProp::CastFromZone { zone: *zone })
+        }
+        OriginConstraint::NotEquals(_) | OriginConstraint::OneOf(_) => {
+            return unread_trigger(lower, payload)
+        }
+    };
+    let filter = match quality {
         CastSpellQuality::Unrestricted => None,
         CastSpellQuality::Filtered(filter) if spell_history_filter_is_evaluable(&filter) => {
             Some(filter)
@@ -25496,6 +25511,7 @@ fn nth_spell_trigger(
     let mut def = make_base();
     def.mode = TriggerMode::SpellCast;
     def.valid_target = caster;
+    def.spell_cast_origin = origin;
     def.constraint = Some(TriggerConstraint::NthSpellThisTurn {
         n,
         comparator: Comparator::EQ,

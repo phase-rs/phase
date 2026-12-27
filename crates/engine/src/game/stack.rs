@@ -2437,28 +2437,22 @@ pub(crate) fn stack_spell_casting_variant(
     state: &GameState,
     obj_id: ObjectId,
 ) -> Option<CastingVariant> {
+    // CR 608.2m + CR 608.2n: resolving spells are popped from the live stack before
+    // their effect chain runs, but their casting variant stays authoritative in the
+    // resolution carrier until the chain completes.
     state
         .stack
         .iter()
+        .chain(state.resolving_stack_entry.as_ref())
+        .filter(|entry| entry.id == obj_id)
         .find_map(|entry| match &entry.kind {
             StackEntryKind::Spell {
                 casting_variant, ..
-            } if entry.id == obj_id => Some(*casting_variant),
-            _ => None,
-        })
-        .or_else(|| {
-            // CR 608.2m + CR 608.2n: resolving spells are popped from the live
-            // stack before their effect chain runs, but their casting variant stays
-            // authoritative in the resolution carrier until the chain completes.
-            state
-                .resolving_stack_entry
-                .as_ref()
-                .and_then(|entry| match &entry.kind {
-                    StackEntryKind::Spell {
-                        casting_variant, ..
-                    } if entry.id == obj_id => Some(*casting_variant),
-                    _ => None,
-                })
+            } => Some(*casting_variant),
+            StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::TriggeredAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
         })
 }
 

@@ -55386,15 +55386,28 @@ fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
         "Torgal, A Fine Hound",
     );
     let plain = cast_trigger("you cast your first spell each turn");
+    // CR 601.2a: the spell is on the stack when the trigger is checked, so the live
+    // filter reads the recorded origin too.
+    assert_eq!(
+        sevinne.spell_cast_origin,
+        OriginConstraint::Equals(Zone::Graveyard)
+    );
+    assert_eq!(sevinne.valid_card.as_ref(), nth_spell_filter(&sevinne));
+    assert_unread_clause("you cast your first spell from anywhere other than your hand each turn");
     for (def, expected) in [
         (
             &sevinne,
-            Some(all_of(vec![
-                instant_or_sorcery(),
-                spell_with(FilterProp::InZone {
-                    zone: Zone::Graveyard,
-                }),
-            ])),
+            Some(TargetFilter::Or {
+                filters: [TypeFilter::Instant, TypeFilter::Sorcery]
+                    .map(|spell_type| {
+                        TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
+                            FilterProp::CastFromZone {
+                                zone: Zone::Graveyard,
+                            },
+                        ]))
+                    })
+                    .to_vec(),
+            }),
         ),
         (
             &lady_loki,
@@ -55537,7 +55550,10 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
                 parity: crate::types::ability::ParitySource::Fixed(Parity::Odd),
             },
         ),
-        ("spell from exile", FilterProp::InZone { zone: Zone::Exile }),
+        (
+            "spell from exile",
+            FilterProp::CastFromZone { zone: Zone::Exile },
+        ),
         (
             "creature spell with flying",
             FilterProp::WithKeyword {

@@ -20,7 +20,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     parse_mtgjson_mana_cost, ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit,
@@ -51,6 +51,7 @@ const SILENT_BLADE_ONI: &str = "Ninjutsu {4}{U}{B} ({4}{U}{B}, Return an unblock
 const ISOCHRON_SCEPTER: &str = "Imprint — When this artifact enters, you may exile an instant card with mana value 2 or less from your hand.\n{2}, {T}: You may copy the exiled card. If you do, you may cast the copy without paying its mana cost.";
 const LUCKY_CLOVER: &str = "Whenever you cast an Adventure instant or sorcery spell, copy it. You may choose new targets for the copy.";
 const SAPPHIRE_COLLECTOR: &str = "Prowess\nWhen you cast your second noncreature spell in a turn, conjure a card named Mox Sapphire into your hand. This ability triggers only once.\n{2}{U}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost.";
+const SEVINNE: &str = "Prevent all damage that would be dealt to Sevinne.\nWhenever you cast your first instant or sorcery spell from your graveyard each turn, copy that spell. You may choose new targets for the copy.";
 const THINK_TWICE: &str = "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const REACH_THROUGH_MISTS: &str = "Draw a card.";
 const DIVINATION: &str = "Draw two cards.";
@@ -829,6 +830,47 @@ fn lucky_clover_copies_only_adventure_sorceries() {
         2,
         "Heart's Desire and its copy: {humans:?}"
     );
+}
+
+/// CR 601.2a: the origin is where the spell was cast from, although it is on the
+/// stack when Sevinne checks it. A cast from hand is not the first one from the
+/// graveyard, and a second one from the graveyard is not copied.
+#[test]
+fn sevinne_copies_only_the_first_spell_cast_from_the_graveyard() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = new_game();
+    let sevinne = scenario
+        .add_creature_from_oracle(P0, "Sevinne, the Chronoclasm", 2, 2, SEVINNE)
+        .id();
+    let mists = instant_card(
+        &mut scenario,
+        P0,
+        "Reach Through Mists",
+        "{U}",
+        REACH_THROUGH_MISTS,
+    );
+    let flashbacks =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Think Twice", Zone::Graveyard, db));
+    let mut runner = scenario.build();
+
+    assert_eq!(cast(&mut runner, P0, mists, &[], sevinne), 0, "from hand");
+    resolve_all(&mut runner);
+
+    for (spell, copies) in flashbacks.into_iter().zip([1, 0]) {
+        let hand = runner.state().players[P0.0 as usize].hand.len();
+        fund_cost(&mut runner, P0, parse_mtgjson_mana_cost("{2}{U}"));
+        runner
+            .cast(spell)
+            .casting_variant(CastingVariant::Flashback)
+            .commit();
+        assert_eq!(triggered(&runner, sevinne), copies);
+        resolve_all(&mut runner);
+        assert_eq!(
+            runner.state().players[P0.0 as usize].hand.len(),
+            hand + 1 + copies,
+            "the spell and each copy draw a card"
+        );
+    }
 }
 
 /// CR 603.2: Sapphire Collector prints an ordinal and a limit, which the engine can't
