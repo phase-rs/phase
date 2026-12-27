@@ -3,6 +3,7 @@
 use engine::ai_support::legal_actions_full;
 use engine::game::combat::{get_valid_attacker_ids, get_valid_blocker_ids};
 use engine::game::engine::apply_as_current_for_simulation;
+use engine::game::players;
 use engine::game::{resolve_all_fast_forward, ResolveAllCallbackDecision};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -194,14 +195,14 @@ fn crew_subset_has_exact_combat_use(
 
     // CR 508.1: A Vehicle can be declared as an attacker only before attackers
     // are declared, including priority in its controller's begin-combat step.
-    if replay.active_player == actor
+    if players::is_turn_player(&replay, actor)
         && matches!(replay.phase, Phase::PreCombatMain | Phase::BeginCombat)
     {
         return get_valid_attacker_ids(&replay).contains(&vehicle_id);
     }
     // CR 509.1: A Vehicle can be declared as a blocker only after an opposing
     // attack has actually been declared and before the blocker declaration.
-    if replay.active_player != actor
+    if !players::is_turn_player(&replay, actor)
         && replay.phase == Phase::DeclareAttackers
         && replay.combat.as_ref().is_some_and(|combat| {
             combat
@@ -230,6 +231,7 @@ mod tests {
         StaticDefinition, TargetFilter,
     };
     use engine::types::card_type::CoreType;
+    use engine::types::format::FormatConfig;
     use engine::types::identifiers::CardId;
     use engine::types::identifiers::ObjectId;
     use engine::types::keywords::Keyword;
@@ -245,7 +247,10 @@ mod tests {
     const AI: PlayerId = PlayerId(0);
 
     fn crew_fixture() -> (GameState, ObjectId, ObjectId) {
-        let mut state = GameState::new_two_player(42);
+        crew_fixture_in(GameState::new_two_player(42))
+    }
+
+    fn crew_fixture_in(mut state: GameState) -> (GameState, ObjectId, ObjectId) {
         state.active_player = AI;
         state.phase = Phase::PreCombatMain;
         state.waiting_for = WaitingFor::Priority { player: AI };
@@ -388,6 +393,21 @@ mod tests {
     fn real_vehicle_begin_combat_crew_is_an_exact_attack_use() {
         let (mut state, vehicle, _) = crew_fixture();
         state.phase = Phase::BeginCombat;
+        let activation = GameAction::CrewVehicle {
+            vehicle_id: vehicle,
+            creature_ids: Vec::new(),
+        };
+
+        assert!(crew_has_exact_combat_use(&state, AI, vehicle, &activation));
+    }
+
+    /// CR 805.10b: the active team makes one combined attack, so a Vehicle
+    /// crewed on a teammate's turn can attack.
+    #[test]
+    fn crewing_on_a_teammates_turn_is_an_exact_attack_use() {
+        let (mut state, vehicle, _) =
+            crew_fixture_in(GameState::new(FormatConfig::two_headed_giant(), 4, 42));
+        state.active_player = PlayerId(1);
         let activation = GameAction::CrewVehicle {
             vehicle_id: vehicle,
             creature_ids: Vec::new(),
