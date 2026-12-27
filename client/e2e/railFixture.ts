@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
+import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../src/adapter/generated/interaction/index.ts";
 import type { GameObject, GameState } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory, playerFactory, waitingForFactory } from "../src/test/factories/gameStateFactory.ts";
@@ -137,7 +138,7 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
   return fixture;
 }
 
-export async function openRailAttachmentBoard(page: Page, hostId: number, count: number) {
+export async function openRailAttachmentBoard(page: Page, hostId: number, count: number, { choice = false } = {}) {
   const state = crowdedBoard(20, 2, 6);
   const landHost = state.objects[hostId].card_types.core_types.includes("Land");
   const host = landHost ? forest.withId(hostId).build() : state.objects[hostId];
@@ -145,6 +146,9 @@ export async function openRailAttachmentBoard(page: Page, hostId: number, count:
   const attachments = Array.from({ length: count }, (_, i) => state.next_object_id + i);
   const cards = attachments.map((id) => aura.withId(id)
     .params({ attached_to: { type: "Object", data: hostId } }).build());
+  const interactionId = "pick-aura" as InteractionId;
+  const choiceId = "pick-first-aura" as InteractionChoiceId;
+  const submission: InteractionSubmission = { interactionId, response: { type: "choose", data: { choiceId } } };
   await openOnlineFixture(page, {
     ...state, next_object_id: state.next_object_id + count, battlefield: [...state.battlefield, ...attachments],
     objects: { ...state.objects, [hostId]: { ...host, attachments },
@@ -154,9 +158,18 @@ export async function openRailAttachmentBoard(page: Page, hostId: number, count:
     preferences: { ...railPreferences, ...(landHost ? { collapseLands: "off" } : {}), collapseSupport: "off", battlefieldCardDisplay: "full_card" },
     viewerInteraction: {
       waitingForKind: { code: "choose", terminal: false, simultaneous: null },
-      authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false, opportunities: [],
-      attachmentFans: {}, availability: { type: "inputRequired" },
-      attachmentViews: { [hostId]: { hostId, cards: attachments.map((objectId) => ({ objectId, submission: null })) } },
+      authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
+      opportunities: choice ? [{
+        interactionId,
+        response: { type: "exactChoices", data: { choices: [{ id: choiceId, status: { type: "available" }, surfaces: [] }] } },
+        surfaces: [],
+        progress: { selected: 0, minimum: 1, maximum: 1, aggregate: null, confirmable: false },
+      }] : [],
+      attachmentFans: choice ? { [hostId]: { hostId, children: [{ objectId: attachments[0], submission }] } } : {},
+      availability: { type: "inputRequired" },
+      attachmentViews: {
+        [hostId]: { hostId, cards: attachments.map((objectId, i) => ({ objectId, submission: choice && i === 0 ? submission : null })) },
+      },
     },
   });
   await waitForRailBoard(page);

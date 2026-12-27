@@ -3216,25 +3216,10 @@ button.permanent-count-badge:hover {
 }
 
 /* The default split lends support the width for one line when it fits. */
-[data-rail-padded="dock"] [data-debug-label="Middle Row"]:not(:has([data-fan])) > [data-flex-zone="support-col"] { flex-basis: max-content; }
+[data-rail-padded="dock"] [data-flex-zone="support-col"] { flex-basis: max-content; }
+/* An inline fan is one item even when wider than its column. Let it spill
+   instead of using its width as the column's minimum. */
 [data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]):not(:has([data-fan])) { min-width: min-content; }
-
-/* A fan is one flex item. Scroll its own row from the host's end of the
-   stack rather than letting it force the middle row past the rail or clip
-   the host at the board's left edge. The inset keeps the fan button usable. */
-[data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]):has([data-fan]) {
-  min-width: min(calc(50% - 0.75rem), calc(max(var(--card-w), var(--art-crop-w)) + 2rem));
-}
-[data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]) > [data-battlefield-row]:has([data-fan]) {
-  min-width: 0;
-  max-width: 100%;
-  padding: 0.75rem;
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-[data-rail-padded="dock"] [data-flex-zone="support-col"] > [data-battlefield-row]:has([data-fan]) {
-  justify-content: safe flex-end;
-}
 
 /* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
    (BattlefieldRow spaces them for it). */

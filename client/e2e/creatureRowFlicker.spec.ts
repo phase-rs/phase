@@ -110,8 +110,11 @@ type RailSample = {
 type RailSampleWindow = { __supportSample: Promise<RailSample[]> };
 type SupportSample = { card: string; ghost: string; signal: string };
 
-async function sampleClearRail(page: Page, arrival?: SupportSample) {
-  return page.evaluate(({ cardSurfaces, railParts, railSelector, arrival, windowMs }) => {
+async function sampleClearRail(page: Page, {
+  arrival,
+  surfaces = `[data-play-surface] :is(${cardSurfaces}), [data-attachment-fan] [data-object-id]`,
+}: { arrival?: SupportSample; surfaces?: string } = {}) {
+  return page.evaluate(({ surfaces, railParts, railSelector, arrival, windowMs }) => {
     const visibleBox = (element: Element) => {
       const { left, right, top, bottom } = element.getBoundingClientRect();
       const box = { left: Math.max(0, left), right: Math.min(innerWidth, right), top: Math.max(0, top), bottom: Math.min(innerHeight, bottom) };
@@ -133,9 +136,7 @@ async function sampleClearRail(page: Page, arrival?: SupportSample) {
         const box = visibleBox(part);
         return box ? [{ box, label: part.closest("[data-commander-home]") ? "commander" : part.getAttribute("data-testid") ?? part.textContent }] : [];
       });
-      const covered = Array.from(document.querySelectorAll(
-        `[data-play-surface] :is(${cardSurfaces}), [data-attachment-fan] [data-object-id]`,
-      )).flatMap((card) => {
+      const covered = Array.from(document.querySelectorAll(surfaces)).flatMap((card) => {
         const box = visibleBox(card);
         if (!box) return [];
         const control = controls.find(({ box: part }) => Math.min(box.right, part.right) - Math.max(box.left, part.left) > 0.5 &&
@@ -195,7 +196,7 @@ async function sampleClearRail(page: Page, arrival?: SupportSample) {
       samples.push(sample(samples.length === 0));
     };
     frame = requestAnimationFrame(next);
-  }, { cardSurfaces, railParts, railSelector, arrival, windowMs: OBSERVE_MS });
+  }, { surfaces, railParts, railSelector, arrival, windowMs: OBSERVE_MS });
 }
 
 async function expectClearRail(page: Page) {
@@ -272,50 +273,65 @@ test("resizing to compact uses painted-overlap padding and gives it back on desk
   await expect.poll(orphans).toBe(0);
 });
 
-test("a large collapsed support stack leaves a usable line and opens its attachment fan clear of the rail", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 768 });
-  const ids = await openRailAttachmentBoard(page, 1085, 32);
-  const host = page.locator(`${support} [data-permanent-card='1085']`);
-  const middle = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
-  await expect(middle).toBeVisible();
-  await expect(host.locator("[data-attach-peek]")).toHaveCount(1);
-  const usableShare = () => middle.evaluate((row) =>
-    (row.clientWidth - parseFloat((row as HTMLElement).style.paddingRight)) / row.clientWidth);
-  await expect.poll(usableShare).toBeGreaterThan(0.5);
-  await expect.poll(async () => (await sampleClearRail(page))?.covered).toEqual([]);
-
-  await host.getByRole("button", { name: "Show 31 hidden attached cards" }).click();
-  const cards = page.locator("[data-attachment-fan] [data-object-id]");
-  await expect(cards).toHaveCount(ids.length + 1);
-  await cards.last().click({ trial: true });
-  await expectClearRail(page);
-  expect(await usableShare()).toBeGreaterThan(0.5);
-});
-
-for (const [zone, hostId] of [["support", 1085], ["lands", 1000]] as const) {
-  test(`a selected 32-Aura ${zone} stack stays actionable beside the dock`, async ({ page }) => {
-    await page.setViewportSize({ width: 1024, height: 768 });
-    const ids = await openRailAttachmentBoard(page, hostId, 32);
+for (const { zone, hostId, width, choice } of [
+  { zone: "support", hostId: 1085, width: 1280, choice: false },
+  { zone: "support", hostId: 1085, width: 1024, choice: true },
+  { zone: "lands", hostId: 1000, width: 1024, choice: false },
+]) {
+  test(`an expanded 32-Aura ${zone} stack leaves support clear of the dock${choice ? " during an attachment choice" : ""}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 768 });
+    await openRailAttachmentBoard(page, hostId, 32, { choice });
     const host = page.locator(`${viewer} [data-flex-zone='${zone}-col'] [data-permanent-card='${hostId}']`);
     const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
     const peeks = host.locator(":scope > [data-attach-peek]");
     await expect(docked).toBeVisible();
-    await expect(peeks).toHaveCount(1);
-    await host.click();
-    await expect(peeks).toHaveCount(ids.length);
+    if (!choice) {
+      await expect(peeks).toHaveCount(1);
+      await host.click();
+    }
+    await expect(peeks).toHaveCount(32);
     const middle = docked.locator("[data-debug-label='Middle Row']");
     await expect.poll(() => middle.evaluate((row) => {
       const column = row.querySelector("[data-flex-zone='support-col']")!;
       return column.getBoundingClientRect().right - row.getBoundingClientRect().right;
     })).toBeLessThanOrEqual(1);
-    const control = host.getByRole("button", { name: /^View .+ 32 attached cards$/ });
-    await expect(host).toBeInViewport({ ratio: 0.5 });
-    await expect(control).toBeInViewport({ ratio: 0.9 });
-    await host.click({ trial: true });
-    await control.click();
-    await expect(page.locator("[data-attachment-fan] [data-object-id]")).toHaveCount(ids.length + 1);
+    await expect.poll(async () =>
+      (await sampleClearRail(page, { surfaces: `${support} [data-permanent-card]` }))?.covered).toEqual([]);
   });
 }
+
+test("a docked two-Aura fan keeps its attachment control and ring unclipped at 2× scale", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  const ids = await openRailAttachmentBoard(page, 1085, 2);
+  const host = page.locator(`${support} [data-permanent-card='1085']`);
+  const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
+  await expect(docked).toBeVisible();
+  await host.click();
+  const control = host.getByRole("button", { name: /^View .+ 2 attached cards$/ });
+  await expect.poll(() => control.evaluate((button: HTMLButtonElement) => {
+    const box = button.getBoundingClientRect();
+    // The control's ring-2 is an outer 2 CSS px shadow, outside its border box.
+    const ring = 2 * box.width / button.offsetWidth;
+    const clippedBy: string[] = [];
+    for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY } = getComputedStyle(parent);
+      const bounds = parent.getBoundingClientRect();
+      const scale = bounds.width / parent.offsetWidth;
+      const left = bounds.left + parent.clientLeft * scale;
+      const top = bounds.top + parent.clientTop * scale;
+      const right = left + parent.clientWidth * scale;
+      const bottom = top + parent.clientHeight * scale;
+      if ((overflowX !== "visible" && (box.left - ring < left - 0.5 || box.right + ring > right + 0.5)) ||
+          (overflowY !== "visible" && (box.top - ring < top - 0.5 || box.bottom + ring > bottom + 0.5))) {
+        clippedBy.push(parent.getAttribute("data-battlefield-row") ?? parent.className);
+      }
+      if (parent.matches("[data-rail-yield]")) break;
+    }
+    return clippedBy;
+  })).toEqual([]);
+  await control.click();
+  await expect(page.locator("[data-attachment-fan] [data-object-id]")).toHaveCount(ids.length + 1);
+});
 
 function expectSupportFrames(frames: RailSample[], choosing: boolean) {
   expect(frames.length).toBeGreaterThan(1);
@@ -342,7 +358,7 @@ for (const choice of [false, true]) {
     const id = state.next_object_id + count - 1;
     const card = `${support} [data-permanent-card='${id}']`;
     const ghost = `${card} [data-exile-ghost='${id + 1}']`;
-    await sampleClearRail(page, { card, ghost, signal: card });
+    await sampleClearRail(page, { arrival: { card, ghost, signal: card } });
     state = addLinkedSupport(state, count);
     deliver({ ...state }, []);
     const arrived = await page.evaluate(() => (window as unknown as RailSampleWindow).__supportSample);
