@@ -80,7 +80,7 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
-  /** Close when the anchor or trigger scrolls out of view, using `returnFocus` if focus was inside. */
+  /** Close when the anchor moves or the trigger leaves view, using `returnFocus` if focus was inside. */
   dismissWhenClipped?: RefObject<HTMLElement | null>;
   /** Treat a press on an owned surface outside the panel (e.g. a nested portal) as an inside press. */
   isInsidePress?: (target: Element, panel: HTMLElement) => boolean;
@@ -354,14 +354,26 @@ export function PopoverMenu({
     const anchor = dismissWhenClipped?.current;
     const trigger = triggerRef.current;
     if (!open || !anchor || !trigger || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => !entry.isIntersecting)) return;
+    const dismiss = () => {
       if (menuRef.current?.contains(document.activeElement)) returnFocusRef.current?.();
       changeOpen(false);
+    };
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => !entry.isIntersecting)) dismiss();
     });
-    observer.observe(anchor);
     observer.observe(trigger);
-    return () => observer.disconnect();
+    // A seat can move without crossing an intersection threshold.
+    const start = anchor.getBoundingClientRect();
+    const check = () => {
+      const box = anchor.getBoundingClientRect();
+      if (box.x !== start.x || box.y !== start.y) return dismiss();
+      frame = requestAnimationFrame(check);
+    };
+    let frame = requestAnimationFrame(check);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [changeOpen, dismissWhenClipped, open]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that

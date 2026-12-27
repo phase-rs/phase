@@ -638,7 +638,7 @@ function OpponentTab({
   showMana,
   compact,
   splitOverview,
-  phoneBadges,
+  phoneBadges: phoneLayout,
   incomingAttackerIds,
   onSelectFocus,
   onTargetPlayer,
@@ -676,6 +676,17 @@ function OpponentTab({
   const showPeekOnHover = peekEligible && !showIncomingOnHover;
   const hoverEnabled = showPeekOnHover || showIncomingOnHover;
   const tabRef = useRef<HTMLButtonElement>(null);
+  const [fullyVisible, setFullyVisible] = useState(false);
+  useEffect(() => {
+    const tab = tabRef.current;
+    if (!phoneLayout || !tab || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      setFullyVisible(entries[entries.length - 1].intersectionRatio === 1);
+    }, { threshold: 1 });
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [phoneLayout]);
+  const phoneBadges = phoneLayout && fullyVisible;
   // Short close delay so cursor moving through the gap between the tab and
   // the popover below doesn't flicker the popover shut. The popover itself
   // is `pointer-events-none`, so it can't re-enter the button — the delay
@@ -842,7 +853,7 @@ function OpponentTab({
       ? t("opponentHud.clickToViewThenTarget", { name: label })
       : t("opponentHud.clickToViewBoard", { name: label });
   const onTabClick = commitReady ? onTargetPlayer : onSelectFocus;
-  // Desktop inline badges share the tab's tap unless it is already focused and not a target.
+  // Inline badges share the tab's tap unless it is already focused and not a target.
   const badgeTouch = isFocused && !isValidTarget ? "toggle" : "ignore";
   const liveSizeClass = splitOverview
     ? "max-w-[12rem] min-w-[4.75rem] flex-1"
@@ -1003,7 +1014,7 @@ function OpponentTab({
       // ~14rem (~227px at the default 16px root, verified in-browser). Cap at
       // 16rem gives headroom; the reveal is gated at 15rem so a tab too narrow
       // to fit the breakdown collapses to the HAND-only tier (tap to focus).
-      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${phoneBadges ? "w-full" : sizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${phoneLayout ? "w-full" : sizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
     >
       {isUnderAttack && (
         <>
@@ -1143,17 +1154,19 @@ function OpponentTab({
     </button>
   );
 
-  if (!phoneBadges) return tab;
+  if (!phoneLayout) return tab;
   return (
     <div data-tap-through="" className={`relative ${sizeClass}`}>
       {tab}
-      <OpponentTabBadges
-        opponentName={opponentName}
-        badges={companionBadge ? [...badges, companionBadge] : badges}
-        tabRef={tabRef}
-        auraCount={auraIds.length}
-        muted={isEliminated || isPhasedOut}
-      />
+      {phoneBadges && (
+        <OpponentTabBadges
+          opponentName={opponentName}
+          badges={companionBadge ? [...badges, companionBadge] : badges}
+          tabRef={tabRef}
+          auraCount={auraIds.length}
+          muted={isEliminated || isPhasedOut}
+        />
+      )}
     </div>
   );
 }
@@ -1178,50 +1191,15 @@ function OpponentTabBadges({
   const { t } = useTranslation("game");
   const rowRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
-  // The Aura stays in the corner, including its optional ×N count.
-  const auraInset = auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length;
   useLayoutEffect(() => {
     const row = rowRef.current;
-    const tab = row?.parentElement;
-    const strip = tab?.parentElement;
-    if (!row || !tab || !strip) return;
-    let tabWidth = tab.clientWidth;
-    const measure = () => {
-      const box = tab.getBoundingClientRect();
-      let left = 1;
-      let right = auraInset;
-      // Only partially visible tabs need a narrower row. Convert viewport pixels through chrome zoom.
-      if (box.left < 0 && box.right > 0) {
-        left = 1 - box.left * tabWidth / box.width;
-        right = Math.min(right, tabWidth - left - TAB_MORE_PX);
-      } else if (box.left < window.innerWidth && box.right > window.innerWidth) {
-        right = Math.max(right, 1 + (box.right - window.innerWidth) * tabWidth / box.width);
-        left = Math.min(left, tabWidth - right - TAB_MORE_PX);
-      }
-      row.style.left = `${left}px`;
-      row.style.right = `${right}px`;
-      setWidth(tabWidth - left - right);
-    };
-    measure();
+    if (!row) return;
+    setWidth(row.clientWidth);
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) if (entry.target === tab) tabWidth = entry.contentRect.width;
-      measure();
-    });
-    // An elimination can move a minimum-width tab without resizing it or the centred strip.
-    const observeStrip = () => {
-      observer.disconnect();
-      observer.observe(strip);
-      for (const child of strip.children) observer.observe(child, { box: "border-box" });
-    };
-    observeStrip();
-    const children = new MutationObserver(observeStrip);
-    children.observe(strip, { childList: true });
-    return () => {
-      children.disconnect();
-      observer.disconnect();
-    };
-  }, [auraInset]);
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, []);
 
   const stride = TAB_BADGE_PX + TAB_GAP_PX;
   const count = badges.length;
@@ -1235,10 +1213,12 @@ function OpponentTabBadges({
       ref={rowRef}
       data-hud-tab-badges=""
       data-tap-through=""
-      className={`absolute top-full z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      className={`absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
       style={{
         "--tab-badge-size": `${TAB_BADGE_PX}px`,
         "--tab-more-size": `${TAB_MORE_PX}px`,
+        // The Aura stays in the corner, including its optional ×N count.
+        right: auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length,
       } as CSSProperties}
     >
       {count > 0 && (
