@@ -239,6 +239,25 @@ for (const { width, height, seats } of [
       await expect(list.getByText("The Monarch — draws an extra card at end of turn")).toBeVisible();
     });
 
+    test("infinite mana fits both glyphs inside the painted tab face", async ({ page }) => {
+      const state = bareState(seats);
+      state.derived = { unbounded_families: opponentIds(seats).map((player) => ({ player, family: "mana" })) };
+      await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const face = row.locator('[role="img"]').filter({ hasText: "∞" });
+      const infinity = face.getByText("∞", { exact: true });
+      const resource = face.getByText("\u{1F48E}", { exact: true });
+      const sign = await expectInside(infinity, face, true);
+      const gem = await expectInside(resource, face, true);
+      expect(sign.right).toBeLessThanOrEqual(gem.x);
+      expect(gem.width).toBeGreaterThan(0);
+      const slot = await expectInside(resource, face);
+      expect(gem.width).toBeLessThanOrEqual(slot.width);
+    });
+
     test("two rad digits fit beside both the fallback glyph and the loaded art", async ({ page }) => {
       const state = bareState(seats);
       for (const id of opponentIds(seats)) state.players[id].player_counters = { Rad: 12, Experience: 123 };

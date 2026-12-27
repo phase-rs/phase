@@ -68,7 +68,7 @@ export function StatusBadge({
           : "bg-white/7 text-slate-200 ring-1 ring-white/10"
       }`}
     >
-      <span>{label}</span>
+      <span>{mode === "face" ? label[0] : label}</span>
       {value != null ? <span className="tabular-nums text-white">{value}</span> : null}
     </span>
   );
@@ -744,6 +744,7 @@ export function UnboundedBadge({
       <span
         role="img"
         aria-label={title}
+        data-unbounded-badge=""
         className="relative inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 overflow-hidden rounded-full px-1 text-[11px] font-black leading-none text-fuchsia-50 ring-1 bg-fuchsia-600/85 ring-fuchsia-300/70 shadow-[0_0_12px_rgba(217,70,239,0.5)]"
       >
         <span
