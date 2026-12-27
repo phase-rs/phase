@@ -292,7 +292,10 @@ class Shapes(unittest.TestCase):
         one = "fn f(s: &GameState, o: &GameObject) { active_static_definitions(s, o); }"
         for walk, read in (("s.battlefield.iter()", "active_static_definitions"),
                            ("s.command_zone.iter()", "object_functioning_statics"),
-                           ("s.objects.values()", "active_static_definitions_indexed")):
+                           ("s.objects.values()", "active_static_definitions_indexed"),
+                           ("s.battlefield_phased_in_ids()", "active_static_definitions"),
+                           ("&s.objects", "active_static_definitions"),
+                           ("zone_object_ids(s, Zone::Battlefield)", "active_static_definitions")):
             self.shape("static-scans", f"fn f(s: &GameState) {{ for o in {walk} {{ {read}(s, o); }} }}",
                        "per-object scan", one + "\nfn g(s: &GameState) { s.battlefield.len(); }")
 

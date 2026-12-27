@@ -244,7 +244,8 @@ RAW_STATICS = re.compile(
 # `statics_of` is what phase 3a names the per-object read.
 OBJECT_STATICS = re.compile(r"\b(?:active_static_definitions(?:_indexed|_for_attack)?"
                             r"|object_functioning_statics|statics_of)\s*\(")
-MANY_OBJECTS = re.compile(r"\.\s*(?:battlefield|command_zone)\b|\bobjects\s*\.\s*(?:values|iter)\b")
+MANY_OBJECTS = re.compile(r"\.\s*(?:battlefield\w*|command_zone)\b|\bobjects\s*(?:\.\s*(?:values|iter)\b|\{)"
+                          r"|\bzone_object_ids\s*\(")
 SYNTAX_CRATES = ("crates/phase-ast/", "crates/phase-parser/")  # they never see a game
 
 
