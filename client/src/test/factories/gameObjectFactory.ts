@@ -1,6 +1,6 @@
 import { Factory } from "fishery";
 
-import type { CardType, GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
+import type { CardType, CounterType, GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
 
 const defaultCardType: CardType = {
   supertypes: [],
@@ -58,7 +58,15 @@ export class GameObjectFactory extends Factory<GameObject> {
   }
 
   legendary() {
-    return this.params({ card_types: { supertypes: ["Legendary"] } });
+    return this.withSupertypes("Legendary");
+  }
+
+  withSupertypes(...supertypes: CardType["supertypes"]) {
+    return this.params({ card_types: { supertypes } });
+  }
+
+  withSubtypes(...subtypes: CardType["subtypes"]) {
+    return this.params({ card_types: { subtypes } });
   }
 
   // --- Zones ---
@@ -87,8 +95,28 @@ export class GameObjectFactory extends Factory<GameObject> {
   }
 
   // --- Object state ---
+  fromSnapshot(object: GameObject) {
+    return this.params(object);
+  }
+
   tapped() {
     return this.params({ tapped: true });
+  }
+
+  asToken() {
+    return this.params({ is_token: true });
+  }
+
+  withCounter(counter: CounterType, count: number) {
+    return this.params({ counters: { [counter]: count } });
+  }
+
+  attachedTo(host: ObjectId) {
+    return this.params({ attached_to: { type: "Object", data: host } });
+  }
+
+  withAttachments(...attachments: ObjectId[]) {
+    return this.params({ attachments });
   }
 
   named(name: string) {
@@ -131,6 +159,10 @@ export class GameObjectFactory extends Factory<GameObject> {
   /** CR 701.42a: a melded permanent represented by `components`, topmost first. */
   melded(components: ObjectId[]) {
     return this.onBattlefield().params({ merge_kind: "Meld", merged_components: components });
+  }
+
+  withCurrentPT(power: number, toughness: number) {
+    return this.params({ power, toughness });
   }
 
   /** Current and printed power; `null` for a permanent that reports none. */

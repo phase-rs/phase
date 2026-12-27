@@ -1,10 +1,11 @@
 /// <reference lib="dom" />
 /// <reference lib="es2024.promise" />
-import { expect, test, type Page } from "@playwright/test";
-import { addBear, addLinkedSupport, creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, viewer, withSupportTargetChoice } from "./railFixture";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { addBear, addLinkedSupport, addSupport, creatureRow, crowdedBoard, desktop, loadRailBoard, openRailAttachmentBoard, openRailBoard, railSelector, showLandCounters, tapRailCard, viewer, withManyLinkedExiles, withSupportTargetChoice } from "./railFixture";
 
 const rows = `${viewer} [data-rail-yield]`;
 const support = `${viewer} [data-flex-zone='support-col']`;
+const lands = `${viewer} [data-flex-zone='lands-col']`;
 const cardSurfaces = "[data-permanent-card], [data-staggered-group], [data-exile-ghost], [data-zone-summary], [data-attachment-control], " +
   "[data-creature-pile-launcher], [data-command-dock] [data-object-id]";
 const railParts = "[data-testid='turn-status-line'], button:not(.corner-action-fading button), .corner-action-panel, " +
@@ -106,9 +107,11 @@ type RailSample = {
   choosing: boolean;
   rotation: number;
   tapFlash: boolean;
+  missing: string[];
+  paddingRight: string | null;
 };
 type RailSampleWindow = { __supportSample: Promise<RailSample[]> };
-type SupportSample = { card: string; ghost: string; signal: string };
+type SupportSample = { card: string; ghost?: string; signal: string; existingCards?: string[] };
 
 async function sampleClearRail(page: Page, {
   arrival,
@@ -144,7 +147,7 @@ async function sampleClearRail(page: Page, {
         return control ? [{ card: card.getAttribute("data-permanent-card") ?? card.textContent, by: control.label }] : [];
       });
       const card = arrival && document.querySelector(arrival.card);
-      const ghost = arrival && document.querySelector(arrival.ghost);
+      const ghost = arrival?.ghost && document.querySelector(arrival.ghost);
       const prompt = document.querySelector("[data-targeting-prompt]");
       const lane = includeLines ? card?.closest("[data-battlefield-row]") : null;
       const lines: { center: number; ids: string[] }[] = [];
@@ -166,6 +169,11 @@ async function sampleClearRail(page: Page, {
         choosing: !!(prompt && visibleBox(prompt)), lines: lines.map(({ ids }) => ids),
         rotation: turn ? Math.atan2(turn.b, turn.a) * 180 / Math.PI : 0,
         tapFlash: !!card?.querySelector("[data-tap-flash]"),
+        missing: (arrival?.existingCards ?? []).filter((selector) => {
+          const existing = document.querySelector(selector);
+          return !existing || !visibleBox(existing);
+        }),
+        paddingRight: card?.closest<HTMLElement>("[data-rail-yield]")?.style.paddingRight ?? null,
       };
     };
     if (!arrival) return sample();
@@ -368,7 +376,7 @@ for (const choice of [false, true]) {
     expect(arrivalLine).toBeDefined();
     expect(lines.some((line) => line !== arrivalLine && line.includes("1080"))).toBe(true);
     await sampleClearRail(page, { arrival: { card, ghost, signal: `${card}[data-tap-angle]` } });
-    deliver({ ...state, objects: { ...state.objects, [id]: { ...state.objects[id], tapped: true } } }, [
+    deliver({ ...tapRailCard(state, id) }, [
       { type: "PermanentTapped", data: { object_id: id } },
     ]);
     const tapped = await page.evaluate(() => (window as unknown as RailSampleWindow).__supportSample);
@@ -382,6 +390,152 @@ for (const choice of [false, true]) {
         type: "ChooseTarget", data: { target: { Object: 1150 } },
       });
     }
+  });
+}
+
+// Layout geometry ignores Motion's transforms. The cards' centers coincide
+// within rounding error when they share an items-center flex line.
+const supportCards = `${support} [data-battlefield-row='support'] > [data-permanent-card]`;
+const middleYield = `${rows}[data-rail-padded="dock"]:has([data-debug-label='Middle Row'])`;
+const lineCount = (cards: Locator) => cards.evaluateAll((faces) => {
+  const centers: number[] = [];
+  for (const face of faces) {
+    const card = face as HTMLElement;
+    const center = card.offsetTop + card.offsetHeight / 2;
+    if (!centers.some((y) => Math.abs(y - center) <= 1)) centers.push(center);
+  }
+  return centers.length;
+});
+
+async function justBelowOneLine(page: Page, cards: Locator) {
+  // Calibrate the settled *after* snapshot, then replay the transition. This
+  // keeps each case on the actual boundary even when the choice changes the
+  // rail's width or the card-size tokens change.
+  await page.evaluate(async () => { await document.fonts.ready; });
+  const height = 900;
+  const linesAt = async (width: number) => {
+    await page.setViewportSize({ width, height });
+    // Let resize, layout and dock-reserve callbacks observe the new viewport.
+    await page.evaluate(() => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      let remaining = 3;
+      const next = () => { if (--remaining > 0) requestAnimationFrame(next); else resolve(); };
+      requestAnimationFrame(next);
+      return promise;
+    });
+    return lineCount(cards);
+  };
+  let wrapped = 1024;
+  let single = 1920;
+  expect(await linesAt(wrapped)).toBeGreaterThan(1);
+  expect(await linesAt(single)).toBe(1);
+  while (single - wrapped > 1) {
+    const width = Math.floor((single + wrapped) / 2);
+    if (await linesAt(width) === 1) single = width;
+    else wrapped = width;
+  }
+  expect(await linesAt(wrapped - 4)).toBe(2);
+}
+
+for (const choosing of [false, true]) {
+  for (const operation of ["arrival", "classic tap"] as const) {
+    test(`a support ${operation} wraps on its first frame ${choosing ? "with" : "without"} a choice open`, async ({ page }) => {
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      let before = addSupport(crowdedBoard(8, 2, 7, 0), 15);
+      if (choosing) before = withSupportTargetChoice(before);
+      const id = operation === "arrival" ? before.next_object_id : before.next_object_id - 1;
+      const after = operation === "arrival" ? addSupport(before, 1) : tapRailCard(before, id);
+      // No lands: support owns all available room other than the dock and
+      // still stays at the right edge. The last card alone tips the balance.
+      const { deliver } = await openRailBoard(page, after, {
+        collapseSupport: "off", battlefieldCardDisplay: "full_card", tapRotation: "classic",
+        dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+      });
+      const prompt = page.locator("[data-targeting-prompt]");
+      if (choosing) await expect(prompt).toBeVisible();
+      else await expect(prompt).toHaveCount(0);
+      const cards = page.locator(supportCards);
+      await expect(cards).toHaveCount(operation === "arrival" ? 23 : 22);
+      const middle = page.locator(middleYield);
+      await expect(middle).toBeVisible();
+      await justBelowOneLine(page, cards);
+
+      deliver({ ...before }, []);
+      await expect(cards).toHaveCount(22);
+      await expect.poll(() => lineCount(cards)).toBe(1);
+      const paddingRight = await middle.evaluate((row) => (row as HTMLElement).style.paddingRight);
+      expect(parseFloat(paddingRight)).toBeGreaterThan(0);
+      const ids = await cards.evaluateAll((faces) => faces.map((face) => face.getAttribute("data-permanent-card")!));
+      const card = `${supportCards}[data-permanent-card='${id}']`;
+      const existingCards = ids.map((existing) => `${supportCards}[data-permanent-card='${existing}']`);
+      const signal = operation === "arrival" ? card : `${card}[data-tap-angle="90"]`;
+      await expect(page.locator(signal)).toHaveCount(0);
+
+      await sampleClearRail(page, { arrival: { card, signal, existingCards } });
+      deliver({ ...after }, operation === "arrival" ? [] : [{ type: "PermanentTapped", data: { object_id: id } }]);
+      const frames = await page.evaluate(() => (window as unknown as RailSampleWindow).__supportSample);
+      expect(frames.length).toBeGreaterThan(1);
+      expect(frames[0].lines).toHaveLength(2);
+      expect(frames.flatMap(({ covered, missing }, frame) => [
+        ...covered.map((overlap) => ({ frame, ...overlap })), ...missing.map((clipped) => ({ frame, clipped })),
+      ])).toEqual([]);
+      expect(frames.findIndex((frame) =>
+        !frame.arrivalVisible || frame.choosing !== choosing || frame.paddingRight !== paddingRight)).toBe(-1);
+      if (operation === "classic tap") {
+        expect(frames.some(({ tapFlash, rotation }) => tapFlash && rotation > 1 && rotation < 89)).toBe(true);
+        expect(frames.at(-1)!.rotation).toBeCloseTo(90, 1);
+      }
+    });
+  }
+}
+
+test("docked lands and support each keep one line when both fit", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 768 });
+  await openRailBoard(page, showLandCounters(crowdedBoard(12)), { collapseLands: "off", collapseSupport: "off" });
+  await expect(page.locator(middleYield)).toBeVisible();
+  const landCards = page.locator(`${lands} [data-battlefield-row='lands'] > :is([data-permanent-card], [data-group-shell])`);
+  const supportFaces = page.locator(supportCards);
+  await expect(landCards).toHaveCount(7);
+  await expect(supportFaces).toHaveCount(7);
+  await expect.poll(() => lineCount(landCards)).toBe(1);
+  await expect.poll(() => lineCount(supportFaces)).toBe(1);
+  const middle = await page.locator(`${middleYield} [data-debug-label='Middle Row']`).boundingBox();
+  const firstLand = await landCards.first().boundingBox();
+  const lastSupport = await supportFaces.last().boundingBox();
+  expect(firstLand!.x - middle!.x).toBeLessThan(32);
+  expect(middle!.x + middle!.width - lastSupport!.x - lastSupport!.width).toBeLessThan(32);
+  await expectClearRail(page);
+});
+
+for (const { name, row, hostId, label } of [
+  { name: "creature", row: creatureRow, hostId: 1050, label: "Grizzly Bears" },
+  { name: "support", row: support, hostId: 1080, label: "Sol Ring" },
+]) {
+  test(`a ${name} with 32 linked exiles is readable and clickable at rest`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 768 });
+    const state = crowdedBoard(16);
+    const { deliver } = await openRailBoard(page, withManyLinkedExiles(state, hostId, 1), {
+      collapseSupport: "off", dismissedFlowHelpNudge: true,
+    });
+    const host = page.locator(`${row} [data-permanent-card='${hostId}']`);
+    const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
+    await expect(docked).toBeVisible();
+    const oneLinkPadding = await docked.evaluate((lane) => parseFloat(getComputedStyle(lane).paddingRight));
+
+    deliver({ ...withManyLinkedExiles(state, hostId, 32) }, []);
+    const count = host.getByLabel("+31 more exiled");
+    const ghosts = host.locator(":scope > [data-exile-ghost]");
+    const nameBar = host.locator(":scope > :not([data-exile-ghost]) [data-card-label='name']").filter({ hasText: label });
+    await expect(count).toBeInViewport();
+    await expect(ghosts).toHaveCount(1);
+    const manyLinksPadding = await docked.evaluate((lane) => parseFloat(getComputedStyle(lane).paddingRight));
+    expect(manyLinksPadding - oneLinkPadding).toBeLessThan(64);
+    await expect(nameBar).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => host.evaluate((face) => face.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    await expectClearRail(page);
+    // Test a real pointer target without hovering: hover itself unfolds all
+    // 32 ghosts, which is no longer the resting layout under test.
+    await host.click({ trial: true });
   });
 }
 

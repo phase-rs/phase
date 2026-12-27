@@ -15,7 +15,7 @@ import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import type { PermanentCount } from "./PermanentCountBadge.tsx";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX, permanentTapAngle, permanentTapOvershoot, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, exileCountBadgeOffsetPx, PERMANENT_BADGE_OUTSET_PX, permanentTapAngle, permanentTapOvershoot, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss, visibleExileGhostCount } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { KEEP_TAP_SIZE, REGROUP_RESERVE_PX } from "./useFitSeatZoom.ts";
@@ -442,14 +442,21 @@ export function BattlefieldRow({
     const cardOutset = (id: ObjectId, faceScale: number): number => {
       if (path.has(id)) return 0;
       const attached = gameObjects?.[id]?.attachments;
-      const ghosts = derived?.linked_exile_ids?.[id]?.length ?? 0;
-      const hasBadge = (attached?.length ?? 0) > 1 || ghosts > 1 || (showKeywordStrip && getKeywordRows(derived, id)?.length);
+      const links = derived?.linked_exile_ids?.[id]?.length ?? 0;
+      const ghosts = visibleExileGhostCount(links);
+      const hasBadge = (attached?.length ?? 0) > 1 || (showKeywordStrip && getKeywordRows(derived, id)?.length);
+      // Only the resting peek and count affect the dock. Keep room for the
+      // count's bottom offset and ring as well as the ghost's diagonal peek.
+      const exileOutset = Math.max(
+        Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX,
+        links > ghosts ? exileCountBadgeOffsetPx(ghosts) + 2 : 0,
+      );
       // Attachments take no slot margin. Bound the composed tap sweep, even
       // while untapped, so their rotation does not change the row's budget.
       const angle = (tapAngleNow + permanentTapOvershoot(tapAngleNow)) * (path.size + 1);
       const tilt = path.size ? faceHeight * faceScale * tapRestOverhang(attachmentAspect, angle).inline
         + tapRestOverhangFixedPx(isArtCrop, attachmentAspect, angle) : 0;
-      let reach = tilt + Math.max(Math.SQRT2 * ghosts * EXILE_GHOST_OFFSET_PX, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0) * viewportScale;
+      let reach = tilt + Math.max(exileOutset, hasBadge ? PERMANENT_BADGE_OUTSET_PX : 0) * viewportScale;
       const peek = attached?.[0];
       if (peek != null) {
         // The collapsed stack paints one peek; an inline spread owns its

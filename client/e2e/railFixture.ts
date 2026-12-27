@@ -2,9 +2,9 @@
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "../src/adapter/generated/interaction/index.ts";
-import type { GameObject, GameState } from "../src/adapter/types.ts";
+import type { GameObject, GameState, ObjectCounterDisplay } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
-import { gameStateFactory, playerFactory, waitingForFactory } from "../src/test/factories/gameStateFactory.ts";
+import { gameStateFactory, playerFactory } from "../src/test/factories/gameStateFactory.ts";
 import { openOnlineFixture } from "./onlineGameFixture";
 
 export const desktop = { width: 1920, height: 1080 };
@@ -18,45 +18,44 @@ const railPreferences = {
 };
 const artifacts = ["Sol Ring", "Arcane Signet", "Mind Stone", "Fellwar Stone", "Thought Vessel", "Prismatic Lens", "Commander's Sphere"];
 const commanderName = "Isamaru, Hound of Konda";
+const firstArrivalId = 9000;
 const casketName = "Glass Casket";
 const casketText = "When this artifact enters, exile target creature an opponent controls with mana value 3 or less until this artifact leaves the battlefield.";
 const auraName = "Steal Artifact";
 const auraText = "Enchant artifact\nYou control enchanted artifact.";
 const wildGrowthText = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
-const forest = gameObjectFactory.land().named("Forest")
-  .params({ card_types: { supertypes: ["Basic"], subtypes: ["Forest"] } });
-const wildGrowth = gameObjectFactory.enchantment().named("Wild Growth").withCost(["Green"], 1)
-  .colored("Green").params({ card_types: { subtypes: ["Aura"] } });
+const forest = gameObjectFactory.land().named("Forest").withSupertypes("Basic").withSubtypes("Forest");
+const wildGrowth = gameObjectFactory.enchantment().named("Wild Growth").withCost(["Green"])
+  .colored("Green").withSubtypes("Aura");
 
 function island(id: number, owner: number, counter = 0) {
-  return gameObjectFactory.land().withId(id).ownedBy(owner).named("Island")
-    .params({ card_types: { supertypes: ["Basic"], subtypes: ["Island"] }, counters: counter ? { charge: counter } : {} });
+  const card = gameObjectFactory.land().withId(id).ownedBy(owner).named("Island").withSupertypes("Basic").withSubtypes("Island");
+  return counter ? card.withCounter("charge", counter) : card;
 }
 
 function bear(id: number, owner: number, counter = 0) {
-  return gameObjectFactory.creature().withId(id).ownedBy(owner).named("Grizzly Bears")
-    .withCost(["Green"], 1).colored("Green").params({ card_types: { subtypes: ["Bear"] },
-      power: 2 + counter, toughness: 2 + counter, counters: counter ? { P1P1: counter } : {} });
+  const card = gameObjectFactory.creature().withId(id).ownedBy(owner).named("Grizzly Bears")
+    .withCost(["Green"], 1).colored("Green").withSubtypes("Bear");
+  return counter ? card.withCurrentPT(2 + counter, 2 + counter).withCounter("P1P1", counter) : card;
 }
 
 function artifact(id: number, name: string, counter: number) {
   const cost = name === "Sol Ring" ? 1 : name === "Commander's Sphere" ? 3 : 2;
-  return gameObjectFactory.artifact().withId(id).named(name).withCost([], cost)
-    .params({ counters: { charge: counter } }).build();
+  return gameObjectFactory.artifact().withId(id).named(name).withCost([], cost).withCounter("charge", counter).build();
 }
 
 function glassCasket(id: number, counter: number) {
   return gameObjectFactory.artifact().withId(id).named(casketName).withCost(["White"], 1).colored("White")
-    .params({ counters: { charge: counter } }).build();
+    .withCounter("charge", counter).build();
 }
 
 const stealArtifact = gameObjectFactory.enchantment().named(auraName).withCost(["Blue", "Blue"], 2)
-  .colored("Blue").params({ card_types: { subtypes: ["Aura"] } });
+  .colored("Blue").withSubtypes("Aura");
 const database = Object.fromEntries([
   ...artifacts.map((name) => artifact(1, name, 0)), glassCasket(1, 0), island(1, 0).build(), bear(1, 0).build(), stealArtifact.build(),
   forest.build(), wildGrowth.build(),
   gameObjectFactory.commander().creature().withCost(["White"]).colored("White").named(commanderName)
-    .params({ card_types: { subtypes: ["Dog"] } }).build(),
+    .withSubtypes("Dog").build(),
 ].map((card) => [card.name.toLowerCase(), {
   name: card.name, mana_cost: card.mana_cost, card_type: card.card_types,
   power: card.power == null ? null : { type: "Fixed", value: card.power },
@@ -66,68 +65,83 @@ const database = Object.fromEntries([
 }]));
 
 // Four tokens form a staggered pile. Counters keep the other Bears in distinct slots.
-export function crowdedBoard(creatures: number, playerCount = 2, support = artifacts.length): GameState {
+export function crowdedBoard(creatures: number, playerCount = 2, support = artifacts.length, ownLands = 11): GameState {
   const seats = Array.from({ length: playerCount }, (_, id) => id);
   const objects = seats.flatMap((owner) => {
     const offset = owner * 100;
     return [
-      ...Array.from({ length: owner ? 3 : 11 }, (_, i) => island(1000 + offset + i, owner, !owner && i < 5 ? 0 : i + 1).build()),
+      ...Array.from({ length: owner ? 3 : ownLands }, (_, i) => island(1000 + offset + i, owner, !owner && i < 5 ? 0 : i + 1).build()),
       ...Array.from({ length: owner ? 2 : creatures - 4 }, (_, i) => bear(1050 + offset + i, owner, i + 1).build()),
       ...(owner ? [] : [
         ...artifacts.slice(0, support).map((name, i) => artifact(1080 + i, name, i + 1)),
-        ...Array.from({ length: 4 }, (_, i) => bear(3000 + i, owner).params({ is_token: true }).build()),
+        ...Array.from({ length: 4 }, (_, i) => bear(3000 + i, owner).asToken().build()),
       ]),
     ];
   });
   const commander = gameObjectFactory.commander().creature().named(commanderName).withId(1090)
-    .withCost(["White"]).colored("White").params({ card_types: { subtypes: ["Dog"] } }).build();
+    .withCost(["White"]).colored("White").withSubtypes("Dog").build();
   const hand = Array.from({ length: 5 }, (_, i) => (i % 2 ? bear(5000 + i, 0) : island(5000 + i, 0)).inHand().build());
   return gameStateFactory.commander().onTurn(5).activePlayer(0)
     .withPlayers(...seats.map((id) => playerFactory.withId(id).withLife(40).withHand(...(id ? [] : hand.map((card) => card.id))).build()))
-    .withObjects(...objects, ...hand, commander).priority(0)
-    .build({ command_zone: [commander.id], next_object_id: 9000, priority_passing_modes: { 0: "FullControl" } });
+    .withObjects(...objects, ...hand).withObjectUpdates(commander).withNextObjectId(firstArrivalId)
+    .withPriorityPassingMode(0, "FullControl").priority(0).build();
 }
 
 export function addBear(state: GameState, count: number): GameState {
-  const id = state.next_object_id;
-  return { ...state, next_object_id: id + 1, battlefield: [...state.battlefield, id],
-    objects: { ...state.objects, [id]: bear(id, 0, count).build() } };
+  return gameStateFactory.fromSnapshot(state)
+    .withObjectUpdates(bear(state.next_object_id, 0, count).build()).build();
 }
 
 export function withSupportTargetChoice(state: GameState): GameState {
   const source = glassCasket(1080, 1);
   const legal = [{ Object: 1150 }, { Object: 1151 }];
-  return {
-    ...state,
-    objects: { ...state.objects, [source.id]: source },
-    waiting_for: waitingForFactory.triggerTargetSelection({
-      source_id: source.id, description: casketText,
-      target_slots: [{ legal_targets: legal }],
-      selection: { current_slot: 0, current_legal_targets: legal },
-    }).build(),
-  };
+  return gameStateFactory.fromSnapshot(state).withObjectUpdates(source).triggerTargetSelection({
+    source_id: source.id, description: casketText,
+    target_slots: [{ legal_targets: legal }],
+    selection: { current_slot: 0, current_legal_targets: legal },
+  }).build();
+}
+
+function chargeRows(cards: GameObject[]) {
+  // Online snapshots must carry the engine's display rows: raw counters do not distinguish piles.
+  return Object.fromEntries(cards.flatMap<[number, ObjectCounterDisplay]>((card) => card.counters.charge
+    ? [[card.id, { pills: [{ counter: "charge", count: card.counters.charge }] }]]
+    : []));
+}
+
+export function showLandCounters(state: GameState): GameState {
+  return gameStateFactory.fromSnapshot(state)
+    .withCounterDisplay(chargeRows(Object.values(state.objects).filter((card) => card.card_types.core_types.includes("Land"))))
+    .build();
+}
+
+export function addSupport(state: GameState, count: number): GameState {
+  const arrivals = Array.from({ length: count }, (_, i) => {
+    const id = state.next_object_id + i;
+    return artifact(id, "Commander's Sphere", 11 + id - firstArrivalId);
+  });
+  return gameStateFactory.fromSnapshot(state).withObjectUpdates(...arrivals)
+    .withCounterDisplay(chargeRows(arrivals)).build();
+}
+
+export function tapRailCard(state: GameState, id: number): GameState {
+  return gameStateFactory.fromSnapshot(state)
+    .withObjectUpdates(gameObjectFactory.fromSnapshot(state.objects[id]).tapped().build()).build();
 }
 
 export function addLinkedSupport(state: GameState, count: number): GameState {
-  const start = state.next_object_id;
-  const casket = glassCasket(start + count - 1, 11 + count);
-  const exiled = bear(start + count, 1).inExile().build();
-  const arrivals = Array.from({ length: count - 1 }, (_, i) => artifact(start + i, "Commander's Sphere", 11 + i));
-  arrivals.push(casket);
-  return {
-    ...state, next_object_id: exiled.id + 1, battlefield: [...state.battlefield, ...arrivals.map((card) => card.id)],
-    objects: { ...state.objects, [exiled.id]: exiled, ...Object.fromEntries(arrivals.map((card) => [card.id, card])) },
-    exile: [...state.exile, exiled.id],
-    exile_links: [{ exiled_id: exiled.id, source_id: casket.id, kind: { UntilSourceLeaves: { return_zone: "Battlefield" } } }],
-    derived: {
-      ...state.derived, linked_exile_ids: { [casket.id]: [exiled.id] },
-      // Online snapshots must carry the engine's display rows: raw counters do not distinguish piles.
-      counter_display: {
-        ...state.derived?.counter_display,
-        ...Object.fromEntries(arrivals.map((card) => [card.id, { pills: [{ counter: "charge" as const, count: card.counters.charge! }] }])),
-      },
-    },
-  };
+  const withArrivals = addSupport(state, count - 1);
+  const casket = glassCasket(withArrivals.next_object_id, 11 + count);
+  const exiled = bear(casket.id + 1, 1).inExile().build();
+  return gameStateFactory.fromSnapshot(withArrivals).withObjectUpdates(casket, exiled)
+    .withCounterDisplay(chargeRows([casket]))
+    .withLinkedExile(casket.id, { UntilSourceLeaves: { return_zone: "Battlefield" } }, exiled.id).build();
+}
+
+export function withManyLinkedExiles(state: GameState, host: number, count: number): GameState {
+  const exiled = Array.from({ length: count }, (_, i) => bear(state.next_object_id + i, 1).inExile().build());
+  return gameStateFactory.fromSnapshot(state).withObjectUpdates(...exiled)
+    .withLinkedExile(host, "TrackedBySource", ...exiled.map((card) => card.id)).build();
 }
 
 export async function openRailBoard(page: Page, state: GameState, preferences: Record<string, unknown> = {}) {
@@ -141,18 +155,15 @@ export async function openRailBoard(page: Page, state: GameState, preferences: R
 export async function openRailAttachmentBoard(page: Page, hostId: number, count: number, { choice = false } = {}) {
   const state = crowdedBoard(20, 2, 6);
   const landHost = state.objects[hostId].card_types.core_types.includes("Land");
-  const host = landHost ? forest.withId(hostId).build() : state.objects[hostId];
+  const host = landHost ? forest.withId(hostId) : gameObjectFactory.fromSnapshot(state.objects[hostId]);
   const aura = landHost ? wildGrowth : stealArtifact;
   const attachments = Array.from({ length: count }, (_, i) => state.next_object_id + i);
-  const cards = attachments.map((id) => aura.withId(id)
-    .params({ attached_to: { type: "Object", data: hostId } }).build());
+  const cards = attachments.map((id) => aura.withId(id).attachedTo(hostId).build());
   const interactionId = "pick-aura" as InteractionId;
   const choiceId = "pick-first-aura" as InteractionChoiceId;
   const submission: InteractionSubmission = { interactionId, response: { type: "choose", data: { choiceId } } };
   await openOnlineFixture(page, {
-    ...state, next_object_id: state.next_object_id + count, battlefield: [...state.battlefield, ...attachments],
-    objects: { ...state.objects, [hostId]: { ...host, attachments },
-      ...Object.fromEntries(cards.map((card) => [card.id, card])) },
+    ...gameStateFactory.fromSnapshot(state).withObjectUpdates(host.withAttachments(...attachments).build(), ...cards).build(),
   }, {
     database, playerCount: state.players.length,
     preferences: { ...railPreferences, ...(landHost ? { collapseLands: "off" } : {}), collapseSupport: "off", battlefieldCardDisplay: "full_card" },

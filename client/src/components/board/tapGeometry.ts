@@ -22,6 +22,15 @@ const ATTACHMENT_STACK_STEP_PX = 22;
 // Covers diagonal corner controls (12px in each axis) plus their 2px rings.
 export const PERMANENT_BADGE_OUTSET_PX = 20;
 
+export function visibleExileGhostCount(linkCount: number, expanded = false): number {
+  return expanded ? linkCount : Math.min(linkCount, 1);
+}
+
+/** The count sits one step below the last visible ghost. */
+export function exileCountBadgeOffsetPx(visibleGhosts: number): number {
+  return (visibleGhosts + 1) * EXILE_GHOST_OFFSET_PX;
+}
+
 export function attachmentPeekPx(index: number): number {
   return ATTACHMENT_PEEK_PX + index * ATTACHMENT_STACK_STEP_PX;
 }

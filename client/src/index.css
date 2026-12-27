@@ -3215,8 +3215,12 @@ button.permanent-count-badge:hover {
   min-width: fit-content;
 }
 
-/* The default split lends support the width for one line when it fits. */
-[data-rail-padded="dock"] [data-flex-zone="support-col"] { flex-basis: max-content; }
+/* Give support its one-line width, not a share of the spare space on top of
+   it. Lands take that space; the default edge alignments stay unchanged. */
+[data-rail-padded="dock"] [data-flex-zone="support-col"] {
+  flex-basis: max-content;
+  flex-grow: 0 !important; /* Override the inline custom split ratio. */
+}
 /* An inline fan is one item even when wider than its column. Let it spill
    instead of using its width as the column's minimum. */
 [data-rail-padded="dock"] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]):not(:has([data-fan])) { min-width: min-content; }

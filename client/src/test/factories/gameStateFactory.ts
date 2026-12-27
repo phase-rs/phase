@@ -3,6 +3,7 @@ import { Factory } from "fishery";
 import type {
   CopyTargetSlot,
   DerivedViews,
+  ExileLinkKind,
   FormatConfig,
   GameAction,
   GameObject,
@@ -16,6 +17,7 @@ import type {
   Phase,
   Player,
   PlayerId,
+  PriorityPassingMode,
   ReplacementCandidateSummary,
   ShortcutDecisionSchema,
   ShortcutProposal,
@@ -1274,6 +1276,10 @@ export class GameStateFactory extends Factory<GameState> {
   }
 
   // --- Players / objects / stack ---
+  fromSnapshot(state: GameState) {
+    return this.params(state).waitingFor(state.waiting_for);
+  }
+
   withPlayers(...players: Array<PlayerId | Partial<Player>>) {
     const built = buildPlayers(players);
     return this.params({ players: built, seat_order: built.map((p) => p.id) });
@@ -1288,6 +1294,49 @@ export class GameStateFactory extends Factory<GameState> {
         ? Math.max(...objects.map((o) => o.id)) + 1
         : 1,
     });
+  }
+
+  /** Update existing cards in place and append arrivals to their zone lists. */
+  withObjectUpdates(...objects: GameObject[]) {
+    return this.afterBuild((state) => {
+      state.objects = { ...state.objects };
+      state.battlefield = [...state.battlefield];
+      state.exile = [...state.exile];
+      let command = [...(state.command_zone ?? [])];
+      for (const object of objects) {
+        const previous = state.objects[object.id];
+        state.objects[object.id] = object;
+        state.next_object_id = Math.max(state.next_object_id, object.id + 1);
+        if (previous?.zone === object.zone) continue;
+        if (previous?.zone === "Battlefield") state.battlefield = state.battlefield.filter((id) => id !== object.id);
+        if (previous?.zone === "Exile") state.exile = state.exile.filter((id) => id !== object.id);
+        if (previous?.zone === "Command") command = command.filter((id) => id !== object.id);
+        if (object.zone === "Battlefield") state.battlefield.push(object.id);
+        if (object.zone === "Exile") state.exile.push(object.id);
+        if (object.zone === "Command") command.push(object.id);
+      }
+      if (command.length || state.command_zone) state.command_zone = command;
+    });
+  }
+
+  withNextObjectId(id: ObjectId) {
+    return this.params({ next_object_id: id });
+  }
+
+  withPriorityPassingMode(player: PlayerId, mode: PriorityPassingMode) {
+    return this.params({ priority_passing_modes: { [player]: mode } });
+  }
+
+  withLinkedExile(source: ObjectId, kind: ExileLinkKind, ...exiled: ObjectId[]) {
+    return this.afterBuild((state) => {
+      state.exile_links = [...(state.exile_links ?? []), ...exiled.map((id) => ({ exiled_id: id, source_id: source, kind }))];
+      const links = state.derived?.linked_exile_ids;
+      state.derived = { ...state.derived, linked_exile_ids: { ...links, [source]: [...(links?.[source] ?? []), ...exiled] } };
+    });
+  }
+
+  withCounterDisplay(display: NonNullable<DerivedViews["counter_display"]>) {
+    return this.params({ derived: { counter_display: display } });
   }
 
   withActivationPreviewText(text: NonNullable<DerivedViews["activation_preview_text"]>) {

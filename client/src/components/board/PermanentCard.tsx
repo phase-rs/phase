@@ -71,7 +71,7 @@ import {
   resolveObjectActivation,
 } from "../../viewmodel/cardActionChoice.ts";
 import { PermanentCountBadge, permanentCountSlotStyle, type PermanentCount } from "./PermanentCountBadge.tsx";
-import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
+import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, exileCountBadgeOffsetPx, KEYWORD_STRIP_GEOMETRY, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX, visibleExileGhostCount } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
 import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
@@ -1027,13 +1027,13 @@ export const PermanentCard = memo(function PermanentCard({
   // attachments OF the attachments, which the fan shows and the peek stack
   // cannot.
   const attachmentFanCardCount = attachmentView?.cards.length ?? 0;
-  const exileLinksExpanded = exileLinks.length <= 1 || isHovered || isSelected || isInspected;
-  const visibleExileLinks = exileLinksExpanded ? exileLinks : exileLinks.slice(0, 1);
-  const hiddenExileCount = exileLinks.length - visibleExileLinks.length;
+  const visibleGhosts = visibleExileGhostCount(exileLinks.length, isHovered || isSelected || isInspected);
+  const hiddenExileCount = exileLinks.length - visibleGhosts;
+  const visibleExileLinks = hiddenExileCount > 0 ? exileLinks.slice(0, visibleGhosts) : exileLinks;
   // Room below for the exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by. Both paint
   // down from the same edge, so the host keeps the larger of the two.
   const roomBelowPx = Math.max(
-    visibleExileLinks.length * EXILE_GHOST_OFFSET_PX,
+    visibleGhosts * EXILE_GHOST_OFFSET_PX,
     reservesTilt && tapAngle > 45 ? Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180)) : 0,
   );
 
@@ -1450,7 +1450,7 @@ export const PermanentCard = memo(function PermanentCard({
           data-live-mark=""
           className="game-deco-chrome pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
           // The badge's own zoom (game-deco-chrome) scales this offset with it.
-          style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
+          style={{ bottom: `-${exileCountBadgeOffsetPx(visibleGhosts)}px` }}
           title={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
           aria-label={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
         >
