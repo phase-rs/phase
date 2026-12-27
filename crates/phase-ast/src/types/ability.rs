@@ -23274,6 +23274,15 @@ impl AbilityCost {
                 TapStateChange::Tap => vec![CostCategory::TapsOtherCreatures],
                 TapStateChange::Untap => vec![CostCategory::UntapsOtherPermanents],
             },
+            // CR 107.7 + CR 606.4: the variable `[−X]` loyalty symbol means
+            // "Remove X loyalty counters from this permanent", and CR 606.2
+            // makes its ability a loyalty ability. That cost pays loyalty, as
+            // `[−N]` does, and is paid by removing counters, so it reports both.
+            // `is_loyalty_ability_cost` is the single authority for the shape;
+            // every other counter removal only removes counters (CR 122.1).
+            AbilityCost::RemoveCounter { .. } if is_loyalty_ability_cost(self) => {
+                vec![CostCategory::PaysLoyalty, CostCategory::RemovesCounters]
+            }
             AbilityCost::RemoveCounter { .. } => vec![CostCategory::RemovesCounters],
             AbilityCost::PayEnergy { .. } => vec![CostCategory::PaysEnergy],
             AbilityCost::PaySpeed { .. } => vec![CostCategory::PaysSpeed],
@@ -58651,6 +58660,91 @@ mod tests {
 
             for (label, cost, expected) in cases {
                 assert_eq!(cost.categories(), expected, "{label}");
+            }
+        }
+
+        /// CR 107.7 + CR 606.2 + CR 606.4: the variable `[−X]` loyalty cost pays
+        /// loyalty, as `[−N]` does, and is paid by removing counters. Only the
+        /// shape `is_loyalty_ability_cost` recognizes gains `PaysLoyalty`: a
+        /// fixed count, a targeted or among-objects removal, and X of another
+        /// counter kind only remove counters (CR 122.1).
+        #[test]
+        fn minus_x_loyalty_cost_pays_loyalty_and_no_other_counter_removal_does() {
+            let loyalty = || CounterMatch::OfType(CounterType::Loyalty);
+            let minus_x = AbilityCost::RemoveCounter {
+                count: REMOVE_COUNTER_COST_X,
+                counter_type: loyalty(),
+                target: None,
+                selection: CounterCostSelection::SingleObject,
+            };
+            assert_eq!(
+                minus_x.categories(),
+                [CostCategory::PaysLoyalty, CostCategory::RemovesCounters]
+            );
+            // CR 118.7: a raised `[−X]` cost keeps both beside its added mana.
+            let taxed = AbilityCost::Composite {
+                costs: vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::zero(),
+                    },
+                    minus_x,
+                ],
+            };
+            assert_eq!(
+                taxed.categories(),
+                [
+                    CostCategory::ManaOnly,
+                    CostCategory::PaysLoyalty,
+                    CostCategory::RemovesCounters
+                ]
+            );
+
+            let others = [
+                (
+                    "fixed count",
+                    AbilityCost::RemoveCounter {
+                        count: 1,
+                        counter_type: loyalty(),
+                        target: None,
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+                (
+                    "targeted",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: loyalty(),
+                        target: Some(TargetFilter::Any),
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+                (
+                    "among objects",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: loyalty(),
+                        target: None,
+                        selection: CounterCostSelection::AmongObjects,
+                    },
+                ),
+                (
+                    "another counter kind",
+                    AbilityCost::RemoveCounter {
+                        count: REMOVE_COUNTER_COST_X,
+                        counter_type: CounterMatch::OfType(CounterType::Generic(
+                            "charge".to_string(),
+                        )),
+                        target: None,
+                        selection: CounterCostSelection::SingleObject,
+                    },
+                ),
+            ];
+            for (label, cost) in others {
+                assert_eq!(
+                    cost.categories(),
+                    [CostCategory::RemovesCounters],
+                    "{label}"
+                );
             }
         }
 
