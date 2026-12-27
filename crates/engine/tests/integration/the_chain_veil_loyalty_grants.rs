@@ -641,6 +641,8 @@ fn veil_board(loyalty: u32) -> (GameRunner, ObjectId, ObjectId) {
         .add_planeswalker_from_oracle(P0, "Ob Nixilis Reignited", "Nixilis", loyalty, OB_NIXILIS)
         .id();
     let creature = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    // A second legal target, so `[-3]` stops for the choice.
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
     scenario.add_card_to_library_top(P0, "Forest");
     (scenario.build(), walker, creature)
 }
@@ -721,5 +723,62 @@ fn chain_veil_end_step_counts_a_planeswalker_that_died_paying_its_cost() {
         "the token planeswalker ceased to exist"
     );
     assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
+}
+
+/// A save made before the activation journal existed holds only the counter.
+/// Loyalty abilities were then activatable on planeswalkers only, so it counts.
+#[test]
+fn chain_veil_end_step_counts_an_activation_with_no_journal() {
+    let (mut runner, walker, _) = veil_board(5);
+    activate(&mut runner, walker, 0);
+    runner.advance_until_stack_empty();
+    runner
+        .state_mut()
+        .abilities_activated_this_turn_by_player
+        .clear();
+    assert_eq!(
+        runner
+            .state()
+            .loyalty_abilities_activated_this_turn
+            .get(&P0),
+        Some(&1)
+    );
+    assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
+}
+
+/// A loyalty activation saved at its target choice without a usage key is
+/// completed and counted, but gets no journal row. No life is lost.
+#[test]
+fn chain_veil_end_step_counts_a_pending_activation_saved_without_its_usage_key() {
+    let (mut runner, walker, creature) = veil_board(5);
+    activate(&mut runner, walker, 1);
+    match &mut runner.state_mut().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => {
+            assert!(pending_cast.ability.announced_usage_key.take().is_some())
+        }
+        other => panic!("expected the `[-3]` target choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(creature)],
+        })
+        .expect("the creature is a legal target");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
+    assert!(
+        runner
+            .state()
+            .abilities_activated_this_turn_by_player
+            .is_empty(),
+        "without a usage key the activation is not journaled"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .loyalty_abilities_activated_this_turn
+            .get(&P0),
+        Some(&1)
+    );
     assert_eq!(life_change_through_end_step(&mut runner), [0, 0, 0]);
 }

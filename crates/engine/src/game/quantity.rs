@@ -7933,37 +7933,44 @@ fn resolve_ref_exact(
         // `planeswalker::record_loyalty_activation` increments.
         // CR 603.4 + CR 608.2h: "of a planeswalker" is a fact about the
         // activation, so it is read from the source as it was then, in the
-        // activation journal.
+        // activation journal. A save from an older release can hold a counted
+        // activation with no journal row; those are added. Every release before
+        // this one let only planeswalkers activate loyalty abilities, so an
+        // activation without a row was a planeswalker's.
         QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
             player: scope,
             source,
         } => resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
-            match source {
-                None => state
-                    .loyalty_abilities_activated_this_turn
+            let counted = state
+                .loyalty_abilities_activated_this_turn
+                .get(&p.id)
+                .copied()
+                .unwrap_or(0);
+            let Some(filter) = source else {
+                return u32_to_i32_saturating(counted);
+            };
+            let loyalty_rows = || {
+                state
+                    .abilities_activated_this_turn_by_player
                     .get(&p.id)
-                    .copied()
-                    .map(u32_to_i32_saturating)
-                    .unwrap_or(0),
-                Some(filter) => usize_to_i32_saturating(
-                    state
-                        .abilities_activated_this_turn_by_player
-                        .get(&p.id)
-                        .into_iter()
-                        .flatten()
-                        .filter(|record| {
-                            record.is_loyalty_ability
-                                && crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                    state,
-                                    record.source,
-                                    &record.source_lki,
-                                    filter,
-                                    &filter_ctx,
-                                )
-                        })
-                        .count(),
-                ),
-            }
+                    .into_iter()
+                    .flatten()
+                    .filter(|record| record.is_loyalty_ability)
+            };
+            let matching = loyalty_rows()
+                .filter(|record| {
+                    crate::game::filter::matches_target_filter_on_lki_snapshot(
+                        state,
+                        record.source,
+                        &record.source_lki,
+                        filter,
+                        &filter_ctx,
+                    )
+                })
+                .count();
+            let journaled = u32::try_from(loyalty_rows().count()).unwrap_or(u32::MAX);
+            usize_to_i32_saturating(matching)
+                .saturating_add(u32_to_i32_saturating(counted.saturating_sub(journaled)))
         }),
         QuantityRef::CardsCycled {
             scope,

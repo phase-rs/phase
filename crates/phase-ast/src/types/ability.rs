@@ -16356,7 +16356,9 @@ pub enum QuantityRef {
     /// `GameState::loyalty_abilities_activated_this_turn`. `source: Some(_)`
     /// ("a loyalty ability of a planeswalker", The Chain Veil) counts the
     /// activation journal's loyalty rows whose source matched the filter as it
-    /// was at the activation (CR 608.2h).
+    /// was at the activation (CR 608.2h), plus the counted activations that
+    /// have no journal row (saves from older releases, where only planeswalkers
+    /// could activate loyalty abilities).
     LoyaltyAbilitiesActivatedThisTurn {
         player: PlayerScope,
         #[serde(default, skip_serializing_if = "Option::is_none")]
