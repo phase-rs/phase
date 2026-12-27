@@ -434,6 +434,61 @@ describe("LobbyView", () => {
   const SOURCE_A: LobbySource = { url: "wss://a.example/ws", name: "a.example", origin: "user" };
   const SOURCE_B: LobbySource = { url: "wss://b.example/ws", name: "b.example", origin: "user" };
 
+  it.each([SOURCE_A, SOURCE_B])(
+    "keeps the bare Watch winner when $name refreshes first",
+    async (first) => {
+      const sourceC: LobbySource = { url: "wss://c.example/ws", name: "c.example", origin: "user" };
+      const gameA = lobbyGame("ABC123", "Table A", 100);
+      const gameB = lobbyGame("ABC123", "Table B", 200);
+      const subscribeLobby = vi.fn(async (_onListing: (games: LobbyGame[], source: LobbySource) => void) => () => {});
+      const snapshots = new Map<string, LobbyGame[]>();
+      storeMocks.findLobbyGameByCode.mockImplementation(
+        (code: string, url?: string, retained?: ReadonlyMap<string, { games: LobbyGame[] }>) => {
+          for (const source of [SOURCE_A, SOURCE_B, sourceC]) {
+            if (url !== undefined && url !== source.url) continue;
+            const games = snapshots.get(source.url) ?? retained?.get(source.url)?.games;
+            const game = games?.find((row) => row.game_code === code);
+            if (game) return { game, source };
+          }
+          return undefined;
+        },
+      );
+      useMultiplayerStore.setState({ userLobbySources: [SOURCE_A, SOURCE_B], subscribeLobby });
+      const onSpectate = vi.fn();
+      renderLobby({ onSpectate });
+      function publish(subscription: number, source: LobbySource, games: LobbyGame[]) {
+        snapshots.set(source.url, games);
+        subscribeLobby.mock.calls[subscription][0](games, source);
+      }
+      await act(async () => {
+        publish(0, SOURCE_A, [gameA]);
+        publish(0, SOURCE_B, [gameB]);
+      });
+
+      const user = userEvent.setup();
+      await user.type(screen.getByRole("textbox"), "ABC123");
+      const watch = screen.getByRole("button", { name: "Watch" });
+      await user.click(watch);
+      expect(onSpectate).toHaveBeenLastCalledWith("ABC123", SOURCE_A, gameA);
+
+      snapshots.clear();
+      await act(async () => {
+        useMultiplayerStore.setState({ userLobbySources: [SOURCE_A, SOURCE_B, sourceC] });
+      });
+      const second = first === SOURCE_A ? SOURCE_B : SOURCE_A;
+      act(() => publish(1, first, first === SOURCE_A ? [gameA] : []));
+      await user.click(watch);
+      expect(onSpectate).toHaveBeenLastCalledWith(
+        "ABC123", SOURCE_A, first === SOURCE_A ? gameA : undefined,
+      );
+
+      act(() => publish(1, second, second === SOURCE_A ? [gameA] : []));
+      await user.click(watch);
+      expect(onSpectate).toHaveBeenCalledTimes(3);
+      expect(onSpectate).toHaveBeenLastCalledWith("ABC123", SOURCE_A, gameA);
+    },
+  );
+
   /** Both sources browsed, handshaken and each reporting a count on its
    * current socket — the store's status rows are where a live count lives,
    * so this is the whole per-source surface the view reads. */

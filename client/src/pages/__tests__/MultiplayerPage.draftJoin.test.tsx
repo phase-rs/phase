@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,7 +115,14 @@ vi.mock("../../services/multiplayerSession", () => ({
   saveWsSession: vi.fn(),
 }));
 
+vi.mock("../../services/openPhaseSocket", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/openPhaseSocket")>()),
+  openPhaseSocket: vi.fn(),
+}));
+
 import { MultiplayerPage } from "../MultiplayerPage";
+import { openPhaseSocket, type PhaseSocket } from "../../services/openPhaseSocket";
+import { useDraftSpectatorStore } from "../../stores/draftSpectatorStore";
 import {
   adHocLobbySource,
   useMultiplayerStore,
@@ -531,7 +538,7 @@ describe("MultiplayerPage draft join routing", () => {
     );
   });
 
-  it("routes a typed code of a server-hosted draft to the draft spectator", async () => {
+  it.each(["first view", "no first view"])("watches a looked-up server draft with %s", async (reply) => {
     lookupJoinTarget.mockResolvedValue({
       ok: true,
       info: {
@@ -544,14 +551,42 @@ describe("MultiplayerPage draft join routing", () => {
       (props.onSpectate as (code: string, origin: LobbySource) => void)("ABC123", ORIGIN);
     };
 
-    renderPage();
+    const ws = Object.assign(new EventTarget(), { readyState: 1, send: vi.fn() });
+    const close = vi.fn();
+    vi.mocked(openPhaseSocket).mockResolvedValueOnce({ ws, close } as unknown as PhaseSocket);
 
-    await waitFor(() => {
-      expect(harness.navigate).toHaveBeenCalled();
-    });
-    const { path, params } = navigatedParams();
-    expect(path).toBe("/draft-spectator");
-    expect(params.get("code")).toBe("ABC123");
-    expect(params.get("server")).toBe(ORIGIN_URL);
+    vi.useFakeTimers();
+    try {
+      await act(async () => { renderPage(); });
+      expect(ws.send).toHaveBeenCalledWith(JSON.stringify({
+        type: "SpectateDraft", data: { draft_code: "ABC123" },
+      }));
+      expect(harness.navigate).not.toHaveBeenCalled();
+
+      if (reply === "no first view") {
+        await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+        expect(close).not.toHaveBeenCalled();
+        await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+        expect(close).toHaveBeenCalledOnce();
+        expect(toastMessages()).toContain("Could not connect as spectator");
+        expect(harness.navigate).not.toHaveBeenCalled();
+      } else {
+        await act(async () => {
+          ws.dispatchEvent(new MessageEvent("message", {
+            data: JSON.stringify({ type: "DraftSpectatorView", data: { view: { draft_code: "ABC123" } } }),
+          }));
+        });
+        const { path, params } = navigatedParams();
+        expect(path).toBe("/draft-spectator");
+        expect(params.get("code")).toBe("ABC123");
+        expect(params.get("server")).toBe(ORIGIN_URL);
+        expect(useDraftSpectatorStore.getState().status).toBe("connected");
+        expect(close).not.toHaveBeenCalled();
+      }
+    } finally {
+      useDraftSpectatorStore.getState().leave();
+      vi.mocked(openPhaseSocket).mockReset();
+      vi.useRealTimers();
+    }
   });
 });

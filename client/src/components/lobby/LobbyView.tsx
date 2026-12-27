@@ -132,9 +132,8 @@ export function LobbyView({
   // A game drops out of the public list as it starts. Keep recent Watch
   // origins for this lobby visit, with no historical guess for collisions.
   const watchOrigins = useRef(new Map<string, LobbySource | null>());
-  // Resubscribing must still compare the first replacement snapshot with
-  // the last snapshot from this authority, not with an empty list.
-  const previousCodes = useRef(new Map<string, Set<string>>());
+  const latestListings = useRef(listings);
+  const refreshWinners = useRef(new Map<string, LobbySource>());
   const [joinCode, setJoinCode] = useState("");
   const [passwordModal, setPasswordModal] = useState<{
     gameCode: string;
@@ -172,17 +171,20 @@ export function LobbyView({
   useEffect(() => {
     let cancelled = false;
     let lobbyDetach: (() => void) | null = null;
-    const enabledUrls = new Set(lobbySources(useMultiplayerStore.getState()).map(({ url }) => url));
-    for (const url of previousCodes.current.keys()) {
-      if (!enabledUrls.has(url)) previousCodes.current.delete(url);
+    const subscribedSources = lobbySources(useMultiplayerStore.getState());
+    const awaitingFirstListing = new Set(subscribedSources.map(({ url }) => url));
+    const winners = refreshWinners.current;
+    for (const [code, source] of winners) {
+      if (!awaitingFirstListing.has(source.url)) winners.delete(code);
     }
     for (const [code, source] of watchOrigins.current) {
-      if (source && !enabledUrls.has(source.url)) watchOrigins.current.delete(code);
+      if (source && !awaitingFirstListing.has(source.url)) watchOrigins.current.delete(code);
     }
-    setListings((current) => {
-      if ([...current.keys()].every((url) => enabledUrls.has(url))) return current;
-      return new Map([...current].filter(([url]) => enabledUrls.has(url)));
-    });
+    const retained = latestListings.current;
+    if ([...retained.keys()].some((url) => !awaitingFirstListing.has(url))) {
+      latestListings.current = new Map([...retained].filter(([url]) => awaitingFirstListing.has(url)));
+      setListings(latestListings.current);
+    }
 
     // `PlayerCount` and reactive `PasswordRequired` are ambient on each
     // source's subscription socket, beside the `LobbyUpdate` family. The
@@ -235,20 +237,27 @@ export function LobbyView({
     (async () => {
       const detach = await subscribeLobby((games, source) => {
         if (cancelled) return;
-        const codes = new Set(games.map((game) => game.game_code.toUpperCase()));
+        const firstListing = awaitingFirstListing.delete(source.url);
+        const previousGames = latestListings.current.get(source.url)?.games;
         const origins = watchOrigins.current;
-        for (const code of previousCodes.current.get(source.url) ?? []) {
-          if (codes.has(code)) continue;
-          const previous = origins.get(code);
-          origins.delete(code);
-          origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
+        if (previousGames?.length) {
+          const codes = new Set(games.map((game) => game.game_code.toUpperCase()));
+          for (const game of previousGames) {
+            const code = game.game_code.toUpperCase();
+            if (firstListing && winners.get(code)?.url !== source.url) continue;
+            if (firstListing) winners.delete(code);
+            if (codes.has(code)) continue;
+            const previous = origins.get(code);
+            origins.delete(code);
+            origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
+          }
+          while (origins.size > 256) {
+            const oldest = origins.keys().next();
+            if (!oldest.done) origins.delete(oldest.value);
+          }
         }
-        previousCodes.current.set(source.url, codes);
-        while (origins.size > 256) {
-          const oldest = origins.keys().next();
-          if (!oldest.done) origins.delete(oldest.value);
-        }
-        setListings((prev) => new Map(prev).set(source.url, { source, games }));
+        latestListings.current = new Map(latestListings.current).set(source.url, { source, games });
+        setListings(latestListings.current);
       });
       if (cancelled) {
         detach?.();
@@ -265,6 +274,14 @@ export function LobbyView({
 
     return () => {
       cancelled = true;
+      // Freeze the outgoing resolution order before the channel caches are
+      // cleared. Only the winning authority's replacement can release a pin.
+      for (const source of subscribedSources) {
+        for (const game of latestListings.current.get(source.url)?.games ?? []) {
+          const code = game.game_code.toUpperCase();
+          if (!winners.has(code)) winners.set(code, source);
+        }
+      }
       detachAmbient();
       lobbyDetach?.();
     };
@@ -357,6 +374,7 @@ export function LobbyView({
         ok: true,
         origin:
           lastWatchOrigin
+          ?? refreshWinners.current.get(code)
           ?? findLobbyGameByCode(code, undefined, listings)?.source
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
