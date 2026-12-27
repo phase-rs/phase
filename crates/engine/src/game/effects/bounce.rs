@@ -96,7 +96,8 @@ fn untargeted_battlefield_pool(
 
 /// CR 400.3 + CR 112.1: the moves that return `targets` to `destination`. An object
 /// on the battlefield or in a graveyard moves there; a spell on the stack moves to
-/// a hand, or to exile when its casting variant says so. Anything else is skipped.
+/// a hand, or to exile when it is exiled as it leaves the stack
+/// (`stack::destination_from_stack`). Anything else is skipped.
 fn return_requests(
     state: &GameState,
     source_id: ObjectId,
