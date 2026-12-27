@@ -824,7 +824,7 @@ fn a_parked_poll_whose_last_responder_left_the_game_settles() {
 ///   (`kashi_tribe_damage_tap_freeze.rs`, `issue_4271_birthing_ritual_cmc_filter.rs`).
 /// - CR 603.3: reaching the step is not reaching the trigger. The ability is put
 ///   on the stack and resolves only once priority is passed, so the offer
-///   surfaces some passes later — the idiom in `advance_to_upkeep_unless_prompt`
+///   surfaces some passes later — the idiom in `resolve_upkeep`
 ///   (`counter_indexed_unless_and_chroma_runtime.rs`).
 ///
 /// Panics with the walk it took, so a harness miss reports where it ended up

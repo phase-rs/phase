@@ -1569,6 +1569,51 @@ pub(crate) fn event_recorded_pin(event: &GameEvent, id: ObjectId) -> Option<Obje
     }
 }
 
+/// CR 603.2c + CR 400.7: every object one event of a batched trigger names, in
+/// event order, each with the incarnation the event recorded (`None` when it
+/// records none). `subject` is the creature a block trigger is about.
+pub(crate) fn event_batch_members(
+    event: &GameEvent,
+    subject: ObjectId,
+) -> Vec<(ObjectId, Option<ObjectIncarnationRef>)> {
+    match event {
+        GameEvent::ZoneChanged { object_id, .. } => {
+            vec![(*object_id, zone_change_parent_target_pin(event))]
+        }
+        GameEvent::Discarded { object_id, .. } => vec![(*object_id, None)],
+        GameEvent::CombatDamageDealtToPlayer {
+            source_amounts,
+            source_incarnations,
+            ..
+        } => source_amounts
+            .iter()
+            .map(|(id, _)| {
+                let pin = source_incarnations.iter().find(|pin| pin.object_id == *id);
+                (*id, pin.copied())
+            })
+            .collect(),
+        // CR 509.3a + CR 509.3c: only the creatures `subject` blocks or is
+        // blocked by, never the rest of the declaration.
+        GameEvent::BlockersDeclared {
+            assignments,
+            blocker_incarnations,
+        } => assignments
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (blocker, attacker))| {
+                if *attacker == subject {
+                    let recorded = blocker_incarnations.get(index).copied().flatten();
+                    let pin = recorded.map(|at| ObjectIncarnationRef::of(*blocker, at));
+                    Some((*blocker, pin))
+                } else {
+                    (*blocker == subject).then_some((*attacker, None))
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// CR 400.7 + CR 400.7e + CR 400.7j + CR 701.50b + CR 702.26b + CR 110.1: whether object
 /// `id`, named by the trigger `event` through `filter`, is still the object the
 /// ability may affect.
@@ -5961,6 +6006,7 @@ mod tests {
                     player: None,
                     caused_by: None,
                     incarnation: Some(state.objects[&id].incarnation),
+                    origin: None,
                 }
             }
         });
@@ -6097,6 +6143,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             GameEvent::TurnedFaceUp {
                 object_id: named,
@@ -6419,6 +6466,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
 
         assert_eq!(extract_source_from_event(&milled), Some(ObjectId(7)));
@@ -6481,6 +6529,7 @@ mod tests {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             }),
             None
         );
@@ -6858,6 +6907,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );
@@ -6909,6 +6959,7 @@ mod tests {
                 controller: None,
                 enclosing_discard_receipt: None,
                 parked_entrants: Vec::new(),
+                interrupted_draw: None,
             },
             ResidentDrainPolicy::Replace,
         );
