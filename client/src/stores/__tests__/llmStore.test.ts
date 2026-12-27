@@ -153,6 +153,20 @@ describe("llmStore", () => {
     expect(isProfileUsable(profile(), catalog)).toBe(true);
   });
 
+  it("requires a key for TrustedRouter like the other hosted providers", () => {
+    const catalog: LlmProviderCatalogEntry[] = [
+      ...CATALOG,
+      { provider: "TrustedRouter", value: "TrustedRouter", displayName: "TrustedRouter", defaultBaseUrl: "https://api.trustedrouter.com/v1", defaultModel: "trustedrouter/auto", requiresApiKey: true, apiKeyUrl: "", models: [], decisionContexts: ["selfContained"] },
+    ];
+    const id = useLlmStore.getState().addProfile({ provider: "TrustedRouter", model: "trustedrouter/auto", enabled: true });
+    const profile = () => useLlmStore.getState().profiles.find((p) => p.id === id);
+    expect(profile()?.provider).toBe("TrustedRouter");
+    expect(isProfileUsable(profile(), catalog)).toBe(false);
+
+    useLlmStore.getState().updateProfile(id, { apiKey: "tr-test" });
+    expect(isProfileUsable(profile(), catalog)).toBe(true);
+  });
+
   it("lets a keyless provider such as a local server be used without a key", () => {
     const id = useLlmStore.getState().addProfile({
       model: "llama3",

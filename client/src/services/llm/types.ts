@@ -15,6 +15,7 @@ export type LlmProviderId =
   | "DeepSeek"
   | "OpenRouter"
   | "Opper"
+  | "TrustedRouter"
   | "OpenAiCompatible"
   | "Jev";
 

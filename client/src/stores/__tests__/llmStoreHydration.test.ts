@@ -293,6 +293,8 @@ describe("persisted store hydration", () => {
         { id: "e", provider: "oPeN-rOuTeR", model: "m" },
         { id: "f", provider: "Opper", model: "m" },
         { id: "g", provider: "OPPER", model: "m" },
+        { id: "h", provider: "TrustedRouter", model: "m" },
+        { id: "i", provider: "trusted-router", model: "m" },
       ],
       seatBindings: {},
       draftEnabled: false,
@@ -313,6 +315,8 @@ describe("persisted store hydration", () => {
       e: "OpenRouter",
       f: "Opper",
       g: "Opper",
+      h: "TrustedRouter",
+      i: "TrustedRouter",
     });
   });
 

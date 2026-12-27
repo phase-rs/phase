@@ -104,6 +104,7 @@ const KNOWN_PROVIDERS: readonly LlmProviderId[] = [
   "DeepSeek",
   "OpenRouter",
   "Opper",
+  "TrustedRouter",
   "OpenAiCompatible",
   "Jev",
 ] as const;

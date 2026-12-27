@@ -199,6 +199,78 @@ const OPPER_MODELS: &[ModelOption] = &[
     },
 ];
 
+// TrustedRouter model ids are `vendor/model`. `trustedrouter/auto` is
+// TrustedRouter's own router and cannot rot as vendors retire models, so it
+// leads and is the default; the vendor-prefixed ids are a shortlist. Any other
+// id in https://api.trustedrouter.com/v1/models is reachable through the
+// free-text field.
+const TRUSTED_ROUTER_MODELS: &[ModelOption] = &[
+    ModelOption {
+        id: "trustedrouter/auto",
+        label: "TrustedRouter Auto",
+    },
+    ModelOption {
+        id: "trustedrouter/verified",
+        label: "TrustedRouter Verified",
+    },
+    ModelOption {
+        id: "anthropic/claude-opus-5.6",
+        label: "Anthropic Claude Opus 5.6",
+    },
+    ModelOption {
+        id: "anthropic/claude-sonnet-5.6",
+        label: "Anthropic Claude Sonnet 5.6",
+    },
+    ModelOption {
+        id: "openai/gpt-6.3-astra",
+        label: "OpenAI GPT-6.3 Astra",
+    },
+    ModelOption {
+        id: "openai/gpt-6.2-sol",
+        label: "OpenAI GPT-6.2 Sol",
+    },
+    ModelOption {
+        id: "google/gemini-4-neon",
+        label: "Google Gemini 4 Neon",
+    },
+    ModelOption {
+        id: "x-ai/grok-4.7",
+        label: "xAI Grok 4.7",
+    },
+    ModelOption {
+        id: "deepseek/deepseek-v4-pro",
+        label: "DeepSeek V4 Pro",
+    },
+    ModelOption {
+        id: "deepseek/deepseek-v4.1-flash",
+        label: "DeepSeek V4.1 Flash",
+    },
+    ModelOption {
+        id: "qwen/qwen4-max",
+        label: "Qwen4 Max",
+    },
+    ModelOption {
+        id: "moonshotai/kimi-k3.1-pro",
+        label: "Moonshot Kimi K3.1 Pro",
+    },
+    ModelOption {
+        id: "z-ai/glm-5.4",
+        label: "Z.ai GLM 5.4",
+    },
+    ModelOption {
+        id: "mistralai/mistral-large-4",
+        label: "Mistral Large 4",
+    },
+    ModelOption {
+        id: "meta/muse-wonder",
+        label: "Meta Muse Wonder",
+    },
+    ModelOption {
+        id: "minimax/minimax-m4",
+        label: "MiniMax M4",
+    },
+];
+
 // Jev ships as an alias that always names TypeSafe's current flagship, so there
 // is nothing to pin.
 const JEV_MODELS: &[ModelOption] = &[ModelOption {
@@ -291,6 +363,18 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         models: OPPER_MODELS,
         default_max_output_tokens: default_max_output_tokens(LlmProvider::Opper.wire()),
         decision_contexts: LlmProvider::Opper.wire().decision_contexts(),
+    },
+    ProviderCatalogEntry {
+        provider: LlmProvider::TrustedRouter,
+        value: "TrustedRouter",
+        display_name: "TrustedRouter",
+        default_base_url: Some("https://api.trustedrouter.com/v1"),
+        default_model: "trustedrouter/auto",
+        requires_api_key: true,
+        api_key_url: "https://trustedrouter.com/console/api-keys?utm_source=phase-rs",
+        models: TRUSTED_ROUTER_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::TrustedRouter.wire()),
+        decision_contexts: LlmProvider::TrustedRouter.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
         provider: LlmProvider::OpenAiCompatible,
@@ -392,6 +476,7 @@ mod tests {
                 | LlmProvider::DeepSeek
                 | LlmProvider::OpenRouter
                 | LlmProvider::Opper
+                | LlmProvider::TrustedRouter
                 | LlmProvider::OpenAiCompatible
                 | LlmProvider::Jev => serde_json::json!(["selfContained"]),
             };
