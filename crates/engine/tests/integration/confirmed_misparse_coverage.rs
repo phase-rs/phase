@@ -1663,6 +1663,26 @@ fn hand_token_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_cost_cards.rs`.
+#[test]
+fn cost_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bigger on the inside", MisparseClass::WrongDuration),
+        ("boommobile", MisparseClass::Other),
+        ("firecat blitz", MisparseClass::CostWrong),
+        ("gargantuan leech", MisparseClass::WrongZone),
+        ("immoral bargain", MisparseClass::CostWrong),
+        ("origin of thor", MisparseClass::TargetWrong),
+        ("panoptic projektor", MisparseClass::DroppedQualifier),
+        ("quicken", MisparseClass::WrongDuration),
+        ("storm, force of nature", MisparseClass::WrongDuration),
+        ("tardis", MisparseClass::WrongDuration),
+        ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 fn eligible_schemes(db: &CardDatabase) -> usize {
     db.face_iter()
         .filter(|(_, face)| {
