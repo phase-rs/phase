@@ -3883,7 +3883,7 @@ fn drive_staged_approval(
     // CR 101.4 + CR 903.9c: component choices exposed by an approved
     // merged departure belong to the same window as the choices already
     // held on ordinary permanents.
-    if admit_staged_library_components(state, owner) {
+    if admit_staged_components(state, owner) {
         run.blocking_settled = false;
         return StagedConsult::Continue;
     }
@@ -5742,16 +5742,23 @@ fn lead_with_merge_survivor(requests: &mut [ZoneMoveRequest], survivor: ObjectId
 /// CR 730.3d + CR 903.9c: approved logical departures expose physical
 /// consultations, not moves. The original group still owns the permanent
 /// departures; absorbed cards acquire no battlefield slot.
-fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDeliveries) -> bool {
-    let admits_components = arranges_physical_library_arrivals(owner)
-        || matches!(
-            &owner.completion,
-            Some(BatchCompletion::PutOnTopComplete { .. })
-        ) && owner
-            .staged
-            .as_ref()
-            .is_some_and(|staged| staged.members.len() > 1);
-    if !admits_components {
+fn admit_staged_components(state: &GameState, owner: &mut PendingBatchDeliveries) -> bool {
+    let several_members = owner
+        .staged
+        .as_ref()
+        .is_some_and(|staged| staged.members.len() > 1);
+    let admits_library = arranges_physical_library_arrivals(owner)
+        || several_members
+            && matches!(
+                &owner.completion,
+                Some(BatchCompletion::PutOnTopComplete { .. })
+            );
+    // CR 101.4 + CR 903.9b: in a population returned to hand, the choice about a
+    // commander card of a merged permanent is made with the other members'
+    // choices, before anything moves. A lone member has no other choice to be
+    // ordered with and keeps its linked component batch.
+    let admits_hand = several_members && owner.is_change_zone_population();
+    if !admits_library && !admits_hand {
         return false;
     }
     let staged = owner
@@ -5768,9 +5775,9 @@ fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDe
     staged.members.retain_mut(|member| {
         let Some(ProposedEvent::ZoneChange {
             from: Zone::Battlefield,
-            to: Zone::Library,
-            library_placement: Some(library_placement),
-            library_shuffle: LibraryShuffleMode::PerObject,
+            to,
+            library_placement,
+            library_shuffle,
             applied,
             performed_by,
             ..
@@ -5778,9 +5785,22 @@ fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDe
         else {
             return true;
         };
-        if member.state != StagedBatchMemberState::Approved
+        let admits_destination = match to {
+            Zone::Library => {
+                admits_library
+                    && *library_shuffle == LibraryShuffleMode::PerObject
+                    && library_placement
+                        .as_deref()
+                        .is_some_and(LibraryPosition::is_owner_arrangeable)
+            }
+            Zone::Hand => admits_hand,
+            Zone::Battlefield | Zone::Graveyard | Zone::Stack | Zone::Exile | Zone::Command => {
+                false
+            }
+        };
+        if !admits_destination
+            || member.state != StagedBatchMemberState::Approved
             || member.merged_departure.is_some()
-            || !library_placement.is_owner_arrangeable()
             || !staged_member_is_live(state, member)
         {
             return true;
@@ -5788,9 +5808,9 @@ fn admit_staged_library_components(state: &GameState, owner: &mut PendingBatchDe
         let mut requests = crate::game::merge::plan_merged_component_moves(
             state,
             member.identity.object_id,
-            Zone::Library,
-            Some(library_placement),
-            LibraryShuffleMode::PerObject,
+            *to,
+            library_placement.as_deref(),
+            *library_shuffle,
             applied,
             *performed_by,
         );
@@ -6324,11 +6344,18 @@ fn deliver_staged_members_inner(
     let segment_start = events.len();
     if owner.paused_current.is_none()
         && owner.staged.as_ref().is_some_and(|staged| {
+            // CR 730.3: a component child has one departing permanent and keeps
+            // the observation its parent handed down.
             staged.cursor == 0
-                && staged
-                    .members
-                    .first()
-                    .is_some_and(|member| member.merged_departure.is_none())
+                && (owner
+                    .logical_zone_change_group
+                    .prospective_battlefield_members
+                    .len()
+                    >= 2
+                    || staged
+                        .members
+                        .first()
+                        .is_some_and(|member| member.merged_departure.is_none()))
         })
     {
         // CR 603.10a: consultation side effects happened before this event.
@@ -14215,67 +14242,6 @@ pub(crate) fn execute_zone_move(
         track_exiled_by_source,
         library_placement,
         enter_attached_to,
-        events,
-    )
-    .into_zone_move_result()
-}
-
-/// Its callers are the single-pick branches of `change_zone::resolve`, which park
-/// no logical owner. The caller fixes `attack_seat` (CR 508.4): it captures the
-/// seat frame's boundary before the entry's Devour snapshot.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn execute_zone_move_with_controller(
-    state: &mut GameState,
-    obj_id: ObjectId,
-    from_zone: Zone,
-    dest_zone: Zone,
-    source_id: ObjectId,
-    duration: Option<&Duration>,
-    enter_transformed: bool,
-    enter_tapped: EtbTapState,
-    enters_attacking: bool,
-    attack_seat: PausedEntryAttackSeat,
-    controller_override: Option<PlayerId>,
-    effect_enter_with_counters: &[(CounterType, u32)],
-    face_down_profile: Option<&crate::types::ability::FaceDownProfile>,
-    face_down_in_exile: ExileConcealment,
-    with_entry_effect: Option<&WithEntryEffect>,
-    track_exiled_by_source: bool,
-    library_placement: Option<LibraryPosition>,
-    library_shuffle: LibraryShuffleMode,
-    enter_attached_to: Option<AttachTarget>,
-    exile_controller: Option<PlayerId>,
-    actors: MoveActors,
-    events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
-    execute_zone_move_with_terminal_and_controller(
-        state,
-        obj_id,
-        from_zone,
-        dest_zone,
-        source_id,
-        duration,
-        enter_transformed,
-        enter_tapped,
-        enters_attacking,
-        attack_seat,
-        controller_override,
-        effect_enter_with_counters,
-        face_down_profile,
-        face_down_in_exile,
-        with_entry_effect,
-        // Its single-pick callers name their entry's host or carry no restriction.
-        None,
-        // A raw mover belongs to no logical entry event.
-        &[],
-        track_exiled_by_source,
-        library_placement,
-        library_shuffle,
-        enter_attached_to,
-        exile_controller,
-        actors,
-        None,
-        false,
         events,
     )
     .into_zone_move_result()
