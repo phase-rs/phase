@@ -20750,6 +20750,10 @@ fn attack_head_scope_requires_a_batch_creature_subject() {
         attack_head_scope("whenever one or more creatures attack you").is_some(),
         "the batch 'attacks you' form must satisfy the prover"
     );
+    // Firkraag, Cunning Instigator's head: the prover does not read "an opponent".
+    assert!(
+        attack_head_scope("whenever one or more dragons you control attack an opponent").is_none()
+    );
     for hostile in [
         // Single attacker — no batch quantifier.
         "whenever squall attacks you",
@@ -38333,6 +38337,83 @@ fn attack_head_distinguishes_opponent_set_from_each_opponent() {
             TypedFilter::default().controller(ControllerRef::Opponent)
         ))
     );
+}
+
+/// CR 508.3a + CR 603.2c + CR 102.3: "attack(s) an opponent" names the attacked
+/// player with the same per-opponent scope as "one of your opponents".
+#[test]
+fn attack_an_opponent_head_names_each_attacked_opponent() {
+    let each_opponent = Some(TargetFilter::Typed(
+        TypedFilter::default().controller(ControllerRef::Opponent),
+    ));
+
+    let firkraag = parse_trigger_line(
+        "Whenever one or more Dragons you control attack an opponent, goad target creature that player controls.",
+        "Firkraag, Cunning Instigator",
+    );
+    assert_eq!(firkraag.mode, TriggerMode::Attacks);
+    assert!(firkraag.batched);
+    assert_eq!(firkraag.valid_target, each_opponent);
+    assert_eq!(
+        firkraag.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = firkraag.execute.as_deref().expect("execute ability");
+    match execute.effect.as_ref() {
+        Effect::Goad {
+            target: TargetFilter::Typed(target),
+        } => assert_eq!(
+            target.controller,
+            Some(ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            })
+        ),
+        other => panic!("expected Goad with a typed target, got {other:?}"),
+    }
+
+    let kaalia = parse_trigger_line(
+        "Whenever Kaalia attacks an opponent, you may put an Angel, Demon, or Dragon creature card from your hand onto the battlefield tapped and attacking that opponent.",
+        "Kaalia of the Vast",
+    );
+    assert_eq!(kaalia.mode, TriggerMode::Attacks);
+    assert!(!kaalia.batched);
+    assert_eq!(kaalia.valid_target, each_opponent);
+    assert_eq!(
+        kaalia.attack_target_filter,
+        Some(AttackTargetFilter::Player)
+    );
+    let execute = kaalia.execute.as_deref().expect("execute ability");
+    assert!(
+        matches!(
+            execute.effect.as_ref(),
+            Effect::ChangeZone {
+                enters_attacking: true,
+                ..
+            }
+        ),
+        "got {:?}",
+        execute.effect
+    );
+}
+
+/// The possessive names something the opponent controls, not the player. No
+/// printed attack head has it; the nearest is Frontier Warmonger ("... attack one
+/// of your opponents or a planeswalker they control, ...").
+#[test]
+fn attacked_opponents_phrase_rejects_the_possessive() {
+    assert_eq!(
+        parse_attacked_opponents("an opponent").ok(),
+        Some(("", AttackedOpponents::Each))
+    );
+    for possessive in [
+        "an opponent's planeswalker",
+        "an opponent\u{2019}s planeswalker",
+    ] {
+        assert!(
+            parse_attacked_opponents(possessive).is_err(),
+            "{possessive}"
+        );
+    }
 }
 
 /// CR 508.3e: a set head with an unmodelled tail, or with a single-creature

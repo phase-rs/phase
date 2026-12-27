@@ -1291,9 +1291,10 @@ fn parse_one_of_your_opponents(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
-/// opponents. "One of your opponents" (Breena, the Demagogue) is one occurrence
-/// per attacked opponent; "one or more of your opponents" (Jolene, the Plunder
+/// CR 508.3a + CR 508.3e + CR 603.2c: how an attack head names the trigger controller's
+/// opponents. "One of your opponents" (Breena, the Demagogue) and "an opponent"
+/// (Firkraag, Cunning Instigator; Kaalia of the Vast) are one occurrence per
+/// attacked opponent; "one or more of your opponents" (Jolene, the Plunder
 /// Queen) is one occurrence however many are attacked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttackedOpponents {
@@ -1321,6 +1322,12 @@ fn parse_attacked_opponents(input: &str) -> OracleResult<'_, AttackedOpponents> 
             tag::<_, _, OracleError<'_>>("one or more of your opponents"),
         ),
         value(AttackedOpponents::Each, parse_one_of_your_opponents),
+        // CR 508.3a: "an opponent" names an attacked player. The possessive ("an
+        // opponent's ...") names something else, so it is not this phrase.
+        value(
+            AttackedOpponents::Each,
+            terminated(tag("an opponent"), not(one_of("'\u{2019}"))),
+        ),
     ))
     .parse(input)
 }
