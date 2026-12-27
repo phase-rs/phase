@@ -582,6 +582,40 @@ describe("commit-owned cast and arrival", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 
+  it("launches from the pre-submit graveyard when the pile moves while dispatch awaits the reply", async () => {
+    vi.useFakeTimers();
+    usePreferencesStore.setState({ cardAnimationStyle: "classic" });
+    const { container } = render(<div />);
+    const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
+    const pre = stateWith(elves.inGraveyard().params({ incarnation: 1 }).build());
+    const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+    const arrival = { type: "ZoneChanged", data: {
+      object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const adapter = buildEngineAdapterMock(pre, {
+      submitAction: async () => {
+        await Promise.resolve();
+        pile.getBoundingClientRect = () => new DOMRect(210, 120, 40, 56);
+        return { events: [arrival] };
+      },
+      getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+    });
+    useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+    renderOverlay();
+    let run!: Promise<void>;
+    await act(async () => {
+      run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(useGameStore.getState().gameState).toBe(post);
+    await run;
+    const tile = landingSurface();
+    tile.dataset.permanentCard = String(X);
+    container.append(tile);
+    act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+    expect(castArcs()[0]?.board?.from).toMatchObject({ x: 30, y: 48 });
+  });
+
   it.each(["interaction", "action"] as const)("commits a prompt-driven stack exit without queuing a flight (%s)", async (path) => {
     const exit = { type: "ZoneChanged", data: { object_id: X, from: "Stack", to: "Graveyard" } } as const;
     const pre = {

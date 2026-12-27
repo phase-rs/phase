@@ -1713,6 +1713,28 @@ describe("commit-owned spell landing", () => {
     },
   );
 
+  it("keeps the ordinary reveal when Animate Dead attaches to the returning Grizzly Bears", () => {
+    const bears = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2).params({ display_visible_to_viewer: true });
+    const aura = gameObjectFactory.withId(Y).named("Animate Dead").enchantment().onBattlefield().build();
+    const pre = gameState(bears.inGraveyard().params({ incarnation: 1 }).build(), aura);
+    const post = gameState(
+      bears.onBattlefield().params({ incarnation: 2, attachments: [Y] }).build(),
+      { ...aura, attached_to: { type: "Object", data: X } },
+    );
+    seed(pre, post);
+    releasedElement().dataset.graveyardPile = "0";
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
+    const [effect] = step.effects;
+    expect(effect.pileArrival).toBeUndefined();
+    expect(effect.duration).toBe(400);
+    const { calls, specs } = run(effect, "decline");
+    expect(specs).toMatchObject([{ kind: "flight", route: { from: "Graveyard", to: "Battlefield" } }]);
+    expect(calls).toContain("reveal");
+  });
+
   it.each([
     "no pile", "off-screen pile", "hidden pile", "clipped pile", "stale incarnation", "object attachment",
     "player attachment", "blink", "Living Death", "Esper Origins",

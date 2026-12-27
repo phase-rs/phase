@@ -496,7 +496,7 @@ export function pileDeparturePose(
   if (to !== "Battlefield" || (from !== "Graveyard" && from !== "Exile" && from !== "Library")) return null;
   if (from === "Exile" && pre?.objects[object_id]?.face_down) return null;
   const entrant = post.objects[object_id];
-  if (entrant?.zone !== to || entrant.attached_to != null
+  if (entrant?.zone !== to || entrant.attached_to != null || entrant.attachments.length > 0
     || record?.entered_incarnation == null || entrant.incarnation !== record.entered_incarnation) return null;
   const seat = from === "Exile" ? entrant.owner
     : from === "Graveyard" ? resolvePileSeat(pre, "graveyard", entrant.owner)

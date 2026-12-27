@@ -896,8 +896,8 @@ async function runAction(
   }
 
   // 1. Capture snapshot before WASM call
-  const snapshot = capturePositionSnapshot();
-  currentSnapshot = snapshot;
+  const positions = capturePositionSnapshot();
+  currentSnapshot = positions;
   const prompt = useGameStore.getState().waitingFor;
 
   // 2. Save undo history if applicable. Five conditions must hold:
@@ -978,7 +978,7 @@ async function runAction(
           // `gameState` was read before the action was submitted: this is the pre-event state.
           preEventState: gameState,
           postEventState: newState,
-          positions: snapshot,
+          positions,
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
