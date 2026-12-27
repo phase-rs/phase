@@ -145,6 +145,7 @@ fn ghyrson_does_not_trigger_when_ghyrson_is_the_damage_source() {
     let victim = scenario.add_creature(P1, "Target Dummy", 4, 4).id();
     let mut runner = scenario.build();
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ghyrson,
         target: TargetRef::Object(victim),
         amount: 1,

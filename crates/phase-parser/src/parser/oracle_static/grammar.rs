@@ -2,7 +2,7 @@
 
 use super::anthem::PrintedSubject;
 use super::evasion::combine_conditions;
-use super::oracle_trigger::NthEventTimingKind;
+use super::oracle_trigger::{with_card_qualifier, NthEventTimingKind};
 #[allow(unused_imports)]
 use super::prelude::*;
 #[allow(unused_imports)]
@@ -2857,10 +2857,12 @@ pub(crate) fn nth_qualified_spell_condition(
 /// is emitted with `affected = SelfRef` and `active_zones = self_spell_cost_mod_active_zones()`
 /// instead of the default battlefield scope.
 pub(crate) fn parse_self_spell_cost_subject(lower: &str) -> Option<()> {
-    nom_on_lower(lower, lower, |i| {
-        value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(i)
-    })
-    .map(|_| ())
+    nom_on_lower(lower, lower, self_spell_cost_subject).map(|_| ())
+}
+
+/// The subject [`parse_self_spell_cost_subject`] detects, as a combinator.
+pub(crate) fn self_spell_cost_subject(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("this spell "), tag("this card "), tag("~ ")))).parse(input)
 }
 
 pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetFilter> {
@@ -2879,6 +2881,21 @@ pub(crate) fn parse_self_spell_target_cost_filter(lower: &str) -> Option<TargetF
     if !remainder.trim().is_empty() || matches!(target_filter, TargetFilter::Any) {
         return None;
     }
+
+    // CR 109.2 + CR 109.2b: "a creature spell" is a spell on the stack.
+    let target_filter = scope_target_spell_phrase(target_filter, target_text);
+    // CR 109.2: "a creature card" is a card, not a permanent.
+    let names_card = pair(
+        nom_target::parse_type_phrase,
+        tag::<_, _, OracleError<'_>>(" card"),
+    )
+    .parse(target_text)
+    .is_ok();
+    let target_filter = if names_card {
+        with_card_qualifier(target_filter)
+    } else {
+        target_filter
+    };
 
     Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
         FilterProp::Targets {

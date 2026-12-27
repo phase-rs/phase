@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameObject gains perpetual_pt_bases, the power and toughness of the shown and the stored face without the perpetual bonus, CopiableValues gains perpetual_base_pt, and CopiedDoubleFaces gains hidden_perpetual_base_pt; an older peer drops them and counts the bonus as base power (Baird, Argivian Recruiter)."
+}

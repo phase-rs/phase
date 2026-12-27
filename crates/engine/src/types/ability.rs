@@ -1043,7 +1043,8 @@ pub struct CostPaidObjectSnapshot {
     pub incarnation: u64,
     /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
     /// object without moving it. A battlefield choice reads the bound
-    /// incarnation at resolution; a hand reveal uses the captured information.
+    /// incarnation at resolution; a hand reveal is read live while that card stays
+    /// in hand, otherwise from the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
     /// CR 608.2k: the declaration whose payment bound the object.
@@ -2649,6 +2650,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Display identity retained by this node while its damage batch is paused.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
     /// instruction whose noncombat damage batch is still in flight. This is
     /// carried with a parked/resumed node instead of being re-derived from a
@@ -3047,6 +3054,31 @@ impl SpellContext {
         {
             payment.objects_paid = payment.objects_paid.saturating_add(count);
         }
+    }
+
+    /// CR 702.33e + CR 702.33g: whether a cost an "instead" instruction can
+    /// name was paid. Casualty, offspring, squad, replicate and conspire link
+    /// only to their own keyword's ability.
+    pub fn replacing_cost_paid(&self) -> bool {
+        self.additional_cost_paid
+            && (!self.kickers_paid.is_empty()
+                // A record with no per-instance payments can't be narrowed.
+                || self.additional_cost_payments.is_empty()
+                || self.additional_cost_payments.iter().any(|payment| {
+                    match payment.origin {
+                        AdditionalCostOrigin::Casualty
+                        | AdditionalCostOrigin::Offspring
+                        | AdditionalCostOrigin::Squad
+                        | AdditionalCostOrigin::Replicate
+                        | AdditionalCostOrigin::Conspire => false,
+                        AdditionalCostOrigin::Kicker
+                        | AdditionalCostOrigin::Bargain
+                        | AdditionalCostOrigin::Teamwork
+                        | AdditionalCostOrigin::Gift
+                        | AdditionalCostOrigin::Printed
+                        | AdditionalCostOrigin::Other => true,
+                    }
+                }))
     }
 
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {

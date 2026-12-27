@@ -11155,6 +11155,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         source_incarnation: incarnation,
                         target_incarnation: None,
@@ -12825,6 +12826,7 @@ mod tests {
             let doll = battlefield_creature(&mut state, 22, 1);
             state.objects.get_mut(&doll).unwrap().incarnation = 7;
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(3),
                 target_incarnation: None,
@@ -13175,6 +13177,7 @@ mod tests {
             panic!("recipient fixture must retain its damage carrier");
         };
         let second_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(20),
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -16530,6 +16533,7 @@ mod tests {
             unreachable!("the cover rig builds triggered entries");
         };
         *trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -18535,6 +18539,7 @@ mod tests {
         let grown = ObjectId(702);
         let incarnation = current.objects[&grown].incarnation;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: grown,
             source_incarnation: Some(incarnation),
             target_incarnation: None,
@@ -18616,6 +18621,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: target,
                         source_incarnation: Some(stamp),
                         target_incarnation: None,
