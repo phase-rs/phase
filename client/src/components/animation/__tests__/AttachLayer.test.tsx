@@ -1259,7 +1259,8 @@ describe("AttachLayer", () => {
     expect([box(BEARS), box(GIANT)]).toEqual(["3/3", "4/4"]);
   });
 
-  it("keeps the reading in the ordinary step when an attach batch also changes control", () => {
+  it("keeps the reading in the ordinary step when an attach batch also changes control", async () => {
+    await board(table(card(CARD, SPLITTER)));
     const after = equipped();
     after.objects[GIANT] = { ...after.objects[GIANT], controller: 1 };
     const change = reading(BEARS, 2, 0);
@@ -1267,6 +1268,8 @@ describe("AttachLayer", () => {
       attached(BEARS), change,
       { type: "ControllerChanged", data: { object_id: GIANT, old_controller: 0, new_controller: 1 } },
     ];
+    // Without the control change the same batch defers the reading.
+    expect(stepReadings(attachSteps(after, events.slice(0, 2)))).toEqual([]);
     expect(stepReadings(attachSteps(after, events))).toEqual([change]);
   });
 

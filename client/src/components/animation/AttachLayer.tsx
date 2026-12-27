@@ -2,7 +2,7 @@ import { cancelFrame, frame as motionFrame, visualElementStore } from "framer-mo
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import type { GameEvent, GameState, ObjectId } from "../../adapter/types.ts";
+import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { BOARD_LAND_MS, BOARD_LAND_PRESS_MS } from "../../animation/boardMotion.ts";
 import {
   ATTACH_BELOW_MS,
