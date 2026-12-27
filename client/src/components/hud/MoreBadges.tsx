@@ -1,7 +1,7 @@
-import { useContext, useRef, type ReactNode, type RefObject } from "react";
+import { useContext, type ReactNode, type RefObject } from "react";
 
-import type { PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { BoardInputGatedContext } from "../board/BoardInteractionContext.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
@@ -26,8 +26,11 @@ interface MoreBadgesProps {
 
 export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
   const boardInputGated = useContext(BoardInputGatedContext);
-  const inputGated = !!tabRef && boardInputGated;
-  const pickerBeforeClick = useRef<PlayerId | null>(null);
+  const pickerPlayer = useUiStore((s) => tabRef ? s.enchantmentsDialogPlayer : null);
+  const pickerOpen = useGameStore((s) =>
+    pickerPlayer !== null && !!s.gameState?.derived?.auras_attached_to_player?.[String(pickerPlayer)]?.length,
+  );
+  const dismissed = (!!tabRef && boardInputGated) || pickerOpen;
 
   return (
     <PopoverMenu
@@ -37,15 +40,15 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       ownsActivationKeys
       matchTriggerScale
       fadeOnClose
-      dismissed={inputGated}
+      dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}
-      returnFocus={tabRef ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
+      returnFocus={tabRef && !dismissed ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}
           type="button"
-          disabled={inputGated}
+          disabled={dismissed}
           data-testid={testId}
           aria-label={count > 0 ? `${label} +${count}` : label}
           aria-expanded={open}
@@ -62,16 +65,10 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
         </button>
       )}
     >
-      {(close) => (
+      {() => (
         <div
           data-more-badges={badgeCap ?? ""}
           className={tabRef ? "flex flex-col gap-2 p-3" : "flex flex-wrap items-center gap-2 p-3"}
-          // An Aura's click sets the picker seat; other badge interactions leave it unchanged.
-          onClickCapture={tabRef ? () => { pickerBeforeClick.current = useUiStore.getState().enchantmentsDialogPlayer; } : undefined}
-          onClick={tabRef ? () => {
-            const player = useUiStore.getState().enchantmentsDialogPlayer;
-            if (player !== null && player !== pickerBeforeClick.current) close();
-          } : undefined}
         >
           {tabRef ? <BadgeDisplayContext.Provider value="inline">{children}</BadgeDisplayContext.Provider> : children}
         </div>

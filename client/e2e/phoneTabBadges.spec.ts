@@ -28,11 +28,11 @@ function bareState(seats: number): BoardState {
 
 function crowdedState(seats: number, poison: number): BoardState {
   const state = bareState(seats);
-  Object.assign(state.format_config, { poison_counter_threshold: 200 });
   const opponents = opponentIds(seats);
   // An Island is the base for an Aura that carries no statistics.
   const template = Object.values(state.objects).find((object) => object.name === "Island")!;
   const auraTypes = { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura"] };
+  const enchantPlayer = [{ Enchant: { type: "Player" } }];
   let nextId = Math.max(...Object.keys(state.objects).map(Number)) + 1;
   state.monarch = 1;
   state.initiative = 1;
@@ -46,6 +46,7 @@ function crowdedState(seats: number, poison: number): BoardState {
       id: auraId, card_id: auraId, owner: id, controller: id, zone: "Battlefield", tapped: false,
       name: "Curse of Opulence", base_name: "Curse of Opulence",
       card_types: auraTypes, base_card_types: auraTypes,
+      keywords: enchantPlayer, base_keywords: enchantPlayer,
       attached_to: { type: "Player", data: id },
     };
     state.battlefield.push(auraId);
@@ -104,9 +105,25 @@ async function badgeListName(tab: Locator): Promise<string> {
   return `More badges for ${await tab.locator("[data-opponent-tab-name]").textContent()}`;
 }
 
-for (const { width, height, seats, poison, poisonFace } of [
-  { width: 390, height: 844, seats: 4, poison: 10, poisonFace: "10" },
-  { width: 320, height: 568, seats: 8, poison: 123, poisonFace: "99+" },
+async function expectInside(inner: Locator, outer: Locator, measureText = false) {
+  await expect(inner).toBeVisible();
+  const box = await inner.evaluate((element, measureText) => {
+    if (!measureText) return element.getBoundingClientRect().toJSON() as DOMRect;
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return range.getBoundingClientRect().toJSON() as DOMRect;
+  }, measureText);
+  const bounds = (await outer.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(bounds.x);
+  expect(box.y).toBeGreaterThanOrEqual(bounds.y);
+  expect(box.right).toBeLessThanOrEqual(bounds.x + bounds.width);
+  expect(box.bottom).toBeLessThanOrEqual(bounds.y + bounds.height);
+  return box;
+}
+
+for (const { width, height, seats } of [
+  { width: 390, height: 844, seats: 4 },
+  { width: 320, height: 568, seats: 8 },
 ] as const) {
   test.describe(`phone ${width}x${height}, ${seats} players`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true });
@@ -128,6 +145,52 @@ for (const { width, height, seats, poison, poisonFace } of [
       const list = page.getByRole("dialog", { name, exact: true });
       await expect(list.getByRole("img", { name: "Monarch" })).toBeVisible();
       await expect(list.getByText("The Monarch — draws an extra card at end of turn")).toBeVisible();
+    });
+
+    test("two rad digits fit beside both the fallback glyph and the loaded art", async ({ page }) => {
+      const state = bareState(seats);
+      for (const id of opponentIds(seats)) state.players[id].player_counters = { Rad: 12, Experience: 123 };
+
+      const artPath = "/test-radiation-art.svg";
+      const { promise: art, resolve: releaseArt } = Promise.withResolvers<void>();
+      await page.route(`**${artPath}`, async (route) => {
+        await art;
+        await route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="orange"/></svg>',
+        });
+      });
+      await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+        images: {
+          "token:radiation": {
+            oracle_id: "radiation", name: "Radiation", mana_cost: "", cmc: 0, type_line: "Token",
+            face_names: ["radiation"], faces: [{ art_crop: artPath }], colors: [], color_identity: [], keywords: [],
+          },
+        },
+      });
+
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const rad = row.locator('[aria-label="12 rad counters"]');
+      const digits = rad.getByText("12", { exact: true });
+      const fallbackGlyph = rad.locator(".tab-counter-glyph > :not(img)");
+      const image = rad.locator("img");
+      try {
+        await expect(image).toBeAttached();
+        await expect(image).toBeHidden();
+        const glyphBox = await expectInside(fallbackGlyph, rad);
+        const digitBox = await expectInside(digits, rad, true);
+        expect(glyphBox.right).toBeLessThanOrEqual(digitBox.x);
+      } finally {
+        releaseArt();
+      }
+      await expect(fallbackGlyph).toHaveCount(0);
+      const artBox = await expectInside(image, rad);
+      const digitBox = await expectInside(digits, rad, true);
+      expect(artBox.right).toBeLessThanOrEqual(digitBox.x);
+      const capped = row.locator('[aria-label="123 experience counters"]');
+      await expectInside(capped.getByText("99+", { exact: true }), capped, true);
     });
 
     test("the dungeon map keeps the badge list open until reconnect gates both", async ({ page }) => {
@@ -158,14 +221,17 @@ for (const { width, height, seats, poison, poisonFace } of [
       await tapRow(page, row);
 
       const dungeonName = /^Venturing in Tomb of Annihilation, /;
-      const explanation = list.getByText("Venturing in Tomb of Annihilation", { exact: true });
+      const explanation = list.getByText("Venturing in Tomb of Annihilation Trapped Entry — room 1 of 5 Each player loses 1 life.", { exact: true });
       await expect(explanation).toBeInViewport({ ratio: 1 });
       expect((await explanation.boundingBox())!.width).toBeGreaterThan(100);
-      await list.getByRole("button", { name: dungeonName }).tap();
+      const dungeonButton = list.getByRole("button", { name: dungeonName });
+      await dungeonButton.tap();
       const map = page.getByRole("dialog", { name: dungeonName });
       await map.tap();
       await expect(map).toBeVisible();
       await expect(list).toBeVisible();
+      await dungeonButton.focus();
+      await expect(dungeonButton).toBeFocused();
 
       await sockets[0].close();
       const reconnecting = page.getByText(/^Reconnecting… \(attempt/);
@@ -174,6 +240,7 @@ for (const { width, height, seats, poison, poisonFace } of [
       await expect(row).toHaveAttribute("aria-expanded", "false");
       await expect(list).toHaveCount(0);
       await expect(map).toHaveCount(0);
+      await expect(tab).not.toBeFocused();
       await row.press("Enter");
       await row.press("Space");
       await expect(row).not.toBeFocused();
@@ -199,6 +266,7 @@ for (const { width, height, seats, poison, poisonFace } of [
       await expect(page.getByTestId("tab-more-badges")).toHaveCount(0);
       const cleanTop = await boardTop();
 
+      const poison = 9;
       await openSave(page, JSON.stringify(crowdedState(seats, poison)));
       await expect(page.getByTestId("tab-more-badges").first()).toBeVisible();
       await expect.poll(async () => Math.abs((await boardTop()) - cleanTop), { message: "no badge reserves board height" })
@@ -213,22 +281,14 @@ for (const { width, height, seats, poison, poisonFace } of [
 
       const shown = row.locator("[data-hud-badge]");
       const poisonChip = shown.first().locator(`[aria-label^="${poison} poison counters"]`);
-      const face = poisonChip.getByText(poisonFace, { exact: true });
-      await expect(face).toBeVisible();
-      const chipBox = (await poisonChip.boundingBox())!;
-      const faceBox = (await face.boundingBox())!;
-      expect(faceBox.x).toBeGreaterThanOrEqual(chipBox.x);
-      expect(faceBox.x + faceBox.width).toBeLessThanOrEqual(chipBox.x + chipBox.width);
-      if (poison <= 99) {
-        const glyph = poisonChip.getByText("☠", { exact: true });
-        await expect(glyph).toBeVisible();
-        const glyphBox = (await glyph.boundingBox())!;
-        expect(glyphBox.x).toBeGreaterThanOrEqual(chipBox.x);
-        expect(glyphBox.x + glyphBox.width).toBeLessThanOrEqual(faceBox.x);
-      }
+      const face = poisonChip.getByText(String(poison), { exact: true });
+      const glyph = poisonChip.getByText("☠", { exact: true });
+      const faceBox = await expectInside(face, poisonChip, true);
+      const glyphBox = await expectInside(glyph, poisonChip);
+      expect(glyphBox.right).toBeLessThanOrEqual(faceBox.x);
 
       const expectedBadges = [
-        [new RegExp(`^${poison} poison counters`), new RegExp(`^Poison counters: ${poison}\\s+A player with 200 or more`)],
+        [new RegExp(`^${poison} poison counters`), new RegExp(`^Poison counters: ${poison}\\s+A player with 10 or more`)],
         ["City's Blessing", /controls ten or more permanents \(Ascend\)/],
         ["Enduring Story", /gained by controlling a Storied permanent/],
         ["The Ring tempts you (level 2), Ring-bearer: none", /Ring-bearer is legendary/],
@@ -270,6 +330,19 @@ for (const { width, height, seats, poison, poisonFace } of [
 
       await page.keyboard.press("Escape");
       await expect(dialog).toHaveCount(0);
+
+      await tapRow(page, row);
+      const seat = await tab.getAttribute("data-player-hud");
+      const aura = tab.getByTestId(`opponent-aura-badge-${seat}`);
+      await aura.focus();
+      await expect(aura).toBeFocused();
+      await expect(dialog).toBeVisible();
+      await page.keyboard.press("Enter");
+      const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
+      await expect(picker).toBeVisible();
+      await expect(dialog).toHaveCount(0);
+      await picker.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(picker).toHaveCount(0);
 
       await tapRow(page, row);
       await expect(dialog).toHaveCount(1);

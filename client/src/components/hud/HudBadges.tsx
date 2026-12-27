@@ -362,7 +362,9 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
         <span className="relative truncate">{room.dungeon_name}</span>
         <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
       </button>
-      {mode === "inline" && <BadgeExplanation text={tooltip} />}
+      {mode === "inline" && (
+        <BadgeExplanation text={[tooltip, t("badges.dungeonRoomTooltip", labelArgs), room.room.text].filter(Boolean).join("\n")} />
+      )}
       {open && chipRef.current ? (
         <span onMouseEnter={onEnter} onMouseLeave={onLeave}>
           <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} />
