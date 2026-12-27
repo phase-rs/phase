@@ -21310,7 +21310,7 @@ fn trigger_unless_intervening_controls_creature() {
 /// instruction. Splitskin Doll, verbatim Oracle text (Scryfall).
 ///
 /// The ", then " branch of `unless_binds_to_later_instruction` is covered by
-/// printed cards in `oracle_effect/tests.rs`: `cyclone_paid_continuation_fails_closed`
+/// printed cards in `oracle_effect/tests.rs`: `cyclone_payment_gates_damage_per_wind_counter`
 /// and `phantasmal_sphere_unless_binds_to_the_sacrifice`.
 #[test]
 fn trigger_unless_bound_to_later_instruction_is_not_hoisted() {

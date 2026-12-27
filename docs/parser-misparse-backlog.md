@@ -1825,7 +1825,6 @@ per-player target announcement.
 - Lavalanche
 - Lich Lord of Unx
 - Life and Limb
-- Lightning Runner
 - Lignify
 - Lim-Dûl's Paladin
 - Liquid Fire

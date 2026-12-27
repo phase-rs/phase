@@ -16493,15 +16493,19 @@ fn additional_phase_effect(text: &str, lower: &str) -> Effect {
     if let Some((_, body)) = super::conditions::split_leading_conditional(lower) {
         return additional_phase_effect(text, &body);
     }
+    parse_complete_additional_phase_grant(lower).map_or_else(
+        |_| Effect::unimplemented("additional_phase", text),
+        |(_, effect)| effect,
+    )
+}
+
+/// One added-phase grant and nothing else, up to its final period.
+pub(super) fn parse_complete_additional_phase_grant(input: &str) -> OracleResult<'_, Effect> {
     all_consuming(terminated(
         parse_additional_phase_grant,
         (opt(tag(".")), space0),
     ))
-    .parse(lower)
-    .map_or_else(
-        |_| Effect::unimplemented("additional_phase", text),
-        |(_, effect)| effect,
-    )
+    .parse(input)
 }
 
 /// CR 500.8 + CR 505.1a: what follows an added combat phase. "Followed by an

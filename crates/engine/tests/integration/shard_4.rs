@@ -344,6 +344,7 @@ mod lifeblood_hydra_shared_equal_to_quantity;
 mod light_of_sanction_controlled_source_prevention;
 mod lightning_army_of_one_replacement_recipient;
 mod lightning_dart_disjunctive_color_instead;
+mod lightning_runner;
 mod liliana_dreadhorde_multi_dies;
 mod liliana_waker_cross_scope_decline;
 mod liminal_copy_entry_ability_removal;
