@@ -9646,6 +9646,25 @@ fn resolve_counters_on_scope(
     .unwrap_or(0)
 }
 
+/// CR 122.1 + CR 608.2h: the exact number of `counter` counters on `ability`'s
+/// source, from the same live-or-last-known read as [`resolve_counters_on_scope`]
+/// without its i32 ceiling.
+pub(crate) fn source_counter_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    counter: &CounterType,
+) -> u32 {
+    read_counters_on_scope(
+        state,
+        ObjectScope::Source,
+        ability_quantity_context(ability),
+        &ability.targets,
+        Some(ability),
+        |counters| counters.get(counter).copied().unwrap_or(0),
+    )
+    .unwrap_or(0)
+}
+
 /// CR 122.1: The single authority for reading ONE object's counters, by the
 /// scope that names it — behind both the counter COUNT
 /// (`QuantityRef::CountersOn`, via [`resolve_counters_on_scope`]) and the

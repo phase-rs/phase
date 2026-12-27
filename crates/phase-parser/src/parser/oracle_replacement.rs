@@ -48,9 +48,9 @@ use super::oracle_nom::target::{
 };
 use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
-    parse_declared_damage_source_target, parse_target, parse_target_with_ctx,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_type_phrase_union,
-    scope_target_spell_phrase, split_source_is_blocking_relative,
+    parse_color_disjunction, parse_declared_damage_source_target, parse_target,
+    parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
+    parse_type_phrase_union, scope_target_spell_phrase, split_source_is_blocking_relative,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
@@ -11548,13 +11548,21 @@ fn split_would_deal_clause(body: &str) -> (&str, &str) {
     }
 }
 
-/// CR 115.1: Detect a chosen-target recipient ("to target creature" / "to
-/// target permanent") and return its full `TargetFilter` and remainder. Distinct from
-/// `parse_damage_target_filter`, which handles typed *scopes* ("to a creature",
+/// CR 115.1 + CR 115.4: Detect a chosen-target recipient ("to target creature" / "to
+/// target permanent" / "to any target") and return its full `TargetFilter` and
+/// remainder. Distinct from `parse_damage_target_filter`, which handles typed *scopes* ("to a creature",
 /// "to an opponent"). Returns `None` when the recipient is a scope or implicit.
 fn parse_damage_to_target_filter(clause: &str) -> Option<(TargetFilter, &str)> {
     nom_primitives::scan_at_word_boundaries(clause, |input| {
         let (input, _) = tag("to ").parse(input)?;
+        if let Ok((remainder, filter)) = value(
+            TargetFilter::Any,
+            tag::<_, _, OracleError<'_>>("any target"),
+        )
+        .parse(input)
+        {
+            return Ok((remainder, (filter, remainder)));
+        }
         let (input, _) =
             peek(alt((tag("target creature"), tag("target permanent")))).parse(input)?;
         // Keep speculative target parsing local. This filter-only adapter does
@@ -11597,8 +11605,8 @@ fn parse_oneshot_source_filter(body: &str) -> Option<TargetFilter> {
 /// CR 609.7a: the single authority for a chosen damage-source subject — "that
 /// source" / "a source of your choice" (bare), or the CR 609.7b qualified form
 /// "a red source of your choice" / "a land source of your choice" (Circle/Rune of
-/// Protection cycles). The whole `subject` slice must be the phrase. Shared by
-/// the "the next time" spine ([`parse_oneshot_source_filter`]) and the active
+/// Protection cycles) / "a source of your choice of the chosen color" (Story
+/// Circle). The whole `subject` slice must be the phrase. Shared by the "the next time" spine ([`parse_oneshot_source_filter`]) and the active
 /// next-N production ([`parse_oneshot_next_n_source_damage_redirect`]).
 fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     value(
@@ -11614,32 +11622,71 @@ fn parse_chosen_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     .or_else(|| parse_qualified_chosen_damage_source(subject))
 }
 
-/// CR 609.7 + CR 609.7b: "a <color/type> source of your choice" (Circle of
-/// Protection cycle, Rune of Protection cycle) — the qualifier restricts which
-/// source may be chosen and is retained on the variant so the resolver can (a)
+/// CR 609.7 + CR 609.7b: "a <colors/type> source of your choice [of the chosen
+/// color]" (Circle and Rune of Protection cycles, Greater Realm of Preservation,
+/// Story Circle) — the qualifier restricts which source may be chosen and is retained on the variant so the resolver can (a)
 /// offer only matching candidates when prompting the choice and (b) recheck
-/// source qualities at damage time. Parses the qualifier with `parse_type_phrase_folding`
-/// directly (the shared color/type/supertype phrase combinator used throughout
+/// source qualities at damage time. A type qualifier uses `parse_type_phrase_folding`
+/// (the shared color/type/supertype phrase combinator used throughout
 /// this file), which resolves a bare core type word like "land" to the correct
 /// `TypeFilter::Land` — so any future color/type/supertype word `parse_type_phrase_folding`
 /// recognizes is covered for free, not just the 13 Circle/Rune of Protection cards.
 fn parse_qualified_chosen_damage_source(subject: &str) -> Option<TargetFilter> {
-    let (rest, _) = nom_primitives::parse_article.parse(subject).ok()?;
-    let (filter, rest) = parse_type_phrase_folding(rest.trim_start());
-    if matches!(filter, TargetFilter::Any) {
-        // Bare "source" — not a qualifier; the caller's bare-anaphor branch
-        // handles "a source of your choice" directly.
-        return None;
-    }
-    let (rest, _) = tag::<_, _, OracleError<'_>>("source of your choice")
-        .parse(rest.trim_start())
-        .ok()?;
-    if !rest.trim().is_empty() {
-        return None;
-    }
+    let (_, (qualifier, chosen_color)) = all_consuming((
+        preceded(nom_primitives::parse_article, parse_chosen_source_qualifier),
+        preceded(
+            tag("source of your choice"),
+            opt(value(FilterProp::CHOSEN_COLOR, tag(" of the chosen color"))),
+        ),
+    ))
+    .parse(subject)
+    .ok()?;
+    let filter = match (qualifier, chosen_color) {
+        // CR 607.2d: the color chosen for the permanent this ability is printed on.
+        (Some(TargetFilter::Typed(mut typed)), Some(color)) => {
+            typed.properties.push(color);
+            TargetFilter::Typed(typed)
+        }
+        (None, Some(color)) => TargetFilter::Typed(TypedFilter::default().properties(vec![color])),
+        (Some(filter), None) => filter,
+        // Neither: the caller's bare branch handles "a source of your choice". A
+        // chosen color on a filter that is not `Typed` has no printed card.
+        (None, None) | (Some(_), Some(_)) => return None,
+    };
     Some(TargetFilter::ChosenDamageSource {
         filter: Some(Box::new(filter)),
     })
+}
+
+/// CR 105.2 + CR 609.7: the words between the article and "source of your
+/// choice": a color list ("black or red" is either color), a type phrase, or
+/// nothing (`None`).
+fn parse_chosen_source_qualifier(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    if let Ok((rest, qualifier)) = alt((
+        value(None, peek(tag("source "))),
+        map(
+            terminated(
+                verify(parse_color_disjunction, |prop: &FilterProp| {
+                    matches!(prop, FilterProp::HasColor { .. } | FilterProp::AnyOf { .. })
+                }),
+                (tag(" "), peek(tag("source "))),
+            ),
+            |colors| {
+                Some(TargetFilter::Typed(
+                    TypedFilter::default().properties(vec![colors]),
+                ))
+            },
+        ),
+    ))
+    .parse(input)
+    {
+        return Ok((rest, qualifier));
+    }
+    let (filter, rest) = parse_type_phrase_folding(input);
+    if matches!(filter, TargetFilter::Any) {
+        return Err(oracle_err(input));
+    }
+    Ok((rest.trim_start(), Some(filter)))
 }
 
 /// CR 614.9: Parse the redirection recipient from the result clause by scanning

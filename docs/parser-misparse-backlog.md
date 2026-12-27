@@ -1441,7 +1441,6 @@ per-player target announcement.
 - Glyph of Destruction
 - Goblin Barrage
 - Goblin Welder
-- Godsend
 - Gomazoa
 - Grappling Kraken
 - Grasping Tentacles
@@ -1515,7 +1514,6 @@ per-player target announcement.
 - Mind Spiral
 - Mindshrieker
 - Minn, Wily Illusionist
-- Moku, Meandering Drummer
 - Monkey Cage
 - Mothers Yamazaki
 - Murmurs from Beyond
@@ -1683,7 +1681,6 @@ per-player target announcement.
 
 - Absorb Energy
 - Advanced Floral Invocations
-- Agrus Kos, Wojek Veteran
 - Akawalli, the Seething Tower
 - Akroma, Angel of Wrath Avatar
 - Alien Symbiosis
@@ -1828,7 +1825,6 @@ per-player target announcement.
 - Lavalanche
 - Lich Lord of Unx
 - Life and Limb
-- Lightning Runner
 - Lignify
 - Lim-Dûl's Paladin
 - Liquid Fire
@@ -2030,7 +2026,6 @@ per-player target announcement.
 - Yasova Dragonclaw
 - Zariel, Archduke of Avernus
 - Zealot's Conviction
-- Zealous Persecution
 - Zuko, Conflicted
 - Éowyn, Lady of Rohan
 
@@ -2695,7 +2690,6 @@ per-player target announcement.
 - Moonring Mirror
 - Munda, Ambush Leader
 - Muse Vortex
-- Nael, Avizoa Aeronaut
 - Nahiri, the Lithomancer
 - Nascent Metamorph
 - Nature's Kiss
@@ -3299,7 +3293,6 @@ per-player target announcement.
 - Selfless Squire
 - Seraph
 - Shah of Naar Isle
-- Sharae of Numbing Depths
 - Siona, Captain of the Pyleas
 - Skewer Slinger
 - Skophos Maze-Warden
@@ -3636,7 +3629,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - See Double
 - Settle Beyond Reality
 - Shifting Ceratops
-- Sigil Blessing
 - Sigurd, Jarl of Ravensthorpe
 - Skullscorch
 - Smogbelcher Chariot
@@ -4420,7 +4412,6 @@ are outside the detector's class.
 - Nacatl War-Pride
 - Shadow of the Goblin
 - Shifting Shadow
-- Solitary Sanctuary
 - Soul Bleed
 - Stampede Surfer
 - Stormforged Armor
@@ -4605,7 +4596,6 @@ are outside the detector's class.
 - Thanos, the Mad Titan
 - V.A.T.S.
 - Valor's Reach Tag Team
-- Void Winnower
 - Zimone's Hypothesis
 
 </details>
