@@ -40,8 +40,8 @@ use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
-    ReplayLog, REPLAY_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
-    TARGET_LIFE_CHECK_FORMAT_VERSION,
+    ReplayLog, REPLAY_FORMAT_VERSION, RESOLUTION_LOSS_TIMING_FORMAT_VERSION,
+    STORED_FACE_CLEANUP_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use engine::types::zones::Zone;
 
@@ -155,12 +155,12 @@ fn a_cast_without_a_target_is_refused_at_the_cast() {
     );
 }
 
-/// The format just before this one already cleans up a stored face. Both are refused at the cast,
-/// and each plays with its own rule up to there.
+/// The two formats just before this one already clean up a stored face. All three older formats
+/// are refused at the cast, and each plays with its own rule up to there.
 #[test]
 fn the_formats_before_and_after_the_stored_face_rule_are_refused_at_the_cast() {
     assert_eq!(
-        STORED_FACE_CLEANUP_FORMAT_VERSION,
+        RESOLUTION_LOSS_TIMING_FORMAT_VERSION,
         TARGET_LIFE_CHECK_FORMAT_VERSION - 1
     );
     let (log, cast) = released(CAST);
@@ -171,6 +171,10 @@ fn the_formats_before_and_after_the_stored_face_rule_are_refused_at_the_cast() {
         ),
         (
             STORED_FACE_CLEANUP_FORMAT_VERSION,
+            StoredFaceCleanupRules::EndsWithObject,
+        ),
+        (
+            RESOLUTION_LOSS_TIMING_FORMAT_VERSION,
             StoredFaceCleanupRules::EndsWithObject,
         ),
     ] {

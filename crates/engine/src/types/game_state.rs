@@ -7969,6 +7969,16 @@ impl OutsideGameFaces {
     }
 }
 
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: Database-face-order
+/// `(front, back)` pair cached for a multi-face outside-the-game card so
+/// materialization initializes face index 0 as the live face and face index 1
+/// as `back_face` even when `GameState::card_db` is absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutsideGamePrintedFaces {
+    pub front: CardFace,
+    pub back: BackFaceData,
+}
+
 /// CR 400.7 + CR 614.1: Remaining real battlefield entries for one debug
 /// Create Card request. Each item is materialized immediately before its own
 /// entry attempt, so replacement and as-enters choices can suspend without
@@ -19808,6 +19818,14 @@ pub enum OutsideGameChoiceSource {
     Companion {
         card: Box<crate::types::card::CardFace>,
     },
+    /// MTR 7.2 + CR 305.6 + CR 400.11a: One of the five basic lands
+    /// (Plains, Island, Swamp, Mountain, Forest) available in arbitrary
+    /// quantity in a Limited event's sideboard / outside-the-game pool.
+    /// Boxed `CardFace` keeps `WaitingFor` within the `GameState` stack budget.
+    LimitedBasicLand {
+        land_type: crate::types::ability::BasicLandType,
+        card: Box<crate::types::card::CardFace>,
+    },
 }
 
 /// Where an opened booster pack came from, for display. Every card in one pack
@@ -19829,10 +19847,115 @@ pub struct OutsideGameChoiceEntry {
     pub count: u32,
     /// Display name for UI; mirrors the underlying card / object's printed name.
     pub name: String,
+    /// CR 608.2c + CR 201.2b: Engine-computed maximum copies selectable from this
+    /// entry under the prompt's active constraint (`None` defaults to `count`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_selectable: Option<u32>,
+    /// CR 201.2b + CR 709.4a: Engine-computed mutual-exclusion keys (sorted,
+    /// deterministic). Two entries sharing any key cannot both be selected in the
+    /// same submission.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflict_keys: Vec<String>,
+}
+
+/// Engine-authored prompt presentation hint for `WaitingFor::OutsideGameChoice`.
+/// The frontend renders selection copy from this enum rather than interpreting
+/// `SearchSelectionConstraint` rules in React.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutsideGameSelectionMode {
+    #[default]
+    Standard,
+    /// CR 201.2b: Prompt requires chosen cards to have different names.
+    DifferentNames,
+}
+
+impl OutsideGameSelectionMode {
+    pub fn is_standard(&self) -> bool {
+        matches!(self, Self::Standard)
+    }
+
+    pub fn from_constraint(constraint: &SearchSelectionConstraint) -> Self {
+        match constraint {
+            SearchSelectionConstraint::SharesQualities {
+                qualities,
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            } if qualities.contains(&crate::types::ability::SharedQuality::Name) => {
+                Self::DifferentNames
+            }
+            SearchSelectionConstraint::None
+            | SearchSelectionConstraint::SharesQualities { .. }
+            | SearchSelectionConstraint::TotalManaValue { .. }
+            | SearchSelectionConstraint::MatchEachFilter { .. } => Self::Standard,
+        }
+    }
 }
 
 fn default_one_u32() -> u32 {
     1
+}
+
+fn is_default_outside_game_constraint(c: &SearchSelectionConstraint) -> bool {
+    matches!(c, SearchSelectionConstraint::None)
+}
+
+/// CR 400.11 + CR 400.11b + CR 608.2d: Lifecycle stage of an outside-game
+/// selection prompt (`WaitingFor::OutsideGameChoice`).
+///
+/// - `Direct`: Legacy single-step Wish / Learn / Booster Pack prompt; chosen
+///   cards immediately enter the game into `acting_player`'s destination zone.
+/// - `RevealForSubsetChoice`: Stage 1 of a reveal-then-choose outside-game
+///   search (e.g. Extrapolate the Impossible). The controller's selections are
+///   revealed outside the game without bringing them in (CR 701.20b +
+///   CR 400.11b), then `chooser` picks `choose_count` of them in Stage 2.
+/// - `ChooseRevealedSubset`: Stage 2. The revealed cards are public (CR 701.20a)
+///   and the chosen subset enters `owner`'s destination zone while unchosen
+///   cards stay outside the game (CR 400.11b).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum OutsideGameChoiceStage {
+    #[default]
+    Direct,
+    RevealForSubsetChoice {
+        chooser: crate::types::ability::Chooser,
+        choose_count: usize,
+    },
+    ChooseRevealedSubset {
+        owner: PlayerId,
+    },
+}
+
+impl OutsideGameChoiceStage {
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Self::Direct)
+    }
+
+    /// CR 701.20a: Stage 2 choices were already revealed to all players at
+    /// Stage 1, so visibility filtering must NOT redact them. Stage 1 and
+    /// `Direct` show the controller's private sideboard/outside-game pool.
+    pub fn choices_are_public(&self) -> bool {
+        matches!(self, Self::ChooseRevealedSubset { .. })
+    }
+
+    /// CR 400.11b + CR 108.3b: The player who owns the outside-game pool and
+    /// receives the brought-in cards in their destination zone.
+    pub fn delivery_owner(&self, acting_player: PlayerId) -> PlayerId {
+        match *self {
+            Self::ChooseRevealedSubset { owner } => owner,
+            Self::Direct | Self::RevealForSubsetChoice { .. } => acting_player,
+        }
+    }
+}
+
+/// CR 400.11 + CR 608.2d: Revealed outside-game entries carried across a
+/// multiplayer `WaitingFor::ChooseFromZoneOpponentChooser` pause while the
+/// spell's controller elects which opponent will choose the Stage 2 subset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingOutsideGameSubset {
+    pub owner: PlayerId,
+    pub source_id: ObjectId,
+    pub choices: Vec<OutsideGameChoiceEntry>,
+    pub count: usize,
+    pub destination: Zone,
 }
 
 /// CR 400.11: the sealed booster products a game can open packs from.
@@ -30225,6 +30348,10 @@ pub enum ZoneOpponentChooserPurpose {
     /// next player in turn order after them, elects the player who arranges
     /// that batch.
     SubstituteArranger,
+    /// CR 400.11b + CR 608.2d: After Stage 1 reveals outside-the-game cards in
+    /// a 3+ player game, the controller elects which opponent will choose the
+    /// Stage 2 subset (`PendingOutsideGameSubset`).
+    OutsideGameSubset,
 }
 
 impl ZoneOpponentChooserPurpose {
@@ -31184,13 +31311,14 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reveal_until_hit_snapshot: Option<Box<EventObjectSnapshot>>,
     },
-    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution (PriorLook source) where
-    /// all looked-at cards are put on the bottom of the library "in any order"
-    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for
-    /// the cards. The response is `GameAction::SelectCards { cards }` carrying
-    /// a permutation of `cards`; the engine places them on the library bottom in
-    /// that submitted order. Raised only when 2+ cards are bottomed — a single
-    /// card has no ordering choice.
+    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution where looked-at cards
+    /// are put on the bottom of the library "in any order"
+    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for the
+    /// cards: all of them (PriorLook source), or the rest after a keep that stays on
+    /// top. The response is `GameAction::SelectCards { cards }` carrying a permutation
+    /// of `cards`; the engine places them on the library bottom in that submitted
+    /// order. Raised only when 2+ cards are bottomed — a single card has no ordering
+    /// choice.
     DigBottomOrder {
         player: PlayerId,
         source_id: ObjectId,
@@ -31557,6 +31685,17 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         up_to: bool,
         destination: Zone,
+        /// CR 608.2c + CR 201.2b: Set-level selection restriction propagated
+        /// from `Effect::SearchOutsideGame.selection_constraint`.
+        #[serde(default, skip_serializing_if = "is_default_outside_game_constraint")]
+        constraint: SearchSelectionConstraint,
+        /// CR 400.11b + CR 608.2d: Stage of the outside-game choice pipeline.
+        #[serde(default, skip_serializing_if = "OutsideGameChoiceStage::is_direct")]
+        stage: OutsideGameChoiceStage,
+        /// Engine-authored presentation mode so the client renders prompt copy
+        /// without interpreting `constraint`.
+        #[serde(default, skip_serializing_if = "OutsideGameSelectionMode::is_standard")]
+        selection_mode: OutsideGameSelectionMode,
     },
     /// CR 608.2d: Player selects card(s) from a tracked set (e.g., exiled cards).
     /// Chosen/unchosen cards flow into sub-abilities via pending_continuation,
@@ -32977,6 +33116,10 @@ pub enum WaitingFor {
             skip_serializing_if = "ZoneOpponentChooserPurpose::is_ordinary"
         )]
         purpose: ZoneOpponentChooserPurpose,
+        /// CR 400.11b + CR 608.2d: Revealed outside-game cards awaiting Stage 2
+        /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
         /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
         /// controller left the game, held while a `SubstituteChooser` election
         /// picks who makes the remaining labels. `None` for every other choice.
@@ -41257,6 +41400,20 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
+    /// CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b: Canonical
+    /// database-face-order `(front, back)` pairs for multi-face cards in
+    /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
+    /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
+    /// `put_outside_game_face_into` initializes face index 0 as the live face
+    /// and face index 1 as `back_face` even when `state.card_db` is absent
+    /// (e.g. `load_and_hydrate_decks` without `install_card_db`).
+    /// Deterministic `BTreeMap` inside `Arc` keeps clones O(1) and stack
+    /// footprint to 8 bytes.
+    #[serde(skip)]
+    pub outside_game_back_faces: Arc<
+        std::collections::BTreeMap<crate::types::card::PrintedCardRef, OutsideGamePrintedFaces>,
+    >,
+
     /// Handle to the loaded card database, for the rare resolver that must
     /// query the WHOLE card corpus at resolution time instead of pre-staging a
     /// copy of it into state.
@@ -41344,7 +41501,7 @@ declare_game_state! {
 
     /// CR 608.2c + CR 609.3 + issue #4950: Set when the most
     /// recently resolved `Dig`/`RevealTop`/`ChooseFromZone`/`RevealHand` reveal-choice/
-    /// `ExileTop` / library search came up with nothing (empty library, no eligible card, an
+    /// `ExileTop` / library search / single-card random `ChangeZone` pick came up with nothing (empty library, no eligible card, an
     /// empty reveal-choice set, or no card exiled respectively; `ExileTop`
     /// since issue #8798; a `RevealUntil` that revealed no matching card) — distinct from "none of those has run
     /// in this chain link," which is `None`. This is a brief, transient
@@ -47926,9 +48083,9 @@ impl GameState {
     ///   after the mana ability that triggered it, without waiting for
     ///   priority".
     ///
-    /// Prompts owned by a resolution are deliberately not counted, so the
-    /// #962 safety net still ends a game stuck waiting on a player who has
-    /// already lost. Wider than [`WaitingFor::has_pending_cast`], the display
+    /// Prompts owned by a resolution are deliberately not counted: a resolution
+    /// is not an announcement or a payment. The #962 player-loss safety net holds
+    /// a loss at those prompts by its own check (CR 704.4). Wider than [`WaitingFor::has_pending_cast`], the display
     /// and `CancelCast` predicate.
     pub fn withholds_priority(&self) -> bool {
         self.pending_cast.is_some()
@@ -53348,6 +53505,7 @@ impl GameState {
             all_card_names: Arc::from([]),
             card_face_registry: Arc::new(HashMap::new()),
             meld_pair_registry: Arc::new(HashMap::new()),
+            outside_game_back_faces: Arc::new(std::collections::BTreeMap::new()),
             card_db: None,
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
@@ -58233,6 +58391,7 @@ impl GameState {
             all_card_names: _,
             card_face_registry: _,
             meld_pair_registry: _,
+            outside_game_back_faces: _,
             card_db: _,
             card_identity_rules: _,
             copied_card_data: _,
@@ -59756,6 +59915,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         all_card_names: _,
         card_face_registry: _,
         meld_pair_registry: _,
+        outside_game_back_faces: _,
         card_db: _,
         card_identity_rules: _,
         copied_card_data: _,
@@ -85054,8 +85214,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     /// CR 608.2 + CR 616.1: a replacement prompt left over from a resolution's
-    /// own life payment keeps the resolution's #962 safety net; the same prompt
-    /// during a cast's payment does not.
+    /// own life payment belongs to the resolution; the same prompt during a
+    /// cast's payment withholds priority for the cast.
     #[test]
     fn cost_owner_decides_whether_priority_is_withheld() {
         let mut state = GameState::new_two_player(42);

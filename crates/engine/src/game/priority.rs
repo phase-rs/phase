@@ -1150,6 +1150,39 @@ pub(crate) fn clear_priority_passes(state: &mut GameState) {
     state.priority_pass_count = 0;
 }
 
+/// CR 117.4 + CR 117.5 + CR 603.3 + CR 603.3d: after a priority holder's mana ability
+/// (`activator`), the pass sequence restarts when the action's settlement put a
+/// triggered ability on the stack, is putting one there with `activator` as the
+/// player owed priority afterward (a construction prompt, or a settlement pause
+/// with the triggered ability waiting), or removed `activator` from the game.
+/// The activation was an action taken after the recorded passes (CR 117.1b), so
+/// they were not passes "in succession" with any later one (CR 117.4), and every
+/// player may respond to the placed ability. When `activator` left the game,
+/// CR 800.4a sends priority to the next player in turn order (done by
+/// `elimination`); the recorded passes predate the activator's action, so the
+/// sequence restarts for that player too (CR 117.4). Otherwise the pass record is
+/// left as it was: unchanged existing behavior for a mana ability that places
+/// nothing.
+pub(crate) fn restart_pass_sequence_after_mana_ability(
+    state: &mut GameState,
+    activator: PlayerId,
+    stack_before: &im::Vector<StackEntry>,
+) {
+    // Identity, not count: another player's objects can leave the stack in the
+    // same settlement (CR 800.4a), so an equal-length stack can hold a new ability.
+    let placed = state
+        .stack
+        .iter()
+        .any(|entry| !stack_before.iter().any(|prior| prior.id == entry.id));
+    let placing = state.pending_trigger_construction_priority_recipient == Some(activator)
+        && (super::triggers::is_trigger_construction_prompt(&state.waiting_for)
+            || super::engine_priority::settlement_pause_holds_triggers(state));
+    let activator_left_game = !players::is_alive(state, activator);
+    if placed || placing || activator_left_game {
+        clear_priority_passes(state);
+    }
+}
+
 /// A probe asks what a seat could do, or replays its recorded actions. Neither
 /// may execute a live shortcut as an implicit second action on the scratch state.
 pub(crate) fn clear_pass_automation_for_probe(state: &mut GameState) {
