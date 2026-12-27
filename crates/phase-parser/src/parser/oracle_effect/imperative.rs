@@ -5147,10 +5147,50 @@ fn parse_search_outside_game_ast(
     // game collection and (b) face-up exile cards they own matching the
     // filter. The destination clause may be inline (" and put it into your
     // hand") or a sibling sentence handled by the chain splitter.
-    // (filter_text, destination, source_pool, reveal) — extracted into a
-    // type alias so the parser's return type stays under the
+    // (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)
+    // — extracted into a type alias so the parser's return type stays under the
     // clippy::type_complexity threshold.
-    type OutsideGameParseFields<'a> = (&'a str, Zone, OutsideGameSourcePool, bool);
+    type OutsideGameParseFields<'a> = (
+        &'a str,
+        QuantityExpr,
+        bool,
+        Zone,
+        OutsideGameSourcePool,
+        bool,
+        SearchSelectionConstraint,
+    );
+
+    // CR 608.2d: Parse the count and any upper-bound qualifier before the
+    // outside-game card description ("up to N ", "exactly N ", "a "/"an ", "N ").
+    // "a "/"an " precedes generic `parse_number` so singular Wish wording
+    // ("reveal a sorcery card ...") preserves its `up_to: true` contract.
+    fn parse_outside_game_count(input: &str) -> OracleResult<'_, (QuantityExpr, bool)> {
+        alt((
+            map(
+                preceded(
+                    tag("up to "),
+                    terminated(nom_primitives::parse_number, tag(" ")),
+                ),
+                |n| (QuantityExpr::Fixed { value: n as i32 }, true),
+            ),
+            map(
+                preceded(
+                    tag("exactly "),
+                    terminated(nom_primitives::parse_number, tag(" ")),
+                ),
+                |n| (QuantityExpr::Fixed { value: n as i32 }, false),
+            ),
+            value(
+                (QuantityExpr::Fixed { value: 1 }, true),
+                alt((tag("an "), tag("a "))),
+            ),
+            map(terminated(nom_primitives::parse_number, tag(" ")), |n| {
+                (QuantityExpr::Fixed { value: n as i32 }, false)
+            }),
+        ))
+        .parse(input)
+    }
+
     fn parse_clause<'a>(
         input: &'a str,
     ) -> Result<(&'a str, OutsideGameParseFields<'a>), nom::Err<OracleError<'a>>> {
@@ -5163,15 +5203,33 @@ fn parse_search_outside_game_ast(
             value(false, tag("cast ")),
         ))
         .parse(input)?;
-        // Article: "a "/"an " — varies by filter head noun (artifact → an).
-        let (rest, _) = alt((tag("a "), tag("an "))).parse(rest)?;
-        // Outside-the-game branch is mandatory and yields filter_text. Use a
-        // leading-space-free anchor so the bare "a card …" form (Wish, no type
-        // adjective) captures an empty filter region that lowers to
-        // `TargetFilter::Any`; typed forms ("sorcery card …") capture the
-        // adjective with a trailing space that the filter parser trims.
-        let (rest, filter_text) = take_until("card you own from outside the game").parse(rest)?;
-        let (rest, _) = tag("card you own from outside the game").parse(rest)?;
+        let (rest, (count, up_to)) = parse_outside_game_count(rest)?;
+        // Locate "<filter_text>card(s) you own " at a word boundary so bare
+        // "a card you own" / "exactly two cards you own" yields empty filter_text
+        // (`TargetFilter::Any`) while typed forms ("sorcery card you own") yield
+        // the filter prefix.
+        let (owner_offset, _, after_owner) =
+            nom_primitives::scan_at_word_boundaries_with_offset(rest, |i| {
+                terminated(alt((tag("cards you own"), tag("card you own"))), tag(" ")).parse(i)
+            })
+            .ok_or_else(|| oracle_err(rest))?;
+        let filter_text = &rest[..owner_offset];
+        // CR 608.2c + CR 201.2b: Any qualifier between "card(s) you own" and
+        // "from outside the game" must parse exhaustively as a known selection
+        // constraint (e.g., "with different names"); unrecognized qualifiers
+        // (e.g., Spike, Tournament Grinder's banned/restricted clause) fail
+        // closed rather than being silently dropped.
+        let (rest, post_owner_tail) = take_until("from outside the game").parse(after_owner)?;
+        let (rest, _) = tag("from outside the game").parse(rest)?;
+        let post_owner_trimmed = post_owner_tail.trim();
+        let selection_constraint = if post_owner_trimmed.is_empty() {
+            SearchSelectionConstraint::None
+        } else {
+            let (_, constraint) =
+                all_consuming(super::search::parse_distinct_qualities_constraint_all_consuming)
+                    .parse(post_owner_trimmed)?;
+            constraint
+        };
         // Optional face-up exile disjunction. Re-uses the same filter phrase
         // (Karn and Coax both repeat the filter literally in both branches);
         // we discard the second filter_text since the outside-game one is
@@ -5188,6 +5246,7 @@ fn parse_search_outside_game_ast(
         let (rest, destination) = opt(alt((
             value(Zone::Hand, tag(" and put it into your hand")),
             value(Zone::Hand, tag(" and put that card into your hand")),
+            value(Zone::Hand, tag(" and put them into your hand")),
         )))
         .parse(rest)?;
         // CR 611.2a: The play/cast forms carry a trailing "this turn" window.
@@ -5201,9 +5260,12 @@ fn parse_search_outside_game_ast(
             rest,
             (
                 filter_text,
+                count,
+                up_to,
                 destination.unwrap_or(Zone::Hand),
                 source_pool,
                 reveal,
+                selection_constraint,
             ),
         ))
     }
@@ -5221,15 +5283,17 @@ fn parse_search_outside_game_ast(
         Ok((rest, ()))
     }
 
-    let (_, (filter_text, destination, source_pool, reveal)) = parse_clause(lower).ok()?;
+    let (_, (filter_text, count, up_to, destination, source_pool, reveal, selection_constraint)) =
+        parse_clause(lower).ok()?;
     let filter = super::search::parse_search_filter(filter_text, ctx);
     Some(SearchCreationImperativeAst::SearchOutsideGame {
         filter,
-        count: QuantityExpr::Fixed { value: 1 },
+        count,
         reveal,
         destination,
-        up_to: true,
+        up_to,
         source_pool,
+        selection_constraint,
     })
 }
 
@@ -5294,6 +5358,7 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             destination,
             up_to,
             source_pool,
+            selection_constraint,
         } => Effect::SearchOutsideGame {
             filter,
             count: if up_to {
@@ -5304,6 +5369,8 @@ pub(super) fn lower_search_and_creation_ast(ast: SearchCreationImperativeAst) ->
             reveal,
             destination,
             source_pool,
+            selection_constraint,
+            opponent_choice: None,
         },
         SearchCreationImperativeAst::Dig {
             count,
@@ -5479,6 +5546,33 @@ pub(super) fn parse_possessive_hand_look(
     Ok((rest, (target, random_count.clone(), random_count.is_some())))
 }
 
+/// CR 608.2d + CR 701.20a: "a [type] card from your hand" as a revealed card.
+/// Its controller privately picks one card matching `filter` (`None` is any
+/// card), then reveals only that card, which stays in hand (CR 701.20b).
+fn own_hand_card_reveal(filter: Option<TargetFilter>) -> (Effect, AbilityDefinition) {
+    let pick = Effect::ChooseFromZone {
+        count: 1,
+        zone: Zone::Hand,
+        additional_zones: vec![],
+        zone_owner: ZoneOwner::Controller,
+        filter,
+        chooser: Chooser::Controller.into(),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    };
+    let reveal = AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::Reveal {
+            target: TargetFilter::ParentTarget,
+        },
+    );
+    (pick, reveal)
+}
+
 // CR 608.2d + CR 701.20a: choose the source before disclosing one card.
 #[inline(never)]
 pub(super) fn hand_or_top_reveal(
@@ -5515,30 +5609,10 @@ pub(super) fn hand_or_top_reveal(
             tp.original,
         )));
     }
-    let hand = AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::ChooseFromZone {
-            count: 1,
-            zone: Zone::Hand,
-            additional_zones: vec![],
-            zone_owner: ZoneOwner::Controller,
-            filter: None,
-            chooser: Chooser::Controller.into(),
-            candidate_source: ZoneChoiceCandidateSource::Direct,
-            reciprocal_role: None,
-            gather_role: None,
-            up_to: false,
-            selection: CardSelectionMode::Chosen,
-            constraint: None,
-        },
-    )
-    .description(tp.slice(start, end).original.to_owned())
-    .sub_ability(AbilityDefinition::new(
-        AbilityKind::Spell,
-        Effect::Reveal {
-            target: TargetFilter::ParentTarget,
-        },
-    ));
+    let (pick, reveal) = own_hand_card_reveal(None);
+    let hand = AbilityDefinition::new(AbilityKind::Spell, pick)
+        .description(tp.slice(start, end).original.to_owned())
+        .sub_ability(reveal);
     let top = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::RevealTop {
@@ -5669,6 +5743,10 @@ pub(super) fn parse_hand_reveal_ast(
     // "reveal the top N" is now handled by parse_search_and_creation_ast → Dig path.
     // This function only handles hand-related reveals.
 
+    if let Some(ast) = parse_own_hand_single_reveal(after_reveal_lower.trim(), text, ctx) {
+        return Some(ast);
+    }
+
     if nom_primitives::scan_contains(lower, "hand") {
         let Some((target, card_filter, cardinality, choice_count)) =
             parse_hand_reveal_target_and_card_filter(after_reveal_lower, ctx)
@@ -5708,6 +5786,80 @@ pub(super) fn parse_hand_reveal_ast(
     }
 
     None
+}
+
+/// The "card from your hand" noun of a one-card own-hand reveal.
+fn parse_card_from_your_hand(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("card "),
+            alt((tag("from "), tag("in "))),
+            tag("your hand"),
+        ),
+    )
+    .parse(input)
+}
+
+/// "a|an [descriptor] card from|in your hand", yielding the descriptor (empty
+/// when the clause names none).
+fn parse_own_hand_reveal_head(input: &str) -> OracleResult<'_, &str> {
+    preceded(
+        alt((tag("a "), tag("an "))),
+        alt((
+            value("", parse_card_from_your_hand),
+            terminated(take_until(" card "), (tag(" "), parse_card_from_your_hand)),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 701.20a + CR 608.2d: "reveal a [type] card from your hand [at random]"
+/// reveals one card, never the whole hand. `None` when the clause is not this
+/// shape; a clause that starts with it but can't be read in full is a gap.
+fn parse_own_hand_single_reveal(
+    after_reveal_lower: &str,
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<HandRevealImperativeAst> {
+    let (rest, descriptor) = parse_own_hand_reveal_head(after_reveal_lower).ok()?;
+    let gap = || HandRevealImperativeAst::UnreadableCardFilter {
+        gap: "reveal_own_hand_card",
+        fragment: text.to_string(),
+    };
+    let tail: OracleResult<'_, Option<&str>> =
+        all_consuming(terminated(opt(tag(" at random")), opt(tag(".")))).parse(rest);
+    let Ok((_, at_random)) = tail else {
+        return Some(gap());
+    };
+    if at_random.is_some() {
+        return Some(if descriptor.is_empty() {
+            HandRevealImperativeAst::RevealPartial {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+                selection: CardSelectionMode::Random,
+            }
+        } else {
+            gap()
+        });
+    }
+    if descriptor.is_empty() {
+        return Some(HandRevealImperativeAst::RevealChosen { filter: None });
+    }
+    let singular = format!("{} card", descriptor.trim());
+    let (filter, rem) =
+        parse_type_phrase_folding_with_ctx(&singular, &mut ctx.clone_player_antecedents());
+    Some(
+        if rem.trim().is_empty()
+            && matches!(filter, TargetFilter::Typed(_) | TargetFilter::Or { .. })
+        {
+            HandRevealImperativeAst::RevealChosen {
+                filter: Some(filter),
+            }
+        } else {
+            gap()
+        },
+    )
 }
 
 /// CR 701.20a: the counted reveal shape — "<count> card(s) [at random] from …".
@@ -5890,7 +6042,8 @@ fn parse_hand_reveal_target_and_card_filter(
         return Some((target, TargetFilter::None, cardinality, None));
     }
 
-    // CR 701.20a: "reveal a card from your hand" / "reveal an [type] card from ..."
+    // CR 701.20a: "reveal a [type] card from <player>'s hand". The controller's own
+    // hand is read earlier, by `parse_own_hand_single_reveal`.
     let Ok((after_article, _)) =
         alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))).parse(after_reveal_lower)
     else {
@@ -6002,6 +6155,11 @@ pub(super) fn lower_hand_reveal_ast(ast: HandRevealImperativeAst) -> Effect {
         HandRevealImperativeAst::RevealObject { target } => Effect::Reveal { target },
         HandRevealImperativeAst::UnreadableCardFilter { gap, fragment } => {
             Effect::unimplemented(gap, fragment)
+        }
+        // A bare `Effect` cannot hold both the pick and the reveal of it, so
+        // this entry point fails closed; the chain lowering emits both.
+        HandRevealImperativeAst::RevealChosen { filter: _ } => {
+            Effect::unimplemented("reveal_chosen_hand_card", "reveal a card from your hand")
         }
     }
 }
@@ -20827,6 +20985,17 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             )));
             clause
         }
+        // CR 701.20a + CR 608.2d: "reveal a card from your hand" — the pick is
+        // the head, and only the picked card is revealed (CR 701.20b: it stays
+        // in hand, so later instructions still name it).
+        ImperativeFamilyAst::Structured(ImperativeAst::HandReveal(
+            HandRevealImperativeAst::RevealChosen { filter },
+        )) => {
+            let (pick, reveal) = own_hand_card_reveal(filter);
+            let mut clause = parsed_clause(pick);
+            clause.sub_ability = Some(Box::new(reveal));
+            clause
+        }
         // CR 115.10a + CR 608.2d: untargeted object and player choices resolve
         // in order. The parser marks only the object head as Resolution-timed.
         ImperativeFamilyAst::Structured(ImperativeAst::Choose(
@@ -24706,6 +24875,8 @@ mod tests {
                 reveal,
                 destination,
                 source_pool,
+                selection_constraint,
+                opponent_choice,
             } => {
                 assert_eq!(count, QuantityExpr::up_to(QuantityExpr::Fixed { value: 1 }));
                 assert!(reveal);
@@ -24714,6 +24885,8 @@ mod tests {
                     !source_pool.includes_face_up_exile(),
                     "legacy single-branch wording must default to sideboard-only"
                 );
+                assert_eq!(selection_constraint, SearchSelectionConstraint::None);
+                assert_eq!(opponent_choice, None);
                 match filter {
                     TargetFilter::Typed(typed) => {
                         assert!(typed.type_filters.contains(&TypeFilter::Sorcery));
@@ -24866,6 +25039,8 @@ mod tests {
                 reveal,
                 destination,
                 source_pool,
+                selection_constraint,
+                opponent_choice,
             } => {
                 assert_eq!(
                     *filter,
@@ -24879,6 +25054,8 @@ mod tests {
                     !source_pool.includes_face_up_exile(),
                     "Wish is sideboard-only, not a Karn-class disjunction"
                 );
+                assert_eq!(*selection_constraint, SearchSelectionConstraint::None);
+                assert_eq!(*opponent_choice, None);
             }
             other => panic!(
                 "Wish must parse to SearchOutsideGame, not a permanent-targeting cast; got {other:?}"
@@ -24912,6 +25089,104 @@ mod tests {
                 .iter()
                 .any(|ability| matches!(&*ability.effect, Effect::CastFromZone { .. })),
             "Wish must not parse to a permanent-targeting CastFromZone"
+        );
+    }
+
+    /// CR 400.11b + CR 201.2b + CR 608.2d: Extrapolate the Impossible's verbatim
+    /// Oracle text parses as an optional exact-2 distinct-names outside-game
+    /// reveal with an opponent 1-of-2 subset choice to hand, with zero
+    /// `Unimplemented` effects and zero swallowed clauses.
+    #[test]
+    fn parse_outside_game_extrapolate_the_impossible() {
+        let oracle = "You may reveal exactly two cards you own with different names from outside the game. An opponent chooses one of them. You put that card into your hand.";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle,
+            "Extrapolate the Impossible",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        assert_eq!(
+            parsed.abilities.len(),
+            1,
+            "expected single spell ability, got {:?}",
+            parsed.abilities
+        );
+        let ability = &parsed.abilities[0];
+        assert!(
+            ability.optional,
+            "exact-count 'You may reveal exactly two...' must keep ability.optional = true"
+        );
+        assert!(
+            ability.sub_ability.is_none(),
+            "subset choice and hand restatement should fold into SearchOutsideGame, got {:?}",
+            ability.sub_ability
+        );
+        match &*ability.effect {
+            Effect::SearchOutsideGame {
+                filter,
+                count,
+                reveal,
+                destination,
+                source_pool,
+                selection_constraint,
+                opponent_choice,
+            } => {
+                assert_eq!(*filter, TargetFilter::Any);
+                assert_eq!(*count, QuantityExpr::Fixed { value: 2 });
+                assert!(*reveal);
+                assert_eq!(*destination, Zone::Hand);
+                assert_eq!(*source_pool, OutsideGameSourcePool::Sideboard);
+                assert_eq!(
+                    *selection_constraint,
+                    SearchSelectionConstraint::SharesQualities {
+                        qualities: vec![crate::types::ability::SharedQuality::Name],
+                        relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+                    }
+                );
+                assert_eq!(
+                    *opponent_choice,
+                    Some(crate::types::ability::OutsideGameOpponentChoice {
+                        chooser: Chooser::Opponent,
+                        count: 1,
+                    })
+                );
+            }
+            other => panic!("expected SearchOutsideGame, got {other:?}"),
+        }
+
+        // Paired positive reach-guard: the bare base phrase reaches
+        // `parse_search_outside_game_ast` and parses to `SearchOutsideGame`,
+        // proving Spike's rejection below is caused specifically by the
+        // unmodeled banned/restricted qualifier rather than an upstream
+        // verb mismatch.
+        let bare_outside_game = super::super::parse_effect(
+            "reveal a card you own from outside the game and put it into your hand",
+        );
+        assert!(
+            matches!(bare_outside_game, Effect::SearchOutsideGame { .. }),
+            "bare outside-game reveal must reach parse_search_outside_game_ast, got {bare_outside_game:?}"
+        );
+
+        // Negative fail-closed guard: Spike, Tournament Grinder's verbatim
+        // Oracle text (unmodeled banned/restricted qualifier) must NOT be
+        // silently swallowed into `SearchOutsideGame`.
+        let spike = super::super::parse_effect(
+            "reveal a card you own from outside the game that has been banned or restricted in a constructed format and put it into your hand",
+        );
+        assert!(
+            !matches!(spike, Effect::SearchOutsideGame { .. }),
+            "Spike's unmodeled banned/restricted qualifier must fail closed, got {spike:?}"
+        );
+        // Negative fail-closed guard (real printed card: Legion Angel): inline
+        // post-owner qualifier "named legion angel" before "from outside the
+        // game" must fail closed rather than being silently dropped.
+        let legion_angel = super::super::parse_effect(
+            "reveal a card you own named legion angel from outside the game and put it into your hand",
+        );
+        assert!(
+            !matches!(legion_angel, Effect::SearchOutsideGame { .. }),
+            "Legion Angel's unmodeled inline named qualifier must fail closed, got {legion_angel:?}"
         );
     }
 
