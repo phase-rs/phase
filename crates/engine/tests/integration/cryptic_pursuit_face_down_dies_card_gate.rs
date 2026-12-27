@@ -460,3 +460,128 @@ fn uncast_sorcery_permission_ends_after_the_next_turn() {
     assert!(grants(&runner, pyroclasm).is_empty());
     assert_eq!(runner.state().objects[&pyroclasm].zone, Zone::Exile);
 }
+
+/// P0 controls `watcher` and Grizzly Bears, with Gemrazer mutated under the Bears when `merged`,
+/// and Murder on the Bears has resolved with the watcher's dies trigger on the stack. P1 holds
+/// Cremate and {1}{B}. Returns `(runner, bears, gemrazer, cremate)`.
+fn murder_bears_watched_by(
+    watcher: &str,
+    merged: bool,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, watcher, Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    fill_libraries(&mut scenario);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+    let cremate = scenario.add_real_card(P1, "Cremate", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+        ]),
+    );
+    scenario.with_mana_pool(P1, mana(&[ManaType::Black, ManaType::Colorless]));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db());
+    if merged {
+        runner
+            .cast(gemrazer)
+            .casting_variant(CastingVariant::Mutate)
+            .alternative_cast(AlternativeCastDecision::Alternative)
+            .target_object(bears)
+            .commit();
+        runner.advance_until_stack_empty();
+        runner
+            .act(GameAction::ChooseMutateMergeSide {
+                side: MergeSide::Bottom,
+            })
+            .expect("Gemrazer merges under the Bears");
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&bears].merged_components,
+            vec![bears, gemrazer]
+        );
+    }
+    runner.cast(murder).target_object(bears).commit();
+    while runner.state().objects[&murder].zone == Zone::Stack {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the dies trigger is on the stack"
+    );
+    (runner, bears, gemrazer, cremate)
+}
+
+#[test]
+fn koh_offers_to_exile_gemrazer_after_cremate_exiles_the_top_card() {
+    let (mut runner, bears, gemrazer, cremate) =
+        murder_bears_watched_by("Koh, the Face Stealer", true);
+    assert_eq!(runner.state().objects[&gemrazer].zone, Zone::Graveyard);
+    cremate_in_response(&mut runner, cremate, bears);
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "Koh's option is offered; got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept Koh's exile");
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+    assert_eq!(runner.state().objects[&gemrazer].zone, Zone::Exile);
+}
+
+#[test]
+fn koh_offers_nothing_after_cremate_exiles_an_unmerged_creature() {
+    let (mut runner, bears, gemrazer, cremate) =
+        murder_bears_watched_by("Koh, the Face Stealer", false);
+    cremate_in_response(&mut runner, cremate, bears);
+    assert!(
+        move_entry(&runner, Zone::Exile).is_some(),
+        "Koh's trigger is still on the stack"
+    );
+    runner.advance_until_stack_empty();
+
+    assert_drained(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&gemrazer].zone, Zone::Hand);
+}
+
+#[test]
+fn kinzu_offers_to_pay_and_exile_gemrazer_after_cremate_exiles_the_top_card() {
+    let (mut runner, bears, gemrazer, cremate) =
+        murder_bears_watched_by("Kinzu of the Bleak Coven", true);
+    let life_before = runner.life(P0);
+    cremate_in_response(&mut runner, cremate, bears);
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "Kinzu's paid option is offered; got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept Kinzu's payment");
+    runner.advance_until_stack_empty();
+    assert_drained(&runner);
+    assert_eq!(runner.life(P0), life_before - 2);
+    assert_eq!(runner.state().objects[&gemrazer].zone, Zone::Exile);
+}

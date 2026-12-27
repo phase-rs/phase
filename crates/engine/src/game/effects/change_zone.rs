@@ -1390,23 +1390,25 @@ pub(crate) fn optional_self_move_is_infeasible(
 /// explicit origin), ceased to exist (CR 111.7), or is an emblem (CR 114.5).
 /// Declining keeps an "If you do" rider (Academy Rector's search) from running:
 /// that clause checks whether the player chose the move (CR 118.12), and an
-/// impossible move can't be chosen (CR 608.2d). So is a referent that became a
-/// new object (CR 400.7). Any other empty binding stays feasible: `resolve` then
-/// reaches its untargeted zone-scan path, which this predicate does not model.
+/// impossible move can't be chosen (CR 608.2d). An empty binding is impossible
+/// only when the referent became a new object (CR 400.7); any other empty
+/// binding stays feasible: `resolve` then reaches its untargeted zone-scan path,
+/// which this predicate does not model.
 pub(crate) fn optional_triggering_source_move_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     origin: Option<Zone>,
 ) -> bool {
-    if event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource) {
-        return true;
-    }
+    // CR 730.3c: a merged permanent's other cards stay movable after its top card
+    // became a new object, so the member list decides before findability does.
     let (members, expected_origin) =
         referent_move_members(state, ability, origin, &TargetFilter::TriggeringSource);
-    !members.is_empty()
-        && members
-            .into_iter()
-            .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
+    if members.is_empty() {
+        return event_referent_unfindable(state, ability, &TargetFilter::TriggeringSource);
+    }
+    members
+        .into_iter()
+        .all(|id| zone_move_member_cannot_move(state, id, expected_origin))
 }
 
 /// CR 400.7: the event names an object for this event-subject filter, and it has
