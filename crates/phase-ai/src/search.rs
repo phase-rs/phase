@@ -1483,7 +1483,7 @@ fn large_board_main_phase_has_no_development_sources(
     ai_player: PlayerId,
 ) -> bool {
     if !has_large_battlefield(state)
-        || state.active_player != ai_player
+        || !engine::game::players::is_turn_player(state, ai_player)
         || !state.stack.is_empty()
         || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
     {
@@ -1723,7 +1723,7 @@ fn large_board_main_phase_fast_action_from_actions(
     };
     if player != ai_player
         || !has_large_battlefield(state)
-        || state.active_player != ai_player
+        || !engine::game::players::is_turn_player(state, ai_player)
         || !state.stack.is_empty()
         || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
     {
@@ -4528,9 +4528,10 @@ impl RootDecisionContext {
             WaitingFor::Priority { player } if player == ai_player
         );
         // CR 503.1 + CR 504.2: the active player receives priority in the upkeep and draw
-        // steps; CR 102.1: the active player is the player whose turn it is.
+        // steps; CR 102.1 + CR 805.4a: the active player is the player whose turn it is, and a
+        // shared team turn is each teammate's.
         if own_priority
-            && state.active_player == ai_player
+            && engine::game::players::is_turn_player(state, ai_player)
             && state.stack.is_empty()
             && matches!(state.phase, Phase::Upkeep | Phase::Draw)
         {
@@ -8256,6 +8257,50 @@ mod tests {
         assert!(
             matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == phantom),
             "the AI teammate must develop on its team's turn, got {action:?}"
+        );
+    }
+
+    /// CR 805.4a: with equal hands and lands, a teammate of the active player
+    /// scores casting and passing on their shared turn as the active player does.
+    #[test]
+    fn ai_teammate_scores_its_teams_turn_like_the_active_player() {
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a13);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in [P0, P1, PlayerId(2), PlayerId(3)] {
+            for _ in 0..4 {
+                scenario.add_real_card(seat, "Island", Zone::Battlefield, &db);
+            }
+            scenario.add_real_card(seat, "Phantom Monster", Zone::Hand, &db);
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        let config = create_config(AiDifficulty::Easy, Platform::Native);
+        let mut scores = |seat: PlayerId| {
+            let state = runner.state_mut();
+            state.priority_player = seat;
+            state.waiting_for = WaitingFor::Priority { player: seat };
+            let scored = score_candidates(state, seat, &config);
+            let of = |matches: fn(&GameAction) -> bool| {
+                scored
+                    .iter()
+                    .find(|(action, _)| matches(action))
+                    .map(|(_, score)| *score)
+                    .expect("both the cast and the pass are scored")
+            };
+            (
+                of(|action| matches!(action, GameAction::CastSpell { .. })),
+                of(|action| matches!(action, GameAction::PassPriority)),
+            )
+        };
+        let (active, teammate) = (scores(P0), scores(P1));
+        assert!(
+            (active.0 - teammate.0).abs() < 1e-6 && (active.1 - teammate.1).abs() < 1e-6,
+            "(cast, pass): active {active:?}, teammate {teammate:?}"
         );
     }
 
