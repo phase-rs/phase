@@ -346,11 +346,23 @@ test("a tapped interior host keeps its attachment control and unlinked end neigh
   await openSmallLane(page, equippedRailBoard(1054, 3, true), 4, "classic");
   const host = page.locator(card(1054));
   const neighbour = page.locator(card(1070));
+  const peeks = host.locator(":scope > [data-attach-peek]");
+  await expect(peeks).toHaveCount(1);
   await expect(host).toHaveAttribute("data-tap-angle", "90");
   await expect(host.locator(":scope > [data-attachment-control]")).toBeInViewport();
   await expect(neighbour.locator("[data-attach-peek], [data-exile-ghost]")).toHaveCount(0);
   await expect(page.locator(docked)).toBeVisible();
   await expectSteady(page, { signal: true });
+  expect((await neighbour.boundingBox())!.x).toBeGreaterThan((await host.boundingBox())!.x);
+
+  await arm(page, card(1070));
+  await host.click();
+  await page.mouse.move(1, 1);
+  await expect(peeks).toHaveCount(3);
+  await expect(peeks.last()).toBeVisible();
+  await expect(host).toHaveAttribute("data-fan-reserve", /^[1-9]\d*$/);
+  await expectSteady(page, { signal: true, keepGutter: true, keepSizes: true });
+  await expect(peeks).toHaveCount(3);
   expect((await neighbour.boundingBox())!.x).toBeGreaterThan((await host.boundingBox())!.x);
 });
 
