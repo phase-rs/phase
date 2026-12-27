@@ -612,7 +612,16 @@ for (const { width, height } of PHONES) {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
         await settled(page);
-        expect(await stolenTaps(page)).toEqual([]);
+        // The approved overlap: an opponent's tab keeps the taps where its 44px area meets its own badge row.
+        expect((await stolenTaps(page)).filter((theft) => !/^View (.+)'s board takes taps from More badges for \1$/.test(theft))).toEqual([]);
+        // The row stays tappable below the overlap.
+        if (scene !== "board") return;
+        for (const row of await page.getByTestId("tab-more-badges").all()) {
+          const box = (await row.boundingBox())!;
+          const x = box.x + box.width / 2;
+          if (x < 0 || x > width) continue;
+          await expect.poll(() => row.evaluate((el, at) => el.contains(document.elementFromPoint(at.x, at.y)), { x, y: box.y + box.height - 2 })).toBe(true);
+        }
       });
     }
 
