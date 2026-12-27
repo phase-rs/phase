@@ -132,6 +132,9 @@ pub(crate) struct PeriodItem {
     /// For an answer: see `EntryKind::Answer::hidden_read`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hidden_read: Option<ObjectId>,
+    /// For an answer: see `EntryKind::Answer::searched_library`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    searched_library: Option<PlayerId>,
 }
 
 impl PeriodItem {
@@ -1149,6 +1152,7 @@ fn period_items(
                     trigger_source: None,
                     top: entry.top.clone(),
                     hidden_read: None,
+                    searched_library: None,
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
@@ -1162,12 +1166,14 @@ fn period_items(
                 ordered,
                 trigger_source,
                 hidden_read,
+                searched_library,
             ) = match &entry.kind {
                 EntryKind::Play { action, .. } => (
                     action,
                     Some((entry.depth, entry.prompt)),
                     None,
                     false,
+                    None,
                     None,
                     None,
                     None,
@@ -1185,6 +1191,7 @@ fn period_items(
                     ordered,
                     trigger_source,
                     hidden_read,
+                    searched_library,
                     ..
                 } => (
                     action,
@@ -1195,6 +1202,7 @@ fn period_items(
                     ordered.clone(),
                     *trigger_source,
                     *hidden_read,
+                    *searched_library,
                 ),
                 EntryKind::Remembered {
                     hidden_read: Some(source),
@@ -1225,6 +1233,7 @@ fn period_items(
                 trigger_source,
                 top: entry.top.clone(),
                 hidden_read,
+                searched_library,
             })
         })
         .collect();
@@ -3023,22 +3032,38 @@ struct SearchWatch {
 }
 
 impl SearchWatch {
-    /// Refuses once the holder's library was searched without a window (a restricted, controlled
-    /// or simultaneous search, or one with no current record), or a window's held shuffle met a
-    /// card of that library shown to a seat.
-    fn observe(&mut self, replay: &GameState, holder: PlayerId) -> Result<(), OfferRefusal> {
+    /// Refuses once the holder's library was searched without a window and the period's recorded
+    /// answer at that search names a card, or a window's held shuffle met a card of that library
+    /// shown to a seat.
+    fn observe(
+        &mut self,
+        replay: &mut GameState,
+        holder: PlayerId,
+        items: &[PeriodItem],
+        done: &[bool],
+    ) -> Result<(), OfferRefusal> {
         let refused = Err(OfferRefusal::UnpredictableOutcome {
             source: OutcomeSource::HiddenCard,
         });
+        let noted = (replay.library_search_memory.as_deref_mut())
+            .is_some_and(|memory| memory.originals.is_some() && memory.unwindowed.remove(&holder));
+        if noted {
+            let recorded = pending_answers(items, done).and_then(|mut pending| {
+                pending.find(|&at| !done[at] && items[at].searched_library == Some(holder))
+            });
+            // CR 732.2a: the holder cannot predict the pool their fixed pick rests on.
+            if recorded.is_some_and(|at| {
+                matches!(&items[at].action, GameAction::SelectCards { cards } if !cards.is_empty())
+            }) {
+                return refused;
+            }
+        }
         let Some(memory) = replay.library_search_memory.as_deref() else {
             return Ok(());
         };
         let Some(originals) = &memory.originals else {
             return Ok(());
         };
-        if memory.unwindowed.contains(&holder) {
-            return refused;
-        }
         if memory.open == Some(holder) {
             self.windowed = true;
         } else if !self.shown && !originals.is_empty() {
@@ -3800,7 +3825,7 @@ fn replay_cycle_judged(
     let mut pushed = 0;
     let mut search_watch = SearchWatch::default();
     for beat in 0.. {
-        search_watch.observe(replay, end.holder)?;
+        search_watch.observe(replay, end.holder, items, done)?;
         if let Some(reveal) = end.reveal.borrow_mut().as_mut() {
             match reveal {
                 Reveal::Watch { hidden, last } => {
@@ -10185,6 +10210,7 @@ mod tests {
             trigger_source: None,
             top: None,
             hidden_read: None,
+            searched_library: None,
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -10292,6 +10318,7 @@ mod tests {
             trigger_source: None,
             top: None,
             hidden_read: None,
+            searched_library: None,
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -10625,6 +10652,7 @@ mod tests {
                 ordered: None,
                 trigger_source: None,
                 hidden_read: None,
+                searched_library: None,
             },
         );
         assert_eq!(
@@ -10837,6 +10865,7 @@ mod tests {
             trigger_source: None,
             top: None,
             hidden_read,
+            searched_library: None,
         };
         let read = |source: ObjectId| StandingRead {
             source,
@@ -12027,6 +12056,7 @@ mod tests {
             trigger_source: None,
             top: None,
             hidden_read: None,
+            searched_library: None,
         };
         assert_eq!(drake, ObjectId(40));
         assert_eq!(item.rebound_id(drake, &replay), drake, "held");
@@ -12066,6 +12096,7 @@ mod tests {
             trigger_source: None,
             top: None,
             hidden_read: None,
+            searched_library: None,
         };
         for (id, minted) in [(drake, false), (ObjectId(41), true), (ObjectId(46), true)] {
             assert_eq!(item.minted_before(id, &replay), minted, "{id:?}");
@@ -12191,6 +12222,7 @@ mod tests {
             trigger_source: None,
             top: top_of_stack(over),
             hidden_read: None,
+            searched_library: None,
         };
         let end = |standing_depth| {
             FrameEnd::of(
@@ -12408,11 +12440,12 @@ mod tests {
             );
         }
 
-        /// CR 701.23i: Scholarship Sponsor's "each player who controls fewer lands than the
-        /// player who controls the most lands searches their library for a number of basic land
-        /// cards less than or equal to the difference, puts those cards onto the battlefield
-        /// tapped, then shuffles." is a simultaneous search, which ends P0's record even when P0
-        /// finds nothing and the library's contents are unchanged.
+        /// Scholarship Sponsor's "each player who controls fewer lands than the player who controls
+        /// the most lands searches their library for a number of basic land cards less than or
+        /// equal to the difference, puts those cards onto the battlefield tapped, then shuffles."
+        /// resolves through the scoped search group, which keeps no record even with one searcher
+        /// (here only P0), so it ends P0's record even when P0 finds nothing and the library's
+        /// contents are unchanged.
         #[test]
         fn a_simultaneous_search_ends_the_searchers_record() {
             let db = shared_card_db();
@@ -12495,8 +12528,53 @@ mod tests {
             }
         }
 
+        /// CR 701.17a + CR 701.24a + CR 732.2a: P0's Icetill Explorer ("Landfall — Whenever a land
+        /// you control enters, mill a card.") or Hedron Crab ("Landfall — Whenever a land you
+        /// control enters, target player mills three cards.") aimed at P0 mills cards of a library
+        /// no player knows the order of, so the period's next recorded Forest pick is refused on
+        /// the hidden card.
+        #[test]
+        fn a_mill_of_the_searched_library_refuses_the_next_recorded_pick() {
+            use crate::analysis::corpus::{
+                scute_coralhelm_board, scute_coralhelm_crab_board, Driven,
+            };
+            let db = shared_card_db();
+            for (label, board) in [
+                (
+                    "icetill",
+                    scute_coralhelm_board(db, &[("Icetill Explorer", P0)]),
+                ),
+                ("crab", scute_coralhelm_crab_board(db)),
+            ] {
+                let (reading, state) = board
+                    .expect("the corpus cards are in the fixture")
+                    .played_to();
+                assert!(
+                    matches!(
+                        reading,
+                        Some(Driven::Refused(OfferRefusal::UnpredictableOutcome {
+                            source: OutcomeSource::HiddenCard,
+                        }))
+                    ),
+                    "{label}: {reading:?}"
+                );
+                let graveyard = |seat: usize| -> Vec<&str> {
+                    (state.players[seat].graveyard.iter())
+                        .map(|id| state.objects[id].name.as_str())
+                        .collect()
+                };
+                assert!(
+                    graveyard(0).contains(&"Forest"),
+                    "{label}: reach guard: P0's library was milled: {:?}",
+                    graveyard(0)
+                );
+                assert!(graveyard(1).is_empty(), "{label}: P1 was not milled");
+            }
+        }
+
         /// CR 401.2 + CR 701.24a: a view's replayed search opens a window on the cards P0's record
-        /// shows, and its shuffle, held, blanks them again and closes the window.
+        /// shows, and its shuffle, held, keeps the order, draws nothing, blanks them again and
+        /// closes the window.
         #[test]
         fn a_views_search_window_shows_the_record_and_its_shuffle_blanks_it_again() {
             let db = shared_card_db();
@@ -12562,16 +12640,47 @@ mod tests {
                 view.library_search_memory.as_deref().unwrap().open,
                 Some(P0)
             );
-            play(
+            let order = view.players[0].library.clone();
+            let word = view.rng.get_word_pos();
+            let mut picked = Vec::new();
+            step(
                 &mut view,
                 P0,
                 GameAction::SelectCards {
                     cards: vec![cards[0]],
                 },
-            );
+                OfferRefusal::UnanswerablePrompt,
+                &mut picked,
+            )
+            .expect("the view takes the pick");
             assert_eq!(view.library_search_memory.as_deref().unwrap().open, None);
             let left = &view.players[0].library;
-            assert_eq!(left.len(), library.len() - 1);
+            assert_eq!(
+                left.iter().copied().collect::<Vec<_>>(),
+                (order.iter().copied())
+                    .filter(|id| *id != cards[0])
+                    .collect::<Vec<_>>(),
+                "the held shuffle keeps the order"
+            );
+            assert_eq!(
+                view.rng.get_word_pos(),
+                word,
+                "the held shuffle draws nothing"
+            );
+            assert_eq!(
+                (picked.iter())
+                    .filter(|event| matches!(
+                        event,
+                        GameEvent::PlayerPerformedAction {
+                            player_id: P0,
+                            action: crate::types::events::PlayerActionKind::ShuffledLibrary,
+                            ..
+                        }
+                    ))
+                    .count(),
+                1,
+                "the held shuffle is still one shuffle"
+            );
             assert!(
                 left.iter()
                     .all(|id| view.objects[id].name == HIDDEN_CARD_NAME),

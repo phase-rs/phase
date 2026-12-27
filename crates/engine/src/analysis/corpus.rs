@@ -531,6 +531,30 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_mindcensor),
         },
         ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the searched library milled by Icetill Explorer",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Icetill Explorer",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_icetill),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the searched library milled by its own Hedron Crab",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+                "Hedron Crab",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: rules_refusal(HIDDEN_CARD, drive_scute_coralhelm_crab),
+        },
+        ComboRow {
             name: "Worldgorger Dragon + Animate Dead",
             cards: &["Worldgorger Dragon", "Animate Dead"],
             family: ResourceFamily::Engine,
@@ -4981,6 +5005,35 @@ fn drive_scute_coralhelm_mindcensor(db: &CardDatabase) -> Option<Driven> {
     scute_coralhelm_board(db, &[("Aven Mindcensor", P1)])?.played()
 }
 
+/// [`drive_scute_coralhelm`] with P0's Icetill Explorer: "Landfall — Whenever a land you control
+/// enters, mill a card." (CR 701.17a).
+fn drive_scute_coralhelm_icetill(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board(db, &[("Icetill Explorer", P0)])?.played()
+}
+
+fn drive_scute_coralhelm_crab(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_crab_board(db)?.played()
+}
+
+/// [`scute_coralhelm_board`] with P0's Hedron Crab, its "Landfall — Whenever a land you control
+/// enters, target player mills three cards." aimed at P0.
+pub(crate) fn scute_coralhelm_crab_board(db: &CardDatabase) -> Option<Board> {
+    let mut board = scute_coralhelm_board(db, &[("Hedron Crab", P0)])?;
+    board.score = |s, a| match a {
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(player)),
+        } => {
+            if *player == P0 {
+                1
+            } else {
+                -1
+            }
+        }
+        _ => scute_coralhelm_score(s, a),
+    };
+    Some(board)
+}
+
 /// [`drive_scute_coralhelm`]'s board with `extra` on the battlefield, each under its seat.
 pub(crate) fn scute_coralhelm_board(
     db: &CardDatabase,
@@ -5010,32 +5063,36 @@ pub(crate) fn scute_coralhelm_board(
                 .then(|| ab(s, "Wight of the Reliquary", nonmana))
                 .flatten()
         },
-        score: |s, a| match a {
-            GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
-            GameAction::ChooseBranch { index } => i32::from(*index == 1),
-            GameAction::SelectCards { cards }
-                if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
-            {
-                cards
-                    .iter()
-                    .map(|id| {
-                        if s.objects[id].is_token {
-                            3
-                        } else if s.objects[id].name == "Grizzly Bears" {
-                            2
-                        } else {
-                            -5
-                        }
-                    })
-                    .sum()
-            }
-            _ => {
-                names_card(s, a, "Wight of the Reliquary") * 3
-                    + names_card(s, a, "Forest")
-                    + accepts(a)
-            }
-        },
+        score: scute_coralhelm_score,
     })
+}
+
+/// [`scute_coralhelm_board`]'s answers: Retreat to Coralhelm untaps the Wight, the Wight's cost
+/// sacrifices a token first, and its search finds a Forest.
+fn scute_coralhelm_score(s: &GameState, a: &GameAction) -> i32 {
+    match a {
+        GameAction::SelectModes { indices } => i32::from(indices.as_slice() == [0]),
+        GameAction::ChooseBranch { index } => i32::from(*index == 1),
+        GameAction::SelectCards { cards }
+            if matches!(s.waiting_for, WaitingFor::PayCost { .. }) =>
+        {
+            cards
+                .iter()
+                .map(|id| {
+                    if s.objects[id].is_token {
+                        3
+                    } else if s.objects[id].name == "Grizzly Bears" {
+                        2
+                    } else {
+                        -5
+                    }
+                })
+                .sum()
+        }
+        _ => {
+            names_card(s, a, "Wight of the Reliquary") * 3 + names_card(s, a, "Forest") + accepts(a)
+        }
+    }
 }
 
 /// Animate Dead returning Worldgorger Dragon, whose "When this creature enters, exile all other

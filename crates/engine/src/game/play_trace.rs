@@ -383,6 +383,8 @@ pub enum EntryKind {
         /// answer named or moved a card that resolution had moved out of a zone hiding it from the
         /// answer's seat.
         hidden_read: Option<crate::types::identifiers::ObjectId>,
+        /// CR 701.23a: for an answer at a library search, the owner of the library searched.
+        searched_library: Option<PlayerId>,
     },
     /// CR 603.5: an optional answer a stored preference gave, which a replay answers again from
     /// the same store.
@@ -1720,6 +1722,14 @@ pub(crate) fn begin_action(
                     _ => None,
                 };
                 let asking = asking_node(state, at);
+                let searched_library = match &state.waiting_for {
+                    WaitingFor::SearchChoice {
+                        player,
+                        library_owner,
+                        ..
+                    } => Some(library_owner.unwrap_or(*player)),
+                    _ => None,
+                };
                 // CR 608.2d: an answer that names a drawn card acted on it; any other waits for
                 // what the action moves.
                 let drawn = drawn_into_view(state, seat);
@@ -1751,6 +1761,7 @@ pub(crate) fn begin_action(
                         ordered,
                         trigger_source,
                         hidden_read,
+                        searched_library,
                     },
                     depth,
                     prompt,
@@ -3698,6 +3709,7 @@ mod tests {
             ordered: None,
             trigger_source: None,
             hidden_read: None,
+            searched_library: None,
         };
         let span = |kinds: Vec<EntryKind>| {
             let mut trace = PlayTrace::new(WindowKey::of(&state));

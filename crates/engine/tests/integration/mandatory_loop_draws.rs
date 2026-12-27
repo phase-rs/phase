@@ -177,6 +177,8 @@ struct Board {
     first: Option<&'static str>,
     /// Wood Elves on P0's battlefield, and this many Swamps, no Forest, in P0's library.
     wood_elves: Option<usize>,
+    /// This player answers each of their library searches by finding no card.
+    finds_nothing: Option<PlayerId>,
     /// Impact Tremors on P0's battlefield.
     tremors: bool,
     /// The affected player remembers the first replacement order asked, in prompt order.
@@ -749,6 +751,10 @@ fn drive_built(
                 .into_iter()
                 .next()
                 .expect("the trigger has a target"),
+            // CR 701.23b: a search for cards of a stated quality need not find any.
+            WaitingFor::SearchChoice { player, .. } if board.finds_nothing == Some(*player) => {
+                GameAction::SelectCards { cards: vec![] }
+            }
             other => {
                 terminal = Terminal::OtherPrompt(format!("{other:?}"));
                 break;
@@ -860,6 +866,7 @@ const PLAIN: Board = Board {
     p0_bears: 0,
     first: None,
     wood_elves: None,
+    finds_nothing: None,
     tremors: false,
     remember_order: false,
     dee_kay: None,
@@ -4238,11 +4245,18 @@ fn a_proposal_without_end_is_published_and_answered_through_the_interaction() {
 /// its cards, so every order continues and the loop is a draw; Off runs on.
 #[test]
 fn a_shuffle_buried_under_animate_deads_trigger_is_a_draw() {
-    let board = Board {
-        wood_elves: Some(10),
-        first: Some("Animate Dead"),
-        ..PLAIN
-    };
+    a_buried_shuffle_is_a_draw(BURIED_WOOD_ELVES);
+}
+
+const BURIED_WOOD_ELVES: Board = Board {
+    wood_elves: Some(10),
+    first: Some("Animate Dead"),
+    ..PLAIN
+};
+
+/// Asserts every drive at `board`, with Wood Elves' trigger buried under Animate Dead's, draws the
+/// game, and that Off runs on.
+fn a_buried_shuffle_is_a_draw(board: Board) {
     for drive in EVERY_DRIVE {
         let Some(run) = run(board, LoopDetectionMode::Interactive, drive, 40) else {
             return;
@@ -4261,10 +4275,95 @@ fn a_shuffle_buried_under_animate_deads_trigger_is_a_draw() {
     }
 }
 
+/// CR 701.23f + CR 104.4b: under P1's Aven Mindcensor ("If an opponent would search a library,
+/// that player searches the top four cards of that library instead.") Wood Elves' search reads
+/// four Swamps, which hold no Forest, so every order still continues and the loop is a draw.
+#[test]
+fn a_buried_shuffle_under_aven_mindcensor_is_a_draw() {
+    a_buried_shuffle_is_a_draw(Board {
+        p1_cards: &["Aven Mindcensor"],
+        ..BURIED_WOOD_ELVES
+    });
+}
+
+/// CR 723.5 + CR 104.4b: under P1's Opposition Agent ("You control your opponents while they're
+/// searching their libraries.") P1 makes Wood Elves' search's decisions over a library of Swamps,
+/// which holds no Forest to find, so every order still continues and the loop is a draw.
+#[test]
+fn a_buried_shuffle_under_opposition_agent_is_a_draw() {
+    a_buried_shuffle_is_a_draw(Board {
+        p1_cards: &["Opposition Agent"],
+        ..BURIED_WOOD_ELVES
+    });
+}
+
 const WOOD_ELVES: Board = Board {
     wood_elves: Some(10),
     ..PLAIN
 };
+
+/// CR 701.23f + CR 732.2a: Wood Elves' search under P1's Aven Mindcensor ("If an opponent would
+/// search a library, that player searches the top four cards of that library instead.") records
+/// no answer, so the shortcut fixes no pick and the shuffle is still offered.
+#[test]
+fn a_shuffle_under_aven_mindcensor_is_offered() {
+    a_shuffle_is_offered(Board {
+        p1_cards: &["Aven Mindcensor"],
+        ..WOOD_ELVES
+    });
+}
+
+/// CR 723.5 + CR 732.2a: Wood Elves' search under P1's Opposition Agent ("You control your
+/// opponents while they're searching their libraries.") records no answer, so the shortcut fixes
+/// no pick and the shuffle is still offered.
+#[test]
+fn a_shuffle_under_opposition_agent_is_offered() {
+    a_shuffle_is_offered(Board {
+        p1_cards: &["Opposition Agent"],
+        ..WOOD_ELVES
+    });
+}
+
+/// CR 701.23b + CR 732.2a: P0's Scholarship Sponsor ("When this creature enters, each player who
+/// controls fewer lands than the player who controls the most lands searches their library for a
+/// number of basic land cards less than or equal to the difference, puts those cards onto the
+/// battlefield tapped, then shuffles.") returns with the loop, and P0's recorded answer finds no
+/// card, so the shortcut fixes no pick in P0's library and the loop is offered.
+#[test]
+fn a_recorded_empty_find_is_offered() {
+    let board = Board {
+        p0_cards: &["Scholarship Sponsor"],
+        p1_cards: &["Swamp", "Swamp", "Swamp"],
+        finds_nothing: Some(P0),
+        ..PLAIN
+    };
+    for drive in EVERY_DRIVE {
+        let mut scoped_searches = 0;
+        let Some(run) = run_observed(board, LoopDetectionMode::Interactive, drive, 40, |state| {
+            if matches!(
+                state.waiting_for,
+                WaitingFor::SearchChoice { player: P0, .. }
+            ) && state.pending_scoped_library_search.is_some()
+            {
+                scoped_searches += 1;
+            }
+        }) else {
+            return;
+        };
+        assert!(
+            scoped_searches >= 1,
+            "{drive:?}: reach: P0 answered Scholarship Sponsor's scoped search"
+        );
+        assert_eq!(
+            run.terminal,
+            Terminal::Offer {
+                predicted_winner: None,
+                mandatory: false
+            },
+            "{drive:?}"
+        );
+    }
+}
 
 /// Terramorphic Expanse ("{T}, Sacrifice this land: Search your library for a basic land card, put
 /// it onto the battlefield tapped, then shuffle."), held from the start, so P1 has a game choice
