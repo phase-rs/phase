@@ -933,6 +933,25 @@ pub fn parse_target_with_ctx<'a>(text: &'a str, ctx: &mut ParseContext) -> (Targ
     (filter, rest)
 }
 
+/// CR 115.1 + CR 115.4: a declaration that is not itself a damage instruction
+/// must spell the "any target" domain out, because bare `Any` there means "no
+/// target".
+pub(crate) fn parse_chosen_target_with_ctx<'a>(
+    text: &'a str,
+    ctx: &mut ParseContext,
+) -> (TargetFilter, &'a str) {
+    let (filter, rest) = parse_target_with_ctx(text, ctx);
+    let lower = text.to_lowercase();
+    let printed_any_target = nom_on_lower(text, &lower, |input| {
+        value((), tag::<_, _, OracleError<'_>>("any target")).parse(input)
+    })
+    .is_some();
+    if filter == TargetFilter::Any && printed_any_target {
+        return (any_target_population(vec![]), rest);
+    }
+    (filter, rest)
+}
+
 /// CR 201.2 + CR 115.1: "target <type> not named <card name>" restricts the
 /// target slot by name ("target nonland permanent not named Detention Sphere",
 /// "target permanent not named Clever Conjurer"). It names a card, not the
@@ -5159,10 +5178,7 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Ok((rest, prop)) = parse_same_name_suffix(&lower[pos..]) {
-        properties.push(prop);
-        pos = lower.len() - rest.len();
-    }
+    pos = fold_same_name_suffix(&lower, pos, &mut properties);
 
     if controller.is_none()
         && !properties
@@ -5435,6 +5451,19 @@ fn parse_type_phrase_folding_unbound<'a>(
         &mut controller,
         provenance_time,
     );
+
+    // CR 201.2 + CR 400.1: the same-name suffix may also follow the zone phrase
+    // ("land on the battlefield with the same name as the exiled card").
+    if !properties.iter().any(|prop| {
+        matches!(
+            prop,
+            FilterProp::SameName
+                | FilterProp::SameNameAsParentTarget
+                | FilterProp::SameNameAsExiledBySource
+        )
+    }) {
+        pos = fold_same_name_suffix(&lower, pos, &mut properties);
+    }
 
     // Check "of the chosen type" / "of that type" suffix (Cavern of Souls,
     // Metallic Mimic; Selfless Safewright). CR 205.3m + CR 608.2c: "of that
@@ -10589,6 +10618,9 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
 ///     Pulse, the Echoing cycle, Bile Blight, Homing Lightning, Detention Sphere.
 ///     Without it the secondary mass effect drops the name constraint and
 ///     degrades into an unconditional board wipe.
+///   * "the exiled card" / "a card exiled with ~" / "a card exiled with this
+///     <type>" → the names of the source's linked exile
+///     (`FilterProp::SameNameAsExiledBySource`, CR 607.1 + CR 607.2a + CR 201.2a).
 pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = (multispace0, tag("with the same name as ")).parse(input)?;
     alt((
@@ -10601,8 +10633,40 @@ pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp
             FilterProp::SameNameAsParentTarget,
             (tag("that "), parse_same_name_referent_noun),
         ),
+        value(
+            FilterProp::SameNameAsExiledBySource,
+            terminated(
+                alt((
+                    value((), tag("the exiled card")),
+                    value(
+                        (),
+                        (
+                            tag("a card exiled with "),
+                            alt((
+                                value((), tag("~")),
+                                value((), (tag("this "), parse_same_name_referent_noun)),
+                            )),
+                        ),
+                    ),
+                )),
+                // "the exiled cards" is a different, plural referent.
+                not(satisfy(|c: char| c.is_alphanumeric())),
+            ),
+        ),
     ))
     .parse(rest)
+}
+
+/// CR 201.2: consume a same-name suffix at `lower[pos..]` into `properties`,
+/// returning the position after it (`pos` unchanged when there is none).
+fn fold_same_name_suffix(lower: &str, pos: usize, properties: &mut Vec<FilterProp>) -> usize {
+    match parse_same_name_suffix(&lower[pos..]) {
+        Ok((rest, prop)) => {
+            properties.push(prop);
+            lower.len() - rest.len()
+        }
+        Err(_) => pos,
+    }
 }
 
 /// CR 205: The permanent-type noun naming the "same name" referent ("that
@@ -13125,20 +13189,21 @@ fn parse_any_target<'a>(text: &'a str, lower: &str) -> Option<(TargetFilter, &'a
         Ok((rest, parse_that_isnt_subtype_suffix(rest)))
     })?;
     if let Some((negated_types, consumed)) = negated_suffix {
-        // CR 115.4 + CR 205.3: spell "any target" out as a player or a
-        // creature, planeswalker or battle, and exclude the subtype from the
-        // permanents only; a player has no subtypes, so every player stays
-        // legal.
-        let mut permanent = TypedFilter::any_target_permanent();
-        permanent.type_filters.extend(negated_types);
-        return Some((
-            TargetFilter::Or {
-                filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
-            },
-            &rest[consumed..],
-        ));
+        return Some((any_target_population(negated_types), &rest[consumed..]));
     }
     Some((TargetFilter::Any, rest))
+}
+
+/// CR 115.4: "any target" spelled out as a player or a creature, planeswalker
+/// or battle.
+fn any_target_population(excluded: Vec<TypeFilter>) -> TargetFilter {
+    // CR 205.3: a subtype exclusion applies to the permanents only; a player
+    // has no subtypes, so every player stays legal.
+    let mut permanent = TypedFilter::any_target_permanent();
+    permanent.type_filters.extend(excluded);
+    TargetFilter::Or {
+        filters: vec![TargetFilter::Player, TargetFilter::Typed(permanent)],
+    }
 }
 
 /// One "[a/an] <Subtype>" leg of a relative-clause subtype list. Returns the
@@ -16474,6 +16539,55 @@ mod tests {
         // Period still ends the name.
         let (name, _) = named_of("a creature named Storm Crow.");
         assert_eq!(name, "Storm Crow");
+    }
+
+    /// CR 607.2a: both printed forms of the linked-exile referent; the plural
+    /// "the exiled cards" is a different referent.
+    #[test]
+    fn same_name_suffix_reads_linked_exile_referent() {
+        for referent in [
+            "the exiled card",
+            "a card exiled with ~",
+            "a card exiled with this creature",
+        ] {
+            let text = format!("with the same name as {referent}");
+            assert_eq!(
+                parse_same_name_suffix(&text).ok(),
+                Some(("", FilterProp::SameNameAsExiledBySource)),
+                "{text}"
+            );
+        }
+        assert!(parse_same_name_suffix("with the same name as the exiled cards").is_err());
+    }
+
+    /// CR 201.2 + CR 400.1: the same-name suffix is read after a zone phrase too.
+    #[test]
+    fn same_name_suffix_follows_a_zone_phrase() {
+        for (referent, expected) in [
+            ("the exiled card", FilterProp::SameNameAsExiledBySource),
+            ("that card", FilterProp::SameNameAsParentTarget),
+            ("~", FilterProp::SameName),
+        ] {
+            let text = format!("land on the battlefield with the same name as {referent}");
+            let (filter, rest) = parse_type_phrase_folding(&text);
+            assert_eq!(rest, "", "{text}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("{text}: expected a typed filter, got {filter:?}");
+            };
+            assert_eq!(typed.type_filters, vec![TypeFilter::Land], "{text}");
+            assert!(
+                typed.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Battlefield
+                }),
+                "{text}: {:?}",
+                typed.properties
+            );
+            assert!(
+                typed.properties.contains(&expected),
+                "{text}: {:?}",
+                typed.properties
+            );
+        }
     }
 
     /// CR 201.2 + CR 400.1: A locative "in <zone>" / "on the battlefield" count

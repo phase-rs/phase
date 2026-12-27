@@ -12366,6 +12366,13 @@ pub fn filter_binds_target_player(filter: &TargetFilter, axis: PlayerBindingAxis
 /// are determined, not chosen; a player-only recipient ("an opponent", "a
 /// player") names no object population and keeps its existing reading; and a
 /// filter that matches everything ("any target") is announced as a target.
+/// One union names a determined player and still describes a choice: "that
+/// player or a planeswalker that player controls". Every object leg is then
+/// controlled by that same player, so the legs are a described set the
+/// controller chooses from (CR 608.2d). "That player or planeswalker" scopes no
+/// planeswalker to the player: it refers back to one earlier target (CR 608.2c)
+/// and stays out.
+///
 /// The parser (the timing) and the resolver (the prompt) both ask this one
 /// question, so a recipient the parser times for resolution is exactly one the
 /// resolver offers a choice for.
@@ -12378,12 +12385,22 @@ pub fn names_resolution_chosen_recipient(target: &TargetFilter) -> bool {
     }
     match target {
         TargetFilter::Or { filters } => {
+            let bound = filters
+                .iter()
+                .find_map(TargetFilter::bound_player_controller_ref);
             filters
                 .iter()
-                .all(|leg| leg.denotes_battlefield_objects() || matches!(leg, TargetFilter::Player))
-                && filters
-                    .iter()
-                    .any(TargetFilter::denotes_battlefield_objects)
+                .any(TargetFilter::denotes_battlefield_objects)
+                && filters.iter().all(|leg| match &bound {
+                    None => {
+                        leg.denotes_battlefield_objects() || matches!(leg, TargetFilter::Player)
+                    }
+                    Some(player) if leg.denotes_battlefield_objects() => matches!(
+                        leg,
+                        TargetFilter::Typed(typed) if typed.controller.as_ref() == Some(player)
+                    ),
+                    Some(player) => leg.bound_player_controller_ref().as_ref() == Some(player),
+                })
         }
         leaf => leaf.denotes_battlefield_objects(),
     }
@@ -25201,9 +25218,10 @@ pub enum PerpetualModification {
     /// so only `Fixed` may ever persist in `perpetual_mods`.
     ///
     /// The leading "perpetually" scopes over a compound verb phrase, so the
-    /// mixed "[subject] perpetually gets +N/+M and gains [keyword(s)]" shape
-    /// (Jaheira, Stirring Harper's boon; By Elspeth's Command) carries its
-    /// keywords here, mirroring `Become`'s combined P/T + keywords payload —
+    /// mixed shape carries its keywords here in either printed order, "gets
+    /// +N/+M and gains [keyword(s)]" (Jaheira, Stirring Harper's boon; By
+    /// Elspeth's Command) or "gains [keyword(s)] and gets +X/+X" (Dina, Flesh
+    /// Sower), mirroring `Become`'s combined P/T + keywords payload —
     /// one application, one recording, no sibling variant. Empty (and off the
     /// wire) for every pure-P/T edit.
     ///
@@ -34079,6 +34097,21 @@ impl TargetFilter {
         }
     }
 
+    /// CR 608.2c + CR 701.21a: the parent-object leg of a filter that names one
+    /// already-bound object, alone or conjoined with the player who acts on it.
+    pub fn parent_object_reference(&self) -> Option<&TargetFilter> {
+        fn is_leg(filter: &TargetFilter) -> bool {
+            matches!(
+                filter,
+                TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. }
+            )
+        }
+        match self {
+            TargetFilter::And { filters } => filters.iter().find(|leg| is_leg(leg)),
+            filter => is_leg(filter).then_some(filter),
+        }
+    }
+
     /// CR 109.4: the controller relation this filter names, reading the first `Typed`
     /// operand through `And` / `Or` / `Not`.
     pub fn controller_scope(&self) -> Option<ControllerRef> {
@@ -35050,6 +35083,20 @@ impl TargetFilter {
                 TargetFilter::Not { filter } => filter.denotes_battlefield_objects(),
                 _ => false,
             }
+    }
+
+    /// CR 608.2c: The `ControllerRef` naming the same single, already-determined
+    /// player as this player-only filter, so that "that player" inside a later
+    /// phrase ("a planeswalker that player controls") binds to the player this
+    /// filter names. `None` for every other filter, announced targets included:
+    /// an inherited target list already binds those.
+    pub fn bound_player_controller_ref(&self) -> Option<ControllerRef> {
+        match self {
+            TargetFilter::TriggeringPlayer => Some(ControllerRef::TriggeringPlayer),
+            other => other
+                .chosen_player_index()
+                .map(|index| ControllerRef::ChosenPlayer { index }),
+        }
     }
 
     /// CR 608.2c + CR 109.4: If this filter is a player-only reference to the
@@ -50283,6 +50330,10 @@ pub struct CopiableValues {
     pub card_types: CardType,
     pub power: Option<i32>,
     pub toughness: Option<i32>,
+    /// Digital-only Alchemy (no CR entry): `power` and `toughness` without the
+    /// perpetual bonus baked into them. `None` when none is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perpetual_base_pt: Option<(i32, i32)>,
     pub loyalty: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printed_loyalty: Option<PrintedLoyalty>,
