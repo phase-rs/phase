@@ -15053,8 +15053,9 @@ impl CastPaymentMode {
 ///
 /// - `None`: no detour ran (direct path; `activation_cost`, if any, is the full
 ///   cost handled by the standard payment fall-through).
-/// - `XMana`: the `{X}`-mana detour (`extract_x_mana_cost`) ran first; the
-///   residual is the non-self DISCARD tail still outstanding after mana payment.
+/// - `XMana`: X was announced and the mana leg is paid first; the residual is
+///   the non-mana tail still outstanding after mana payment (a non-self discard,
+///   exact-count sacrifices, exiles from the graveyard, an announced tap count).
 /// - `ManaLeg`: the non-X mana-leg detour ran first (CR 601.2g window opened on
 ///   the intact board); the residual is a non-self battlefield-removal tail
 ///   (Sacrifice / battlefield Exile / ReturnToHand) still outstanding after
@@ -38688,6 +38689,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
+    ($view:ident, $live:ident, exile_window_memo) => {};
     ($view:ident, $live:ident, cached_attack_target_support) => {};
     ($view:ident, $live:ident, replacement_destructions) => {};
     ($view:ident, $live:ident, detached_staged_entry) => {};
@@ -38967,6 +38969,10 @@ declare_game_state! {
     /// every continuation and trigger journal authoritative.
     #[serde(skip)]
     pub(crate) pre_entry_board_cache: crate::game::pre_entry_view::PreEntryBoardCache,
+    /// CR 601.2b: the X ranges already searched for, checked against the board that asks.
+    /// Never serialized or compared.
+    #[serde(skip)]
+    pub(crate) exile_window_memo: crate::game::exile_window_memo::ExileWindowMemo,
     /// CR 111.1 + CR 603.6a: the tokens the copy-token resolution being drained
     /// inline has already created, which enter in one event with the token it is
     /// creating now (`token_copy::publish_committed_copy_tokens`). `None` outside
@@ -53025,6 +53031,7 @@ impl GameState {
             active_simultaneous_entrants: Vec::new(),
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
+            exile_window_memo: Default::default(),
             cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
@@ -57951,6 +57958,7 @@ impl GameState {
             active_simultaneous_entrants: _,
             active_departure_combat: _,
             pre_entry_board_cache: _,
+            exile_window_memo: _,
             cached_attack_target_support: _,
             active_copy_token_resolution_tokens: _,
             active_casting_permission_index: _,
@@ -59406,6 +59414,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         active_simultaneous_entrants: _,
         active_departure_combat: _,
         pre_entry_board_cache: _,
+        exile_window_memo: _,
         cached_attack_target_support: _,
         active_copy_token_resolution_tokens: _,
         active_casting_permission_index: _,
