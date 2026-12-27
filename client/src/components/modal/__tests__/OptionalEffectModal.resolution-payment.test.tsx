@@ -48,13 +48,24 @@ function check(title: string, yes: string, no: string) {
   expect(document.querySelector("mark")).toBeNull();
 }
 
-it.each(["Dawn", "Theory", "Vault", "Tithe", "Purifier", "Extort", "Parasite", "Delegated"] as const)(
-  "renders the captured %s offer and dispatches only the selected answer", name => {
+it.each([
+  ["Dawn", "Pay {2} to draw a card", "Don't pay"],
+  ["Theory", "Pay {2} to draw a card", "Don't pay"],
+  ["Purifier", "Pay {2} to draw a card", "Don't pay"],
+  ["Initiate", "Pay {1} to gain 1 life", "Don't pay"],
+  ["Vault", "Pay {4} to untap Mana Vault", "Don't pay"],
+  ["Brigid", "Pay {G} to transform Brigid, Clachan's Heart", "Don't pay"],
+  ["Tithe", "Pay {2}", "Let Alex create a Treasure token"],
+  ["TitheLocal", "Pay {2}", "Let Jordan create a Treasure token"],
+  ["DelegatedTithe", "Have Jordan pay {2}", "Create a Treasure token"],
+  ["Guest", "Have Alex pay {2} to draw a card", "Have Alex decline"],
+  ["Delegated", "Have Jordan pay {2} to draw a card", "Have Jordan decline"],
+  ["Extort", "Pay {W/B}", "Don't pay"],
+  ["Parasite", "Pay {W/B}", "Don't pay"],
+] as const)(
+  "renders the captured %s offer and dispatches only the selected answer", (name, pay, decline) => {
     useMultiplayerStore.setState({ playerNames: new Map([[0, "Alex"], [1, "Jordan"]]) });
     const frame = paymentFrame(name);
-    const cost = name === "Vault" ? "{4}" : ["Extort", "Parasite"].includes(name) ? "{W/B}" : "{2}";
-    const pay = name === "Delegated" ? "Have Jordan pay " + cost : "Pay " + cost;
-    const decline = name === "Delegated" ? "Have Jordan decline" : "Don't pay";
     for (const accept of [true, false]) {
       render(prompt(frame));
       check(pay + "?", pay, decline);
@@ -134,7 +145,7 @@ const literalName = "Alex {9}\u202e";
 it.each([literalName, "Al\u001fex", "\uE001Al\uE000ex\uE001"])("keeps the delegated payer literal and renders only the price as mana: %j", name => {
   useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
   render(prompt(paymentFrame("Delegated")));
-  const pay = `Have ${name} pay {2}`;
+  const pay = `Have ${name} pay {2} to draw a card`;
   for (const [element, sentence] of [
     [screen.getByRole("heading", { level: 2 }), `${pay}?`],
     [document.querySelector('[aria-current="step"]')!, `${pay}?`],
@@ -147,12 +158,17 @@ it.each([literalName, "Al\u001fex", "\uE001Al\uE000ex\uE001"])("keeps the delega
   const decline = action(`Have ${name} decline`);
   expectIsolatedName(decline, name);
   expect(decline.querySelector("img")).toBeNull();
+  cleanup();
+  render(prompt(paymentFrame("TitheLocal")));
+  const treasure = action(`Let ${name} create a Treasure token`);
+  expectIsolatedName(treasure, name);
+  expect(treasure.querySelector("img")).toBeNull();
 });
 
 it.each(["", "  ", "\u200b", "\u2060\u202e", "\u3164", "\u200b".repeat(64) + "Alex", 42])("names the seat when the payer's name shows nothing: %j", name => {
   useMultiplayerStore.setState({ playerNames: new Map([[1, name as string]]) });
   render(prompt(paymentFrame("Delegated")));
-  check("Have Seat 2 pay {2}?", "Have Seat 2 pay {2}", "Have Seat 2 decline");
+  check("Have Seat 2 pay {2} to draw a card?", "Have Seat 2 pay {2} to draw a card", "Have Seat 2 decline");
 });
 
 it.each(["ShuffleLibrary", "DrawCards"] as const)("keeps the player literal in %s", type => {
@@ -219,7 +235,7 @@ it.each(["a".repeat(257), "é".repeat(129)])("keeps the independent identity for
     promptIdentity={identity} dispatch={dispatch} />;
   view.interaction_id = id.slice(1) as ChoicePresentation["interaction_id"];
   const { rerender } = render(modal("first"));
-  action("Pay {2}");
+  action("Pay {2} to draw a card");
   view.interaction_id = id as ChoicePresentation["interaction_id"];
   rerender(modal("first"));
   action("Yes");
@@ -265,7 +281,7 @@ it("drops all typed context on each independent wire mismatch", () => {
   const { rerender } = render(prompt(good));
   const mutations: ((f: Frame) => void)[] = [
     ...["source", "default_answer", "question", "outcomes", "trigger_events", "later_steps", "done_steps"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view, k); }),
-    ...["cost", "description", "payer"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view.question, k); }),
+    ...["cost", "description", "payer", "consequence"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view.question, k); }),
     ...["remembered_label", "answer", "label"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view.outcomes[0], k); }),
     ...[{}, { generic: -1 }, { generic: 0.5 }, { generic: 2 ** 32 }, { shards: ["X"] }, { shards: ["Blue", "?"] },
       { type: "NoCost" }, { other: 1 }].map(patch => (f: Frame) => {
@@ -279,11 +295,15 @@ it("drops all typed context on each independent wire mismatch", () => {
     f => Object.assign(f.view.question, { payer: { type: "You", id: 0 } }),
     f => Object.assign(f.view.question, { description: "stale" }),
     f => Object.assign(f.view.question, { description: " " }),
+    f => Object.assign(f.view.question, { consequence: undefined }),
     f => Object.assign(f.view.question, { consequence: {} }),
     f => Object.assign(f.view, { rules_text: { before: "", highlighted: "stale", after: "" } }),
     f => Object.assign(f.view, { source: { name: "bad", object_id: 999 } }),
     f => Object.assign(f.view, { interaction_id: 7 }),
     f => Object.assign(f.view, { trigger_events: [{ label: 2 }] }),
+    f => Object.assign(f.view, { trigger_events: [{ label: "Draw", player: 256 }] }),
+    f => { f.wait.data.player = 256; },
+    f => { f.wait.data.may_trigger_key!.player = 256; },
     f => Object.assign(f.view, { later_steps: [{}] }),
     f => Object.assign(f.view, { done_steps: [{}] }),
     f => { f.view.default_answer = { type: "Accept" }; },
@@ -309,8 +329,85 @@ it("drops all typed context on each independent wire mismatch", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: true } });
     dispatch.mockClear();
     rerender(prompt(good));
-    check("Pay {2}?", "Pay {2}", "Don't pay");
+    check("Pay {2} to draw a card?", "Pay {2} to draw a card", "Don't pay");
   }
+});
+
+function consequence(frame: Frame) {
+  const q = frame.view.question;
+  if (q.type !== "PayResolutionMana" || !q.consequence) throw Error("expected named payment");
+  return q.consequence;
+}
+
+it.each(["Dawn", "Delegated", "Initiate", "Brigid", "Vault", "TitheLocal"] as const)(
+  "discards malformed %s consequences and recovers", name => {
+    const good = paymentFrame(name);
+    const { instruction, answer } = consequence(good);
+    const { rerender } = render(prompt(good));
+    const title = words(screen.getByRole("heading", { level: 2 }));
+    const edits: ((f: Frame) => void)[] = [
+      f => Object.assign(consequence(f), { extra: true }),
+      f => Reflect.deleteProperty(consequence(f), "instruction"),
+      f => Object.assign(consequence(f).answer, { extra: true }),
+      f => Object.assign(consequence(f).answer, { type: "Maybe" }),
+      f => Object.assign(consequence(f).answer, { type: answer.type === "Accept" ? "Decline" : "Accept" }),
+      f => Object.assign(consequence(f).instruction, { extra: true }),
+      f => Object.assign(consequence(f).instruction, { type: "Unknown" }),
+    ];
+    if ("player" in instruction) {
+      const patch = (player: unknown) => (f: Frame) => Object.assign(consequence(f).instruction, { player });
+      edits.push(patch(null), patch({ type: "Unknown" }), patch({ ...instruction.player, extra: 1 }),
+        patch({ type: "Player", id: -1 }), patch({ type: "Player", id: 256 }), patch({ type: "Player" }));
+      if (instruction.type === "CreateToken") {
+        edits.push(f => Object.assign(consequence(f).instruction, { kind: "Gold" }));
+      } else {
+        edits.push(patch({ type: "Player", id: 0 }));
+      }
+      const key = instruction.type === "GainLife" ? "amount" : "count";
+      for (const value of [0, -1, 0.5, 2 ** 31, 2 ** 53, "1", null]) {
+        edits.push(f => Object.assign(consequence(f).instruction, { [key]: value }));
+      }
+      const unlinked = structuredClone(good);
+      unlinked.view.source = null;
+      rerender(prompt(unlinked));
+      expect(words(screen.getByRole("heading", { level: 2 }))).toBe(title);
+      if (name === "TitheLocal") action("Let Seat 2 create a Treasure token");
+    } else {
+      edits.push(f => { f.view.source = null; }, f => { f.view.source!.object_id = null; },
+        f => Reflect.deleteProperty(f.view.source!, "object_id"),
+        f => { f.view.source!.object_id = 999; },
+        f => { f.view.source!.name = " "; f.wait.data.source_display_name = " "; });
+      const zero = structuredClone(good);
+      zero.view.source!.object_id = zero.wait.data.source_id = 0;
+      rerender(prompt(zero));
+      expect(words(screen.getByRole("heading", { level: 2 }))).toBe(title);
+    }
+    rerender(prompt(good));
+    for (const edit of edits) {
+      expect(document.querySelector("[aria-current=step]")).not.toBeNull();
+      const bad = structuredClone(good);
+      edit(bad);
+      rerender(prompt(bad));
+      expect(document.querySelector("mark, [aria-current=step]")).toBeNull();
+      expect(words(screen.getByRole("heading", { level: 2 }).nextElementSibling!))
+        .toBe(bad.wait.data.description!.replaceAll("~", bad.wait.data.source_display_name ?? "this"));
+      action("Yes");
+      fireEvent.click(action("No"));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: false } });
+      dispatch.mockClear();
+      rerender(prompt(good));
+      expect(words(screen.getByRole("heading", { level: 2 }))).toBe(title);
+    }
+  },
+);
+
+it("accepts the largest player ID independently of larger object IDs", () => {
+  const frame = paymentFrame("TitheLocal");
+  Object.assign(consequence(frame).instruction, { player: { type: "Player", id: 255 } });
+  frame.view.source!.object_id = frame.wait.data.source_id = 256;
+  frame.view.trigger_events = [{ label: "Draw", player: 255, object_id: 256 }];
+  render(prompt(frame));
+  check("Pay {2}?", "Pay {2}", "Let Seat 256 create a Treasure token");
 });
 
 it("clears the delegated recipient on a new unkeyed Vault offer", () => {
@@ -321,7 +418,7 @@ it("clears the delegated recipient on a new unkeyed Vault offer", () => {
   next.view.outcomes.forEach(o => { o.remembered_label = null; });
   next.view.interaction_id = "vault.0.2" as ChoicePresentation["interaction_id"];
   rerender(prompt(next));
-  check("Pay {4}?", "Pay {4}", "Don't pay");
+  check("Pay {4} to untap Mana Vault?", "Pay {4} to untap Mana Vault", "Don't pay");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(document.body.textContent).not.toContain("Seat 2");
 });
@@ -336,7 +433,7 @@ it.each([
   ["pl", "Zapłacić #?", "Czy @ ma zapłacić #?", "Zapłać #", "Nie płać", "Niech @ zapłaci #", "Niech @ odmówi", "Zawsze akceptuj", "Zawsze odrzucaj"],
   ["pt", "Pagar #?", "Fazer @ pagar #?", "Pagar #", "Não pagar", "Fazer @ pagar #", "Fazer @ recusar", "Sempre aceitar", "Sempre recusar"],
   ["zh", "支付#？", "让@支付#？", "支付#", "不支付", "让@支付#", "让@拒绝", "总是接受", "总是拒绝"],
-])("renders %s with no language fallback", async (lng, question, named, pay, decline, havePay, haveDecline, always, never) => {
+] as const)("renders %s with no language fallback", async (lng, question, named, pay, decline, havePay, haveDecline, always, never) => {
   const local = i18n.cloneInstance({ lng, fallbackLng: false });
   await local.changeLanguage(lng);
   const player = "Jordan O'Connor-Williams";
@@ -344,6 +441,7 @@ it.each([
   for (const delegated of [false, true]) for (const zero of [false, true]) {
     const frame = paymentFrame(delegated ? "Delegated" : "Dawn");
     if (frame.view.question.type !== "PayResolutionMana") throw Error();
+    frame.view.question.consequence = null;
     frame.view.question.cost = { type: "Cost", generic: 0, shards: zero ? [] : ["Colorless", "Red", "Red", "WhiteBlack"] };
     const format = (s: string) => s.replace("@", player).replace("#", zero ? "{0}" : "{C}{R}{R}{W/B}");
     render(<I18nextProvider i18n={local}>{prompt(frame)}</I18nextProvider>);
@@ -353,4 +451,119 @@ it.each([
     action(never);
     cleanup();
   }
+  for (const count of [1, 2, 5, 21, 22]) {
+    const copy = purposes(count)[lng];
+    for (const delegated of [false, true]) {
+      const cases = [
+        ["Dawn", "{2}"], ["Initiate", "{1}"], ["Vault", "{4}"], ["Brigid", "{G}"],
+        [delegated ? "DelegatedTithe" : "TitheLocal", "{2}"],
+      ] as const;
+      for (const [name, cost] of cases) {
+        if (count !== 1 && (name === "Vault" || name === "Brigid")) continue;
+        const frame = paymentFrame(delegated && name === "Dawn" ? "Delegated" : name);
+        const q = frame.view.question;
+        if (q.type !== "PayResolutionMana") throw Error();
+        const instruction = consequence(frame).instruction;
+        if (delegated) {
+          frame.wait.data.player = 1;
+          if (frame.wait.data.may_trigger_key) frame.wait.data.may_trigger_key.player = 1;
+          q.payer = { type: "Player", id: 1 };
+          if (instruction.type === "GainLife") instruction.player = q.payer;
+        }
+        if ("count" in instruction) instruction.count = count;
+        if (instruction.type === "GainLife") instruction.amount = count;
+        const format = (s: string) => s.replace("@", player).replace("#", cost);
+        let title: string = delegated ? named : question;
+        let yes: string = delegated ? havePay : pay;
+        let no: string = delegated ? haveDecline : decline;
+        const purpose = copy[name];
+        if (name === "TitheLocal" || name === "DelegatedTithe") {
+          no = purpose;
+        } else if (lng === "ja") {
+          const [polite, request] = {
+            Dawn: [`カードを${count}枚引きますか？`, `カードを${count}枚引いて`],
+            Initiate: [`${count}点のライフを得ますか？`, `${count}点のライフを得て`],
+            Vault: ["Mana Vaultをアンタップしますか？", "Mana Vaultをアンタップして"],
+            Brigid: ["Brigid, Clachan's Heartを変身させますか？", "Brigid, Clachan's Heartを変身させて"],
+          }[name];
+          title = delegated ? `@に#を支払って${request}もらいますか？` : `#を支払って${polite}`;
+          yes = delegated ? `@に#を支払って${request}もらう` : `#を支払って${purpose}`;
+        } else {
+          title = title.replace(/ ?[?？]$/, purpose + "$&");
+          yes += purpose;
+        }
+        render(<I18nextProvider i18n={local}>{prompt(frame)}</I18nextProvider>);
+        check(format(title), format(yes), format(no));
+        cleanup();
+      }
+    }
+  }
 });
+
+// Independent expected copy. The five integer cases deliberately avoid using
+// the translator's plural selector to decide which ending should appear.
+function purposes(n: number) {
+  const one = n === 1;
+  const few = n === 2 || n === 22;
+  const brigid = "Brigid, Clachan's Heart";
+  const vault = "Mana Vault";
+  const polishToken = one ? "żeton Skarbu" : `${n} ${few ? "żetony" : "żetonów"} Skarbu`;
+  return {
+    en: {
+      Dawn: ` to draw ${one ? "a card" : n + " cards"}`, Initiate: ` to gain ${n} life`,
+      Vault: ` to untap ${vault}`, Brigid: ` to transform ${brigid}`,
+      TitheLocal: `Let @ create ${one ? "a Treasure token" : n + " Treasure tokens"}`,
+      DelegatedTithe: `Create ${one ? "a Treasure token" : n + " Treasure tokens"}`,
+    },
+    de: {
+      Dawn: `, um ${one ? "eine Karte" : n + " Karten"} zu ziehen`,
+      Initiate: `, um ${n} ${one ? "Lebenspunkt" : "Lebenspunkte"} dazuzuerhalten`,
+      Vault: `, um ${vault} zu enttappen`, Brigid: `, um ${brigid} zu transformieren`,
+      TitheLocal: `@ ${one ? "einen Schatzspielstein" : n + " Schatzspielsteine"} erzeugen lassen`,
+      DelegatedTithe: `${one ? "Einen Schatzspielstein" : n + " Schatzspielsteine"} erzeugen`,
+    },
+    es: {
+      Dawn: ` para robar ${one ? "una carta" : n + " cartas"}`, Initiate: ` para ganar ${n} ${one ? "vida" : "vidas"}`,
+      Vault: ` para enderezar ${vault}`, Brigid: ` para transformar ${brigid}`,
+      TitheLocal: `Dejar que @ cree ${one ? "una ficha" : n + " fichas"} de Tesoro`,
+      DelegatedTithe: `Crear ${one ? "una ficha" : n + " fichas"} de Tesoro`,
+    },
+    fr: {
+      Dawn: ` pour piocher ${one ? "une carte" : n + " cartes"}`,
+      Initiate: ` pour gagner ${n} ${one ? "point" : "points"} de vie`,
+      Vault: ` pour dégager ${vault}`, Brigid: ` pour transformer ${brigid}`,
+      TitheLocal: `Laisser @ créer ${one ? "un jeton" : n + " jetons"} Trésor`,
+      DelegatedTithe: `Créer ${one ? "un jeton" : n + " jetons"} Trésor`,
+    },
+    it: {
+      Dawn: ` per pescare ${one ? "una carta" : n + " carte"}`,
+      Initiate: ` per guadagnare ${n} ${one ? "punto" : "punti"} vita`,
+      Vault: ` per STAPpare ${vault}`, Brigid: ` per trasformare ${brigid}`,
+      TitheLocal: `Lascia che @ crei ${one ? "una pedina" : n + " pedine"} Tesoro`,
+      DelegatedTithe: `Crea ${one ? "una pedina" : n + " pedine"} Tesoro`,
+    },
+    ja: {
+      Dawn: `カードを${n}枚引く`, Initiate: `${n}点のライフを得る`,
+      Vault: `${vault}をアンタップする`, Brigid: `${brigid}を変身させる`,
+      TitheLocal: `@に宝物・トークン${n}個を生成させる`, DelegatedTithe: `宝物・トークン${n}個を生成する`,
+    },
+    pl: {
+      Dawn: `, aby dobrać ${one ? "kartę" : n + (few ? " karty" : " kart")}`,
+      Initiate: `, aby zyskać ${n} ${one ? "punkt" : few ? "punkty" : "punktów"} życia`,
+      Vault: `, aby odtapować ${vault}`, Brigid: `, aby transformować ${brigid}`,
+      TitheLocal: `Niech @ stworzy ${polishToken}`, DelegatedTithe: `Stwórz ${polishToken}`,
+    },
+    pt: {
+      Dawn: ` para comprar ${one ? "um card" : n + " cards"}`,
+      Initiate: ` para ganhar ${n} ${one ? "ponto" : "pontos"} de vida`,
+      Vault: ` para desvirar ${vault}`, Brigid: ` para transformar ${brigid}`,
+      TitheLocal: `Deixar @ criar ${one ? "uma ficha" : n + " fichas"} de Tesouro`,
+      DelegatedTithe: `Criar ${one ? "uma ficha" : n + " fichas"} de Tesouro`,
+    },
+    zh: {
+      Dawn: `来抓${n}张牌`, Initiate: `来获得${n}点生命`,
+      Vault: `来重置${vault}`, Brigid: `来转化${brigid}`,
+      TitheLocal: `让@派出${n}个珍宝衍生物`, DelegatedTithe: `派出${n}个珍宝衍生物`,
+    },
+  };
+}

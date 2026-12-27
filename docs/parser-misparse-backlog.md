@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4160
-- **Total card appearances across root causes:** 4190 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4149
+- **Total card appearances across root causes:** 4178 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -72,13 +72,13 @@ per-player target announcement.
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
 | 1 | Relative-clause / filter restriction on target dropped | 642 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
-| 2 | Dropped intervening-if / gating condition (condition: null) | 532 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
-| 3 | Anaphor bound to wrong referent | 357 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
-| 4 | Conjoined / chained second effect clause dropped | 350 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
-| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 306 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
+| 2 | Dropped intervening-if / gating condition (condition: null) | 530 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
+| 3 | Anaphor bound to wrong referent | 354 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
+| 4 | Conjoined / chained second effect clause dropped | 349 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
+| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 305 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
 | 6 | Disjunctive (or-list) collapsed to first branch | 215 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
 | 7 | Wrong / dropped zone parameters on zone-change effect | 190 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
-| 8 | Additional / alternative casting cost dropped | 203 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
+| 8 | Additional / alternative casting cost dropped | 202 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
 | 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 170 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
 | 10 | Trigger event/mode unrecognized → Unknown | 157 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
 | 11 | Replacement / prevention / 'instead' effect mis-modeled | 144 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
@@ -88,12 +88,12 @@ per-player target announcement.
 | 15 | Multi-target / 'up to N' optionality or count dropped | 70 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
 | 16 | Keyword payload / multiplicity / mis-tokenization | 74 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
 | 17 | Copy 'except' / additional-modification clause dropped | 77 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
-| 18 | Subtype / type-change modification malformed or dropped | 70 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
+| 18 | Subtype / type-change modification malformed or dropped | 68 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
 | 20 | Damage subject/recipient set incomplete | 64 | Effect::DealDamage handling — capture all damage subjects/recipients per CR 120 |
 | 19 | Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn | 54 | oracle_nom/duration.rs — add Perpetual duration combinator branch |
 | 21 | Token entry flags / keyword / attachment clause dropped | 46 | oracle parser token-description handling — preserve attacking/tapped flags, keyword grants, attach target |
-| 23 | Effect modeled with structurally wrong variant / ability class | 44 | add-engine-effect: select the correct Effect/ability variant for the clause class |
-| 24 | Variable X / where-X count unbound (sentinel or unresolved Variable) | 30 | oracle_cost.rs / oracle_quantity.rs — allow QuantityExpr in count fields and bind trailing 'where X is' clauses |
+| 23 | Effect modeled with structurally wrong variant / ability class | 43 | add-engine-effect: select the correct Effect/ability variant for the clause class |
+| 24 | Variable X / where-X count unbound (sentinel or unresolved Variable) | 29 | oracle_cost.rs / oracle_quantity.rs — allow QuantityExpr in count fields and bind trailing 'where X is' clauses |
 | 25 | Wrong / dropped effect duration | 16 | oracle_nom/duration.rs — add until-event / two-turn / permanent duration variants |
 | 26 | Delayed / future-phase trigger flattened to immediate effect | 19 | add-trigger: wrap future-phase effects in CreateDelayedTrigger |
 | 27 | Cross-target group / shared-quality constraint dropped | 8 | oracle_target.rs multi_target — add SameController/SameZone/DistinctNames/Parity constraints |
@@ -101,7 +101,7 @@ per-player target announcement.
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2187 of the 4190 card bullets below (≈ 52.2%); the first 10 cover 3122 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2180 of the 4178 card bullets below (≈ 52.2%); the first 10 cover 3114 (≈ 74.5%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -758,7 +758,7 @@ per-player target announcement.
 
 </details>
 
-### 2. Dropped intervening-if / gating condition (condition: null)  (532 cards)
+### 2. Dropped intervening-if / gating condition (condition: null)  (530 cards)
 
 **Signature.** Trigger/static/replacement/spell condition left null though Oracle has an 'if/while/as long as/unless' game-state gate; the effect resolves unconditionally (CR 603.4 / 608.2c).
 
@@ -1147,7 +1147,6 @@ per-player target announcement.
 - Relic Axe
 - Repentant Vampire
 - Reptilian Recruiter
-- Rhoda, Geist Avenger
 - Richlau, Headmaster
 - Rilsa Rael, Kingpin
 - Ringwraiths
@@ -1258,7 +1257,6 @@ per-player target announcement.
 - Vantress Paladin
 - Venom's Hunger
 - Venom, Eddie Brock
-- Verity Circle
 - Vessel of the All-Consuming
 - Visage of Bolas
 - Vision, Synthezoid Avenger
@@ -1301,7 +1299,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (357 cards)
+### 3. Anaphor bound to wrong referent  (354 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1438,7 +1436,6 @@ per-player target announcement.
 - Glyph of Destruction
 - Goblin Barrage
 - Goblin Welder
-- Godsend
 - Gomazoa
 - Grappling Kraken
 - Grasping Tentacles
@@ -1535,7 +1532,6 @@ per-player target announcement.
 - Order of the Alabaster Host
 - Ordruun Commando
 - Origin of Black Widow
-- Origin of Thor
 - Othelm, Sigardian Outcast
 - Overburden
 - Ovika, Enigma Goliath
@@ -1615,7 +1611,6 @@ per-player target announcement.
 - Sterling Grove
 - Storm Fleet Negotiator
 - Storm Herald
-- Storm, Force of Nature
 - Stormchaser Chimera
 - Strategic Betrayal
 - Strider, Ranger of the North
@@ -1669,7 +1664,7 @@ per-player target announcement.
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (350 cards)
+### 4. Conjoined / chained second effect clause dropped  (349 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1823,7 +1818,6 @@ per-player target announcement.
 - Lavalanche
 - Lich Lord of Unx
 - Life and Limb
-- Lightning Runner
 - Lignify
 - Lim-Dûl's Paladin
 - Liquid Fire
@@ -2030,7 +2024,7 @@ per-player target announcement.
 
 </details>
 
-### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (306 cards)
+### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (305 cards)
 
 **Signature.** Effect quantity (count/amount/P-T) parses as Fixed(1)/constant instead of a dynamic QuantityExpr::Ref over a 'for each X' / 'that many' / 'equal to' clause; the multiplier is dropped.
 
@@ -2142,7 +2136,6 @@ per-player target announcement.
 - G'raha Tia, Scion Reborn
 - Gadrak, the Crown-Scourge
 - Garbage Elemental
-- Gargantuan Leech
 - Genju of the Fields
 - Glamdring
 - Glint Raker
@@ -2776,7 +2769,7 @@ per-player target announcement.
 
 </details>
 
-### 8. Additional / alternative casting cost dropped  (203 cards)
+### 8. Additional / alternative casting cost dropped  (202 cards)
 
 **Signature.** Spell ability cost is null; an 'As an additional cost' / 'rather than pay its mana cost' / pitch / disjunctive cost clause is not parsed onto the ability.
 
@@ -2863,7 +2856,6 @@ per-player target announcement.
 - Honor the God-Pharaoh
 - Horobi's Whisper
 - Hundred-Talon Strike
-- Immoral Bargain
 - Improvised Club
 - Incendiary Sabotage
 - Induce Despair
@@ -4147,7 +4139,7 @@ are outside the detector's class.
 
 </details>
 
-### 18. Subtype / type-change modification malformed or dropped  (70 cards)
+### 18. Subtype / type-change modification malformed or dropped  (68 cards)
 
 **Signature.** A subtype is missing from SUBTYPES (silently discarded), singularized wrongly, a state/type word is mis-encoded as a Subtype, or a 'becomes/is a [color][type]' modification drops the color/subtype/P-T piece.
 
@@ -4166,7 +4158,6 @@ are outside the detector's class.
 - Citizen V, Helmut Zemo
 - Crystal Skull, Isu Spyglass
 - Demigod of Revenge
-- Depala, Pilot Exemplar
 - Desert Warfare
 - Dino DNA
 - Director Nick Fury
@@ -4205,7 +4196,6 @@ are outside the detector's class.
 - Shanna, Sisay's Legacy
 - She-Hulk, Wallbreaker
 - Steadfast Sentinel
-- Storm, Force of Nature
 - Synth Infiltrator
 - The Wasp, Winsome Avenger
 - Then, Dreadmaws Ate Everyone
@@ -4425,7 +4415,7 @@ are outside the detector's class.
 
 </details>
 
-### 23. Effect modeled with structurally wrong variant / ability class  (44 cards)
+### 23. Effect modeled with structurally wrong variant / ability class  (43 cards)
 
 **Signature.** A clause is lowered to the wrong AST shape: continuous static as one-shot Spell, replacement as static, single-target vs PumpAll, RevealHand vs library look, Bounce vs ChangeZone, or other categorical mismatch.
 
@@ -4456,7 +4446,6 @@ are outside the detector's class.
 - Ogre Shaman
 - Oriss, Samite Guardian
 - Page, Loose Leaf
-- Panoptic Projektor
 - Pardic Lancer
 - Pardic Swordsmith
 - Phyrexian Unlife
@@ -4480,7 +4469,7 @@ are outside the detector's class.
 
 </details>
 
-### 24. Variable X / where-X count unbound (sentinel or unresolved Variable)  (30 cards)
+### 24. Variable X / where-X count unbound (sentinel or unresolved Variable)  (29 cards)
 
 **Signature.** X-derived cost/count emitted as a u32::MAX sentinel, Fixed, or raw-string Variable with no 'where X is' binding; the X linkage is severed.
 
@@ -4494,7 +4483,6 @@ are outside the detector's class.
 - Baru, Fist of Krosa
 - Brain in a Jar
 - Cabal Shrine
-- Firecat Blitz
 - Flash of Insight
 - Florian, Voldaren Scion
 - Frantic Firebolt
