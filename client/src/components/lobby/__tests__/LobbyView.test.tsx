@@ -379,18 +379,11 @@ describe("LobbyView", () => {
 
       await user.click(screen.getByRole("button", { name: "Watch" }));
 
-      // The context lookup is scoped to the authority being watched...
-      expect(storeMocks.findLobbyGameByCode).toHaveBeenCalledWith(
-        "ABC123",
-        "wss://play.example.com/ws",
-      );
-      // ...so the colliding row on another source is never handed to the
-      // spectate handler as the row that picks the draft-vs-game route.
-      expect(onSpectate).toHaveBeenCalledWith(
-        "ABC123",
-        expect.objectContaining({ url: "wss://play.example.com/ws", origin: "user" }),
-        undefined,
-      );
+      expect(onSpectate).toHaveBeenCalledOnce();
+      const [code, origin, context] = onSpectate.mock.calls[0];
+      expect(code).toBe("ABC123");
+      expect(origin).toMatchObject({ url: "wss://play.example.com/ws", origin: "user" });
+      expect(context).toBeUndefined();
       expect(useMultiplayerStore.getState().hostingServer).toBe(HOSTING_URL);
     });
   });

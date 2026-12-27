@@ -397,15 +397,13 @@ export function LobbyView({
       showToast(t("lobbyView.invalidJoinServer"));
       return;
     }
-    // Context scoped to the resolved authority: the row that decides the
-    // draft-vs-game route must come from the server being watched, not from
-    // a colliding code on another source. A `null` origin (hosting "None")
-    // is refused by `onSpectate` before the context is ever read.
+    // A retained row can pin the authority, but only a fresh row from that
+    // authority can supply routing context and bypass the bounded lookup.
     const origin = resolved.origin;
     onSpectate(code, origin, origin
-      ? findLobbyGameByCode(code, origin.url, listings)?.game
+      ? findLobbyGameByCode(code, origin.url)?.game
       : undefined);
-  }, [joinCode, listings, onSpectate, resolveTypedOrigin, showToast, sources, t]);
+  }, [joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
 
   const handlePasswordSubmit = useCallback((e: React.FormEvent) => {
     e.preventDefault();

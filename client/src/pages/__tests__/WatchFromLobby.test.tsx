@@ -728,14 +728,19 @@ describe("Watching a game from the lobby", () => {
     expect(screen.queryByRole("heading", { name: "Choose a deck." })).not.toBeInTheDocument();
   });
 
-  it("keeps typed Join and Watch on the first source when a colliding source refreshes first", async () => {
+  it("looks up typed Watch and Join on the retained draft's source when a colliding source refreshes first", async () => {
     const user = userEvent.setup();
     renderLobby();
-    await publishWaitingRoom();
+    const lobby = await publishWaitingRoom();
+    await reply(lobby, {
+      type: "LobbyUpdate",
+      data: { games: [{ ...waitingGame(), draft_metadata: { setCode: "MKM", draftKind: "Premier" } }] },
+    });
     await addDirectoryServer();
     const later = await socketWhere((socket) => socket.url === DIRECTORY_URL && socket.sentTypes().includes("SubscribeLobby"));
     await reply(later, { type: "LobbyUpdate", data: { games: [{ ...waitingGame(), room_name: "Other table" }] } });
     expect(findLobbyGameByCode(CODE, LISTING_URL)).toBeUndefined();
+    expect(screen.getByText("Forest Table")).toBeInTheDocument();
     expect(await screen.findByText("Other table")).toBeInTheDocument();
 
     await watchByCode(user, CODE);
