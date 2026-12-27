@@ -2451,7 +2451,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -6825,6 +6825,7 @@ fn rw_effect(
             prevention_duration: _,
             amount: _,
             scope: _,
+            lifetime: _,
         } => {
             let mut p = RwProfile::empty();
             if let Some(q) = amount_dynamic {
@@ -7614,7 +7615,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
         | QuantityRef::CrewHistoryCount { relation: _ }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {

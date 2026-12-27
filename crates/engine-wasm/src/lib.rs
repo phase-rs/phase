@@ -4522,6 +4522,37 @@ mod codec_bridge_tests {
                         *prompt
                     );
                 }
+                if matches!(
+                    state.waiting_for,
+                    engine::types::game_state::WaitingFor::OptionalEffectChoice { .. }
+                ) {
+                    for viewer in [None, Some(seat.0), Some(255)] {
+                        let encoded = live_handle(viewer).json_inner();
+                        // The codec carries only filtered state. The viewer
+                        // snapshot above adds the derived presentation.
+                        let projection = match viewer {
+                            Some(id) => filter_state_for_viewer(state, PlayerId(id)),
+                            None => {
+                                engine::game::visibility::filter_state_for_unseated_viewer(state)
+                            }
+                        };
+                        assert_eq!(encoded, serde_json::to_string(&projection).unwrap());
+                        let native = serde_json::to_value(
+                            engine::game::derived_views::ClientGameStateRef::wrap(
+                                state,
+                                viewer.map(PlayerId),
+                            ),
+                        )
+                        .unwrap();
+                        let derived = &native["derived"]["choice_presentation"];
+                        if viewer == Some(seat.0) {
+                            assert_eq!(derived, prompt);
+                        } else {
+                            assert!(derived.is_null());
+                        }
+                        assert!(!encoded.contains("printed_clause"));
+                    }
+                }
                 prompt.clone()
             }
         }

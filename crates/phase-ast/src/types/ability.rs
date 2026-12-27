@@ -2889,7 +2889,8 @@ pub enum ShieldKind {
     PreventionOneShot,
 }
 
-/// CR 614.5 vs CR 611.2a: how many damage events one `ShieldKind::Redirection`
+/// CR 614.5 / CR 615.8 vs CR 611.2a: how many damage events one damage shield
+/// (`ShieldKind::Redirection`, or the shield an `Effect::PreventDamage` creates)
 /// applies to.
 ///
 /// This is a genuine grammar-borne axis, NOT derivable from the shield's other
@@ -2921,6 +2922,12 @@ impl RedirectionLifetime {
     pub fn is_one_opportunity(&self) -> bool {
         matches!(self, RedirectionLifetime::OneOpportunity)
     }
+
+    /// True for the CR 611.2a duration-bound lifetime: the serde default, and so
+    /// the `skip_serializing_if` predicate, of `Effect::PreventDamage::lifetime`.
+    pub fn is_continuous(&self) -> bool {
+        matches!(self, RedirectionLifetime::Continuous)
+    }
 }
 
 impl ShieldKind {
@@ -2945,7 +2952,7 @@ impl ShieldKind {
 /// `[Creature]` with no zone/color properties (the CR 609.7b recheck).
 ///
 /// Single authority shared by the parser-side bare-rider gate
-/// (`oracle_effect::assembly::is_oneshot_target_source_prevent_chain`) and the
+/// (`oracle_effect::assembly::is_one_opportunity_prevent_chain`) and the
 /// resolver-side one-shot discriminator (`prevent_damage::resolve`), so the
 /// two cannot drift. Deliberately strict: a `Typed` leaf carrying extra
 /// constraints (e.g. "target creature spell" — `InZone(Stack)` + Creature, or
@@ -9662,7 +9669,8 @@ pub enum TargetFilter {
     /// stamped on the enclosing definition; unstamped, it resolves to the current
     /// ability source, or inside a filter to no object. `bound` pins the stamped
     /// incarnation into the filter itself for carriers read without the stamp; it
-    /// matches only that incarnation (CR 400.7).
+    /// matches only that incarnation (CR 400.7). A resolved "can't block this
+    /// creature" also uses `bound` to name its ability's source.
     GrantingObject {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bound: Option<ObjectIncarnationRef>,
@@ -16507,12 +16515,18 @@ pub enum QuantityRef {
     /// the tally). Used by vote-tally effects ("for each X vote, do Y") whose
     /// per-choice count is bound to this ref during vote-block parsing.
     VoteCount { choice_index: u32 },
-    /// CR 706.4 + CR 706.6 + CR 608.2c: Number of individual results of the
-    /// most recent completed die roll instruction in this resolution that match
-    /// `filter` ("for each even result", "if you rolled 6 exactly seven
-    /// times"). Reads `state.die_results_this_resolution`: post-modifier
+    /// CR 706.4 + CR 706.6 + CR 608.2c: A count over the individual results of
+    /// the most recent completed die roll instruction in this resolution that
+    /// match `filter` (`None`: every result), tallied per `tally` ("for each
+    /// even result", "if you rolled 6 exactly seven times", "for each different
+    /// result"). Reads `state.die_results_this_resolution`: post-modifier
     /// results (CR 706.2) of the dice that were not ignored (CR 706.6).
-    DieResultCount { filter: DieResultFilter },
+    DieResultCount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filter: Option<DieResultFilter>,
+        #[serde(default, skip_serializing_if = "is_default_die_result_tally")]
+        tally: DieResultTally,
+    },
     /// CR 705.2 + CR 608.2c: Number of flips of the most recent coin-flip
     /// instruction in this resolution that match `filter` ("for each flip you
     /// win", "if you won five flips this way" — Yusri, Fortune's Flame).
@@ -28497,6 +28511,13 @@ pub enum Effect {
         /// combat the same turn. Some(UntilEndOfTurn) from "this turn".
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prevention_duration: Option<Duration>,
+        /// CR 615.8 vs CR 611.2a: how many damage events the shield covers. "The next
+        /// time ..." is spent by one; "prevent all damage ... this turn" is not.
+        #[serde(
+            default = "continuous_lifetime",
+            skip_serializing_if = "RedirectionLifetime::is_continuous"
+        )]
+        lifetime: RedirectionLifetime,
     },
     /// CR 614.9 + CR 614.1a + CR 615: Create a one-shot "the next time [source]
     /// would deal [combat] damage [to X] this turn, [modify/redirect] instead"
@@ -33349,6 +33370,12 @@ fn default_target_filter_none() -> TargetFilter {
 /// `Tap`/`Untap` (single-target) reading when `scope` is omitted.
 fn default_effect_scope_single() -> EffectScope {
     EffectScope::Single
+}
+
+/// Serde default for `Effect::PreventDamage::lifetime`: a record written before the
+/// field keeps its duration-bound (CR 611.2a) reading.
+fn continuous_lifetime() -> RedirectionLifetime {
+    RedirectionLifetime::Continuous
 }
 
 fn default_target_filter_controller() -> TargetFilter {
@@ -43811,11 +43838,12 @@ pub enum AbilityCondition {
         /// first object target, else the triggering source. `EventSource` is
         /// the object the current trigger event names even when the node also
         /// declares a target ("Whenever you cast a spell, earthbend 1. If that
-        /// spell is a Lesson, ..." reads the spell, not the land). Only these two
-        /// values are produced by the parser; every other `ObjectScope` is
-        /// serde-constructible but has no referent here, so the evaluator treats
-        /// it as unmatched. `subject_slot: Some(_)` is meaningful only with
-        /// `Target`.
+        /// spell is a Lesson, ..." reads the spell, not the land). `EventTarget` is
+        /// the creature the current exploit event sacrificed (CR 702.110b). Only
+        /// these three values are produced by the parser; every other
+        /// `ObjectScope` is serde-constructible but has no referent here, so the
+        /// evaluator treats it as unmatched. `subject_slot: Some(_)` is meaningful
+        /// only with `Target`.
         #[serde(
             default = "AbilityCondition::default_subject_target",
             skip_serializing_if = "AbilityCondition::is_subject_target"
@@ -46449,9 +46477,9 @@ pub enum TriggerConstraint {
     /// OncePerTurn to arbitrary limits. OncePerTurn remains for backward compatibility.
     /// Counts *firings*, like `OncePerTurn { spent_by: Triggering }`.
     MaxTimesPerTurn { max: u32 },
-    /// CR 603.2: "for the first time during each of their turns" — fires once
-    /// per opponent per turn. Used by Valgavoth, Harrower of Souls: "Whenever
-    /// an opponent loses life for the first time during each of their turns, ..."
+    /// Fires once per opponent per turn. Kept for saves from builds that lowered
+    /// "for the first time during each of their turns" (Valgavoth, Harrower of
+    /// Souls) to a firing limit; the parser now uses `event_occurrence` (CR 603.2).
     OncePerOpponentPerTurn,
     /// CR 109.5 + CR 603.2: Fires only when the triggering event was caused by a
     /// spell or ability controlled by `controller` relative to the trigger's
@@ -46736,6 +46764,21 @@ impl DieResultFilter {
     }
 }
 
+/// CR 706.4: how a [`QuantityRef::DieResultCount`] counts equal results.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DieResultTally {
+    /// Each die's result counts, equal or not ("for each even result").
+    #[default]
+    EveryResult,
+    /// Equal results count once ("for each different result", Circuits Act:
+    /// 1, 4 and 4 are two different results).
+    DifferentResults,
+}
+
+fn is_default_die_result_tally(value: &DieResultTally) -> bool {
+    matches!(value, DieResultTally::EveryResult)
+}
+
 /// CR 603.2c: How a damage trigger groups recipient occurrences.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DamageReceivedGrouping {
@@ -46761,10 +46804,10 @@ impl DamageReceivedGrouping {
     }
 }
 
-/// CR 603.1 + CR 603.2c: which matching zone-change events qualify,
+/// CR 603.1 + CR 603.2c: which matching events qualify,
 /// independent of how often the ability triggers on a qualifying event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ZoneChangeOccurrence {
+pub enum EventOccurrence {
     #[default]
     Any,
     /// The first matching group this turn, even if it preceded the source.
@@ -46920,8 +46963,13 @@ pub struct TriggerDefinition {
     /// CR 603.2: an event qualifier. Omission normally means Any. A grouped
     /// arrival from anywhere with a triggering-spent OncePerTurn must encode
     /// Any explicitly to distinguish it from the legacy first-event encoding.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub zone_change_occurrence: Option<ZoneChangeOccurrence>,
+    /// Keep the original zone-change key for existing saves and exports.
+    #[serde(
+        default,
+        rename = "zone_change_occurrence",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub event_occurrence: Option<EventOccurrence>,
     /// CR 509.3e: the attacker-side "becomes blocked by N or more <noun>"
     /// blocker-count threshold. Read only by `TriggerMode::BecomesBlocked`.
     /// When `Some`, the trigger fires once for an attacker whose matching
@@ -47892,7 +47940,7 @@ impl TriggerDefinition {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -49133,7 +49181,8 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
-    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect resolves.
+    /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
+    /// next time" prevention resolves.
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49278,18 +49327,21 @@ pub struct ReplacementDefinition {
     /// `controller` are filled from the replacement source at apply time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub additional_token_spec: Option<Box<AdditionalTokenSpec>>,
-    /// CR 614.1a + CR 111.1: Ensure-all token-creation replacement. Used by
-    /// Academy Manufactor ("If you would create a Clue, Food, or Treasure
-    /// token, instead create one of each"). Each listed spec whose subtype
-    /// is *not already present* in the proposed event's `TokenSpec.subtypes`
-    /// is emitted as an additional `CreateToken` event via the same recursive
-    /// `replace_event` path Chatterfang uses, preserving CR 616.1 ordering
-    /// and idempotence (the `applied: HashSet<AppliedReplacementKey>` set on each
-    /// spawned event blocks re-application of the same Manufactor).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Full multi-token substitution
+    /// replacement. Used by Academy Manufactor ("If you would create a Clue,
+    /// Food, or Treasure token, instead create one of each") and Bilbo, Fellow
+    /// Conspirator ("If you would create a Food token, instead create a Food
+    /// token and a Treasure token"). Per CR 614.6 the original token creation
+    /// never happens, so the proposed event's token characteristics and any
+    /// copy body (`copy = None`) are entirely replaced by the listed predefined
+    /// `TokenSpec`s while preserving creating-instruction entry riders
+    /// (`tapped`, `enters_attacking`, `attack_request`, `blocking`,
+    /// `sacrifice_at`, `enter_with_counters`) on each resulting batch and
+    /// `applied` idempotence (CR 614.5).
     ///
-    /// Distinct from `additional_token_spec` (which always appends): this
-    /// field is *conditional* on subtype absence. The two fields are
-    /// orthogonal — a single replacement may set either, but not both.
+    /// Distinct from `additional_token_spec` (which preserves the original
+    /// token and appends extra batches, e.g. "those tokens plus ..."). The two
+    /// fields are orthogonal — a single replacement may set either, but not both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ensure_token_specs: Option<Vec<crate::types::token_spec::TokenSpec>>,
     /// CR 614.1a + CR 122.1a: Counter-type discriminator for `AddCounter`
@@ -49826,9 +49878,9 @@ impl ReplacementDefinition {
         self
     }
 
-    /// CR 614.1a + CR 111.1: Attach the ensure-all token-spec list (Manufactor).
-    /// At apply time, only specs whose subtype is missing from the proposed
-    /// event's `TokenSpec.subtypes` are emitted.
+    /// CR 614.1a + CR 614.6: Replace each admitted token with one token of each
+    /// listed spec (Manufactor, Bilbo). A matching subtype selects the primary
+    /// batch. Use `additional_token_spec` to keep the original and append tokens.
     pub fn ensure_token_specs(mut self, specs: Vec<crate::types::token_spec::TokenSpec>) -> Self {
         self.ensure_token_specs = Some(specs);
         self
@@ -55650,7 +55702,7 @@ mod tests {
 
     #[test]
     fn zone_change_occurrence_roundtrip() {
-        use ZoneChangeOccurrence::{Any, FirstEachTurn};
+        use EventOccurrence::{Any, FirstEachTurn};
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZoneAll);
         trigger.batched = true;
         trigger.destination = Some(Zone::Graveyard);
@@ -55659,7 +55711,7 @@ mod tests {
             (Some(Any), Some("Any")),
             (Some(FirstEachTurn), Some("FirstEachTurn")),
         ] {
-            trigger.zone_change_occurrence = occurrence;
+            trigger.event_occurrence = occurrence;
             let wire = serde_json::to_value(&trigger).unwrap();
             assert_eq!(
                 wire.get("zone_change_occurrence"),
@@ -55714,7 +55766,7 @@ mod tests {
             expend_threshold: None,
             attack_target_filter: None,
             attack_declaration_ordinal: None,
-            zone_change_occurrence: None,
+            event_occurrence: None,
             blocker_count: None,
             player_actions: None,
             scry_bottom_count: None,
@@ -55864,6 +55916,37 @@ mod tests {
         assert!(even.matches(0) && even.matches(2) && even.matches(6));
         assert!(!even.matches(1) && !even.matches(7));
         assert!(odd.matches(1) && odd.matches(7) && !odd.matches(0));
+    }
+
+    /// A `DieResultCount` stored before the `tally` field existed loads as an
+    /// every-result count and serializes to the same bytes; a count of
+    /// different results writes no `filter` key and survives a round-trip.
+    #[test]
+    fn die_result_count_loads_and_rewrites_payloads_without_a_tally() {
+        let stored = r#"{"type":"DieResultCount","filter":{"Parity":"Even"}}"#;
+        let loaded: QuantityRef = serde_json::from_str(stored).unwrap();
+        assert_eq!(
+            loaded,
+            QuantityRef::DieResultCount {
+                filter: Some(DieResultFilter::Parity(Parity::Even)),
+                tally: DieResultTally::EveryResult,
+            }
+        );
+        assert_eq!(serde_json::to_string(&loaded).unwrap(), stored);
+
+        let different = QuantityRef::DieResultCount {
+            filter: None,
+            tally: DieResultTally::DifferentResults,
+        };
+        let json = serde_json::to_string(&different).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"DieResultCount","tally":"DifferentResults"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&json).unwrap(),
+            different
+        );
     }
 
     #[test]

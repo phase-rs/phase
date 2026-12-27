@@ -1,3 +1,4 @@
+import { paymentFrame, resolutionCases } from "./resolutionPaymentFixture";
 import type { CardPrinting, DeckPrinting } from "../types";
 /**
  * Integration-style tests for `P2PHostAdapter` covering the 3-4p multiplayer
@@ -4819,6 +4820,38 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).not.toHaveBeenCalled();
   });
 
+  it.each(resolutionCases)("submits a resolution answer once for %s %j", async (name, action) => {
+    const { wait, viewers, chooser } = paymentFrame(name);
+    const { adapter, emitConnection } = makeHost(2);
+    await adapter.initialize();
+    const guest = await joinGuest(emitConnection, {
+      type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } },
+    });
+    await adapter.initializeGame();
+    {
+      mocks.getState.mockResolvedValueOnce({
+        players: [], objects: {}, waiting_for: structuredClone(wait), derived: structuredClone(viewers[0]),
+      } as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      const active = await adapter.getState();
+      expect(active.waiting_for).toEqual(wait);
+
+      expect(active.derived?.choice_presentation).toEqual(viewers[0].choice_presentation);
+      mocks.getState.mockResolvedValueOnce(active as unknown as Awaited<ReturnType<typeof mocks.getState>>);
+      mocks.getLegalActions.mockResolvedValueOnce({
+        actions: [], autoPassRecommended: false,
+      } as unknown as Awaited<ReturnType<typeof mocks.getLegalActions>>);
+      const snapshot = await adapter.getSnapshot();
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(viewers[0].choice_presentation);
+      const before = mocks.submitAction.mock.calls.length;
+      const interactions = mocks.submitInteraction.mock.calls.length;
+      if (chooser === 0) await adapter.submitAction(structuredClone(action), chooser);
+      else await guest.simulateData({ type: "action", senderPlayerId: chooser, action: structuredClone(action) });
+      expect(mocks.submitAction.mock.calls.slice(before)).toEqual([[action, chooser]]);
+      expect(mocks.submitInteraction.mock.calls.slice(interactions)).toEqual([]);
+    }
+  });
+
   it.each(actionFrames.flatMap(name => kickerActions.map(action => [name, action] as const)))("forwards each captured declaration once for %s %j", async (name, action) => {
     const { wait, view, interaction } = capturedDeclaration(name);
     const { chooser } = declarationProjection(name);
@@ -9370,6 +9403,39 @@ describe("P2P wire-protocol version gate", () => {
     (await conn.getSentMessages()).find(
       (m) => typeof m === "object" && m !== null && (m as { type: string }).type === type,
     ) as { type: string; reason?: string; wireProtocolVersion?: number } | undefined;
+
+  const guestPayments = resolutionCases.filter(([name]) => name === "Guest" || name === "Tithe");
+  it.each(guestPayments)("delivers and clears a guest payment through the subscribed adapter %s %j", async (name, action) => {
+    const { wait, viewers, chooser, view } = paymentFrame(name);
+    const { adapter, conn, emitted } = makeGuest();
+    try {
+      await adapter.initialize();
+      await conn.simulateData({ ...setupFrameAt(WIRE_PROTOCOL_VERSION), revision: 1 });
+      await adapter.initializeGame();
+      emitted.mockClear();
+      await conn.simulateData({ type: "state_update", revision: 2,
+        state: { ...bestowState(), waiting_for: wait, derived: viewers[1] },
+        events: [], logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [] });
+      const snapshot = await adapter.getSnapshot();
+      expect(emitted).toHaveBeenCalledWith(expect.objectContaining({
+        type: "stateChanged", snapshot: expect.objectContaining({ state: snapshot.state }),
+      }));
+      expect(chooser).toBe(1);
+      expect(snapshot.state.waiting_for).toEqual(wait);
+      expect(snapshot.state.derived?.choice_presentation).toEqual(view);
+      const pending = adapter.submitAction(action, 1);
+      const commands = (await conn.getSentMessages()).filter(m => (m as { type?: string }).type === "action");
+      expect(commands).toEqual([expect.objectContaining({ senderPlayerId: 1, action })]);
+      emitted.mockClear();
+      await conn.simulateData({ type: "state_update", revision: 3, state: bestowState(),
+        requestId: (commands[0] as { requestId?: string }).requestId,
+        events: [], logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [] });
+      await pending;
+      // A correlated reply settles the pending command exactly once.
+      expect(emitted).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
+      expect((await adapter.getState()).derived?.choice_presentation).toBeUndefined();
+    } finally { adapter.dispose(); }
+  });
 
   it("delivers activation preview text from the host projection to the guest on setup and update", async () => {
     const setup = { 73: { 0: "{T}, Sacrifice ~: Add one mana of any color" } };

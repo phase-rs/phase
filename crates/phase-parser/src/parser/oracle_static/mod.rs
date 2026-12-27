@@ -153,8 +153,9 @@ mod support {
     };
     pub(super) use super::restriction::{
         parse_cant_be_activated_exemption_in_text, parse_cant_draw_cards_or_gain_life,
-        parse_cast_and_activate_only_during, parse_relative_count_typed_cast_prohibitions,
-        parse_temporal_prefix_cant_cast_or_activate, strip_casting_prohibition_subject,
+        parse_cast_and_activate_only_during, parse_loss_exemption_statics,
+        parse_relative_count_typed_cast_prohibitions, parse_temporal_prefix_cant_cast_or_activate,
+        strip_casting_prohibition_subject,
     };
     pub(super) use super::shared::*;
     pub(super) use super::static_helpers::*;
@@ -181,6 +182,7 @@ pub(crate) use grammar::is_all_creature_types_phrase;
 pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;
+pub(crate) use grammar::source_cant_be_blocked_by_population;
 pub(crate) use grammar::typed_filter_for_subtype;
 pub use keyword_grant::{classify_quoted_inner, parse_quoted_ability_modifications};
 pub(crate) use keyword_grant::{

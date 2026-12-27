@@ -9305,6 +9305,7 @@ fn parse_normalized_oracle_ir(
                     scope: PreventionScope::AllDamage,
                     damage_source_filter: Some(TargetFilter::Typed(source_filter)),
                     prevention_duration: None,
+                    lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                 },
             ))
             .description(line.to_string());
@@ -9360,7 +9361,10 @@ fn parse_normalized_oracle_ir(
             // is a pure `&AbilityIr -> AbilityDefinition`, so lowering here and
             // again in `ability_ir_at` repeats one computation rather than
             // performing two different ones.
-            let ir = parse_spell_line_ir(&line, &mut ctx, card_spell_root);
+            //
+            // CR 207.2c: an ability word has no rules meaning, so the body is
+            // read without it; its printed "if" is then read as the condition.
+            let ir = parse_spell_line_ir(&prevention_effect_text, &mut ctx, card_spell_root);
             let lowered = lower_ability_ir(&ir);
             // A prevention with a target role or a dynamic quantity this route
             // cannot bind faithfully stays here as its gap: falling through would

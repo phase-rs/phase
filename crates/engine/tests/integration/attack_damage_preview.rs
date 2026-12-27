@@ -247,8 +247,8 @@ fn recipient_scoped_infect_changes_only_the_matching_players_damage_result() {
     // Synthetic fixture: no supported printed card yet produces a
     // recipient-scoped infect static. The nearest printed analogues are
     // Everlasting Torment (the same mode, global wither) and Phyrexian Unlife
-    // ("all damage is dealt to you as though its source had infect", deferred
-    // because its loss protection needs its own fix). Scoping the rule to P1
+    // ("all damage is dealt to you as though its source had infect", which the
+    // parser does not support yet). Scoping the rule to P1
     // is the only way to give the same source different results for two
     // recipients, which is what this test pins.
     scenario
