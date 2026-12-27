@@ -6341,6 +6341,63 @@ fn compound_verb_carry_forward_return_target_only_tail_aether_tradewinds() {
     }
 }
 
+/// S2 (SHAPE). CR 608.2c + CR 601.2c: Rise's one "return" covers a graveyard card and a
+/// battlefield creature, so the verbless second conjunct is a further target slot of the
+/// same instruction. Runtime rows: `rise_fall.rs`.
+#[test]
+fn compound_verb_carry_forward_return_graveyard_head_rise() {
+    let parsed = parse_named_face(
+        "Return target creature card from a graveyard and target creature on the battlefield to their owners' hands.",
+        "Rise",
+        &["Sorcery"],
+    );
+    let nodes = all_card_defs(&parsed);
+    assert!(!nodes.iter().any(|d| is_unimplemented_def(d)), "{nodes:#?}");
+    let [head, slot] = nodes[..] else {
+        panic!("one instruction of two slots: {nodes:#?}");
+    };
+
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Hand,
+        target,
+        ..
+    } = &*head.effect
+    else {
+        panic!("the head returns a graveyard card: {:?}", head.effect);
+    };
+    // "a graveyard" is any player's: no controller or owner restriction.
+    let card = typed_leg(target).expect("typed graveyard target");
+    assert_eq!(card.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(card.controller, None);
+    assert_eq!(
+        card.properties,
+        vec![FilterProp::InZone {
+            zone: Zone::Graveyard
+        }]
+    );
+
+    let Effect::Bounce {
+        target,
+        destination: None,
+        selection: BounceSelection::Targeted,
+    } = &*slot.effect
+    else {
+        panic!("the slot returns a permanent: {:?}", slot.effect);
+    };
+    let creature = typed_leg(target).expect("typed battlefield target");
+    assert_eq!(creature.type_filters, vec![TypeFilter::Creature]);
+    assert_eq!(creature.controller, None);
+    assert_eq!(
+        creature.properties,
+        vec![FilterProp::InZone {
+            zone: Zone::Battlefield
+        }]
+    );
+    assert_eq!(slot.instruction_join, InstructionJoin::ListSlot);
+    assert_eq!(slot.target_choice_timing, TargetChoiceTiming::Stack);
+}
+
 /// CR 608.2c: Verb carry-forward for mass-object continuations.
 /// Godo, Bandit Warlord: "untap it and all Samurai you control" must parse
 /// the second conjunct as UntapAll rather than dropping the bare noun phrase.
@@ -6566,6 +6623,29 @@ fn extract_effect_verb_put_counter_returns_put() {
     };
     assert_eq!(extract_effect_verb(&single), Some("put"));
     assert_eq!(extract_effect_verb(&mass), Some("put"));
+}
+
+/// S3. CR 608.2c: a move to hand lends "return" to a verbless conjunct when it comes
+/// from the battlefield or a graveyard. From the library ("put it into your hand") or
+/// from an unstated zone it lends no verb. The rows are synthetic, to isolate the origin.
+/// Rise ("Return target creature card from a graveyard and target creature on the
+/// battlefield to their owners' hands.") is the printed graveyard case.
+#[test]
+fn extract_effect_verb_move_to_hand_returns_return_by_origin() {
+    for (origin, verb) in [
+        (Some(Zone::Graveyard), Some("return")),
+        (Some(Zone::Battlefield), Some("return")),
+        (Some(Zone::Library), None),
+        (None, None),
+    ] {
+        let effect: Effect = serde_json::from_value(serde_json::json!({
+            "type": "ChangeZone",
+            "origin": origin,
+            "destination": Zone::Hand,
+        }))
+        .expect("ChangeZone");
+        assert_eq!(extract_effect_verb(&effect), verb, "{origin:?}");
+    }
 }
 
 fn has_prop(tf: &TypedFilter, prop: FilterProp) -> bool {
@@ -104808,8 +104888,8 @@ fn revealed_this_way_consumer_binds_parent_target_for_single_reveal() {
     assert_eq!(sub.player_scope, None);
 }
 
-/// Mass "each … card revealed this way" (Fall) and the unscoped "from it"
-/// forms (Deep-Cavern Bat) are not claimed by the new arm.
+/// Mass "each … card revealed this way" (Fall, owned by the mass-discard arm) and
+/// the unscoped "from it" forms (Deep-Cavern Bat) are not claimed by the new arm.
 #[test]
 fn revealed_this_way_arm_ignores_mass_and_from_it_forms() {
     let fall = parse_named_face(
@@ -104833,11 +104913,10 @@ fn revealed_this_way_arm_ignores_mass_and_from_it_forms() {
         "{:?}",
         fall_root.effect
     );
-    assert_json_eq(
-        &*fall_root.sub_ability.as_deref().expect("discard").effect,
-        r#"{"type":"Unimplemented","name":"unparsed_verb_arguments","description":"discard each nonland card revealed this way"}"#,
-        "Fall's mass discard",
-    );
+    let inner = revealed_subset_discard_noun(fall_root.sub_ability.as_deref().expect("discard"));
+    let (types, props) = hand_card_filter_parts(inner);
+    assert_eq!(types, vec![&TypeFilter::Non(Box::new(TypeFilter::Land))]);
+    assert!(props.is_empty(), "{props:?}");
 
     let bat = parse_named_face(
         "Flying, lifelink\nWhen this creature enters, look at target opponent's hand. You may exile a nonland card from it until this creature leaves the battlefield.",
@@ -120453,6 +120532,168 @@ fn discard_all_matching_cards_lowers_to_a_filtered_census_discard() {
     }
 }
 
+/// The noun filter inside a discard of the revealed subset. Asserts the rest of the
+/// shape: the declared player discards, by census, every card of the reveal's set
+/// that matches the noun (CR 701.9a + CR 608.2c + CR 701.20a).
+fn revealed_subset_discard_noun(def: &AbilityDefinition) -> &TargetFilter {
+    let Effect::Discard {
+        count,
+        target,
+        selection,
+        unless_filter,
+        filter: Some(filter),
+        min_count: _,
+    } = &*def.effect
+    else {
+        panic!("expected a filtered discard: {:?}", def.effect);
+    };
+    assert!(
+        matches!(target, TargetFilter::DeclaredPlayer { .. }),
+        "the declared player discards: {target:?}"
+    );
+    assert_eq!(*selection, CardSelectionMode::Chosen);
+    assert_eq!(*unless_filter, None);
+    assert_eq!(
+        *count,
+        QuantityExpr::Ref {
+            qty: QuantityRef::ZoneCardCount {
+                zone: ZoneRef::Hand,
+                card_types: vec![],
+                filter: Some(filter.clone()),
+                scope: CountScope::ScopedPlayer,
+            },
+        },
+        "the count is the census of the same filter in the discarder's hand"
+    );
+    let TargetFilter::TrackedSetFiltered {
+        id,
+        filter: inner,
+        caused_by,
+    } = filter
+    else {
+        panic!("expected the revealed subset: {filter:?}");
+    };
+    assert_eq!(*id, crate::types::identifiers::TrackedSetId(0));
+    assert_eq!(*caused_by, None);
+    inner
+}
+
+/// S1 (SHAPE). CR 608.2c + CR 701.20a: "discards all/each <noun> revealed this way"
+/// lowers, as the reveal's next node, to the census discard over the reveal's tracked
+/// set. Covers both printed cards of the class. Runtime rows: `rise_fall.rs`.
+#[test]
+fn discard_revealed_this_way_lowers_to_the_revealed_subset() {
+    type NounCheck = fn(&TargetFilter);
+    let cases: &[(&str, &str, &str, NounCheck)] = &[
+        (
+            "Fall",
+            "Sorcery",
+            "Target player reveals two cards at random from their hand, then discards each nonland card revealed this way.",
+            |noun| {
+                let (types, props) = hand_card_filter_parts(noun);
+                assert_eq!(types, vec![&TypeFilter::Non(Box::new(TypeFilter::Land))]);
+                assert!(props.is_empty(), "{props:?}");
+            },
+        ),
+        (
+            "Nebuchadnezzar",
+            "Creature",
+            "{X}, {T}: Choose a card name. Target opponent reveals X cards at random from their hand. Then that player discards all cards with that name revealed this way. Activate only during your turn.",
+            |noun| assert_eq!(*noun, TargetFilter::HasChosenName),
+        ),
+    ];
+    for (name, card_type, text, check) in cases {
+        let parsed = parse_named_face(text, name, &[*card_type]);
+        let nodes = all_card_defs(&parsed);
+        assert!(
+            !nodes.iter().any(|d| is_unimplemented_def(d)),
+            "{name}: {nodes:#?}"
+        );
+        let reveal = nodes
+            .iter()
+            .find(|d| matches!(&*d.effect, Effect::RevealHand { .. }))
+            .unwrap_or_else(|| panic!("{name}: the reveal parsed: {nodes:#?}"));
+        let discard = reveal
+            .sub_ability
+            .as_deref()
+            .unwrap_or_else(|| panic!("{name}: the reveal must have a next node"));
+        check(revealed_subset_discard_noun(discard));
+    }
+}
+
+/// S1b (SHAPE). CR 608.2c: the building block. The bare-noun, unrestricted "each",
+/// "other" and characteristic-fence phrases are SYNTHETIC grammar fixtures: no printed
+/// discard has them. The nearest printed cards are Fall ("discards each nonland card
+/// revealed this way"), Nebuchadnezzar ("discards all cards with that name revealed
+/// this way"), Minamo's Meddling ("discards each card with the same name as a card
+/// spliced onto that spell"), Noxious Vapors ("discards all other nonland cards") and
+/// Cabal Therapy ("Choose a nonland card name."). The bare "cards" leaf is kept because
+/// the noun authority already answers "no filter" for it, and "revealed this way" fixes
+/// its meaning.
+#[test]
+fn mass_discard_quantifier_and_revealed_restriction_compose() {
+    let parse = |text: &str| {
+        imperative::parse_targeted_action_ast(text, text, &mut ParseContext::default())
+    };
+    let filter_of = |text: &str| match parse(text) {
+        Some(TargetedImperativeAst::Discard {
+            filter: Some(filter),
+            ..
+        }) => filter,
+        other => panic!("{text}: expected a filtered discard, got {other:?}"),
+    };
+
+    assert_eq!(
+        filter_of("discard all cards revealed this way"),
+        TargetFilter::TrackedSetFiltered {
+            id: crate::types::identifiers::TrackedSetId(0),
+            filter: Box::new(TargetFilter::Typed(TypedFilter::card())),
+            caused_by: None,
+        }
+    );
+
+    // "each nonland card" and "all nonland cards" name the same population.
+    let each_revealed = "discard each nonland card revealed this way";
+    assert!(matches!(
+        filter_of(each_revealed),
+        TargetFilter::TrackedSetFiltered { .. }
+    ));
+    assert_eq!(
+        parse(each_revealed),
+        parse("discard all nonland cards revealed this way")
+    );
+    let (each, all) = ("discard each nonland card", "discard all nonland cards");
+    assert!(matches!(filter_of(each), TargetFilter::Typed(_)));
+    assert_eq!(parse(each), parse(all));
+
+    // "other" is relative to an earlier choice, whichever quantifier or restriction
+    // surrounds it; the rows above are the paired positives.
+    for other in [
+        "discard all other cards revealed this way",
+        "discard each other nonland card revealed this way",
+    ] {
+        assert_eq!(parse(other), None, "{other}");
+    }
+
+    // CR 201.4a: the characteristic fence reads through the revealed-subset wrapper.
+    let named = "discard all cards with that name revealed this way";
+    assert!(matches!(
+        filter_of(named),
+        TargetFilter::TrackedSetFiltered { filter, .. } if *filter == TargetFilter::HasChosenName
+    ));
+    let mut ctx = ParseContext {
+        pending_card_name_characteristic: Some(TypeFilter::Non(Box::new(TypeFilter::Land))),
+        ..Default::default()
+    };
+    assert_eq!(
+        imperative::parse_targeted_action_ast(named, named, &mut ctx),
+        Some(TargetedImperativeAst::Unimplemented {
+            gap: imperative::DISCARD_CHOSEN_NAME_CHARACTERISTIC_GAP,
+            fragment: named.to_string(),
+        })
+    );
+}
+
 /// True when THIS node is the "with that name" discard fence's explicit gap
 /// (CR 201.4a), carrying the printed discard clause.
 fn is_chosen_name_characteristic_gap(def: &AbilityDefinition) -> bool {
@@ -120719,9 +120960,9 @@ fn card_name_characteristic_record_gates_the_all_discard() {
 
 /// P2 (SHAPE). CR 701.9a + CR 608.2c: "all <noun>" discards whose noun this unit
 /// cannot represent stay explicit gaps with their base description. Hint of
-/// Insanity's hand-relative pairing and Nebuchadnezzar's revealed subset fail in the
-/// noun grammar, and Noxious Vapors's "all other" fails the `not(tag("other "))`
-/// guard; Khorvath's Fury's "all cards from their hand" parses as a noun but names a
+/// Insanity's hand-relative pairing fails in the noun grammar, and so does Minamo's
+/// Meddling's splice-relative "each card with the same name …"; Noxious Vapors's
+/// "all other" fails the `not(tag("other "))` guard; Khorvath's Fury's "all cards from their hand" parses as a noun but names a
 /// zone, so the arm's representability check refuses it. Semantics remain
 /// unsupported.
 #[test]
@@ -120735,16 +120976,16 @@ fn discard_all_unrepresentable_nouns_stay_gaps() {
             "discard all nonland cards with the same name as another card in their hand",
         ),
         (
-            "Nebuchadnezzar",
-            "{X}, {T}: Choose a card name. Target opponent reveals X cards at random from their hand. Then that player discards all cards with that name revealed this way. Activate only during your turn.",
-            &["Creature"],
-            "discard all cards with that name revealed this way",
-        ),
-        (
             "Noxious Vapors",
             "Each player reveals their hand, chooses one card of each color from it, then discards all other nonland cards.",
             &["Sorcery"],
             "discard all other nonland cards",
+        ),
+        (
+            "Minamo's Meddling",
+            "Counter target spell. That spell's controller reveals their hand, then discards each card with the same name as a card spliced onto that spell.",
+            &["Instant"],
+            "discard each card with the same name as a card spliced onto that spell",
         ),
     ];
     for (name, text, types, expected) in reveal_cases {
@@ -123397,6 +123638,30 @@ fn parsed_static_grants(
     grants
 }
 
+fn grant_recipients(parsed: &ParsedAbilities) -> Vec<&Option<TargetFilter>> {
+    let mut nodes = Vec::new();
+    collect_parsed_roots(parsed, false, &mut nodes);
+    nodes
+        .into_iter()
+        .filter_map(|node| match node.effect.as_ref() {
+            Effect::GenericEffect {
+                static_abilities, ..
+            } => Some(static_abilities),
+            _ => None,
+        })
+        .flatten()
+        .filter(|installer| {
+            installer.modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::GrantStaticAbility { .. }
+                )
+            })
+        })
+        .map(|installer| &installer.affected)
+        .collect()
+}
+
 #[test]
 fn promise_of_loyalty_grant_has_resolution_origin() {
     let parsed = parse_oracle_text(
@@ -123444,9 +123709,13 @@ fn will_scion_of_peace_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
+    assert_eq!(
+        grant_recipients(&parsed),
+        vec![&Some(TargetFilter::Controller)]
+    );
 }
 
 #[test]
@@ -123462,8 +123731,155 @@ fn legend_of_arena_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 2);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::ModifyCost { .. }));
-        assert_eq!(*target, Some(TargetFilter::LastCreated));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
+    }
+    assert_eq!(
+        grant_recipients(&parsed),
+        vec![&Some(TargetFilter::Controller); 2]
+    );
+}
+
+const ARMOR_WARS: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — You may draw a card for each artifact you control. If you do, each opponent draws a card.\nII — Artifact spells you cast this turn cost {1} less to cast.\nIII — This Saga deals X damage to target opponent, where X is the greatest mana value among artifacts you control.";
+const SPELLBINDING_SOPRANO: &str = "Whenever this creature attacks, instant and sorcery spells you cast this turn cost {1} less to cast.\nEncore {3}{R} ({3}{R}, Exile this card from your graveyard: For each opponent, create a token copy that attacks that opponent this turn if able. They gain haste. Sacrifice them at the beginning of the next end step. Activate only as a sorcery.)";
+const GOBLIN_MASKMAKER: &str =
+    "Whenever this creature attacks, face-down spells you cast this turn cost {1} less to cast.";
+const URZA_PLANESWALKER: &str = "You may activate the loyalty abilities of Urza twice each turn rather than only once.\n[+2]: Artifact, instant, and sorcery spells you cast this turn cost {2} less to cast. You gain 2 life.\n[+1]: Draw two cards, then discard a card.\n[0]: Create two 1/1 colorless Soldier artifact creature tokens.\n[−3]: Exile target nonland permanent.\n[−10]: Artifacts and planeswalkers you control gain indestructible until end of turn. Destroy all nonland permanents.";
+const BALLAD_OF_THE_BLACK_FLAG: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Mill three cards. You may put a historic card from among them into your hand. (Artifacts, legendaries, and Sagas are historic.)\nIV — Historic spells you cast this turn cost {2} less to cast.";
+const IZZET_STEAM_MAZE: &str = "Whenever a player casts an instant or sorcery spell, that player copies it. The player may choose new targets for the copy.\nWhenever chaos ensues, instant and sorcery spells you cast this turn cost {3} less to cast.";
+const THE_PIECES_ARE_COMING_TOGETHER: &str = "When you set this scheme in motion, draw two cards. Artifact spells you cast this turn cost {2} less to cast.";
+
+/// CR 611.2a + CR 611.2c: "this turn" is the duration; the kind of spell stays
+/// in the filter, and the grant is the player's, not the source's.
+#[test]
+fn spells_you_cast_this_turn_keep_their_kind_and_bind_the_player() {
+    let kind = |t: TypeFilter| TargetFilter::Typed(TypedFilter::new(t));
+    let card = |p: FilterProp| TargetFilter::Typed(TypedFilter::card().properties(vec![p]));
+    let any_of = |types: &[TypeFilter]| TargetFilter::Or {
+        filters: types.iter().cloned().map(kind).collect(),
+    };
+    for (text, name, core_type, subtypes, clause, amount, expected) in [
+        (
+            ARMOR_WARS,
+            "Armor Wars",
+            "Enchantment",
+            vec!["Saga"],
+            "Artifact spells you cast this turn",
+            1,
+            kind(TypeFilter::Artifact),
+        ),
+        (
+            SPELLBINDING_SOPRANO,
+            "Spellbinding Soprano",
+            "Creature",
+            vec!["Human", "Bard"],
+            "instant and sorcery spells you cast this turn",
+            1,
+            any_of(&[TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            GOBLIN_MASKMAKER,
+            "Goblin Maskmaker",
+            "Creature",
+            vec!["Goblin", "Citizen"],
+            "face-down spells you cast this turn",
+            1,
+            card(FilterProp::FaceDown),
+        ),
+        (
+            URZA_PLANESWALKER,
+            "Urza, Planeswalker",
+            "Planeswalker",
+            vec!["Urza"],
+            "Artifact, instant, and sorcery spells you cast this turn",
+            2,
+            any_of(&[
+                TypeFilter::Artifact,
+                TypeFilter::Instant,
+                TypeFilter::Sorcery,
+            ]),
+        ),
+        (
+            BALLAD_OF_THE_BLACK_FLAG,
+            "Ballad of the Black Flag",
+            "Enchantment",
+            vec!["Saga"],
+            "Historic spells you cast this turn",
+            2,
+            card(FilterProp::Historic),
+        ),
+        (
+            IZZET_STEAM_MAZE,
+            "Izzet Steam Maze",
+            "Plane",
+            vec!["Ravnica"],
+            "instant and sorcery spells you cast this turn",
+            3,
+            any_of(&[TypeFilter::Instant, TypeFilter::Sorcery]),
+        ),
+        (
+            THE_PIECES_ARE_COMING_TOGETHER,
+            "The Pieces Are Coming Together",
+            "Scheme",
+            vec![],
+            "Artifact spells you cast this turn",
+            2,
+            kind(TypeFilter::Artifact),
+        ),
+    ] {
+        let subtypes: Vec<String> = subtypes.into_iter().map(str::to_string).collect();
+        let parsed = parse_oracle_text(text, name, &[], &[core_type.to_string()], &subtypes);
+        let mut nodes = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut nodes);
+        let grants: Vec<_> = nodes
+            .into_iter()
+            .filter_map(|node| match node.effect.as_ref() {
+                Effect::GenericEffect {
+                    static_abilities,
+                    duration,
+                    target,
+                    ..
+                } => Some((static_abilities.as_slice(), duration, target)),
+                _ => None,
+            })
+            .filter_map(|(installers, duration, target)| match installers {
+                [installer] => match installer.modifications.as_slice() {
+                    [ContinuousModification::GrantStaticAbility { definition }] => {
+                        Some((definition, &installer.affected, duration, target))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        let [(definition, affected, duration, target)] = grants[..] else {
+            panic!("{name}: expected one granted static, got {grants:?}");
+        };
+        let StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount: reduction,
+            spell_filter,
+            dynamic_count: None,
+            ..
+        } = &definition.mode
+        else {
+            panic!(
+                "{name}: expected a fixed reduction, got {:?}",
+                definition.mode
+            );
+        };
+        assert_eq!(spell_filter.as_ref(), Some(&expected), "{name}");
+        assert_eq!(*reduction, ManaCost::generic(amount), "{name}");
+        assert_eq!(*affected, Some(TargetFilter::Controller), "{name}");
+        assert_eq!(*target, None, "{name}");
+        assert_eq!(*duration, Some(Duration::UntilEndOfTurn), "{name}");
+        let description = definition.description.as_deref().unwrap_or_default();
+        assert!(
+            description
+                .to_ascii_lowercase()
+                .starts_with(&clause.to_ascii_lowercase()),
+            "{name}: the description must keep the printed words, got {description:?}"
+        );
     }
 }
 

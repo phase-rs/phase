@@ -2697,7 +2697,7 @@ mod tests {
     /// The tap event a "becomes tapped" trigger carries, stamped with the
     /// incarnation of the permanent that is on the battlefield now.
     fn tapped_event_for(state: &GameState, object_id: ObjectId) -> GameEvent {
-        GameEvent::permanent_tapped(state, object_id, None)
+        GameEvent::permanent_tapped(state, object_id, None, None)
     }
 
     /// CR 400.7: blink `id` (battlefield -> exile -> battlefield) so it returns as

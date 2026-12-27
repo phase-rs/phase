@@ -3528,6 +3528,7 @@ fn order_triggers_event_context_ability_still_prompts_on_distinct_events() {
             distribute: None,
             trigger_event: Some(GameEvent::PermanentTapped {
                 object_id: event_object,
+                player: None,
                 caused_by: None,
                 incarnation: None,
             }),
