@@ -11717,12 +11717,11 @@ mod tests {
             if let StackEntryKind::TriggeredAbility { source_name, .. } = &mut state.stack[0].kind {
                 *source_name = top_name.to_owned();
             }
-            let stack = state.stack.clone();
-            state.trigger_placements.place(ObjectId(1), &stack);
+            state.trigger_placements.place(ObjectId(1));
             let logged = state.trigger_placements.of(ObjectId(1));
             if !one_batch {
                 state.trigger_placements.priority_received();
-                state.trigger_placements.place(ObjectId(1), &stack);
+                state.trigger_placements.place(ObjectId(1));
             }
             let _log = CycleResolutions::enter();
             note_cycle_resolution(

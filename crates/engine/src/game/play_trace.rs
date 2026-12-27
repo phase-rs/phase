@@ -1808,11 +1808,19 @@ impl TriggerPlacements {
         self.priorities += 1;
     }
 
-    /// CR 603.3b: stamps `entry` with the current batch, dropping entries that left `stack`.
-    pub(crate) fn place(&mut self, entry: ObjectId, stack: &im::Vector<StackEntry>) {
-        self.placed
-            .retain(|id, _| stack.iter().any(|standing| standing.id == *id));
+    /// CR 603.3b: stamps `entry` with the current batch.
+    pub(crate) fn place(&mut self, entry: ObjectId) {
         self.placed.insert(entry, Placement(self.priorities));
+    }
+
+    /// Drops the record of `entry`, which left the stack.
+    pub(crate) fn forget(&mut self, entry: ObjectId) {
+        self.placed.remove(&entry);
+    }
+
+    /// Drops every record, for a stack emptied at once.
+    pub(crate) fn forget_all(&mut self) {
+        self.placed.clear();
     }
 
     /// CR 603.3b: the batch `entry` was put on the stack in, when it was recorded.
@@ -3360,6 +3368,80 @@ mod tests {
             placed[0].1, placed[1].1,
             "the two Soul's Attendant triggers"
         );
+    }
+
+    /// CR 603.3b + CR 405.5 + CR 701.6a: Young Pyromancer's "Whenever you cast an instant or
+    /// sorcery spell, create a 1/1 red Elemental creature token" triggers from Lightning Bolt and
+    /// Stifle ("Counter target activated or triggered ability.") lose their placements as they
+    /// leave the stack, the Stifle trigger by resolving and the Bolt trigger by being countered.
+    #[test]
+    fn a_trigger_that_leaves_the_stack_loses_its_placement() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Young Pyromancer", Zone::Battlefield, db);
+        let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+        let stifle = scenario.add_real_card(P0, "Stifle", Zone::Hand, db);
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        let (countered, resolved) = {
+            let mut bolt_cast = runner.cast(bolt).target_player(P1).commit();
+            let countered = bolt_cast.state().stack.back().expect("a trigger").id;
+            let stifle_cast = bolt_cast.cast(stifle).target_object(countered).commit();
+            let state = stifle_cast.state();
+            let names: Vec<&str> = state
+                .stack
+                .iter()
+                .map(|entry| match &entry.kind {
+                    StackEntryKind::TriggeredAbility { source_name, .. } => source_name.as_str(),
+                    _ => state.objects[&entry.id].name.as_str(),
+                })
+                .collect();
+            assert_eq!(
+                names,
+                [
+                    "Lightning Bolt",
+                    "Young Pyromancer",
+                    "Stifle",
+                    "Young Pyromancer"
+                ],
+                "reach"
+            );
+            let resolved = state.stack.back().expect("a trigger").id;
+            for entry in [countered, resolved] {
+                assert!(state.trigger_placements.of(entry).is_some(), "reach");
+            }
+            (countered, resolved)
+        };
+        let elementals = |state: &GameState| {
+            state
+                .battlefield
+                .iter()
+                .filter(|id| state.objects[id].is_token)
+                .count()
+        };
+
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(elementals(state), 1, "reach: the Stifle trigger resolved");
+        assert_eq!(state.trigger_placements.of(resolved), None, "resolved");
+        assert!(
+            state.trigger_placements.of(countered).is_some(),
+            "still on the stack"
+        );
+
+        runner.resolve_top();
+        let state = runner.state();
+        assert_eq!(state.stack.len(), 1, "reach: Stifle resolved");
+        assert_eq!(
+            elementals(state),
+            1,
+            "reach: the Bolt trigger was countered"
+        );
+        assert_eq!(state.trigger_placements.of(countered), None, "countered");
     }
 
     /// CR 603.3b: of two Brain Maggot triggers put on the stack together, the second is no new

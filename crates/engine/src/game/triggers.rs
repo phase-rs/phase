@@ -17141,7 +17141,7 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
         },
     };
     stack::push_triggered_to_stack(state, entry, firing, events);
-    state.trigger_placements.place(entry_id, &state.stack);
+    state.trigger_placements.place(entry_id);
     // CR 603.2: the ability triggered and reached the stack.
     emit_ability_triggered(
         state,
@@ -17262,6 +17262,7 @@ pub(crate) fn abandon_ceased_pending_trigger(
         // per-entry tables when an entry leaves the stack.
         state.stack_paid_facts.remove(&entry_id);
         state.stack_trigger_event_batches.remove(&entry_id);
+        state.trigger_placements.forget(entry_id);
         // CR 701.20a: the vanished entry can no longer keep a card revealed.
         state.release_stack_bound_reveals(entry_id);
         let pending_firing = state.pending_trigger_firing;
