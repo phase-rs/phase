@@ -297,6 +297,7 @@ fn cost_destination(kind: &PayCostKind) -> Option<Zone> {
             action: crate::types::ability::BeholdCostAction::ExileChosen,
         } => Some(Zone::Exile),
         PayCostKind::ReturnToHand => Some(Zone::Hand),
+        PayCostKind::PutIntoLibrary { .. } => Some(Zone::Library),
         PayCostKind::Reveal { shared_quality: _ }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
@@ -2814,6 +2815,7 @@ mod tests {
             duration: None,
             performed_by: None,
             privacy_zones: None,
+            entry_withheld: None,
         }
     }
 

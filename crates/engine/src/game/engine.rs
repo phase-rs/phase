@@ -5996,8 +5996,8 @@ fn entry_announces(
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
     // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
     // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
-    // most one entry projection per distinct Aura card, stopping at the first card that can be
-    // chosen, and none when a card that isn't an Aura can be).
+    // most one entry projection per distinct Aura card, stopping once the pick's minimum can be
+    // chosen, and none when enough cards that aren't Auras can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
@@ -7633,6 +7633,18 @@ fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bo
             crate::types::casting_costs::ActivationCostLock::Open { .. }
         )
     })
+}
+
+/// CR 601.2d: whether the prompt asks to divide an effect among the targets of a spell that is
+/// being cast.
+pub(super) fn divides_among_cast_targets(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        }
+    ) && state.pending_cast.is_some()
 }
 
 /// CR 601.2c + CR 601.2f: the controller of the activation whose cost lock
@@ -16212,8 +16224,11 @@ fn apply_non_priority_pass_action(
     // CR 709.3 / CR 712.11b: choosing which half or face to cast is a step of
     // that cast, made before it is put onto the stack and before any
     // `PendingCast` exists.
+    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
+    // held by the state.
     let answers_a_cast_step = state.waiting_for.has_pending_cast()
-        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. });
+        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || divides_among_cast_targets(state);
     // CR 805.5a: under shared team turns the Priority submitter may be any
     // living teammate, acting for themselves. Resolve the acting member once
     // here (the match below moves `action`, so per-arm resolution cannot borrow
@@ -17403,6 +17418,21 @@ fn apply_non_priority_pass_action(
                         paid_cost,
                         &mut events,
                     )?,
+                    // CR 401.4: Put the chosen cards on the top or bottom of the
+                    // payer's library, an activation cost (Penance class).
+                    PayCostKind::PutIntoLibrary { zone, position } => {
+                        engine_casting::handle_put_into_library_for_cost(
+                            state,
+                            *player,
+                            *zone,
+                            position.clone(),
+                            *pending_cast.clone(),
+                            *count,
+                            choices,
+                            &chosen,
+                            &mut events,
+                        )?
+                    }
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17569,7 +17599,8 @@ fn apply_non_priority_pass_action(
                     &chosen,
                     &mut events,
                 )?,
-                // ReturnToHand, Reveal, ExileFromZone, RemoveCounter, and Behold
+                // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
+                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17577,6 +17608,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::ReturnToHand
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17643,6 +17675,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }
@@ -23095,23 +23128,7 @@ fn land_play_allowance_refusal(
             ));
         }
     }
-    let additional = super::static_abilities::additional_land_drops(state, player);
-    let effective_limit = state.max_lands_per_turn.saturating_add(additional);
-    // CR 805.4c: per-player land count under team turns (each teammate has
-    // their own allowance); the legacy single-counter `lands_played_this_turn`
-    // is correct outside team-based formats, where only the active player
-    // ever plays lands during their own turn.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .map(|p| p.lands_played_this_turn)
-            .unwrap_or(0)
-    } else {
-        state.lands_played_this_turn
-    };
-    if lands_played >= effective_limit {
+    if super::static_abilities::land_allowance_reached(state, player) {
         return Err(EngineError::ActionNotAllowed(
             "Already played maximum lands this turn".to_string(),
         ));
@@ -33266,6 +33283,7 @@ mod damage_history_priority_cost_tests {
                 )),
                 condition: None,
                 trigger_event: Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     source_incarnation: Some(incarnation),
                     target_incarnation: None,
