@@ -183,7 +183,7 @@ test("a reported Act of Treason paints a fading pulse in the new controller's se
       animation.currentTime = delay + Number(duration) * fraction;
       return Number(getComputedStyle(mark).opacity);
     };
-    // CSSAnimation.currentTime is nonnegative here, so sample the already elapsed first frame.
+    // Rewind to the start for the paint check.
     animation.currentTime = 0;
     const start = Number(getComputedStyle(mark).opacity);
     const shadow = getComputedStyle(mark).boxShadow;
@@ -231,6 +231,14 @@ test("a reported Act of Treason paints a fading pulse in the new controller's se
 
 test("a split-seat refit paints the same fading pulse on the still picture", async ({ page }) => {
   const { destination, resolve } = await treasonFixture(page, 3);
+  // The viewer's seat starts empty: both initial fit passes settle in three frames each.
+  await page.evaluate(async () => {
+    for (let frame = 0; frame < 7; frame++) {
+      const { promise, resolve } = Promise.withResolvers<number>();
+      requestAnimationFrame(resolve);
+      await promise;
+    }
+  });
   resolve();
   const sample = await destination.locator(":scope > .control-glow").evaluate((mark) => {
     const seat = mark.closest('[data-testid="player-area-0"]');
@@ -287,7 +295,8 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
   expect(sample.visible).toBe(true);
   expect(sample.copy.state).toBe("running");
   expect(sample.copy.rate).toBe(1);
-  expect(Math.abs(sample.copy.elapsed - sample.live.elapsed), JSON.stringify(sample)).toBeLessThan(50);
+  expect(sample.copy.start, JSON.stringify(sample)).toBe(sample.live.start);
+  expect(sample.copy.elapsed, JSON.stringify(sample)).toBeCloseTo(sample.live.elapsed, 2);
   expect(sample.copy.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeGreaterThan(0);
   expect(sample.live.opacity).toBeLessThan(0.8);

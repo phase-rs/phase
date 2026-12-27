@@ -54,8 +54,14 @@ useGameStore.subscribe((next, previous) => {
       const before = previous.gameState?.objects[id], after = next.gameState?.objects[id];
       if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation || before.controller === after.controller) continue;
       const at = performance.now(), duration = 450 * multiplier;
+      const startTime = document.timeline?.currentTime;
       let copies: Set<HTMLElement> | undefined;
-      const setPhase = (node: HTMLElement) => { node.style.animationDelay = `${at - performance.now()}ms`; };
+      const setPhase = (node: HTMLElement) => {
+        // Pin every mount to the report's timeline tick, not its own first paint.
+        const animation = node.getAnimations?.()[0];
+        if (animation && typeof startTime === "number") animation.startTime = startTime;
+        else node.style.animationDelay = `${at - performance.now()}ms`;
+      };
       const carry = (copy: HTMLElement): void => {
         if (glows.get(id) !== glow) return copy.remove();
         setPhase(copy);
