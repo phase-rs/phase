@@ -1161,6 +1161,7 @@ fn declaration_offerable_with_payment_root(
     let terms_state = declaration_payment_terms_state(state, pending);
     let state = terms_state.as_ref().unwrap_or(state);
     let exile_this_way_cost = is_exile_any_number_cost(&cost);
+    let variable_sacrifice = variable_sacrifice_target(&cost).cloned();
     let split = split_declared_mana_addition_and_residual(Some(state), Some(pending), cost)?;
     if let Some(residual) = split.residual.as_ref() {
         if !residual.is_payable_for_spell(state, player, pending.object_id) {
@@ -1305,6 +1306,31 @@ fn declaration_offerable_with_payment_root(
                 ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
             })
     };
+    // CR 601.2f: the sacrifices being declared can earn a discount the total
+    // above doesn't have yet. A companion cost's hand and graveyard cards aren't
+    // held here, so beside one this can be a false yes that payment refuses.
+    let payable_with_sacrifices = || {
+        variable_sacrifice.as_ref().is_some_and(|target| {
+            optional_sacrifice_reduction_makes_payable(
+                state,
+                player,
+                &pending,
+                target,
+                &pending_totals_with_defiler(state, player, &pending, &total, life),
+                super::casting::PaymentReservation::life(life),
+                &|cost, reserved| {
+                    let scratch = super::casting::reserved_payment_state(state, player, reserved);
+                    payment_planner_accepts(
+                        scratch.as_ref().unwrap_or(state),
+                        player,
+                        &pending,
+                        cost,
+                        payment_mode,
+                    )
+                },
+            )
+        })
+    };
     // CR 601.2f-h + CR 118.3: the additional cost's hand and graveyard cards
     // and the mana abilities' costs are paid from the same finite pool; CR
     // 601.2g: mana abilities are activated before costs are paid, so the held
@@ -1316,7 +1342,7 @@ fn declaration_offerable_with_payment_root(
         })
         .flatten();
     let Some((legs, fodder)) = contended else {
-        return Ok(payable(life_state.as_ref().unwrap_or(state)));
+        return Ok(payable(life_state.as_ref().unwrap_or(state)) || payable_with_sacrifices());
     };
     // One scratch for the whole search: an assignment is marked on it and
     // released. Each assignment costs one mana judgment, the same judgment an
@@ -1352,7 +1378,7 @@ fn declaration_offerable_with_payment_root(
     // A search that runs out of budget stays offered when the mana is payable
     // with nothing held, as the alternative-cost search does; the real payment
     // decides.
-    Ok(found.unwrap_or_else(payable_unheld))
+    Ok(found.unwrap_or_else(payable_unheld) || payable_with_sacrifices())
 }
 
 /// CR 118.3 + CR 601.2g-h: whether some hand or graveyard card `cost`, an
@@ -2112,6 +2138,8 @@ pub(crate) fn handle_decide_additional_cost(
     // CR 601.2f: An exile-this-way reduction cannot be calculated until the
     // caster has selected the cards; recomputing here could count an unrelated
     // older tracked set. The selection handler publishes the fresh set first.
+    // A sacrifice-this-way reduction reads the cast's own selection instead
+    // (`chosen_sacrifices_this_way`), which counts none here.
     if optional_cost_paid && !cost_to_pay.as_ref().is_some_and(is_exile_any_number_cost) {
         recompute_pending_cast_cost_after_additional_cost(state, player, &mut updated_pending);
     }
@@ -3846,20 +3874,7 @@ fn reserved_alternative_verdict_with_budget(
     if legs.is_empty() {
         return ReservationVerdict::Witness;
     }
-    let reach = super::mana_sources::player_mana_ability_reach(state, player);
-    let mana_sources: HashSet<ObjectId> = if reach.other_objects
-        != super::mana_sources::OtherObjectUse::None
-        || reach.production == super::mana_sources::ProductionAmount::BoardDependent
-        || state.layers_dirty.is_dirty()
-        || super::casting::spell_tap_payment_mode(state, player, object_id).is_some()
-    {
-        state.battlefield.iter().copied().collect()
-    } else {
-        super::mana_sources::activatable_mana_source_selections(state, player)
-            .iter()
-            .map(|selection| selection.source.object_id)
-            .collect()
-    };
+    let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
     let mut held = Vec::new();
     let mut explored = 0;
     match assign_reserved_legs(
@@ -3873,6 +3888,28 @@ fn reserved_alternative_verdict_with_budget(
         Some(true) => ReservationVerdict::Witness,
         Some(false) => ReservationVerdict::Rejected,
         None => ReservationVerdict::Exhausted,
+    }
+}
+
+/// CR 601.2g: the permanents whose reservation can change what mana `player` can
+/// make for `object_id`. Holding any other permanent changes no mana probe.
+fn permanents_that_can_fund_mana(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> HashSet<ObjectId> {
+    let reach = super::mana_sources::player_mana_ability_reach(state, player);
+    if reach.other_objects != super::mana_sources::OtherObjectUse::None
+        || reach.production == super::mana_sources::ProductionAmount::BoardDependent
+        || state.layers_dirty.is_dirty()
+        || super::casting::spell_tap_payment_mode(state, player, object_id).is_some()
+    {
+        state.battlefield.iter().copied().collect()
+    } else {
+        super::mana_sources::activatable_mana_source_selections(state, player)
+            .iter()
+            .map(|selection| selection.source.object_id)
+            .collect()
     }
 }
 
@@ -4135,12 +4172,12 @@ fn handle_decide_kicker_cost(
     pay: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    let Some((variant, cost, repeatability)) = next_kicker_option(state, player, &pending) else {
+    let Some((variant, cost, _)) = next_kicker_option(state, player, &pending) else {
         pending.additional_cost_flow = None;
         return finish_pending_cost_or_cast(state, player, pending, events);
     };
 
-    record_kicker_answer(&mut pending, variant, repeatability, pay);
+    record_kicker_answer(&mut pending, variant, pay);
     if !pay {
         return finish_pending_cost_or_cast(state, player, pending, events);
     }
@@ -4172,17 +4209,10 @@ fn handle_decide_kicker_cost(
 }
 
 /// CR 702.33d + CR 601.2b: declining one addition never clears another payment.
-fn record_kicker_answer(
-    pending: &mut PendingCast,
-    variant: KickerVariant,
-    repeatability: crate::types::ability::AdditionalCostRepeatability,
-    pay: bool,
-) {
+fn record_kicker_answer(pending: &mut PendingCast, variant: KickerVariant, pay: bool) {
     if pay {
         pending.ability.context.additional_cost_paid = true;
         pending.ability.context.kickers_paid.push(variant);
-    } else if repeatability.is_repeatable() {
-        pending.additional_cost_flow = None;
     } else if !pending.declined_kickers.contains(&variant) {
         pending.declined_kickers.push(variant);
     }
@@ -4400,12 +4430,7 @@ fn kicker_damage_branch(
 ) -> Option<(u32, ManaCost)> {
     let mut branch = state.clone();
     let mut pending = p.clone();
-    record_kicker_answer(
-        &mut pending,
-        KickerVariant::First,
-        crate::types::ability::AdditionalCostRepeatability::Once,
-        pay,
-    );
+    record_kicker_answer(&mut pending, KickerVariant::First, pay);
     if pay {
         pending.declared_mana_additions.push(cost.clone());
     }
@@ -5400,6 +5425,10 @@ fn next_kicker_option(
     };
 
     if repeatability.is_repeatable() {
+        // CR 702.33c: declining ends the multikicker's declaration.
+        if pending.declined_kickers.contains(&KickerVariant::First) {
+            return None;
+        }
         let cost = costs.first()?.clone();
         return Some((
             KickerVariant::First,
@@ -5472,10 +5501,6 @@ pub(crate) fn next_offerable_kicker_option(
         if context == KickerOfferContext::Announcement
             && !kicker_declaration_targets_are_feasible(state, player, pending, variant)
         {
-            if repeatability.is_repeatable() {
-                pending.additional_cost_flow = None;
-                return Ok(None);
-            }
             if !pending.declined_kickers.contains(&variant) {
                 pending.declined_kickers.push(variant);
             }
@@ -5484,16 +5509,30 @@ pub(crate) fn next_offerable_kicker_option(
         let mut preview = pending.clone();
         preview.ability.context.additional_cost_paid = true;
         preview.ability.context.kickers_paid.push(variant);
+        // CR 601.2b + CR 601.2f + CR 601.2h: kicks declared before targets are
+        // still unpaid, so this one must be payable together with them.
+        let mut owed: Vec<AbilityCost> = pending
+            .additional_cost_flow
+            .as_ref()
+            .map(|flow| {
+                pending
+                    .declared_kickers_to_pay
+                    .iter()
+                    .filter_map(|declared| kicker_variant_cost(flow, *declared))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let probe = if owed.is_empty() {
+            cost.clone()
+        } else {
+            owed.push(cost.clone());
+            AbilityCost::Composite { costs: owed }
+        };
         let prior_pending = state.pending_cast.replace(Box::new(preview));
-        let offerable =
-            additional_cost_declaration_is_offerable(state, player, pending, cost.clone());
+        let offerable = additional_cost_declaration_is_offerable(state, player, pending, probe);
         state.pending_cast = prior_pending;
         if offerable? {
             return Ok(Some((variant, cost, repeatability)));
-        }
-        if repeatability.is_repeatable() {
-            pending.additional_cost_flow = None;
-            return Ok(None);
         }
         if !pending.declined_kickers.contains(&variant) {
             pending.declined_kickers.push(variant);
@@ -7331,6 +7370,18 @@ fn recovered_target_mode_labels(
 
 fn next_declared_kicker_cost(pending: &mut PendingCast) -> Option<AbilityCost> {
     let additional = pending.additional_cost_flow.as_ref()?;
+    if !matches!(additional, AdditionalCost::Kicker { .. }) {
+        return None;
+    }
+    let variant = pending.declared_kickers_to_pay.pop()?;
+    kicker_variant_cost(additional, variant)
+}
+
+/// CR 702.33b + CR 702.33c: the cost a declared kick pays.
+pub(super) fn kicker_variant_cost(
+    additional: &AdditionalCost,
+    variant: KickerVariant,
+) -> Option<AbilityCost> {
     let AdditionalCost::Kicker {
         costs,
         repeatability,
@@ -7338,7 +7389,6 @@ fn next_declared_kicker_cost(pending: &mut PendingCast) -> Option<AbilityCost> {
     else {
         return None;
     };
-    let variant = pending.declared_kickers_to_pay.pop()?;
     if repeatability.is_repeatable() {
         return costs.first().cloned();
     }
@@ -15594,7 +15644,14 @@ pub(super) fn finish_pending_cast_cost_or_pay(
     // CR 601.2f: a keyword queue decided before targets is not such a cost
     // alone: the authority below still collects the spell's other additional
     // costs, now that targets are known, without offering the queue again.
-    let skip_redetection = pending.additional_cost_flow.is_some()
+    // A kicker declared on the keyword-queue route still owes the authority
+    // the spell's other costs.
+    let kicker_awaits_authority = pending.keyword_queue_before_targets
+        && matches!(
+            pending.additional_cost_flow,
+            Some(AdditionalCost::Kicker { .. })
+        );
+    let skip_redetection = (pending.additional_cost_flow.is_some() && !kicker_awaits_authority)
         || !pending.additional_cost_queue.is_empty()
         || (pending.additional_cost_decided && !pending.keyword_queue_before_targets);
     reverse_unpayable_announced_cost(state, player, &pending)?;
@@ -15630,8 +15687,8 @@ pub(super) fn finish_pending_cast_cost_or_pay(
     }
     if skip_redetection {
         // CR 118.9d + CR 601.2b + CR 601.2f: a cast whose additional costs were
-        // declared before its targets (kicker-instead, a required cost with X,
-        // an optional cost decided first) settles here without the authority,
+        // declared before its targets (a required cost with X, an optional
+        // cost decided first) settles here without the authority,
         // so it goes through the same declaration tail: the cast variant's
         // residual is still owed and a matching Defiler is still offered.
         // `begin_deferred_target_selection` clears the deferral, and the
@@ -15804,10 +15861,10 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
         .get(&object_id)
         .and_then(|obj| obj.additional_cost.clone());
     match additional {
-        // CR 601.2b + CR 702.33a: Kicker "instead" — VERBATIM prior behavior.
-        // The kicker decision (and any repeated payment) is tracked through
-        // `additional_cost_flow` and drained by the kicker-specific arms of
-        // `finish_pending_cost_or_cast`.
+        // CR 601.2b + CR 702.33a: the kicker is declared before targets, after
+        // any keyword queue. The decision (and any repeated payment) is tracked
+        // through `additional_cost_flow`; after targets the authority collects
+        // the other costs (CR 601.2f).
         Some(AdditionalCost::Kicker {
             costs,
             repeatability,
@@ -15822,7 +15879,12 @@ pub(super) fn begin_target_dependent_additional_cost_declaration(
             pending.origin_zone = origin_zone;
             pending.linked_exile = linked_exile;
             pending.payment_mode = payment_mode;
-            pending.deferred_target_selection = true;
+            (
+                pending.deferred_target_selection,
+                pending.keyword_queue_before_targets,
+            ) = super::casting::CastTargetRoute::Kicker.keyword_declaration_flags();
+            pending.additional_cost_queue =
+                build_effective_additional_cost_queue(state, player, object_id);
             pending.additional_cost_flow = Some(AdditionalCost::Kicker {
                 costs,
                 repeatability,
@@ -21051,6 +21113,206 @@ fn sacrificed_this_way_count(
     }
 }
 
+/// CR 601.2f + CR 601.2h: how many permanents `spell_id`'s cast has chosen to
+/// sacrifice for its costs that `quantity` ("for each permanent sacrificed this
+/// way") counts. They are still on the battlefield until the costs are paid.
+pub(super) fn chosen_sacrifices_this_way(
+    state: &GameState,
+    spell_id: ObjectId,
+    quantity: &QuantityRef,
+) -> u32 {
+    let Some(pending) = state
+        .pending_cast
+        .as_ref()
+        .filter(|pending| pending.object_id == spell_id)
+    else {
+        return 0;
+    };
+    let chosen: Vec<ObjectId> = pending
+        .deferred_sacrificed_permanents
+        .iter()
+        .filter_map(DeferredSpellSacrifice::selected_object)
+        .collect();
+    sacrificed_this_way_count(state, spell_id, &chosen, quantity).unwrap_or(0)
+}
+
+/// The permanents a "sacrifice any number of ..." cost lets the caster choose from.
+fn variable_sacrifice_target(cost: &AbilityCost) -> Option<&TargetFilter> {
+    match cost {
+        AbilityCost::Sacrifice(SacrificeCost {
+            target,
+            requirement: SacrificeRequirement::Variable,
+        }) => Some(target),
+        _ => None,
+    }
+}
+
+/// [`variable_sacrifice_target`] of an optional additional cost.
+pub(super) fn optional_variable_sacrifice_target(cost: &AdditionalCost) -> Option<&TargetFilter> {
+    match cost {
+        AdditionalCost::Optional { cost, .. } => variable_sacrifice_target(cost),
+        AdditionalCost::Kicker { .. } | AdditionalCost::Choice(_) | AdditionalCost::Required(_) => {
+            None
+        }
+    }
+}
+
+/// CR 601.2b: what the caster may sacrifice for the "sacrifice any number of"
+/// cost parked on `pending` while its count is announced. Empty when no such
+/// cost is parked.
+pub(super) fn parked_variable_sacrifice_candidates(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+) -> Vec<ObjectId> {
+    next_pending_required_cost(pending)
+        .and_then(variable_sacrifice_target)
+        .map_or_else(Vec::new, |target| {
+            unreserved_spell_sacrifice_candidates(state, player, pending, target)
+        })
+}
+
+/// CR 601.2f: `total` less what sacrificing `chosen` this way earns. A cost floor
+/// applies after every reduction.
+pub(super) fn discount_total_for_sacrifices(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    chosen: &[ObjectId],
+    total: &mut ManaCost,
+) {
+    apply_sacrificed_this_way_cost_reduction(state, pending.object_id, chosen, total);
+    if !cost_has_x(total) {
+        super::casting::apply_cost_floor(state, player, pending.object_id, total);
+        super::casting::apply_cost_floor_with_selected_targets(
+            state,
+            player,
+            pending.object_id,
+            &pending.ability,
+            total,
+        );
+    }
+}
+
+/// CR 601.2f + CR 119.4: `total`, the priced total of `pending`, beside the total
+/// a matching Defiler not accepted on this cast would leave, when its life is
+/// payable with `committed_life` more.
+fn pending_totals_with_defiler(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    total: &ManaCost,
+    committed_life: u32,
+) -> super::casting::CastTotals {
+    let undecided = !pending
+        .accepted_cost_reductions
+        .iter()
+        .any(|entry| entry.provenance == ReductionProvenance::Defiler);
+    let with_defiler = undecided
+        .then(|| {
+            defiler_reduction_entry_alongside(state, player, pending.object_id, committed_life)
+        })
+        .flatten()
+        .map(|(entry, life)| {
+            let mut credited = pending.clone();
+            credited.accepted_cost_reductions.push(entry);
+            super::casting::DefilerTotal {
+                cost: super::casting::recompute_pending_mana_total_with(
+                    state,
+                    player,
+                    &credited,
+                    credited.ability.chosen_x,
+                    &super::casting::CostFinalizeContext::from_pending(&credited),
+                ),
+                life,
+            }
+        });
+    super::casting::CastTotals {
+        plain: total.clone(),
+        with_defiler,
+    }
+}
+
+/// CR 601.2b + CR 601.2f-h: whether sacrificing some of the permanents `target`
+/// allows, for `pending`'s "sacrifice any number of" cost, earns a discount that
+/// makes one of `totals` payable by `payable` beside `reserved`.
+///
+/// CR 601.2g: a chosen permanent may be tapped for mana before it is sacrificed,
+/// but no mana ability may sacrifice it too, so each choice is judged with its
+/// permanents held present. A hold only removes mana, so a number of sacrifices
+/// whose discounted total is unpayable with nothing held is skipped, and the
+/// largest discount is judged that way first.
+///
+/// All the choices share [`CARD_HOLD_PROBE_BUDGET`] held probes. Past it the cast
+/// is offered, which can be a false yes that the payment then refuses.
+pub(super) fn optional_sacrifice_reduction_makes_payable(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    target: &TargetFilter,
+    totals: &super::casting::CastTotals,
+    reserved: super::casting::PaymentReservation<'_>,
+    payable: &impl Fn(&ManaCost, &super::casting::PaymentReservation<'_>) -> bool,
+) -> bool {
+    let discounted = |total: &ManaCost, chosen: &[ObjectId]| {
+        let mut total = total.clone();
+        discount_total_for_sacrifices(state, player, pending, chosen, &mut total);
+        total
+    };
+    // Only a permanent that earns the discount is worth choosing.
+    let mut candidates = unreserved_spell_sacrifice_candidates(state, player, pending, target);
+    candidates.retain(|&id| discounted(&totals.plain, &[id]) != totals.plain);
+    if candidates.is_empty() {
+        return false;
+    }
+    let judge = |chosen: &[ObjectId], objects: &[(ObjectId, super::casting::ReservedUse)]| {
+        totals
+            .with_reservations(super::casting::PaymentReservation {
+                objects,
+                ..reserved
+            })
+            .any(|(total, reserved)| {
+                let total = discounted(total, chosen);
+                total.is_without_paying_mana() || payable(&total, &reserved)
+            })
+    };
+    if !judge(&candidates, &[]) {
+        return false;
+    }
+    let lowest = discounted(&totals.plain, &candidates);
+    let mana_sources = permanents_that_can_fund_mana(state, player, pending.object_id);
+    let mut explored = 0;
+    for count in 1..=candidates.len() {
+        let sample = &candidates[..count];
+        if judge(sample, &[]) {
+            let leg = super::cost_payability::ReservableLeg {
+                reserved_use: super::casting::ReservedUse::Present,
+                count,
+                candidates: candidates.clone(),
+            };
+            let verdict = assign_reserved_legs(
+                std::slice::from_ref(&leg),
+                &|id| !mana_sources.contains(&id),
+                &mut Vec::new(),
+                &mut explored,
+                CARD_HOLD_PROBE_BUDGET,
+                &|held| {
+                    let chosen: Vec<ObjectId> = held.iter().map(|&(id, _)| id).collect();
+                    judge(&chosen, held)
+                },
+            );
+            if verdict != Some(false) {
+                return true;
+            }
+        }
+        // More sacrifices would earn nothing more.
+        if discounted(&totals.plain, sample) == lowest {
+            break;
+        }
+    }
+    false
+}
+
 fn sacrificed_this_way_condition_matches(
     state: &GameState,
     condition: &StaticCondition,
@@ -21240,6 +21502,10 @@ pub(super) struct CostLockInput {
     pub deferred_exiled_objects: LazyBoxedVec<DeferredSpellExile>,
     pub unpaid_replicate_energy: u32,
     pub restore_face_down_in_origin_zone: Option<bool>,
+    /// CR 601.2b: kicker answers given before targets, so no rebuilt pending
+    /// offers a kicker again or drops a declared kick.
+    declined_kickers: Vec<KickerVariant>,
+    declared_kickers_to_pay: Vec<KickerVariant>,
 }
 
 impl CostLockInput {
@@ -21267,6 +21533,8 @@ impl CostLockInput {
             deferred_exiled_objects: pending.deferred_exiled_objects.clone(),
             unpaid_replicate_energy: pending.unpaid_replicate_energy,
             restore_face_down_in_origin_zone: pending.restore_face_down_in_origin_zone,
+            declined_kickers: pending.declined_kickers.clone(),
+            declared_kickers_to_pay: pending.declared_kickers_to_pay.clone(),
         }
     }
 
@@ -21294,6 +21562,10 @@ impl CostLockInput {
             .clone_from(&self.deferred_exiled_objects);
         pending.unpaid_replicate_energy = self.unpaid_replicate_energy;
         pending.restore_face_down_in_origin_zone = self.restore_face_down_in_origin_zone;
+        pending.declined_kickers.clone_from(&self.declined_kickers);
+        pending
+            .declared_kickers_to_pay
+            .clone_from(&self.declared_kickers_to_pay);
     }
 }
 
@@ -34490,6 +34762,10 @@ mod tests {
             next_kicker_option(&state, PlayerId(0), &pending).expect("repeatable kicker option");
         assert_eq!(variant, KickerVariant::First);
         assert!(repeatability.is_repeatable());
+
+        // CR 702.33c: a declined multikicker is not offered again.
+        pending.declined_kickers.push(KickerVariant::First);
+        assert!(next_kicker_option(&state, PlayerId(0), &pending).is_none());
     }
 
     #[test]
@@ -42705,6 +42981,157 @@ its replicate cost was paid.)\nDraw a card.";
             state.tracked_object_sets.is_empty(),
             "cost-time sacrificed-this-way reduction must not publish a stale tracked set"
         );
+    }
+
+    /// A spell with "This spell costs {2} less to cast for each permanent
+    /// sacrificed this way" and `count` artifacts its caster controls.
+    fn sacrifice_discount_board(count: usize) -> (GameState, ObjectId, Vec<ObjectId>) {
+        let mut state = GameState::new_two_player(42);
+        let caster = PlayerId(0);
+        let spell = create_object(
+            &mut state,
+            CardId(30),
+            caster,
+            "Sacrifice Discount Spell".to_string(),
+            Zone::Hand,
+        );
+        let discount = StaticDefinition::new(StaticMode::ModifyCost {
+            mode: CostModifyMode::Reduce,
+            amount: ManaCost::generic(2),
+            spell_filter: None,
+            dynamic_count: Some(sacrificed_permanents()),
+            reach: CostReductionReach::SpillsToGeneric,
+        })
+        .affected(TargetFilter::SelfRef)
+        .condition(StaticCondition::AdditionalCostPaid);
+        state
+            .objects
+            .get_mut(&spell)
+            .unwrap()
+            .static_definitions
+            .push(discount);
+        let artifacts = (0..count)
+            .map(|index| {
+                let id = create_object(
+                    &mut state,
+                    CardId(31 + index as u64),
+                    caster,
+                    "Artifact Fodder".to_string(),
+                    Zone::Battlefield,
+                );
+                state
+                    .objects
+                    .get_mut(&id)
+                    .unwrap()
+                    .card_types
+                    .core_types
+                    .push(CoreType::Artifact);
+                id
+            })
+            .collect();
+        (state, spell, artifacts)
+    }
+
+    fn sacrificed_permanents() -> QuantityRef {
+        QuantityRef::FilteredTrackedSetSize {
+            filter: Box::new(TargetFilter::Typed(TypedFilter::permanent())),
+            caused_by: Some(ThisWayCause::Sacrificed),
+            destination: None,
+        }
+    }
+
+    fn sacrifice_discount_pending(spell: ObjectId, cost: ManaCost) -> PendingCast {
+        PendingCast::new(
+            spell,
+            CardId(30),
+            ResolvedAbility::new(Effect::NoOp, Vec::new(), spell, PlayerId(0)),
+            cost,
+        )
+    }
+
+    /// CR 601.2f: "sacrificed this way" counts what this cast has chosen, not a
+    /// newer set another effect published, and only for the spell being cast.
+    #[test]
+    fn chosen_sacrifices_this_way_ignores_newer_tracked_sets() {
+        let (mut state, spell, artifacts) = sacrifice_discount_board(3);
+        state.tracked_object_sets.insert(
+            crate::types::identifiers::TrackedSetId(1),
+            artifacts.clone(),
+        );
+        state.next_tracked_set_id = 2;
+        let quantity = sacrificed_permanents();
+        assert_eq!(chosen_sacrifices_this_way(&state, spell, &quantity), 0);
+
+        let mut pending = sacrifice_discount_pending(spell, ManaCost::generic(7));
+        pending
+            .deferred_sacrificed_permanents
+            .push(DeferredSpellSacrifice::Selected {
+                object_id: artifacts[0],
+                filter: TargetFilter::Any,
+                instance: None,
+                payment_start: None,
+                completed_action: None,
+                origin: AdditionalCostOrigin::Other,
+            });
+        state.pending_cast = Some(Box::new(pending));
+        assert_eq!(chosen_sacrifices_this_way(&state, spell, &quantity), 1);
+        assert_eq!(
+            chosen_sacrifices_this_way(&state, artifacts[1], &quantity),
+            0
+        );
+    }
+
+    /// The sacrifice search asks once when even the largest discount is
+    /// unpayable, and on a wide board stops at one budget shared by every number
+    /// of sacrifices, keeping the offer.
+    #[test]
+    fn sacrifice_discount_search_is_bounded_on_a_wide_board() {
+        const PERMANENTS: usize = 30;
+        let (mut state, spell, artifacts) = sacrifice_discount_board(PERMANENTS);
+        // Every permanent counts as a mana source, so no choice is taken for free.
+        state.layers_dirty.mark_full();
+        let cost = ManaCost::generic(100);
+        let pending = sacrifice_discount_pending(spell, cost.clone());
+        let totals = crate::game::casting::CastTotals {
+            plain: cost,
+            with_defiler: None,
+        };
+        let artifact = TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact));
+        assert_eq!(
+            unreserved_spell_sacrifice_candidates(&state, PlayerId(0), &pending, &artifact).len(),
+            artifacts.len()
+        );
+
+        let unheld = std::cell::Cell::new(0usize);
+        let held = std::cell::Cell::new(0usize);
+        let search = |payable_unheld: bool| {
+            unheld.set(0);
+            held.set(0);
+            optional_sacrifice_reduction_makes_payable(
+                &state,
+                PlayerId(0),
+                &pending,
+                &artifact,
+                &totals,
+                crate::game::casting::PaymentReservation::NONE,
+                &|_, reserved| {
+                    let probes = if reserved.objects.is_empty() {
+                        &unheld
+                    } else {
+                        &held
+                    };
+                    probes.set(probes.get() + 1);
+                    payable_unheld && reserved.objects.is_empty()
+                },
+            )
+        };
+
+        assert!(!search(false));
+        assert_eq!((unheld.get(), held.get()), (1, 0));
+
+        assert!(search(true), "a spent budget keeps the offer");
+        assert_eq!(held.get(), CARD_HOLD_PROBE_BUDGET);
+        assert!(unheld.get() <= PERMANENTS + 1);
     }
 
     /// CR 702.48b: Accepting the Offering prompts to sacrifice a qualifying
