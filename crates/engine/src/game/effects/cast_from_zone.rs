@@ -688,6 +688,7 @@ fn open_private_zone_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     Ok(())
 }
@@ -920,6 +921,7 @@ fn open_linked_exile_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     Ok(())
 }
