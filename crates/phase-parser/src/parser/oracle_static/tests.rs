@@ -35516,6 +35516,131 @@ fn top_of_library_cast_permission_locked_hothouse_mixed_disjunctive() {
     );
 }
 
+/// SHAPE. CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: one static sentence that coordinates the
+/// look permission with a top-of-library play permission states two permissions, so
+/// it lowers to two statics — the one the look sentence yields on its own line
+/// (Augur of Autumn, first line) and the one the permission sentence yields on its
+/// own line (Courser of Kruphix, second line). The three printed sentences of the
+/// class: Radha, Heart of Keld (land filter); the Solved line of Case of the Locked
+/// Hothouse (disjunctive filter); the Solved line of Case of the Lost Witness (lands
+/// and spells, no comma). The Case sentences are given as the Solved recognizer hands
+/// them to the static parser, without their label; that recognizer adds the
+/// CR 702.169b gate to every definition returned here
+/// (`solved_look_and_permission_cases_gate_both_statics`).
+#[test]
+fn top_of_library_look_and_permission_sentence_emits_both_statics() {
+    let look_alone = parse_static_line("You may look at the top card of your library any time.")
+        .expect("the look sentence parses on its own");
+    assert!(
+        matches!(
+            look_alone.mode,
+            StaticMode::MayLookAtTopOfLibrary {
+                library: ControllerRef::You
+            }
+        ),
+        "expected MayLookAtTopOfLibrary, got {look_alone:?}"
+    );
+
+    let sentences: [(&str, &str); 3] = [
+        (
+            "You may look at the top card of your library any time, and you may play lands from the top of your library.",
+            "You may play lands from the top of your library.",
+        ),
+        (
+            "You may look at the top card of your library any time, and you may play lands and cast creature and enchantment spells from the top of your library.",
+            "You may play lands and cast creature and enchantment spells from the top of your library.",
+        ),
+        (
+            "You may look at the top card of your library any time and you may play lands and cast spells from the top of your library.",
+            "You may play lands and cast spells from the top of your library.",
+        ),
+    ];
+    for (line, permission_sentence) in sentences {
+        let defs = parse_static_line_multi(line);
+        let [look, permission] = defs.as_slice() else {
+            panic!("{line}: expected the look static and the permission, got {defs:?}");
+        };
+
+        assert_eq!(look.mode, look_alone.mode, "{line}");
+        assert_eq!(look.affected, look_alone.affected, "{line}");
+        assert_eq!(look.condition, None, "{line}");
+
+        let standalone = try_parse_top_of_library_cast_permission(
+            permission_sentence,
+            &permission_sentence.to_lowercase(),
+        )
+        .expect("the permission sentence parses on its own");
+        assert!(
+            matches!(
+                permission.mode,
+                StaticMode::TopOfLibraryCastPermission {
+                    library: ControllerRef::You,
+                    play_mode: CardPlayMode::Play,
+                    frequency: CastFrequency::Unlimited,
+                    alt_cost: None,
+                    ..
+                }
+            ),
+            "{line}: got {permission:?}"
+        );
+        assert_eq!(permission.mode, standalone.mode, "{line}");
+        assert_eq!(permission.affected, standalone.affected, "{line}");
+        assert_eq!(permission.condition, None, "{line}");
+
+        for def in [look, permission] {
+            assert_eq!(def.description.as_deref(), Some(line));
+        }
+    }
+
+    // Radha, Heart of Keld: "lands" is the whole eligibility filter.
+    let radha = parse_static_line_multi(sentences[0].0);
+    assert!(
+        matches!(
+            &radha[1].affected,
+            Some(TargetFilter::Typed(tf))
+                if tf.type_filters.as_slice() == [TypeFilter::Land] && tf.properties.is_empty()
+        ),
+        "expected a land-only filter, got {:?}",
+        radha[1].affected
+    );
+    // Case of the Lost Witness: "lands and ... spells" admits every card.
+    let lost_witness = parse_static_line_multi(sentences[2].0);
+    assert_eq!(lost_witness[1].affected, Some(TargetFilter::Any));
+}
+
+/// The look-and-permission production claims only its own sentence shape. Each row
+/// is a printed sentence it must leave to another authority; the reach-guard is the
+/// Radha, Heart of Keld sentence, which the same function accepts.
+#[test]
+fn top_of_library_look_and_permission_declines_adjacent_sentences() {
+    assert!(
+        parse_top_of_library_look_and_permission_statics(
+            "You may look at the top card of your library any time, and you may play lands from the top of your library."
+        )
+        .is_some(),
+        "reach guard: the Radha, Heart of Keld sentence is claimed"
+    );
+
+    for sentence in [
+        // Augur of Autumn, first line: no coordinated permission.
+        "You may look at the top card of your library any time.",
+        // Lens of Clarity: a second look object, not a play permission.
+        "You may look at the top card of your library and at face-down creatures you don't control any time.",
+        // Colfenor's Plans, second line: another look object and another card pool.
+        "You may look at the cards exiled with this enchantment, and you may play lands and cast spells from among those cards.",
+        // The Belligerent, second sentence of its attack trigger: a one-shot grant
+        // with a duration, parsed by the effect chain.
+        "Until end of turn, you may look at the top card of your library any time, and you may play lands and cast spells from the top of your library.",
+        // Stroopwafel Cafe, first line: every player, each for their own library.
+        "Players may look at the top card of their library at any time and may play cards from the top of their library.",
+    ] {
+        assert!(
+            parse_top_of_library_look_and_permission_statics(sentence).is_none(),
+            "must not be claimed: {sentence}"
+        );
+    }
+}
+
 #[test]
 fn top_of_library_cast_permission_keeps_as_long_as_condition() {
     let text = "You may cast creature spells from the top of your library as long as you control three or more creatures with different powers.";

@@ -89,6 +89,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "orcish captain",
     "pillar of flame",
     "prowl, stoic strategist",
+    "radha, heart of keld",
     "red sun's zenith",
     "rhystic shield",
     "rona, disciple of gix",

@@ -431,6 +431,7 @@ mod tombstone_stairwell_per_player_tokens;
 mod tomik_mangara_player_led_attack;
 mod top_manifold_key_incarnation;
 mod top_of_library_foreign_permission;
+mod top_of_library_look_and_play_permission;
 mod top_of_library_mixed_permission;
 mod top_of_library_object_form_permission;
 mod top_of_library_permission_announcement;
