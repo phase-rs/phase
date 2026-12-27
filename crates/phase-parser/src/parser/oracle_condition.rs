@@ -449,6 +449,7 @@ fn static_condition_to_restriction_condition(
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1 (#5692): "as long as the top card of your library is a <filter>"
         // (Vampire Nocturnus, Conspicuous Snoop). Another filter-carrying condition with

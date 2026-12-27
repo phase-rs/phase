@@ -11,6 +11,9 @@
 //! information), CR 608.2k (untargeted object previously referred to), CR 701.3a
 //! (attach), CR 704.5m/n (SBAs tear attachments down on exit).
 //!
+//! The singular "target Aura attached to a <kind>" stands beside it, rows R19
+//! to R22.
+//!
 //! Runtime rows that need no new machinery live here; the Fumble contract is
 //! the pre-existing runtime row in `fin_sidequest_turn_history_conditions.rs`.
 
@@ -19,7 +22,7 @@ use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -51,6 +54,15 @@ const CORROSIVE_OOZE: &str = "Whenever this creature blocks or becomes blocked b
 const STREET_SWEEPER: &str =
     "Whenever this creature attacks, destroy all Auras attached to target land.";
 const RHUK: &str = "Trample, haste\nWhenever an equipped creature you control other than Rhuk attacks or dies, you may attach all Equipment attached to that creature to Rhuk.";
+const DEVOUT_HARPIST: &str = "{T}: Destroy target Aura attached to a creature.";
+const SEEDLING_CHARM: &str = "Choose one —\n• Return target Aura attached to a creature to its owner's hand.\n• Regenerate target green creature.\n• Target creature gains trample until end of turn.";
+const SAVAEN_ELVES: &str = "{G}{G}, {T}: Destroy target Aura attached to a land.";
+const MIRACLE_WORKER: &str = "{T}: Destroy target Aura attached to a creature you control.";
+const ACT_OF_AGGRESSION: &str = "({R/P} can be paid with either {R} or 2 life.)\nGain control of target creature an opponent controls until end of turn. Untap that creature. It gains haste until end of turn.";
+const HOLY_STRENGTH: &str = "Enchant creature\nEnchanted creature gets +1/+2.";
+const WILD_GROWTH: &str = "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+const CURSE_OF_EXHAUSTION: &str =
+    "Enchant player\nEnchanted player can't cast more than one spell each turn.";
 
 // ---------------------------------------------------------------------------
 // Fixture helpers
@@ -74,6 +86,19 @@ fn aura(scenario: &mut GameScenario, owner: PlayerId, name: &str) -> ObjectId {
         .id()
 }
 
+/// An Aura permanent with its printed name and words.
+fn printed_aura(
+    scenario: &mut GameScenario,
+    owner: PlayerId,
+    name: &str,
+    oracle: &str,
+) -> ObjectId {
+    scenario
+        .add_enchantment_from_oracle(owner, name, oracle)
+        .with_subtypes(vec!["Aura"])
+        .id()
+}
+
 fn free_spell(scenario: &mut GameScenario, name: &str, instant: bool, oracle: &str) -> ObjectId {
     scenario
         .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
@@ -83,6 +108,45 @@ fn free_spell(scenario: &mut GameScenario, name: &str, instant: bool, oracle: &s
 
 fn attach_at(runner: &mut GameRunner, attachment: ObjectId, host: ObjectId) {
     attach::attach_to(runner.state_mut(), attachment, host);
+}
+
+/// The objects the open target prompt offers, in id order.
+fn offered(runner: &GameRunner) -> Vec<ObjectId> {
+    let WaitingFor::TargetSelection { selection, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected a target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut ids: Vec<ObjectId> = selection
+        .current_legal_targets
+        .iter()
+        .map(|target| match target {
+            TargetRef::Object(id) => *id,
+            TargetRef::Player(player) => panic!("{player:?} is no Aura"),
+        })
+        .collect();
+    ids.sort_unstable_by_key(|id| id.0);
+    ids
+}
+
+/// Announce `source`'s only activated ability, up to its target prompt.
+fn announce_activation(runner: &mut GameRunner, source: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the activation is accepted");
+}
+
+fn choose_target(runner: &mut GameRunner, target: ObjectId) {
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .expect("the offered Aura is a legal target");
 }
 
 /// CR 500.1 + CR 508.1a: hand the turn to the attacking player. The scenario
@@ -1219,4 +1283,239 @@ fn r16c_corrosive_ooze_destroys_the_equipment_of_a_departed_host() {
         Zone::Battlefield,
         "Equipment on another creature survives"
     );
+}
+
+// ---------------------------------------------------------------------------
+// R19 to R22: "target Aura attached to a <kind>", the singular described target
+// ---------------------------------------------------------------------------
+
+/// An Aura of P1 on a creature of each player and one on a Forest of P1.
+struct HostBoard {
+    own_creature: ObjectId,
+    their_creature: ObjectId,
+    forest: ObjectId,
+    on_own: ObjectId,
+    on_theirs: ObjectId,
+    on_forest: ObjectId,
+}
+
+impl HostBoard {
+    fn new(scenario: &mut GameScenario) -> Self {
+        Self {
+            own_creature: scenario.add_creature(P0, "Own Creature", 2, 7).id(),
+            their_creature: scenario.add_creature(P1, "Their Creature", 2, 7).id(),
+            forest: scenario.add_basic_land(P1, ManaColor::Green),
+            on_own: printed_aura(scenario, P1, "Holy Strength", HOLY_STRENGTH),
+            on_theirs: printed_aura(scenario, P1, "Holy Strength", HOLY_STRENGTH),
+            on_forest: printed_aura(scenario, P1, "Wild Growth", WILD_GROWTH),
+        }
+    }
+
+    fn attach(&self, runner: &mut GameRunner) {
+        attach_at(runner, self.on_own, self.own_creature);
+        attach_at(runner, self.on_theirs, self.their_creature);
+        attach_at(runner, self.on_forest, self.forest);
+    }
+}
+
+/// R19 (CR 115.1 + CR 303.4b + CR 701.8a): Devout Harpist, "Destroy target Aura
+/// attached to a creature." An Aura on a land or on a player is on no creature,
+/// so it is never offered; neither is a creature itself.
+#[test]
+fn r19_devout_harpist_destroys_only_an_aura_on_a_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let harpist = scenario
+        .add_creature_from_oracle(P0, "Devout Harpist", 1, 1, DEVOUT_HARPIST)
+        .id();
+    let board = HostBoard::new(&mut scenario);
+    let on_player = printed_aura(
+        &mut scenario,
+        P0,
+        "Curse of Exhaustion",
+        CURSE_OF_EXHAUSTION,
+    );
+    let mut runner = scenario.build();
+    board.attach(&mut runner);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&on_player)
+        .unwrap()
+        .attached_to = Some(AttachTarget::Player(P1));
+
+    announce_activation(&mut runner, harpist);
+    assert_eq!(offered(&runner), vec![board.on_own, board.on_theirs]);
+    choose_target(&mut runner, board.on_theirs);
+    settle(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&board.on_theirs].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&board.their_creature].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&board.on_own].attached_to,
+        Some(AttachTarget::Object(board.own_creature)),
+        "the Aura that was not chosen stays"
+    );
+    assert_eq!(
+        state.objects[&board.on_forest].attached_to,
+        Some(AttachTarget::Object(board.forest)),
+        "reach guard: the Aura on the land was there to be offered"
+    );
+    assert_eq!(
+        state.objects[&on_player].attached_to,
+        Some(AttachTarget::Player(P1)),
+        "reach guard: the Aura on the player was there to be offered"
+    );
+}
+
+/// R20 (CR 115.1 + CR 303.4b): Seedling Charm's first mode, "Return target Aura
+/// attached to a creature to its owner's hand." The same offer; the chosen Aura
+/// goes to the hand of its owner, who is not the caster.
+#[test]
+fn r20_seedling_charm_returns_only_an_aura_on_a_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let board = HostBoard::new(&mut scenario);
+    let charm = free_spell(&mut scenario, "Seedling Charm", true, SEEDLING_CHARM);
+    let mut runner = scenario.build();
+    board.attach(&mut runner);
+
+    let card_id = runner.state().objects[&charm].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: charm,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Charm is cast");
+    runner
+        .act(GameAction::SelectModes { indices: vec![0] })
+        .expect("the first mode is chosen");
+    assert_eq!(offered(&runner), vec![board.on_own, board.on_theirs]);
+    choose_target(&mut runner, board.on_own);
+    settle(&mut runner);
+
+    let state = runner.state();
+    assert!(
+        state.players[P1.0 as usize].hand.contains(&board.on_own),
+        "the chosen Aura is in its owner's hand"
+    );
+    assert_eq!(state.objects[&board.own_creature].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&board.on_theirs].attached_to,
+        Some(AttachTarget::Object(board.their_creature)),
+        "the Aura that was not chosen stays"
+    );
+    assert_eq!(
+        state.objects[&board.on_forest].attached_to,
+        Some(AttachTarget::Object(board.forest)),
+        "reach guard: the Aura on the land was there to be offered"
+    );
+}
+
+/// R21 (CR 115.1 + CR 303.4b + CR 701.8a): Savaen Elves, "Destroy target Aura
+/// attached to a land." The mirror of R19: the Aura on the creature is not
+/// offered.
+#[test]
+fn r21_savaen_elves_destroy_only_an_aura_on_a_land() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let elves = scenario
+        .add_creature_from_oracle(P0, "Savaen Elves", 1, 1, SAVAEN_ELVES)
+        .id();
+    let creature = scenario.add_creature(P1, "Their Creature", 2, 7).id();
+    let first_forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let second_forest = scenario.add_basic_land(P1, ManaColor::Green);
+    let on_creature = printed_aura(&mut scenario, P1, "Holy Strength", HOLY_STRENGTH);
+    let on_first = printed_aura(&mut scenario, P1, "Wild Growth", WILD_GROWTH);
+    let on_second = printed_aura(&mut scenario, P1, "Wild Growth", WILD_GROWTH);
+    let green = ManaUnit::new(ManaType::Green, elves, false, Vec::new());
+    scenario.with_mana_pool(P0, vec![green.clone(), green]);
+    let mut runner = scenario.build();
+    attach_at(&mut runner, on_creature, creature);
+    attach_at(&mut runner, on_first, first_forest);
+    attach_at(&mut runner, on_second, second_forest);
+
+    announce_activation(&mut runner, elves);
+    assert_eq!(offered(&runner), vec![on_first, on_second]);
+    choose_target(&mut runner, on_first);
+    settle(&mut runner);
+
+    let state = runner.state();
+    assert_eq!(state.objects[&on_first].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&first_forest].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&on_second].attached_to,
+        Some(AttachTarget::Object(second_forest)),
+        "the Aura that was not chosen stays"
+    );
+    assert_eq!(
+        state.objects[&on_creature].attached_to,
+        Some(AttachTarget::Object(creature)),
+        "reach guard: the Aura on the creature was there to be offered"
+    );
+}
+
+/// R22 (CR 109.5 + CR 608.2b): Miracle Worker, "Destroy target Aura attached to
+/// a creature you control." Only the Auras on the activating player's creatures
+/// are offered, and the creature has to be that player's still as the ability
+/// resolves: once Act of Aggression has taken it, the Aura is an illegal target.
+#[test]
+fn r22_miracle_worker_needs_the_creature_to_stay_yours() {
+    for steal in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let worker = scenario
+            .add_creature_from_oracle(P0, "Miracle Worker", 1, 1, MIRACLE_WORKER)
+            .id();
+        let other = scenario.add_creature(P0, "Other Creature", 2, 7).id();
+        let board = HostBoard::new(&mut scenario);
+        let on_other = printed_aura(&mut scenario, P1, "Holy Strength", HOLY_STRENGTH);
+        let takeover = scenario
+            .add_spell_to_hand_from_oracle(P1, "Act of Aggression", true, ACT_OF_AGGRESSION)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let mut runner = scenario.build();
+        board.attach(&mut runner);
+        attach_at(&mut runner, on_other, other);
+
+        announce_activation(&mut runner, worker);
+        assert_eq!(offered(&runner), vec![board.on_own, on_other]);
+        choose_target(&mut runner, board.on_own);
+        if steal {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P0 passes with the ability on the stack");
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            );
+            runner
+                .cast(takeover)
+                .target_object(board.own_creature)
+                .resolve();
+        }
+        settle(&mut runner);
+
+        let state = runner.state();
+        let aura = &state.objects[&board.on_own];
+        let host = &state.objects[&board.own_creature];
+        assert_eq!(host.controller, if steal { P1 } else { P0 });
+        if steal {
+            assert_eq!(
+                aura.attached_to,
+                Some(AttachTarget::Object(board.own_creature)),
+                "the target is illegal on resolution, so the Aura stays on its creature"
+            );
+        } else {
+            assert_eq!(aura.zone, Zone::Graveyard);
+        }
+        assert_eq!(
+            state.objects[&on_other].attached_to,
+            Some(AttachTarget::Object(other)),
+            "the Aura that was not chosen stays"
+        );
+    }
 }
