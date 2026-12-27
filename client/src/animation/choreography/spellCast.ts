@@ -1,5 +1,5 @@
 import {
-  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
+  boardFlightEndpoint, drawerPermanentSurface, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -138,12 +138,13 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
-    const refused = pileArrival ? () => {
-      const { gameState, presentedEvents } = useGameStore.getState();
-      if (!context.presentationLifetime?.aborted && accepts(gameState, presentedEvents)) presentZoneChanged(effect, context);
+    const refused = pileArrival ? (commit = useGameStore.getState()) => {
+      if (!context.presentationLifetime?.aborted && accepts(commit.gameState, commit.presentedEvents)
+        && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      if (refused && (surface.dataset.groupedIds?.trim().includes(" ") || surface.closest("[data-battlefield-drawer]"))) return refused();
+      if (refused && (surface.dataset.groupedIds?.trim().includes(" ") || surface.closest("[data-battlefield-drawer]")
+        || drawerPermanentSurface(objectId))) return refused();
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {

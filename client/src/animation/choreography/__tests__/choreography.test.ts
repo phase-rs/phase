@@ -1769,8 +1769,25 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
+  it("keeps the ordinary offer and reveal for a stamped pile arrival at Instant effect pacing", () => {
+    const pre = gameState(boardObject(X, "Exile"));
+    const post = gameState({ ...boardObject(X), incarnation: 2 });
+    seed(pre, post);
+    releasedElement().dataset.exilePile = "0";
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], {
+      ...positionsFor(pre, post), pacingMultipliers: { effects: 0, combat: 1, banners: 1 },
+    });
+    const { calls, specs } = run(step.effects[0], "decline");
+    expect(specs).toMatchObject([{ kind: "flight", route: { from: "Exile", to: "Battlefield" } }]);
+    expect(calls).toEqual(["reveal", "particles.summonBurst"]);
+  });
+
   it.each([
     ["group", 1, false], ["summary", 2, false], ["summary", 1, true],
+    ["summary after next commit", 1, false], ["group after next commit", 1, false], ["inline with drawer copy", 1, false],
     ["arriving representative", 1, false], ["arriving representative", 1, true],
   ] as const)(
     "shows a shared pile arrival (%s) without flight, press, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
@@ -1787,9 +1804,10 @@ describe("commit-owned spell landing", () => {
     } }));
     const [{ effects: stepEffects }] = normalizeEvents(events, positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const calls: string[] = [];
     for (const effect of stepEffects) presentEffect(effect, {
       stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion,
-      classic: { ...recordingClassic([]), spawnCastArc },
+      classic: { ...recordingClassic(calls), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     });
     vi.advanceTimersByTime(200);
@@ -1799,14 +1817,21 @@ describe("commit-owned spell landing", () => {
     }, { presentedEvents: events });
     const group = releasedElement();
     group.animate = vi.fn<HTMLElement["animate"]>();
-    if (kind === "arriving representative") {
+    if (kind === "arriving representative" || kind === "inline with drawer copy") {
       group.dataset.permanentCard = "41";
-      group.dataset.groupedIds = "41 43";
+      if (kind === "inline with drawer copy") {
+        const drawer = releasedElement();
+        drawer.setAttribute("role", "dialog");
+        drawer.dataset.battlefieldDrawer = "";
+        const copy = releasedElement();
+        copy.dataset.permanentCard = "41";
+        drawer.appendChild(copy);
+      } else group.dataset.groupedIds = "41 43";
       takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, group);
       expect(group.animate).not.toHaveBeenCalled();
       expect(group.querySelector("[data-arrival-flash]")).toBeNull();
     } else {
-      if (kind === "summary") group.dataset.creaturePileLauncher = "";
+      if (kind.startsWith("summary")) group.dataset.creaturePileLauncher = "";
       else group.dataset.permanentCard = "43";
       group.dataset.groupedIds = "43 41";
     }
@@ -1818,7 +1843,16 @@ describe("commit-owned spell landing", () => {
       if (reduceMotion) expect(tile.querySelector("[data-arrival-flash]")).not.toBeNull();
     }
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(41)).toBe(false);
+    vi.advanceTimersByTime(159);
+    if (kind.endsWith("after next commit")) {
+      useGameStore.getState().commitEngineSnapshot({
+        state: { ...post }, seq: 6, legalResult: buildLegalActionsResult(),
+      });
+    }
+    vi.advanceTimersByTime(1);
+    expect(calls).toEqual(["reveal", "particles.summonBurst"]);
     vi.advanceTimersByTime(160);
+    expect(calls).toEqual(["reveal", "particles.summonBurst"]);
     expect(group.querySelector("[data-arrival-flash]")).toBeNull();
     expect(spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing?.leaveAtMs]))
       .toEqual(reduceMotion ? [] : [[40, committedAt], [42, committedAt + 2 * FLIGHT_STAGGER_MS * pace]]);

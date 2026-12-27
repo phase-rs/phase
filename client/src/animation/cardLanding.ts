@@ -1,7 +1,7 @@
 import type { ObjectId } from "../adapter/types.ts";
 import { BOARD_ARRIVAL_FLASH_MS, BOARD_LAND_PRESS_MS, BOARD_LAND_PRESS_PEAK_MS } from "./boardMotion.ts";
 import { landingSpecFor } from "./landingSpec.ts";
-import { useGameStore } from "../stores/gameStore.ts";
+import { type GameStore, useGameStore } from "../stores/gameStore.ts";
 import { trackFlight } from "./presentationTail.ts";
 
 interface Landing {
@@ -23,7 +23,7 @@ const landings = new Map<ObjectId, Landing>();
 export function rememberCardLanding(
   id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
   arrive: (surface: HTMLElement) => void, onDropped?: () => void,
-  onUnclaimed?: () => void,
+  onUnclaimed?: (commit: GameStore) => void,
 ): boolean {
   const prior = landings.get(id);
   if (prior && (prior.generation > generation || (prior.generation === generation && prior.seq > seq))) return false;
@@ -40,12 +40,13 @@ export function rememberCardLanding(
   const finish = trackFlight(seq, cancel);
   const landing: Landing = { incarnation, generation, seq, arrived: false, cancel, arrive, onDropped };
   const unsubscribe = useGameStore.subscribe((game) => {
-    if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
+    // Only an already committed fallback can outlive its sequence; never restart its clock.
+    if (game.gameSessionGeneration !== generation || (game.lastCommittedSeq > seq && (!onUnclaimed || timeout === undefined))) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
       // A grouped or offscreen seat may never mount this object.
       timeout = setTimeout(() => {
         cancel();
-        onUnclaimed?.();
+        onUnclaimed?.(game);
       }, 160);
     }
   });

@@ -1303,7 +1303,7 @@ export function normalizeEvents(
   const before = options?.preEventState;
   const after = options?.postEventState;
   // Count across the update, not just the beat containing the arrival.
-  const movedOnce = after && typeof document !== "undefined" ? new Map<ObjectId, boolean>() : undefined;
+  const movedOnce = after && pacingMultipliers.effects > 0 && typeof document !== "undefined" ? new Map<ObjectId, boolean>() : undefined;
   const forged = new Set<number>();
   const refuted = new Set<number>();
   events.forEach((event, index) => {
