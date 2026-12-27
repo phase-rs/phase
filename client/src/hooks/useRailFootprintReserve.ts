@@ -223,6 +223,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // The gutter and its support-column rule can both change wrapping.
         const { paddingLeft, paddingRight } = row.style;
         const { railPadded, railCrowded } = row.dataset;
+        // Unwrapping can clamp a scrollport even when we put the gutter straight back.
+        const scrolled: [Element, number, number][] = [];
+        if (railPadded !== undefined) for (const part of row.querySelectorAll("*")) {
+          const { scrollLeft, scrollTop } = part;
+          if (scrollLeft || scrollTop) scrolled.push([part, scrollLeft, scrollTop]);
+        }
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
@@ -240,6 +246,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           row.style.paddingRight = paddingRight;
           row.dataset.railPadded = railPadded;
           if (railCrowded !== undefined) row.dataset.railCrowded = railCrowded;
+          for (const [part, left, top] of scrolled) {
+            if (part.scrollLeft !== left) part.scrollLeft = left;
+            if (part.scrollTop !== top) part.scrollTop = top;
+          }
           continue;
         }
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.

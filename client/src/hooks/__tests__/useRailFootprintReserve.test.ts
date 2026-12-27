@@ -138,15 +138,37 @@ describe("useDockedRailReserve", () => {
     vi.stubGlobal("DOMMatrixReadOnly", class { e = 0; f = 0; });
     const { ref, row, rowBox, cardBox } = board();
     row.removeAttribute("data-debug-label");
-    row.firstElementChild!.setAttribute("data-flex-zone", "support-col");
-    rowBox.mockImplementation(() => row.style.paddingRight || row.dataset.railPadded
-      ? new DOMRect(0, 390, 1000, 60) : new DOMRect(0, 330, 1000, 120));
+    const column = row.appendChild(document.createElement("div"));
+    column.dataset.flexZone = "support-col";
+    const port = column.appendChild(document.createElement("div"));
+    port.append(row.firstElementChild!);
+    rowBox.mockImplementation(() => {
+      if (row.style.paddingRight || row.dataset.railPadded) return new DOMRect(0, 390, 1000, 60);
+      // A wider, bare lane unwraps the cards and clamps both scrollports.
+      column.scrollLeft = port.scrollTop = 0;
+      return new DOMRect(0, 330, 1000, 120);
+    });
     cardBox.mockImplementation(() => new DOMRect(row.dataset.railPadded ? 740 : 865, 390, 80, 60));
 
     renderHook(() => useRailFootprintReserve(ref, true, 0, true));
     expect(row.style.paddingRight).toBe("158px");
+    row.dataset.railCrowded = "";
+    column.scrollLeft = 12;
+    port.scrollTop = 48;
+    const plate = ref.current.appendChild(document.createElement("div"));
+    plate.dataset.playerHudAnchor = "";
+    const chip = plate.appendChild(document.createElement("div"));
+    const layout = () => [row.style.paddingRight, row.dataset.railCrowded, column.scrollLeft, port.scrollTop];
+    const before = layout();
+    rowBox.mockClear();
+    const measured = vi.spyOn(chip, "getBoundingClientRect").mockImplementation(() => {
+      expect(rowBox).toHaveBeenCalled();
+      expect(layout()).toEqual(before);
+      return new DOMRect(400, 390, 80, 60);
+    });
     act(() => { vi.advanceTimersToNextFrame(); });
-    expect(row.style.paddingRight).toBe("158px");
+    expect(measured).toHaveBeenCalled();
+    expect(layout()).toEqual(before);
   });
 
   it("hands the creature gutter back to measured overlap and reclaims it without stale padding", () => {
