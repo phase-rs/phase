@@ -3750,7 +3750,19 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         // window — caller should never reach this filter from elsewhere.
         TargetFilter::PostReplacementSourceController => {
             let source_obj_id = state.post_replacement_event_source()?;
-            let controller = state.objects.get(&source_obj_id)?.controller;
+            let live = state.objects.get(&source_obj_id);
+            // CR 608.2h + CR 400.7: a source that has left had the controller it last
+            // existed with.
+            let departed = state
+                .post_replacement_event_source_incarnation()
+                .filter(|incarnation| live.is_none_or(|obj| obj.incarnation != *incarnation))
+                .and_then(|incarnation| {
+                    crate::game::filter::exit_lki_for_incarnation(state, source_obj_id, incarnation)
+                });
+            let controller = match departed {
+                Some(lki) => lki.controller,
+                None => live?.controller,
+            };
             Some(TargetRef::Player(controller))
         }
         // CR 615.5 + CR 120.1: "Comeuppance deals that much damage to that
@@ -6852,6 +6864,7 @@ mod tests {
                 source: None,
                 applied: HashSet::new(),
                 event_source: Some(c0),
+                event_source_incarnation: None,
                 event_target: None,
                 event_amount: None,
                 damage_offered: None,
@@ -6904,6 +6917,7 @@ mod tests {
                 applied: HashSet::new(),
                 event_target: Some(TargetRef::Object(c1)),
                 event_source: None,
+                event_source_incarnation: None,
                 event_amount: None,
                 damage_offered: None,
                 controller: None,
