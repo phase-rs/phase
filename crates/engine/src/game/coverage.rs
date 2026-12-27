@@ -6557,7 +6557,7 @@ fn printed_color_set_protection_is_unexpanded(kw: &Keyword) -> bool {
 /// CR 601.2h: the coverage label for a spell cost the engine has no payment
 /// for, including an unpayable branch of an otherwise payable choice. An
 /// unreadable cost keeps its own `Cost:` label.
-fn spell_cost_gap(cost: &AbilityCost) -> Option<String> {
+pub(crate) fn spell_cost_gap(cost: &AbilityCost) -> Option<String> {
     if cost.contains_unimplemented() {
         return None;
     }
@@ -6592,7 +6592,7 @@ fn collect_spell_cost_missing_parts(cost: &AbilityCost, missing: &mut Vec<String
 }
 
 /// The non-mana cost a keyword adds to, or substitutes into, casting its spell.
-fn keyword_spell_cost(kw: &Keyword) -> Option<(&'static str, &AbilityCost)> {
+pub(crate) fn keyword_spell_cost(kw: &Keyword) -> Option<(&'static str, &AbilityCost)> {
     match kw {
         Keyword::Flashback(FlashbackCost::NonMana(cost)) => Some(("Flashback", cost)),
         Keyword::Escape(EscapeCost::NonMana(cost)) => Some(("Escape", cost)),
@@ -6607,7 +6607,7 @@ fn keyword_spell_cost(kw: &Keyword) -> Option<(&'static str, &AbilityCost)> {
 }
 
 /// The spell cost a static ability's cast permission or tax imposes.
-fn static_spell_cost(mode: &StaticMode) -> Option<&AbilityCost> {
+pub(crate) fn static_spell_cost(mode: &StaticMode) -> Option<&AbilityCost> {
     match mode {
         StaticMode::GraveyardCastPermission { extra_cost, .. }
         | StaticMode::ExileCastPermission { extra_cost, .. } => {
@@ -6626,20 +6626,25 @@ fn effect_granted_spell_cost(effect: &Effect) -> Option<&AbilityCost> {
         Effect::CastFromZone {
             alt_ability_cost, ..
         } => alt_ability_cost.as_ref(),
-        Effect::GrantCastingPermission { permission, .. } => match permission {
-            CastingPermission::ExileWithAltCost {
-                alt_ability_cost, ..
-            } => alt_ability_cost.as_deref(),
-            CastingPermission::PlayFromExile {
-                alt_ability_cost, ..
-            } => alt_ability_cost.as_ref(),
-            CastingPermission::ExileWithAltAbilityCost { cost, .. } => Some(cost),
-            CastingPermission::AdventureCreature
-            | CastingPermission::WarpExile { .. }
-            | CastingPermission::Plotted { .. }
-            | CastingPermission::Foretold { .. } => None,
-        },
+        Effect::GrantCastingPermission { permission, .. } => permission_spell_cost(permission),
         _ => None,
+    }
+}
+
+/// The spell cost a casting permission asks for.
+pub(crate) fn permission_spell_cost(permission: &CastingPermission) -> Option<&AbilityCost> {
+    match permission {
+        CastingPermission::ExileWithAltCost {
+            alt_ability_cost, ..
+        } => alt_ability_cost.as_deref(),
+        CastingPermission::PlayFromExile {
+            alt_ability_cost, ..
+        } => alt_ability_cost.as_ref(),
+        CastingPermission::ExileWithAltAbilityCost { cost, .. } => Some(cost),
+        CastingPermission::AdventureCreature
+        | CastingPermission::WarpExile { .. }
+        | CastingPermission::Plotted { .. }
+        | CastingPermission::Foretold { .. } => None,
     }
 }
 

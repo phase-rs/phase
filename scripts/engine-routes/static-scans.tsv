@@ -136,6 +136,7 @@ kept:inspects	crates/engine/src/game/player_damage_history.rs	board	static_defin
 kept:inspects	crates/engine/src/game/printed_cards.rs	collect_seed_conjure_names	base_static_definitions	1
 kept:inspects	crates/engine/src/game/printed_cards.rs	restorable_room_half	base_static_definitions	1
 kept:inspects	crates/engine/src/game/replacement.rs	object_replacement_candidate_applies_on_entry_board	static_definitions	1
+kept:inspects	crates/engine/src/game/replay.rs	spell_may_ask	static_definitions	1
 kept:inspects	crates/engine/src/game/restore_history_scan.rs	cleave_form_reads_last_turn_damage	static_definitions	1
 kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_last_turn_damage	base_static_definitions	1
 kept:inspects	crates/engine/src/game/restore_history_scan.rs	game_object_reads_last_turn_damage	static_definitions	1
