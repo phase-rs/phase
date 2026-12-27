@@ -3537,6 +3537,17 @@ pub(super) fn target_choice_timing_for_parsed(
             return TargetChoiceTiming::Resolution;
         }
     }
+    // CR 115.10a + CR 608.2d: "put a card from your graveyard on top of your
+    // library" has no target. The card is chosen while the effect is applied, so
+    // one milled earlier in the same resolution can be chosen (Glowspore Shaman).
+    if let Effect::PutAtLibraryPosition { target, .. } = &parsed.effect {
+        if target.extract_in_zone() == Some(Zone::Graveyard)
+            && target.controller_scope() == Some(ControllerRef::You)
+            && !nom_primitives::scan_contains(&lower, "target ")
+        {
+            return TargetChoiceTiming::Resolution;
+        }
+    }
     // CR 115.10a + CR 608.2d: an untargeted DESCRIBED damage recipient ("a
     // creature or player", "another creature you control") is not announced when
     // the ability goes on the stack — only a thing identified by the word "target"
@@ -3726,7 +3737,8 @@ pub(super) fn target_choice_timing_for_parsed(
 ///    this result forwarding.
 ///
 /// Recurses through nested sub-abilities so chains of arbitrary depth
-/// (e.g. Skyhunter's Dig → Attach → PutAtLibraryPosition) are covered.
+/// (e.g. Savage Order's SearchLibrary → ChangeZone → Shuffle → GenericEffect)
+/// are covered.
 /// CR 122.1 + CR 614.1c: "If a Hero enters this way, it enters with an
 /// additional +1/+1 counter on it" riders on a parent battlefield zone change
 /// are entry replacement properties, not post-move `PutCounter` subs.
@@ -3746,7 +3758,12 @@ pub(super) fn target_choice_timing_for_parsed(
 /// `Pump{Any|ParentTarget}` (Tail Swipe / Joust), and a SelfRef-affected
 /// `GenericEffect{target:None}` (Blizzard's "gets +N/+M and gains <keyword>").
 /// Longstalk's `AdditionalCostPaid` and Duel's count gate are not
-/// `TargetMatchesFilter`, so their conditions stay node-local. The reciprocal
+/// `TargetMatchesFilter`, so their conditions stay node-local. A counter whose
+/// recipient is the definite reference itself (Hog-Monkey Rampage: "Put a +1/+1
+/// counter on the creature you control if it has power 4 or greater") arrives
+/// already bound to its declared slot; its recipient is kept, and its condition
+/// still has to test that same slot (CR 608.2c), which yields no information when
+/// that target is illegal (CR 608.2b). The reciprocal
 /// "those creatures fight each other" object is `ParentTarget` by design
 /// (`parse_fight_target`), so the fight itself needs no rekey.
 pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
@@ -3758,9 +3775,9 @@ pub(super) fn rewrite_two_target_counter_chain(def: &mut AbilityDefinition) {
     // buff here. Requiring the `Fight` node makes the guard encode the two-target
     // FIGHT class the function is named for, so the rekey is safe by construction
     // rather than by the current pool happening not to trip it (matthewevans
-    // review, #4751). All six class cards (Malamet Battle Glyph, Longstalk Brawl,
-    // Duel for Dominance, Tail Swipe, Joust, Blizzard Brawl) carry "those
-    // creatures fight each other" as a later node in the same chain.
+    // review, #4751). Every card in the class (for example Malamet Battle Glyph,
+    // Duel for Dominance, Hog-Monkey Rampage) carries its "fight each other"
+    // instruction as a later node in the same chain.
     if count_typed_target_only_slots(def) >= 2 && chain_contains_fight(def) {
         rekey_counter_slot_in_chain(def);
     }
@@ -3797,14 +3814,21 @@ fn count_typed_target_only_slots(def: &AbilityDefinition) -> usize {
 }
 
 fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
-    let rekeyed = match &mut *def.effect {
+    let recipient_slot = match &mut *def.effect {
         // CR 608.2c: "put a +1/+1 counter on [the you-control creature]" — the
-        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet / Longstalk /
-        // Duel), not the most-recent opponent target.
+        // `ParentTarget`/"it" anaphor must bind slot 0 (Malamet), not the
+        // most-recent opponent target.
         Effect::PutCounter { target, .. } if matches!(target, TargetFilter::ParentTarget) => {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
+        // CR 608.2c: "put a +1/+1 counter on the creature you control" — the
+        // definite reference already names its declared slot, so the recipient
+        // stands and only the condition below follows it (Hog-Monkey Rampage).
+        Effect::PutCounter {
+            target: TargetFilter::ParentTargetSlot { index },
+            ..
+        } => Some(*index),
         // CR 611.2c + CR 608.2c: "the creature you control gets +N/+N" — the
         // definite back-reference (Tail Swipe / Joust / Blizzard Brawl, #4751)
         // resolves to slot 0 (the first-declared you-control creature), not the
@@ -3815,7 +3839,7 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
             if matches!(target, TargetFilter::Any | TargetFilter::ParentTarget) =>
         {
             *target = TargetFilter::ParentTargetSlot { index: 0 };
-            true
+            Some(0)
         }
         // CR 611.2c + CR 613: "the creature you control gets +N/+M and gains
         // <keyword>" lowers to a `GenericEffect` whose per-target static applies
@@ -3834,18 +3858,18 @@ fn rekey_counter_slot_in_chain(def: &mut AbilityDefinition) {
                 .any(|s| matches!(s.affected, Some(TargetFilter::SelfRef))) =>
         {
             *target = Some(TargetFilter::ParentTargetSlot { index: 0 });
-            true
+            Some(0)
         }
-        _ => false,
+        _ => None,
     };
-    if rekeyed {
-        // CR 608.2c: the counter node's own condition ("if the creature you
-        // control entered this turn") must test slot 0, not this node's
-        // most-recent (opponent) local target.
+    if let Some(slot) = recipient_slot {
+        // CR 608.2c: the node's own condition ("if the creature you control
+        // entered this turn", "if it has power 4 or greater") must test the
+        // recipient's slot, not this node's most-recent (opponent) local target.
         if let Some(AbilityCondition::TargetMatchesFilter { subject_slot, .. }) =
             def.condition.as_mut()
         {
-            *subject_slot = Some(0);
+            *subject_slot = Some(slot);
         }
     }
     if let Some(sub) = def.sub_ability.as_mut() {
@@ -7618,13 +7642,13 @@ pub(super) fn parse_for_each_multiplier_prefix(text: &str) -> Option<QuantityExp
     parse_for_each_clause_expr(clause_lower.trim_end_matches('.').trim())
 }
 
-pub(super) struct EachPlayerTargetFanoutAdmission {
+pub(super) struct PlayerTargetFanoutAdmission {
     body_offset: usize,
     population: PlayerFilter,
     spec: MultiTargetSpec,
 }
 
-impl EachPlayerTargetFanoutAdmission {
+impl PlayerTargetFanoutAdmission {
     pub(super) fn body<'a>(&self, text: &'a str) -> &'a str {
         &text[self.body_offset..]
     }
@@ -7645,30 +7669,92 @@ impl EachPlayerTargetFanoutAdmission {
     }
 }
 
-/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice before the
-/// player-subject peel. The executable clause is lowered after chunk preparation.
-pub(super) fn probe_each_player_target_fanout(
+/// The printed head naming the players of a per-player target fan-out.
+#[derive(Clone, Copy)]
+enum FanoutHead {
+    /// "For each player, "
+    EachPlayer,
+    /// "For any number of opponents, "
+    AnyNumberOfOpponents,
+}
+
+/// CR 601.2c + CR 603.3d: recognize a seat-bound stack choice, headed by "for
+/// each player" or "for any number of opponents", before the player-subject
+/// peel. The executable clause is lowered after chunk preparation.
+///
+/// `Ok(None)` leaves the text to the readings that follow. No later reading
+/// carries the "any number of opponents" choice, so an unsupported body behind
+/// that head is `Err` with the gap name.
+pub(super) fn probe_player_target_fanout(
     text: &str,
     ctx: &ParseContext,
-) -> Option<EachPlayerTargetFanoutAdmission> {
-    let ((), body) = nom_on_lower(text, &text.to_lowercase(), |input| {
-        value((), tag("for each player, ")).parse(input)
-    })?;
-    // The verb-level strip also accepts counts on untargeted objects.
-    // Require the target article in the original body before peeling it.
-    let (optional_target, target_phrase) =
-        scan_fanout_target_spec(body, is_optional_single_target)?;
-    let (stripped, spec) = strip_any_number_quantifier(body);
-    let spec = spec.unwrap_or(optional_target);
-    if !is_optional_single_target(&spec) {
-        return None;
+) -> Result<Option<PlayerTargetFanoutAdmission>, &'static str> {
+    let Some((head, body)) = nom_on_lower(text, &text.to_lowercase(), |input| {
+        preceded(
+            tag("for "),
+            alt((
+                value(FanoutHead::EachPlayer, tag("each player, ")),
+                value(
+                    FanoutHead::AnyNumberOfOpponents,
+                    tag("any number of opponents, "),
+                ),
+            )),
+        )
+        .parse(input)
+    }) else {
+        return Ok(None);
+    };
+    match (
+        head,
+        admit_player_target_fanout(head, body, text.len() - body.len(), ctx),
+    ) {
+        (_, Some(admission)) => Ok(Some(admission)),
+        (FanoutHead::EachPlayer, None) => Ok(None),
+        (FanoutHead::AnyNumberOfOpponents, None) => Err("each_player_target_fanout"),
     }
+}
+
+fn admit_player_target_fanout(
+    head: FanoutHead,
+    body: &str,
+    body_offset: usize,
+    ctx: &ParseContext,
+) -> Option<PlayerTargetFanoutAdmission> {
+    let (population, stripped, spec, target_phrase) = match head {
+        FanoutHead::EachPlayer => {
+            // The verb-level strip also accepts counts on untargeted objects.
+            // Require the target article in the original body before peeling it.
+            let (optional_target, target_phrase) =
+                scan_fanout_target_spec(body, is_optional_single_target)?;
+            let (stripped, spec) = strip_any_number_quantifier(body);
+            let spec = spec.unwrap_or(optional_target);
+            if !is_optional_single_target(&spec) {
+                return None;
+            }
+            (PlayerFilter::All, stripped, spec, target_phrase)
+        }
+        FanoutHead::AnyNumberOfOpponents => {
+            let ((), target_phrase) = nom_on_lower(body, &body.to_lowercase(), |input| {
+                parse_listed_verb(MULTI_TARGET_VERBS, input)
+            })?;
+            if !followed_by_target_article(&target_phrase.to_lowercase()) {
+                return None;
+            }
+            // CR 107.1c: "any number" includes zero, so each opponent is
+            // either skipped or supplies one target.
+            (
+                PlayerFilter::Opponent,
+                body.to_string(),
+                MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }),
+                target_phrase,
+            )
+        }
+    };
     let mut scratch = ctx.clone();
     scratch.relative_player_scope = Some(ControllerRef::TargetPlayer);
     scratch.head_window = HeadWindowProbe::Armed;
     let (_, target_remainder) =
         parse_target_with_ctx(target_phrase, &mut scratch.clone_throwaway());
-    let population = PlayerFilter::All;
     let clause = parse_per_player_target_fanout_body(
         &stripped,
         &population,
@@ -7677,8 +7763,8 @@ pub(super) fn probe_each_player_target_fanout(
     );
     (is_per_player_target_fanout_clause(&clause, &population)
         && fully_parsed_fanout_target(target_remainder, &clause))
-    .then_some(EachPlayerTargetFanoutAdmission {
-        body_offset: text.len() - body.len(),
+    .then_some(PlayerTargetFanoutAdmission {
+        body_offset,
         population,
         spec,
     })
@@ -12978,6 +13064,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
         duration: None,
         sub_ability: None,
@@ -13061,6 +13148,7 @@ pub(super) fn try_parse_bidirectional_prevent(
         scope,
         damage_source_filter: None,
         prevention_duration: prevention_duration.clone(),
+        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
     };
 
     // CR 601.2c + CR 608.2c: a declared "target <X>" recipient is chosen once,
@@ -13090,6 +13178,7 @@ pub(super) fn try_parse_bidirectional_prevent(
             scope,
             damage_source_filter: Some(anaphor_filter),
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         },
     );
     by_ability.sub_link = SubAbilityLink::SequentialSibling;
@@ -13427,7 +13516,17 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     None => parse_amount(ctx),
                 })
                 .or_else(|| parse_contextual_bare_card_aggregate(amount_phrase, ctx));
-            if let Some(qty) = qty {
+            if let Some(mut qty) = qty {
+                // CR 608.2c + CR 115.10a: "that player's hand" / "that player's
+                // life total" names each damaged player in turn. The possessive
+                // grammar reads no player scope, so bind it here; left
+                // target-bound, it would demand a target the card never names.
+                if each_player_scope {
+                    super::each_quantity_ref_mut(
+                        &mut qty,
+                        &mut super::rebind_anaphoric_player_ref_to_scoped,
+                    );
+                }
                 // Route based on target phrase
                 if target_phrase == "itself" {
                     // CR 608.2k: When the recipient is "itself", an anaphoric
@@ -13437,7 +13536,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     // creature's power", `CostPaidObject`) or a demonstrative
                     // ("that creature's toughness", `Demonstrative`) keeps its
                     // fixed referent.
-                    let mut qty = qty;
                     super::rebind_anaphoric_object_scope(
                         &mut qty,
                         crate::types::ability::ObjectScope::Target,
@@ -13560,7 +13658,6 @@ pub(super) fn try_parse_damage_with_remainder<'a>(
                     parse_event_context_ref_with_ctx(target_phrase, ctx)
                 {
                     let (target, ecr_rem) = refine_damage_target_remainder(target, ecr_rem);
-                    let mut qty = qty;
                     let target = rebind_dead_event_player_damage_recipient(target, &mut qty, ctx);
                     #[cfg(debug_assertions)]
                     assert_no_compound_remainder(ecr_rem, target_phrase);
@@ -23211,6 +23308,58 @@ mod change_zone_target_choice_timing_tests {
         let zones = target.extract_zones();
         assert!(zones.contains(&Zone::Hand));
         assert!(zones.contains(&Zone::Graveyard));
+    }
+}
+
+#[cfg(test)]
+mod graveyard_to_library_timing_tests {
+    use super::*;
+
+    fn placement_timing(text: &str, name: &str) -> TargetChoiceTiming {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let execute = parsed
+            .triggers
+            .first()
+            .and_then(|trigger| trigger.execute.as_deref())
+            .expect("the trigger parses");
+        std::iter::successors(Some(execute), |node| node.sub_ability.as_deref())
+            .find(|node| matches!(*node.effect, Effect::PutAtLibraryPosition { .. }))
+            .expect("the placement parses")
+            .target_choice_timing
+    }
+
+    /// CR 115.10a + CR 608.2d: only the word "target" makes the graveyard card a
+    /// target; otherwise it is chosen on resolution.
+    #[test]
+    fn untargeted_graveyard_card_is_chosen_on_resolution() {
+        for (text, name) in [
+            ("When this creature enters, mill three cards. You may put a land card from your graveyard on top of your library. (To mill a card, put the top card of your library into your graveyard.)", "Glowspore Shaman"),
+            ("When this creature enters, each player mills two cards. Then you may put an instant, sorcery, or battle card from your graveyard on top of your library. (To mill two cards, a player puts the top two cards of their library into their graveyard.)", "Halo-Charged Skaab"),
+            ("Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.", "Ardent Dustspeaker"),
+            ("At the beginning of your upkeep, mill three cards. Then if your library has no cards in it, exile this enchantment and put five cards from your graveyard on top of your library in any order.", "Stillness in Motion"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Resolution,
+                "{name}"
+            );
+        }
+        for (text, name) in [
+            ("Flying\nWhen this creature dies, you may put target Zombie card from your graveyard on top of your library.", "Aphetto Vulture"),
+            ("When this creature enters, you may put target card from a graveyard on the bottom of its owner's library.", "Nantuko Tracer"),
+        ] {
+            assert_eq!(
+                placement_timing(text, name),
+                TargetChoiceTiming::Stack,
+                "{name}"
+            );
+        }
     }
 }
 

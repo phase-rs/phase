@@ -2066,6 +2066,22 @@ describe("useCardImage", () => {
       expectShardOnly(fetchMock);
     });
 
+    it("uses the set's one printing for a set-only source", async () => {
+      const fetchMock = stubWitnessPrintings();
+
+      const { usePreferencesStore } = await import("../../stores/preferencesStore");
+      usePreferencesStore.getState().clearAllArtOverrides();
+      usePreferencesStore.getState().setArtChain([]);
+
+      const { useCardImage } = await import("../useCardImage");
+      const { result } = renderHook(() =>
+        useCardImage("Eternal Witness", { sourcePrinting: { setCode: "wc04" } })
+      );
+
+      await waitFor(() => expect(result.current.src).toBe(normalOf(5)));
+      expectShardOnly(fetchMock);
+    });
+
     // Precedence branch 2: a per-card override outranks the whole chain.
     it("prefers an art override over the chain", async () => {
       const fetchMock = stubWitnessPrintings();
