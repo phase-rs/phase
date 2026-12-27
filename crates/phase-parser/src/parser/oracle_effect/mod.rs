@@ -67790,10 +67790,10 @@ mod gendered_still_type_tests {
     #[test]
     fn retention_sentence_folds_into_the_animation_it_qualifies() {
         for text in [
-            "This land becomes a 3/3 creature until end of turn. It's still a land.",
-            "Target land becomes a 3/3 creature with haste until end of turn. It's still a land.",
-            "All lands you control become 2/2 creatures until end of turn. They're still lands.",
-            "All lands you control become 2/2 creatures until end of turn. They’re still lands.",
+            "This land becomes a 3/3 green Ape creature with trample until end of turn. It's still a land.",
+            "Target land becomes a 1/1 creature until end of turn. It's still a land.",
+            "All lands you control become 1/1 creatures until end of turn. They're still lands.",
+            "All lands you control become 1/1 creatures until end of turn. They’re still lands.",
         ] {
             let definition = parse_effect_chain(text, AbilityKind::Activated);
             assert_eq!(
@@ -67809,7 +67809,8 @@ mod gendered_still_type_tests {
 
     #[test]
     fn folded_retention_keeps_subtype_and_adds_no_duplicate_type() {
-        let text = "Target land becomes a 3/3 Elemental creature. It's still a Cave land.";
+        let text =
+            "This land becomes a 3/3 Elemental creature until end of turn. It's still a Cave land.";
         let folded = folded_static(&parse_effect_chain(text, AbilityKind::Activated), text);
         assert_eq!(count_added_type(&folded, CoreType::Land), 1);
         assert!(folded
@@ -67818,7 +67819,7 @@ mod gendered_still_type_tests {
                 subtype: "Cave".to_string()
             }));
 
-        let text = "Target land becomes a 3/3 creature. It's still a land. It's still a land.";
+        let text = "target Swamp you control becomes a 0/0 black land creature and gains menace. It's still a land.";
         let folded = folded_static(&parse_effect_chain(text, AbilityKind::Activated), text);
         assert_eq!(count_added_type(&folded, CoreType::Land), 1);
     }
@@ -67841,6 +67842,7 @@ mod gendered_still_type_tests {
             "Until end of turn, target land you control becomes a 4/4 Dinosaur creature with reach and haste. It's still a land. It must be blocked this turn if able.",
             AbilityKind::Spell,
         );
+        // SYNTHETIC control: Disturbed Slumber's printed text minus its retention sentence.
         let without = parse_effect_chain(
             "Until end of turn, target land you control becomes a 4/4 Dinosaur creature with reach and haste. It must be blocked this turn if able.",
             AbilityKind::Spell,
@@ -67856,7 +67858,10 @@ mod gendered_still_type_tests {
 
     #[test]
     fn retention_after_a_non_animation_is_a_named_gap() {
-        let definition = parse_effect_chain("Draw a card. It's still a land.", AbilityKind::Spell);
+        let definition = parse_effect_chain(
+            "Enchanted land becomes a copy of the exiled card until end of turn and gains haste. It's still a land.",
+            AbilityKind::Activated,
+        );
         let gap = definition.sub_ability.as_deref().expect("gap clause");
         let Effect::Unimplemented { name, .. } = gap.effect.as_ref() else {
             panic!("expected a gap, got {gap:#?}");
