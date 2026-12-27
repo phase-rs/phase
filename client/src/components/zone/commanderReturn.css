@@ -1,13 +1,5 @@
 /* The picture animates under the live command-zone tint and chrome. */
 [data-commander-return-art][data-commander-phase="waiting"] { opacity: 0; }
-[data-commander-return-art][data-commander-phase="fade"] {
-  animation: commander-return-fade 350ms ease-out both;
-}
-
-@keyframes commander-return-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
 
 [data-commander-return-art][data-commander-phase="line"] {
   animation: commander-return-wipe 350ms linear both;

@@ -69,7 +69,7 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   const finish = trackFlight(seq, stop);
   const start = (decoded: boolean) => {
     if (stopped || !art.isConnected) return stop();
-    if (decoded) art.dataset.commanderPhase = document.documentElement.dataset.commanderPhase === "line" ? "line" : "fade";
+    if (decoded) art.dataset.commanderPhase = "line";
     else delete art.dataset.commanderPhase;
     glow.dataset.commanderReturnGlow = decoded ? "pop" : "still";
     timer = setTimeout(stop, CLEAR_PHASE_MS);

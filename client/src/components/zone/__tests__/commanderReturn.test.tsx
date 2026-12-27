@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -53,13 +56,32 @@ function supplyImage(name: string, decode: () => Promise<void> = async () => {})
   });
 }
 
+function delayImage(name: string) {
+  let resolveLate!: () => void;
+  const late = new Promise<void>((resolve) => { resolveLate = resolve; });
+  supplyImage(name, () => late);
+  return resolveLate;
+}
+
 async function advance(ms: number) {
   await act(async () => vi.advanceTimersByTimeAsync(ms));
+}
+
+// The DOM doesn't paint pseudo-elements. Match the line's rule against the actual tile.
+const style = document.createElement("style");
+style.textContent = readFileSync(join(__dirname, "../commanderReturn.css"), "utf8");
+
+function hasLine(picture: HTMLElement) {
+  return Array.from(style.sheet!.cssRules).some((rule) =>
+    rule instanceof CSSStyleRule && rule.selectorText.endsWith("::after")
+    && rule.style.animation.includes("commander-return-line")
+    && picture.parentElement!.matches(rule.selectorText.slice(0, -"::after".length)));
 }
 
 const originalPrefs = usePreferencesStore.getState();
 const originalGame = useGameStore.getState();
 beforeEach(() => {
+  document.head.append(style);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] });
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -74,7 +96,7 @@ afterEach(() => {
   cleanup();
   clearCardLandings();
   cancelPresentationTails();
-  delete document.documentElement.dataset.commanderPhase;
+  style.remove();
   usePreferencesStore.setState(originalPrefs);
   useGameStore.setState(originalGame);
   vi.restoreAllMocks();
@@ -84,7 +106,7 @@ afterEach(() => {
 
 describe("a commander returning to its tile", () => {
   it.each(["Battlefield", "Graveyard", "Exile", "Hand", "Library"] as const)(
-    "starts on the committed tile from %s and leaves its normal dim look",
+    "runs the blue line on the committed tile from %s and restores its normal dim look",
     async (from) => {
       const commander = COMMANDER.build();
       const commit = stage([commander, from]);
@@ -94,95 +116,121 @@ describe("a commander returning to its tile", () => {
       const picture = art(commander.name);
       const tax = screen.getByText("Tax: +2");
       expect(card).toContainElement(picture);
-      expect(picture).toHaveAttribute("data-commander-phase", "waiting");
-      expect(picture.nextElementSibling).toHaveClass("bg-gray-900/50");
+      expect(picture).not.toBeVisible();
+      expect(hasLine(picture)).toBe(false);
+      expect(card).toBeVisible();
+      expect(tax).toBeVisible();
+      expect(picture.nextElementSibling).toBeVisible();
       supplyImage(commander.name);
       await advance(40);
-      expect(picture).toHaveAttribute("data-commander-phase", "fade");
+      expect(picture).toBeVisible();
+      expect(getComputedStyle(picture).animation).toContain("commander-return-wipe");
+      expect(hasLine(picture)).toBe(true);
       expect(tax).toHaveAttribute("data-commander-return-glow", "pop");
       await advance(400);
       expect(art(commander.name)).toBe(picture);
-      expect(picture).not.toHaveAttribute("data-commander-phase");
+      expect(picture).toBeVisible();
+      expect(hasLine(picture)).toBe(false);
+      expect(getComputedStyle(picture).animation).not.toContain("commander-return-wipe");
       expect(picture.nextElementSibling).toHaveClass("bg-gray-900/50");
       expect(tax).not.toHaveAttribute("data-commander-return-glow");
     },
   );
 
   it("starts both partners' blue wipes together, after both images decode", async () => {
-    document.documentElement.dataset.commanderPhase = "line";
     const first = COMMANDER.build();
     const second = PARTNER.build();
     const commit = stage([first, "Graveyard"], [second, "Exile"]);
     commit();
-    let resolveLate!: () => void;
-    const late = new Promise<void>((resolve) => { resolveLate = resolve; });
     supplyImage(first.name);
-    supplyImage(second.name, () => late);
-    await advance(500);
-    expect(art(first.name)).toHaveAttribute("data-commander-phase", "waiting");
-    expect(art(second.name)).toHaveAttribute("data-commander-phase", "waiting");
+    const resolveLate = delayImage(second.name);
+    await advance(496);
+    for (const { name } of [first, second]) expect(art(name)).not.toBeVisible();
     resolveLate();
-    await advance(40);
-    for (const { name } of [first, second]) expect(art(name)).toHaveAttribute("data-commander-phase", "line");
+    await advance(15);
+    for (const { name } of [first, second]) expect(hasLine(art(name))).toBe(false);
+    await advance(1);
+    for (const { name } of [first, second]) expect(hasLine(art(name))).toBe(true);
     expect(screen.getByRole("button", { name: /Second Commander/ })).toHaveAttribute("data-commander-return-glow", "pop");
   });
 
-  it.each(["reduced motion", "minimal effects", "instant"] as const)("respects %s", async (mode) => {
+  it.each(["reduced motion", "minimal effects"] as const)("lights only the tax for %s", async (mode) => {
     if (mode === "reduced motion") {
       vi.stubGlobal("matchMedia", (query: string) => ({
         media: query, matches: query === "(prefers-reduced-motion: reduce)",
         addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
       }));
-    } else if (mode === "minimal effects") usePreferencesStore.setState({ vfxQuality: "minimal" });
-    else usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    } else usePreferencesStore.setState({ vfxQuality: "minimal" });
     const commander = COMMANDER.build();
     stage([commander, "Hand"])();
     const picture = art(commander.name);
     const tax = screen.getByText("Tax: +2");
     expect(picture).not.toHaveAttribute("data-commander-phase");
-    if (mode === "instant") expect(tax).not.toHaveAttribute("data-commander-return-glow");
-    else expect(tax).toHaveAttribute("data-commander-return-glow", "still");
+    expect(picture).toBeVisible();
+    expect(tax).toHaveAttribute("data-commander-return-glow", "still");
+    expect(screen.getByRole("button")).not.toHaveAttribute("data-commander-return-glow");
+    supplyImage(commander.name);
+    await advance(40);
+    expect(hasLine(picture)).toBe(false);
+    expect(tax).toHaveAttribute("data-commander-return-glow", "still");
     await advance(400);
     expect(tax).not.toHaveAttribute("data-commander-return-glow");
   });
 
-  it("reveals the tile at the deadline without phasing in a late picture", async () => {
+  it("shows the picture at one second and never starts a late line", async () => {
     const commander = COMMANDER.build();
     stage([commander, "Graveyard"])();
     const picture = art(commander.name);
     const tax = screen.getByText("Tax: +2");
+    const resolveLate = delayImage(commander.name);
     await advance(999);
-    expect(picture).toHaveAttribute("data-commander-phase", "waiting");
+    expect(picture).not.toBeVisible();
     expect(tax).toBeVisible();
     expect(tax).not.toHaveAttribute("data-commander-return-glow");
     await advance(1);
     expect(picture).not.toHaveAttribute("data-commander-phase");
     expect(picture).toBeVisible();
     expect(tax).toHaveAttribute("data-commander-return-glow", "still");
-    supplyImage(commander.name);
+    resolveLate();
     await advance(40);
-    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(hasLine(picture)).toBe(false);
     expect(picture).toBeVisible();
     expect(tax).toHaveAttribute("data-commander-return-glow", "still");
+    await advance(350);
+    expect(tax).not.toHaveAttribute("data-commander-return-glow");
   });
 
-  it("gives a missing picture back to main's plain fallback at the deadline", async () => {
+  it("shows the name fallback at the deadline when there is no picture", async () => {
     images.src = null;
     const commander = COMMANDER.build();
     stage([commander, "Library"])();
     const picture = art(commander.name);
-    expect(picture).toHaveAttribute("data-commander-phase", "waiting");
+    expect(picture).not.toBeVisible();
     await advance(1_000);
-    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(picture).toBeVisible();
     expect(screen.getByTestId("card-art-fallback")).toHaveTextContent(commander.name);
   });
 
-  it("does not claim a return from the stack", async () => {
+  it.each(["instant", "hidden tab", "stack"] as const)("leaves the tile untouched: %s", async (mode) => {
+    // Prove the same tile normally gets both cues before checking the exclusion.
     const commander = COMMANDER.build();
-    stage([commander, "Stack"])();
+    stage([commander, "Hand"])();
     supplyImage(commander.name);
     await advance(40);
-    expect(art(commander.name)).not.toHaveAttribute("data-commander-phase");
-    expect(screen.getByText("Tax: +2")).not.toHaveAttribute("data-commander-return-glow");
+    expect(hasLine(art(commander.name))).toBe(true);
+    expect(screen.getByText("Tax: +2")).toHaveAttribute("data-commander-return-glow", "pop");
+    await advance(400);
+    cleanup();
+
+    if (mode === "instant") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    if (mode === "hidden tab") vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    stage([commander, mode === "stack" ? "Stack" : "Hand"])();
+    const picture = art(commander.name);
+    expect(picture).toBeVisible();
+    expect(document.querySelector("[data-commander-return-glow]")).toBeNull();
+    supplyImage(commander.name);
+    await advance(40);
+    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(document.querySelector("[data-commander-return-glow]")).toBeNull();
   });
 });
