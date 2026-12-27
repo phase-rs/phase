@@ -10106,6 +10106,28 @@ pub(crate) fn produced_mana_may_be_replaced(state: &GameState) -> bool {
     any_production_watching_replacement(state, |_| true)
 }
 
+/// CR 614.1a + CR 106.12b: whether some replacement applies when an ability of
+/// `source` adds mana of one of `types` for `player`, `tapped_for_mana` when its
+/// activation cost has {T} (CR 106.12).
+pub(crate) fn mana_from_source_may_be_replaced(
+    state: &GameState,
+    source: ObjectId,
+    player: PlayerId,
+    types: &[ManaType],
+    tapped_for_mana: bool,
+) -> bool {
+    produced_mana_may_be_replaced(state)
+        && types.iter().any(|&mana_type| {
+            let production = ProposedEvent::produce_mana_with_context(
+                source,
+                player,
+                mana_type,
+                tapped_for_mana,
+            );
+            !find_applicable_replacements(state, &production, replacement_registry()).is_empty()
+        })
+}
+
 /// Whether a definition in the stores [`produced_mana_may_be_replaced`]
 /// describes watches a mana production and satisfies `predicate`. The one scan
 /// of those stores, shared by every question asked of them.
@@ -12584,17 +12606,18 @@ fn replacement_condition_affected_object_id(event: &ProposedEvent) -> Option<Obj
     }
 }
 
-/// CR 102.1: Whether the replacement source controller's relative turn role
-/// (`You` / `Opponent`) matches the current active player. Undefined scopes fail
-/// closed at replacement-check time (no resolution context).
+/// CR 102.1 + CR 805.4a: Whether the replacement source controller's relative turn
+/// role (`You` / `Opponent`), read for the controller's team, matches the current
+/// turn. Undefined scopes fail closed at replacement-check time (no resolution
+/// context).
 fn replacement_active_player_matches(
     active_player_req: Option<ControllerRef>,
     state: &GameState,
     controller: PlayerId,
 ) -> bool {
     match active_player_req {
-        Some(ControllerRef::You) => state.active_player == controller,
-        Some(ControllerRef::Opponent) => state.active_player != controller,
+        Some(ControllerRef::You) => super::players::is_turn_player(state, controller),
+        Some(ControllerRef::Opponent) => super::players::is_opponents_turn(state, controller),
         Some(ControllerRef::ScopedPlayer) => false,
         Some(
             ControllerRef::TargetPlayer
@@ -12917,8 +12940,9 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count < *minimum as usize
         }
-        // CR 614.1d + CR 500: "unless it's your turn" — suppressed on controller's turn.
-        ReplacementCondition::UnlessYourTurn => state.active_player != controller,
+        // CR 614.1d + CR 500 + CR 805.4a: "unless it's your turn" — suppressed on the
+        // controller's (team's) turn.
+        ReplacementCondition::UnlessYourTurn => !super::players::is_turn_player(state, controller),
         // CR 614.1d: General quantity comparison — suppressed when comparison is true.
         ReplacementCondition::UnlessQuantity {
             lhs,
@@ -12928,43 +12952,8 @@ fn evaluate_replacement_condition_on(
         } => {
             // Optional active-player gate: "it's your Nth turn" requires controller's turn;
             // "it's an opponent's Nth turn" requires opponent's turn; None = no gate.
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return true; // Turn requirement not met → replacement applies
             }
@@ -12989,43 +12978,8 @@ fn evaluate_replacement_condition_on(
             rhs,
             active_player_req,
         } => {
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return false;
             }
@@ -13363,7 +13317,7 @@ fn evaluate_replacement_condition_on(
         }
         // CR 504.1 + CR 614.1a: draw-step gate. The turn-based draw (CR 504.1)
         // occurs during the active player's draw step; "during your draw step"
-        // scopes to `active_player == controller`.
+        // scopes to the controller's team's turn (CR 805.4a).
         ReplacementCondition::DuringDrawStep { active_player_req } => {
             state.phase == crate::types::phase::Phase::Draw
                 && replacement_active_player_matches(active_player_req.clone(), state, controller)

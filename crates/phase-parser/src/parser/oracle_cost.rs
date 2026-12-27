@@ -1457,9 +1457,8 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         // CR 107.3a + CR 118.8: "Exile X card(s) from your graveyard" — variable
         // count announced during casting (Harvest Pyre). One "x " head feeds two
         // forms: the unconditional bare-zone form, which has no filter to carry,
-        // and the typed form below, which is scoped to a spell's additional cost
-        // because the engine's activation path (`cost_needs_activation_x_announcement`)
-        // does not yet announce X for an activation's exile cost (CR 602.1a).
+        // and the typed form below, which is scoped to the costs that announce
+        // this X: a spell's additional cost and an activation cost (CR 602.1a).
         if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
@@ -1482,11 +1481,14 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                     filter: None,
                 };
             }
-            // CR 118.8 + CR 107.3a + CR 601.2b: only a spell's additional cost
-            // announces this graveyard-exile X. An activation's pre-colon cost
-            // (CR 602.1a) keeps the numeric fallback's 0 until the engine models
-            // X announcement for this cost class.
-            if channel == CostChannel::SpellAdditionalCost {
+            // CR 118.8 + CR 602.1a + CR 107.3a + CR 601.2b: a spell's additional
+            // cost and an activation's pre-colon cost announce this
+            // graveyard-exile X. The remaining channels keep the numeric
+            // fallback's 0.
+            if matches!(
+                channel,
+                CostChannel::SpellAdditionalCost | CostChannel::ActivatedAbility
+            ) {
                 // CR 107.3a + CR 601.2b: "Exile X <type> cards from your graveyard"
                 // (Haunting Misery, Chill Haunting) carries the same announced
                 // count with the printed type restriction. Gated on the filter's
@@ -5220,35 +5222,46 @@ mod tests {
         );
     }
 
-    /// CR 602.1a + CR 107.3a: an activated ability's pre-colon cost keeps the
-    /// base numeric fallback for "Exile X <type> cards from your graveyard"
-    /// (Winter, Cursed Rider's Exhaust). The announced-X marker is scoped to a
-    /// spell's additional cost (`CostChannel::SpellAdditionalCost`).
+    /// CR 602.1a + CR 107.3a: an activated ability's pre-colon "Exile X <type>
+    /// cards from your graveyard" carries the announced-X marker and keeps its
+    /// type restriction (Winter, Cursed Rider's Exhaust; Ludevic, Necrogenius).
     #[test]
-    fn cost_activation_exile_x_artifact_cards_from_graveyard_keeps_base_zero() {
-        match parse_oracle_cost("{2}{U}{B}, {T}, Exile X artifact cards from your graveyard") {
-            AbilityCost::Composite { costs } => {
-                let Some(AbilityCost::Exile {
-                    count,
-                    zone,
-                    filter,
-                }) = costs
-                    .iter()
-                    .find(|cost| matches!(cost, AbilityCost::Exile { .. }))
-                else {
-                    panic!("expected the exile leg: {costs:?}")
-                };
-                assert_eq!(*count, 0, "activation keeps the base numeric fallback");
-                assert_eq!(*zone, Some(Zone::Graveyard));
-                let Some(TargetFilter::Typed(tf)) = filter else {
-                    panic!("the artifact restriction must survive as a typed filter");
-                };
-                assert!(tf.type_filters.contains(&TypeFilter::Artifact));
-                assert!(tf.properties.contains(&FilterProp::InZone {
+    fn cost_activation_exile_x_artifact_cards_from_graveyard_announces_x() {
+        for (text, card_type) in [
+            (
+                "{2}{U}{B}, {T}, Exile X artifact cards from your graveyard",
+                TypeFilter::Artifact,
+            ),
+            (
+                "{X}{U}{U}{B}{B}, Exile X creature cards from your graveyard",
+                TypeFilter::Creature,
+            ),
+        ] {
+            let AbilityCost::Composite { costs } = parse_activation_cost(text) else {
+                panic!("expected a composite cost: {text}")
+            };
+            let Some(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            }) = costs
+                .iter()
+                .find(|cost| matches!(cost, AbilityCost::Exile { .. }))
+            else {
+                panic!("expected the exile leg: {costs:?}")
+            };
+            assert_eq!(*count, EXILE_COST_X, "{text}");
+            assert_eq!(*zone, Some(Zone::Graveyard), "{text}");
+            let Some(TargetFilter::Typed(tf)) = filter else {
+                panic!("the type restriction must survive as a typed filter: {text}");
+            };
+            assert!(tf.type_filters.contains(&card_type), "{text}");
+            assert!(
+                tf.properties.contains(&FilterProp::InZone {
                     zone: Zone::Graveyard
-                }));
-            }
-            other => panic!("Expected Composite exhaust cost, got {other:?}"),
+                }),
+                "{text}"
+            );
         }
     }
 

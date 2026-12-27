@@ -20,6 +20,10 @@ const NAME_TAG_MAX_WIDTH_BASE_PX = 80;
 /** The pill's row is never wider than this share of its card. */
 export const STACK_NAME_TAG_CARD_WIDTH_SHARE = 0.65;
 export const STACK_NAME_TAG_HIT_PX = 44;
+/** Side padding of the pills in a narrow covered copy's row, where X, name and Copy tag share about 100px. */
+export const STACK_TIGHT_PAD_X_PX = 3;
+/** On a card narrower than this, that row leaves no room for a readable piece of the name. */
+export const STACK_TIGHT_NAME_MIN_CARD_WIDTH_PX = 130;
 const NAME_TAG_CLEARANCE_PX = 4;
 // Where the printed title bar ends, as a share of the card's height (measured on real art at
 // 156, 335 and 570px: 0.11 to 0.12; 0.125 keeps a few pixels of margin).
@@ -80,16 +84,34 @@ export function stackNameTagMaxWidthStyle(cardHeight: number, rowMaxWidth?: stri
   return rowMaxWidth === undefined ? `min(${cap}, ${share})` : `min(${cap}, ${share}, ${rowMaxWidth})`;
 }
 
+/** The same cap in px, for a name in a row narrower than its card: a covered copy's. */
+export function stackNameTagMaxWidthInRowPx(cardWidth: number, cardHeight: number): number {
+  return Math.min(stackNameTagMaxWidthPx(cardHeight), Math.round(cardWidth * STACK_NAME_TAG_CARD_WIDTH_SHARE));
+}
+
 /** Text of the smaller chips and corner badges on a card (targets, paid, Next, xN): one size
  *  below the name, never below the 10px they have always had, so they grow with the card too. */
 export function stackChipFontPx(cardHeight: number): number {
   return Math.max(10, stackNameTagFontPx(cardHeight) - 1);
 }
 
+/** How far above its card's bottom edge a top copy's spell column must end: the Copy badge's
+ *  4px offset (`bottom-1`), its 4px vertical padding (`py-0.5`), its text line
+ *  (`stackChipFontPx`), and a 2px gap. */
+export function stackCopyBadgeColumnBottomPx(cardHeight: number): number {
+  return 4 + stackChipFontPx(cardHeight) + 4 + 2;
+}
+
 /** Where the printed cost's box starts on the card: 5% of its height down, less the 0.5% of
  *  its width backdrop (`ManaCostPips` FLUID_ANCHOR). */
 function printedCostTopPx(cardWidth: number, cardHeight: number): number {
   return cardHeight * 0.05 - cardWidth * 0.005;
+}
+
+/** Top of a covered copy's tag: under the printed cost, whose pips (6% of the card's width, plus
+ *  the 1% their backdrop reaches down) grow with the card. */
+export function stackCopyTagTopPx(cardWidth: number, cardHeight: number): number {
+  return Math.max(24, Math.ceil(cardHeight * 0.05 + cardWidth * 0.07) + 2);
 }
 
 /** Line height of the top-right corner badge (Next, Casting): the 1.5 the page already gave it,
