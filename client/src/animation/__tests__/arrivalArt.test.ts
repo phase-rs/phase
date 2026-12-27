@@ -115,8 +115,8 @@ it.each([
 });
 
 it("reads a hidden hand card's printing only once its landing face is public", () => {
-  const hidden = plains.inHand().params({ display_visible_to_viewer: false }).build();
-  useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1).withObjects(hidden).build() });
+  const hidden = plains.inHand().ownedBy(0).params({ display_visible_to_viewer: false }).build();
+  useGameStore.setState({ gameState: gameStateFactory.withPlayers({ id: 0, hand: [hidden.id] }, 1).withObjects(hidden).build() });
   const stop = startArrivalArtWarmup();
   try {
     expect(warmCardPrintingMetadata).not.toHaveBeenCalled();
@@ -146,7 +146,7 @@ it("Work Offline prevents reads and ends a crop already in progress", () => {
 
 it.each(["full card", "reduced motion", "minimal", "instant"] as const)("does not warm hand metadata in %s mode", (mode) => {
   const inHand = plains.inHand().ownedBy(0).build();
-  useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1).withObjects(inHand).build() });
+  useGameStore.setState({ gameState: gameStateFactory.withPlayers({ id: 0, hand: [inHand.id] }, 1).withObjects(inHand).build() });
   startArrivalArtWarmup()();
   expect(warmCardPrintingMetadata).toHaveBeenCalledExactlyOnceWith(ORACLE, expect.any(Function));
   vi.mocked(warmCardPrintingMetadata).mockClear();

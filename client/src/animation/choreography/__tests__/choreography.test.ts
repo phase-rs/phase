@@ -1603,8 +1603,9 @@ describe("commit-owned spell landing", () => {
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: otherArrives ? [event, second] : [event] });
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
-    expect(spawnCastArc.mock.calls[0]?.[0]).toBeNull();
     const board = spawnCastArc.mock.calls[0]?.[3];
+    board?.onSettled?.(); // The mock has no renderer to release the flight's veil.
+    expect(spawnCastArc.mock.calls[0]?.[0]).toBeNull();
     expect(board?.endFace?.cardName).toBe(after.name);
     if (otherArrives) expect(board?.artAim).toBeUndefined();
     else expect(board?.artAim).toEqual(expect.any(Function));
