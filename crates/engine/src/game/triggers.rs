@@ -7536,7 +7536,7 @@ pub(crate) fn trigger_placement_key(
     }
 }
 
-fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId {
+pub(crate) fn trigger_order_controller(state: &GameState, controller: PlayerId) -> PlayerId {
     if state.format_config.topology().has_shared_team_turns() {
         // CR 805.6 / CR 805.7 + CR 603.3b: APNAP choices are made by teams in
         // shared-team-turn games. Keep each trigger's real controller intact;

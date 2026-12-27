@@ -952,10 +952,18 @@ fn worldgorger_with_a_synthetic_prevention_shield_is_still_a_draw() {
             return;
         };
         assert_eq!(run.terminal, Terminal::GameOver(None), "{drive:?}");
-        assert!(
-            run.entries >= 2,
-            "{drive:?}: reach: the Dragon entered at least twice, got {}",
-            run.entries
+        assert_eq!(
+            run.prompted("OrderTriggers"),
+            1,
+            "{drive:?}: reach: the trigger order was asked once and then saved"
+        );
+        // The cards give the sequence: Animate Dead returns the Dragon, the Dragon exiles Animate
+        // Dead and so is sacrificed, and Animate Dead comes back to trigger again, one Dragon entry
+        // a cycle. That the engine rules at that first recurrence is engine timing, not a rules
+        // value: it reads the saved order as made there instead of waiting for a prompt.
+        assert_eq!(
+            run.entries, 1,
+            "{drive:?}: the draw came at the loop's first recurrence"
         );
         assert!(
             run.max_shields >= 1,
@@ -4408,7 +4416,19 @@ fn a_shuffle_of_a_one_card_library_is_a_draw() {
         return;
     };
     assert_eq!(run.terminal, Terminal::GameOver(None));
-    assert!(run.entries >= 2, "reach: the Dragon entered at least twice");
+    assert_eq!(
+        run.prompted("OrderTriggers"),
+        1,
+        "reach: the trigger order was asked once and then saved"
+    );
+    // The cards give the sequence: Animate Dead returns the Dragon, the Dragon exiles Animate Dead
+    // and so is sacrificed, and Animate Dead comes back to trigger again, one Dragon entry a cycle.
+    // That the engine rules at that first recurrence is engine timing, not a rules value: it reads
+    // the saved order as made there instead of waiting for a prompt.
+    assert_eq!(
+        run.entries, 1,
+        "the draw came at the loop's first recurrence"
+    );
     assert_eq!(run.state().rng.get_word_pos(), 0, "reach: no shuffle drew");
     run_off(board, Drive::Pass, 40);
 }
@@ -5007,6 +5027,11 @@ fn a_loop_nine_lives_will_end_is_not_a_draw() {
             return;
         };
         assert_eq!(run.terminal, Terminal::GameOver(Some(P0)), "{mode:?}");
+        assert_eq!(
+            run.prompted("OrderTriggers"),
+            1,
+            "{mode:?}: reach: the trigger order was asked once and then saved"
+        );
         assert!(
             most >= 8,
             "{mode:?}: reach: Nine Lives grew to {most} counters"

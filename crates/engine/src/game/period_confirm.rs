@@ -3485,6 +3485,10 @@ fn replay_cycle_judged(
     // The stack entries no target credit may come from: those standing at the last priority
     // beat, and each entry whose targets a prompt asked for.
     let mut seen: Vec<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
+    // CR 603.3b: the stack entries standing at the last priority beat, and each seat an ordering
+    // prompt has asked, or whose batch has made an answer, since then.
+    let mut standing = seen.clone();
+    let mut asked: Vec<PlayerId> = Vec::new();
     let take = crate::game::engine_casting::in_confirmed_take();
     let passers = seats(replay).len();
     let mut stacked: BTreeSet<ObjectId> = replay.stack.iter().map(|entry| entry.id).collect();
@@ -3545,10 +3549,23 @@ fn replay_cycle_judged(
         match replay.waiting_for {
             WaitingFor::Priority { .. } => {
                 if let Some(candidates) = pending_answers(items, done) {
+                    if !lapse {
+                        saved_orders_applied(
+                            replay,
+                            &standing,
+                            &mut asked,
+                            items,
+                            done,
+                            candidates.clone(),
+                        );
+                    }
                     announced_declared(replay, end, &seen, items, done, candidates, declared)?;
                 }
                 seen = replay.stack.iter().map(|entry| entry.id).collect();
+                standing.clone_from(&seen);
+                asked.clear();
             }
+            WaitingFor::OrderTriggers { player, .. } => asked.push(player),
             // CR 603.3d: the prompted trigger is already on the stack, under construction.
             WaitingFor::TriggerTargetSelection { .. } => seen.extend(replay.pending_trigger_entry),
             _ => {}
@@ -4362,6 +4379,49 @@ fn announced_declared(
         done[recorded] = true;
     }
     Ok(())
+}
+
+/// CR 603.3b + CR 405.3: the triggers a seat put on the stack since the last priority beat, asked
+/// for no order, make the next recorded order of that seat among `candidates` when they are the
+/// triggers the record placed, in the record's order.
+fn saved_orders_applied(
+    replay: &GameState,
+    standing: &[ObjectId],
+    asked: &mut Vec<PlayerId>,
+    items: &[PeriodItem],
+    done: &mut [bool],
+    candidates: std::ops::Range<usize>,
+) {
+    for at in candidates {
+        let Some(recorded) = items[at].ordered.as_ref().filter(|_| !done[at]) else {
+            continue;
+        };
+        let seat = items[at].seat;
+        if asked.contains(&seat) || placed_labels(replay, standing, seat) != *recorded {
+            return;
+        }
+        done[at] = true;
+        asked.push(seat);
+    }
+}
+
+/// CR 405.3: the triggers `seat` ordered that joined the stack since `standing`, bottom first.
+fn placed_labels(replay: &GameState, standing: &[ObjectId], seat: PlayerId) -> Vec<Label> {
+    ranked(
+        replay
+            .stack
+            .iter()
+            .filter(|entry| {
+                !standing.contains(&entry.id)
+                    && crate::game::triggers::trigger_order_controller(replay, entry.controller)
+                        == seat
+            })
+            .filter_map(|entry| match entry_identity(entry) {
+                TopOfStack::Trigger(occurrence) => Some(occurrence),
+                TopOfStack::Other(_) => None,
+            })
+            .collect(),
+    )
 }
 
 /// The targets a declared target pin names at this repetition; a pin that does not resolve here
@@ -9942,6 +10002,105 @@ mod tests {
         )
         .expect("both pins resolve");
         assert_eq!(done, [true, false]);
+    }
+
+    /// CR 603.3b + CR 405.3: P0's recorded order of Animate Dead's and Wood Elves' enters triggers
+    /// is made by those two triggers joining the stack in that order with P0 asked for none, and by
+    /// no other batch: not a larger, smaller or differently ordered one, another seat's, one P0 was
+    /// prompted for, one holding a trigger that already stood, or one that made an order already.
+    #[test]
+    fn a_batch_placed_unasked_in_the_recorded_order_makes_that_order_once() {
+        type Trigger = (&'static str, &'static str);
+        const ANIMATE: Trigger = ("Animate Dead", "When this Aura enters, if it's on the battlefield, it loses \"enchant creature card in a graveyard\" and gains \"enchant creature put onto the battlefield with this Aura.\" Return enchanted creature card to the battlefield under your control and attach this Aura to it. When this Aura leaves the battlefield, that creature's controller sacrifices it.");
+        const ELVES: Trigger = ("Wood Elves", "When this creature enters, search your library for a Forest card, put that card onto the battlefield, then shuffle.");
+        const MAGGOT: Trigger = ("Brain Maggot", "When this creature enters, target opponent reveals their hand and you choose a nonland card from it. Exile that card until this creature leaves the battlefield.");
+        const WARDEN: Trigger = (
+            "Soul Warden",
+            "Whenever another creature enters, you gain 1 life.",
+        );
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        // Entry ids run from 20, bottom of the stack first.
+        let stacked = |triggers: &[(PlayerId, Trigger)]| {
+            let ids: Vec<u64> = (20..).take(triggers.len()).collect();
+            let mut state = with_stack(&ids);
+            for (entry, &(controller, (name, text))) in state.stack.iter_mut().zip(triggers) {
+                entry.controller = controller;
+                if let StackEntryKind::TriggeredAbility {
+                    source_name,
+                    description,
+                    ..
+                } = &mut entry.kind
+                {
+                    *source_name = name.to_string();
+                    *description = Some(text.to_string());
+                }
+            }
+            state
+        };
+        let order = |triggers: &[Trigger]| PeriodItem {
+            seat: p0,
+            action: GameAction::OrderTriggers { order: vec![1, 0] },
+            play: None,
+            mandatory_answer: true,
+            next_object_id: 0,
+            minted_since: 0,
+            cost_move: None,
+            point: None,
+            ordered: Some(ranked(
+                (triggers.iter())
+                    .map(|(name, text)| Occurrence::of(name, Some(&text.to_string())))
+                    .collect(),
+            )),
+            trigger_source: None,
+        };
+        let made =
+            |state: &GameState, standing: &[u64], asked: &[PlayerId], items: &[PeriodItem]| {
+                let standing: Vec<ObjectId> = standing.iter().map(|&id| ObjectId(id)).collect();
+                let mut done = vec![false; items.len()];
+                saved_orders_applied(
+                    state,
+                    &standing,
+                    &mut asked.to_vec(),
+                    items,
+                    &mut done,
+                    0..items.len(),
+                );
+                done
+            };
+        let recorded = order(&[ANIMATE, ELVES]);
+        let one = std::slice::from_ref(&recorded);
+        let batch = stacked(&[(p0, ANIMATE), (p0, ELVES)]);
+
+        assert_eq!(made(&batch, &[], &[], one), [true], "the recorded batch");
+        assert_eq!(made(&batch, &[], &[p1], one), [true], "P1 was asked");
+        let above = stacked(&[(p0, MAGGOT), (p0, ANIMATE), (p0, ELVES), (p1, WARDEN)]);
+        assert_eq!(
+            made(&above, &[20], &[], one),
+            [true],
+            "above a standing trigger and under P1's"
+        );
+
+        assert_eq!(made(&batch, &[], &[p0], one), [false], "P0 was asked");
+        assert_eq!(made(&batch, &[20], &[], one), [false], "one stood already");
+        for (triggers, row) in [
+            (vec![(p0, ANIMATE), (p0, ELVES), (p0, MAGGOT)], "one more"),
+            (vec![(p0, ANIMATE)], "one fewer"),
+            (vec![(p0, ELVES), (p0, ANIMATE)], "the other order"),
+            (vec![(p1, ANIMATE), (p1, ELVES)], "P1's batch"),
+        ] {
+            assert_eq!(made(&stacked(&triggers), &[], &[], one), [false], "{row}");
+        }
+
+        assert_eq!(
+            made(&batch, &[], &[], &[recorded.clone(), recorded.clone()]),
+            [true, false],
+            "one batch makes one of two equal orders"
+        );
+        assert_eq!(
+            made(&batch, &[], &[], &[order(&[ELVES, ANIMATE]), recorded]),
+            [false, false],
+            "a later order waits for the one recorded before it"
+        );
     }
 
     /// CR 616.1 + CR 732.2a: placing Battletide Alchemist before Fiendish Duo re-parks its
