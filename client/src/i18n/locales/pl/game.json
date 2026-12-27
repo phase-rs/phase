@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounter": "Znacznik",
       "ringBearer": "Ring",
       "keep": "Zach."
     }
@@ -3129,6 +3130,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounter": "Połóż znacznik",
       "ringBearer": "Choose",
       "keep": "Zachowaj"
     },
@@ -3139,6 +3141,8 @@
       "protectedObject": "Zapłać, aby ochronić {{object}}",
       "blightCounters_one": "Połóż znacznik -1/-1 na stworze, którego kontrolujesz",
       "blightCounters_other": "Połóż {{count}} znaczników -1/-1 na stworze, którego kontrolujesz",
+      "putCounters_one": "Wybierz stwora, na którego chcesz położyć znacznik {{counter}}",
+      "putCounters_other": "Wybierz stwora, na którego chcesz położyć znaczniki {{counter}} ({{count}})",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

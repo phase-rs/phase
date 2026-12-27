@@ -317,6 +317,7 @@ mod legacy_pending_shortcut_take_restore;
 mod legacy_replacement_shapes;
 mod legal_actions_flat_list;
 mod legend_rule_scope;
+mod lethal_sting_counter_cost;
 mod level_up_keywords;
 mod leyline_taps_for_mana_repro;
 mod liberated_livestock_token_run;

@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounter": "Contador",
       "ringBearer": "Ring",
       "keep": "Mant."
     }
@@ -3129,6 +3130,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounter": "Poner contador",
       "ringBearer": "Choose",
       "keep": "Conservar"
     },
@@ -3139,6 +3141,8 @@
       "protectedObject": "Paga para proteger a {{object}}",
       "blightCounters_one": "Pon un contador -1/-1 en una criatura que controles",
       "blightCounters_other": "Pon {{count}} contadores -1/-1 en una criatura que controles",
+      "putCounters_one": "Elige una criatura para poner un contador {{counter}}",
+      "putCounters_other": "Elige una criatura para poner {{count}} contadores {{counter}}",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

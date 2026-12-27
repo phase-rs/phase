@@ -2285,7 +2285,7 @@ fn finish_replacement_execute_epilogue(
             if let Some(cast) = state
                 .pending_cast
                 .as_ref()
-                .filter(|cast| cast.blight_in_flight.is_some())
+                .filter(|cast| cast.counter_cost_in_flight().is_some())
                 .cloned()
             {
                 return super::engine_casting::cancel_pending_cast(
@@ -2445,18 +2445,18 @@ fn handle_replacement_choice_inner(
     });
     let replacement_action_event_start = events.len();
     let pending_cast_blight = state.pending_cast.as_ref().and_then(|cast| {
-        let recipient = cast.blight_in_flight?;
+        let (recipient, expected_type) = cast.counter_cost_in_flight()?;
         let pending = state.pending_replacement.as_ref()?;
         matches!(
             pending.proposed,
             ProposedEvent::AddCounter {
                 placement: crate::types::proposed_event::CounterPlacement::Object {
                     object_id,
-                    counter_type: crate::types::counter::CounterType::Minus1Minus1,
+                    ref counter_type,
                     ..
                 },
                 ..
-            } if object_id == recipient.object_id
+            } if object_id == recipient.object_id && *counter_type == expected_type
         )
         .then_some(recipient)
     });

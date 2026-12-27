@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
-use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
@@ -201,20 +200,22 @@ fn abandon_pending_casts(
             .as_ref()
             .map(|replacement| replacement.delivery_boundary_event());
         if matches!(
-            (pending.blight_in_flight, boundary),
+            (pending.counter_cost_in_flight(), boundary),
             (
-                Some(recipient),
+                Some((recipient, expected_type)),
                 Some(ProposedEvent::AddCounter {
                     placement: CounterPlacement::Object {
                         actor,
                         object_id,
-                        counter_type: CounterType::Minus1Minus1,
+                        counter_type,
                         cause: CounterCause::Other,
                         ability_tag: _,
                     },
                     ..
                 }),
-            ) if *actor == departing_player && *object_id == recipient.object_id
+            ) if *actor == departing_player
+                && *object_id == recipient.object_id
+                && *counter_type == expected_type
         ) {
             state.pending_replacement = None;
             state.replacement_may_cost_paused = false;

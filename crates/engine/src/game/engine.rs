@@ -9832,7 +9832,8 @@ fn handle_respond_to_shortcut(
 
 /// CR 701.20a: the cards that `events` showed to every player and that are still the ones
 /// shown, one list per reveal event. `journal_start` is where the action began in the rules
-/// journal, which tells apart the reveals made to one player only.
+/// journal, which tells apart the reveals that must not outlive their own end: those made to
+/// one player only, and those held only while a stack object remains.
 pub(super) fn publicly_revealed(
     state: &GameState,
     events: &[GameEvent],
@@ -9841,17 +9842,21 @@ pub(super) fn publicly_revealed(
     // The journal is truncated at turn boundaries, so an action that
     // auto-advances across a turn leaves `journal_start` past the current end,
     // where `entries_since` yields no this-action controller reveals.
-    let controller_reveals = state
+    let bounded_reveals = state
         .resolved_rules_journal
         .entries_since(journal_start)
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .filter_map(|command| match command {
             ResolvedRulesCommand::Information(information)
-                if matches!(
-                    information.audience,
-                    ResolvedInformationAudience::Controller(_)
-                ) && matches!(information.edit, ResolvedInformationEdit::Reveal) =>
+                if matches!(information.edit, ResolvedInformationEdit::Reveal)
+                    && (matches!(
+                        information.audience,
+                        ResolvedInformationAudience::Controller(_)
+                    ) || matches!(
+                        information.lifetime,
+                        ResolvedInformationLifetime::UntilStackObjectLeaves { .. }
+                    )) =>
             {
                 Some(&information.occurrences)
             }
@@ -9875,7 +9880,7 @@ pub(super) fn publicly_revealed(
         .map(|occurrences| {
             occurrences
                 .iter()
-                .filter(|occurrence| !controller_reveals.contains(occurrence))
+                .filter(|occurrence| !bounded_reveals.contains(occurrence))
                 .filter_map(|&occurrence| state.disclosure_survivor(occurrence))
                 .collect()
         })
@@ -17382,6 +17387,19 @@ fn apply_non_priority_pass_action(
                         &chosen,
                         &mut events,
                     )?,
+                    PayCostKind::PutCounter {
+                        counter_type,
+                        count: counters,
+                    } => casting_costs::handle_put_counter_for_cost(
+                        state,
+                        *player,
+                        *pending_cast.clone(),
+                        counter_type,
+                        *counters,
+                        choices,
+                        &chosen,
+                        &mut events,
+                    )?,
                     PayCostKind::TapCreatures { mode, direction } => {
                         engine_casting::handle_tap_creatures_for_spell_cost(
                             state,
@@ -17472,6 +17490,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
                 | PayCostKind::RemoveCounter { .. }
+                | PayCostKind::PutCounter { .. }
                 // CR 701.3d: an unattach-from cost is only ever surfaced via
                 // `CostResume::Spell` (targeted activation), never as a mana
                 // ability — unreachable here.
@@ -17539,6 +17558,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExileAggregate { .. }
                 | PayCostKind::RemoveCounter { .. }
+                | PayCostKind::PutCounter { .. }
                 | PayCostKind::Behold { .. }
                 | PayCostKind::ExileFromManaZone { .. } => {
                     return Err(EngineError::InvalidAction(

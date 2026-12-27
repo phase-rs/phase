@@ -17,6 +17,7 @@ use engine::types::zones::{ExileCostSourceZone, Zone};
 use crate::card_value::cost_card_value;
 use crate::features::DeckFeatures;
 
+use super::blight_value::blight_cost;
 use super::context::PolicyContext;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::strategy_helpers::{permanent_board_value, sacrifice_cost};
@@ -466,6 +467,13 @@ fn payment_cost(
             }
         },
         PayCostKind::RemoveCounter { .. } => permanent_board_value(state, obj_id, penalties) * 0.5,
+        // CR 601.2h: a -1/-1 counter costs what a blight does. Other counter
+        // kinds are not priced.
+        PayCostKind::PutCounter {
+            counter_type: CounterType::Minus1Minus1,
+            count,
+        } => blight_cost(state, obj_id, *count, penalties),
+        PayCostKind::PutCounter { .. } => 0.0,
         // CR 701.26a/b: tapping a permanent costs its board value; untapping a
         // permanent you control restores value (reward higher-value own targets
         // because the selection score negates summed cost), while untapping an
@@ -799,6 +807,32 @@ mod tests {
             state.waiting_for.clone(),
             GameAction::SelectCards { cards },
         )
+    }
+
+    #[test]
+    fn a_counter_cost_goes_on_the_creature_that_survives_it() {
+        let mut state = GameState::new_two_player(42);
+        let fragile = make_creature(&mut state, "Fragile", Zone::Battlefield, 1);
+        let sturdy = make_creature(&mut state, "Sturdy", Zone::Battlefield, 1);
+        let object = state.objects.get_mut(&sturdy).unwrap();
+        object.set_copiable_base_toughness(Some(4));
+        object.set_toughness(Some(4));
+        let waiting_for = |choices| WaitingFor::PayCost {
+            player: AI,
+            kind: PayCostKind::PutCounter {
+                counter_type: CounterType::Minus1Minus1,
+                count: 1,
+            },
+            choices,
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell { spell: pending() },
+        };
+
+        let fragile_score = score_for(&state, waiting_for(vec![fragile, sturdy]), vec![fragile]);
+        let sturdy_score = score_for(&state, waiting_for(vec![fragile, sturdy]), vec![sturdy]);
+
+        assert!(sturdy_score > fragile_score);
     }
 
     #[test]

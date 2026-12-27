@@ -299,6 +299,7 @@ fn cost_destination(kind: &PayCostKind) -> Option<Zone> {
         PayCostKind::Reveal { shared_quality: _ }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounter { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Behold {
             action: crate::types::ability::BeholdCostAction::ChooseOrReveal,

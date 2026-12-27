@@ -451,6 +451,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "-1/-1",
+      "putCounter": "カウンター",
       "ringBearer": "指輪",
       "keep": "キープ"
     }
@@ -466,6 +467,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "枯死",
+      "putCounter": "カウンターを置く",
       "ringBearer": "選択",
       "keep": "キープ"
     },
@@ -476,6 +478,8 @@
       "protectedObject": "{{object}}を守るために支払う",
       "blightCounters_one": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを1個置く",
       "blightCounters_other": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを{{count}}個置く",
+      "putCounters_one": "{{counter}}カウンターを1個置くクリーチャーを選ぶ",
+      "putCounters_other": "{{counter}}カウンターを{{count}}個置くクリーチャーを選ぶ",
       "rangeCount_one": "{{action}}パーマネント{{min}}〜{{count}}個",
       "rangeCount_other": "{{action}}パーマネント{{min}}〜{{count}}個",
       "upToCount_one": "{{action}}パーマネント最大{{count}}個",

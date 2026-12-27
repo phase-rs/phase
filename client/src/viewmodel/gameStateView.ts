@@ -467,6 +467,7 @@ export type BoardChoiceIntent =
   | "saddle"
   | "station"
   | "blight"
+  | "putCounter"
   | "ringBearer"
   | "keep";
 
@@ -508,6 +509,7 @@ export interface BoardChoiceView {
   priorChoices?: PublicZoneChoice[];
   sourceId?: ObjectId;
   blightCounters?: number;
+  putCounters?: { counterType: string; count: number };
   affectedObject?: ObjectId | null;
   effectDescription?: string | null;
   skipAction?: GameAction;
@@ -746,6 +748,20 @@ export function getBoardChoiceView(
             cancelAction,
           };
         }
+        case "PutCounter":
+          return {
+            player: waitingFor.data.player,
+            objectIds: waitingFor.data.choices,
+            intent: "putCounter",
+            putCounters: {
+              counterType: waitingFor.data.kind.counter_type,
+              count: waitingFor.data.kind.count,
+            },
+            selection: confirmedCountSelection(1, 1),
+            response: { type: "SelectCards" },
+            sourceId: payCostSourceId(waitingFor.data),
+            cancelAction,
+          };
         default:
           return null;
       }
@@ -870,6 +886,7 @@ function isBattlefieldCostChoice(
     case "ReturnToHand":
     case "ExilePermanent":
     case "TapCreatures":
+    case "PutCounter":
       return (
         objects != null &&
         waitingFor.data.choices.length > 0 &&

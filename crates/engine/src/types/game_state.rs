@@ -15493,6 +15493,10 @@ pub struct PendingCast {
     /// `DeferredLifeGainCost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_life_gain_cost: Option<DeferredLifeGainCost>,
+    /// CR 601.2g + CR 601.2h: a counter cost (Lethal Sting), paid at the payment
+    /// commit after mana abilities; see `DeferredCounterCost`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred_counter_cost: Option<DeferredCounterCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_ability_index: Option<usize>,
     /// CR 606.3: Loyalty activation history is recorded only after the loyalty
@@ -16773,6 +16777,21 @@ impl DeferredHandDiscardCost {
     }
 }
 
+/// CR 601.2g + CR 601.2h: a spell cost that puts counters on a creature the
+/// caster chooses, paid at the payment commit after mana abilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum DeferredCounterCost {
+    /// Accepted, not yet paid. `cost` is the `AbilityCost::EffectCost` whose
+    /// `spell_effect_cost` view the commit pays.
+    Unpaid { cost: Box<AbilityCost> },
+    /// CR 616.1: the placement is waiting on a replacement choice.
+    Placing {
+        recipient: ObjectIncarnationRef,
+        counter_type: CounterType,
+    },
+}
+
 /// CR 601.2g + CR 601.2h + CR 118.3: a spell cost that has other players gain life
 /// ("have an opponent gain 3 life", "have each other player gain 6 life"). Mana
 /// abilities are activated before costs are paid (CR 601.2g), and a "can't gain
@@ -16842,6 +16861,20 @@ pub struct StagedLifeGainSubstitute {
 }
 
 impl PendingCast {
+    /// The counter placement a cost of this cast is waiting on, as its recipient
+    /// and counter kind: a Blight cost's, or a spell's counter cost's.
+    pub(crate) fn counter_cost_in_flight(&self) -> Option<(ObjectIncarnationRef, CounterType)> {
+        if let Some(DeferredCounterCost::Placing {
+            recipient,
+            counter_type,
+        }) = &self.deferred_counter_cost
+        {
+            return Some((*recipient, counter_type.clone()));
+        }
+        self.blight_in_flight
+            .map(|recipient| (recipient, CounterType::Minus1Minus1))
+    }
+
     pub fn new(
         object_id: ObjectId,
         card_id: CardId,
@@ -16865,6 +16898,7 @@ impl PendingCast {
             deferred_hand_discard_cost: None,
             prepaid_finalization: None,
             deferred_life_gain_cost: None,
+            deferred_counter_cost: None,
             activation_ability_index: None,
             pending_loyalty_activation_player: None,
             target_constraints: Vec::new(),
@@ -20791,6 +20825,12 @@ pub enum PayCostKind {
     },
     Behold {
         action: BeholdCostAction,
+    },
+    /// CR 601.2h: put `count` counters on the one chosen creature
+    /// (`WaitingFor::PayCost.count` stays the number of objects, 1).
+    PutCounter {
+        counter_type: CounterType,
+        count: u32,
     },
     /// CR 117.1 + CR 601.2b + CR 602.2b: Interactive payment of an
     /// `AbilityCost::ExileWithAggregate` — the player exiles *any number* of the
@@ -27349,7 +27389,10 @@ impl GameState {
     ///   over a payment already begun.
     fn validate_parked_unless_payment(&self) -> Result<(), String> {
         let in_flight_placement_matches =
-            |payer, recipient: ObjectIncarnationRef, expected_count: Option<u32>| {
+            |payer,
+             recipient: ObjectIncarnationRef,
+             expected_type: &CounterType,
+             expected_count: Option<u32>| {
                 self.objects
                 .get(&recipient.object_id)
                 .is_some_and(|object| ObjectIncarnationRef::from_object(object) == recipient)
@@ -27360,25 +27403,29 @@ impl GameState {
                             placement: super::proposed_event::CounterPlacement::Object {
                                 actor,
                                 object_id,
-                                counter_type: CounterType::Minus1Minus1,
+                                ref counter_type,
                                 ..
                             },
                             count,
                             ref applied,
                         } if actor == payer
+                            && counter_type == expected_type
                             && object_id == recipient.object_id
                             && (!applied.is_empty() || expected_count.is_none_or(|expected| expected == count))
                     )
                 })
             };
         let cast_in_flight = self.pending_cast.as_deref().and_then(|cast| {
-            cast.blight_in_flight
-                .map(|recipient| (cast.ability.controller, recipient))
+            cast.counter_cost_in_flight()
+                .map(|placement| (cast.ability.controller, placement))
         });
         if cast_in_flight
-            .is_some_and(|(payer, recipient)| !in_flight_placement_matches(payer, recipient, None))
+            .as_ref()
+            .is_some_and(|(payer, (recipient, counter_type))| {
+                !in_flight_placement_matches(*payer, *recipient, counter_type, None)
+            })
         {
-            return Err("parked cast Blight does not own its counter placement".to_string());
+            return Err("parked cast counter cost does not own its counter placement".to_string());
         }
         if let WaitingFor::UnlessBlightChoice {
             player,
@@ -27445,7 +27492,12 @@ impl GameState {
                     pending_effect,
                     trigger_event.as_ref(),
                 )
-                || !in_flight_placement_matches(blight.payer, blight.recipient, Some(count))
+                || !in_flight_placement_matches(
+                    blight.payer,
+                    blight.recipient,
+                    &CounterType::Minus1Minus1,
+                    Some(count),
+                )
             {
                 return Err("invalid parked unless Blight counter placement".to_string());
             }
@@ -29380,6 +29432,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounter { .. }
         | PayCostKind::TapCreatures { .. } => &[Zone::Battlefield],
         // CR 701.4a: a card in hand or a permanent on the battlefield.
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
@@ -40792,7 +40845,8 @@ declare_game_state! {
     pub public_revealed_cards: Box<HashSet<ObjectId>>,
     /// CR 701.20a: per-stack-entry public reveal leases
     /// (`ResolvedInformationLifetime::UntilStackObjectLeaves`), keyed by the
-    /// triggered ability's stack entry. Each row is one exact occurrence the
+    /// triggered ability's stack entry, or
+    /// the spell whose cost revealed them. Each row is one exact occurrence the
     /// entry keeps revealed; overlapping leases on one occurrence are separate
     /// rows. Maintained only by `apply_information_edit` (acquire/release, both
     /// journaled) and by the CR 400.7 zone-exit drop, which live play and
@@ -83518,6 +83572,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 deferred_hand_discard_cost: None,
                 prepaid_finalization: None,
                 deferred_life_gain_cost: None,
+                deferred_counter_cost: None,
                 activation_ability_index: None,
                 pending_loyalty_activation_player: None,
                 target_constraints: vec![],
@@ -84360,6 +84415,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             deferred_hand_discard_cost: None,
             prepaid_finalization: None,
             deferred_life_gain_cost: None,
+            deferred_counter_cost: None,
             activation_ability_index: None,
             pending_loyalty_activation_player: None,
             target_constraints: vec![],
@@ -94530,5 +94586,37 @@ mod prevented_display_tests {
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 2));
         total.merge(share(3, 1));
         assert_eq!((total.amount, total.hits.get().len()), (i32::MAX, 0));
+    }
+}
+
+#[cfg(test)]
+mod deferred_counter_cost_save_tests {
+    use super::*;
+    use crate::types::ability::Effect;
+
+    /// A cast saved without the field loads, and a parked placement round-trips.
+    #[test]
+    fn a_counter_cost_is_optional_in_saves_and_round_trips() {
+        let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0));
+        let mut pending = PendingCast::new(ObjectId(1), CardId(1), ability, ManaCost::zero());
+        let json = serde_json::to_value(&pending).unwrap();
+        assert!(json.get("deferred_counter_cost").is_none());
+        assert_eq!(
+            serde_json::from_value::<PendingCast>(json).unwrap(),
+            pending
+        );
+
+        pending.deferred_counter_cost = Some(DeferredCounterCost::Placing {
+            recipient: ObjectIncarnationRef {
+                object_id: ObjectId(2),
+                incarnation: 3,
+            },
+            counter_type: CounterType::Minus1Minus1,
+        });
+        let json = serde_json::to_value(&pending).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PendingCast>(json).unwrap(),
+            pending
+        );
     }
 }

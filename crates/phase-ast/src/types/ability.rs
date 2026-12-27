@@ -21780,6 +21780,24 @@ pub enum PlayerRecipientCost<'a> {
     },
 }
 
+/// CR 118.8 + CR 118.9: the payments the engine has for an
+/// `AbilityCost::EffectCost` on a spell. Single recognizer
+/// ([`AbilityCost::spell_effect_cost`]); consumers match exhaustively.
+#[derive(Debug)]
+pub enum SpellEffectCost<'a> {
+    /// "put a [counter] on a creature you control" (Lethal Sting).
+    CounterOnChosenCreature {
+        counter_type: &'a CounterType,
+        count: &'a QuantityExpr,
+        target: &'a TargetFilter,
+    },
+    /// "reveal your hand" (Land Grant).
+    RevealHand,
+    PlayerRecipient(PlayerRecipientCost<'a>),
+    /// Refused when the spell is offered, and reported by coverage.
+    Unrecognized,
+}
+
 /// CR 118.3 + CR 115.10a: how many of the players matching a recipient
 /// effect-cost's filter the instruction reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23110,6 +23128,41 @@ impl AbilityCost {
             amount,
             recipient,
             selection,
+        })
+    }
+
+    /// CR 118.8 + CR 118.9: which payment the engine has for a cost that is an
+    /// instruction. `None` means this is not an `EffectCost`.
+    pub fn spell_effect_cost(&self) -> Option<SpellEffectCost<'_>> {
+        let AbilityCost::EffectCost { effect } = self else {
+            return None;
+        };
+        if let Some(recipient) = self.player_recipient_cost() {
+            return Some(SpellEffectCost::PlayerRecipient(recipient));
+        }
+        Some(match effect.as_ref() {
+            Effect::PutCounter {
+                counter_type,
+                count,
+                target:
+                    target @ TargetFilter::Typed(TypedFilter {
+                        type_filters,
+                        controller: Some(ControllerRef::You),
+                        ..
+                    }),
+            } if type_filters.as_slice() == [TypeFilter::Creature] => {
+                SpellEffectCost::CounterOnChosenCreature {
+                    counter_type,
+                    count,
+                    target,
+                }
+            }
+            Effect::RevealHand {
+                target: TargetFilter::SelfRef,
+                count: None,
+                ..
+            } => SpellEffectCost::RevealHand,
+            _ => SpellEffectCost::Unrecognized,
         })
     }
 

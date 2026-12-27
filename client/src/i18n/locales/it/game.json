@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounter": "Segnalino",
       "ringBearer": "Ring",
       "keep": "Tieni"
     }
@@ -3129,6 +3130,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounter": "Metti segnalino",
       "ringBearer": "Choose",
       "keep": "Mantieni"
     },
@@ -3139,6 +3141,8 @@
       "protectedObject": "Paga per proteggere {{object}}",
       "blightCounters_one": "Metti un segnalino -1/-1 su una creatura che controlli",
       "blightCounters_other": "Metti {{count}} segnalini -1/-1 su una creatura che controlli",
+      "putCounters_one": "Scegli una creatura su cui mettere un segnalino {{counter}}",
+      "putCounters_other": "Scegli una creatura su cui mettere {{count}} segnalini {{counter}}",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

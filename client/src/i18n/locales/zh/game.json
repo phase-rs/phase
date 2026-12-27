@@ -449,6 +449,7 @@
   "boardChoice": {
     "actions": {
       "blight": "衰萎",
+      "putCounter": "放置指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",
@@ -472,6 +473,8 @@
       "protectedObject": "支付以保护{{object}}",
       "blightCounters_one": "在一个由你操控的生物上放置一个-1/-1指示物",
       "blightCounters_other": "在一个由你操控的生物上放置{{count}}个-1/-1指示物",
+      "putCounters_one": "选择一个生物放置一个{{counter}}指示物",
+      "putCounters_other": "选择一个生物放置{{count}}个{{counter}}指示物",
       "rangeCount_one": "{{action}}{{min}}-{{count}}个永久物",
       "rangeCount_other": "{{action}}{{min}}-{{count}}个永久物",
       "single": "{{action}}一个永久物",
@@ -2537,6 +2540,7 @@
     "blockingWith": "以{{name}}阻挡",
     "boardChoiceBadges": {
       "blight": "-1/-1",
+      "putCounter": "指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",

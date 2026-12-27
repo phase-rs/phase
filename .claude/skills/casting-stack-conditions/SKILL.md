@@ -66,7 +66,15 @@ An effect that needs a fixed X reads `QuantityRef::Variable("X")`. Do not add a 
 
 `game/costs.rs` pays an ability's cost. Check with `can_pay()`, then pay through the entry point for the moment: `pay_ability_cost_for_activation()`, `pay_ability_cost_for_resolution()`, `pay_ability_cost_for_replacement_may_cost()` or `pay_ability_cost_for_turn_face_up()`. A new `AbilityCost` variant needs an arm in both the check and the payment there. `can_pay()` also relies on `is_payable_in()` in `cost_payability.rs`, and payment on resolution refuses a cost that `supported_at_resolution()` in `types/ability.rs` does not accept. Do not match on `AbilityCost` to pay it anywhere else.
 
-A spell's additional costs go through `casting_costs.rs::pay_additional_cost_with_source()`. If a spell can have the new cost, add an arm there that calls the same payment function as `costs.rs`. Its `_` arm pays nothing and lets the cast continue.
+A spell's additional costs go through `casting_costs.rs::pay_additional_cost_with_source()`. If a spell can have the new cost, add an arm there that calls the same payment function as `costs.rs`.
+
+### Spell costs: one table
+`spell_cost_support(&AbilityCost)` in `game/cost_payability.rs` says whether the engine has a payment for a cost on a
+spell. The offer (`is_payable_for_spell`, `declaration_offerable_reserving`), payment (`pay_additional_cost_with_source`)
+and coverage all ask it. To support a new cost, write its payment arm and change its row in the same PR. A cost that is an
+instruction (`EffectCost`) is recognized only by `AbilityCost::spell_effect_cost`; add a named shape there. A cost that
+asks its question at the payment commit follows `pay_deferred_counter_cost_at_commit`. Never add a `_`
+arm to either match, and never test for one cost variant at a call site.
 
 An activated ability (`handle_activate_ability()`) announces in the same order as a spell (CR 602.2b): modes, then targets, then costs.
 
@@ -79,6 +87,7 @@ For any new or modified casting permission, alternate cost, additional cost, spe
 - Face-down, turn-face-up, and spend-restriction changes must prove the actual `GameAction` path reaches payment / restriction logic. Direct `ManaPool`, `SpellMeta`, or helper tests are not enough by themselves.
 - For "your", "you don't control", "opponent", source-controller, owner, or controller-relative text, include a negative fixture with source/controller/owner divergence when that divergence is production-reachable.
 - For "this way" costs or riders, name the field that stores the consumed permission/rider and the function that consumes it during finalization.
+- A cost paid with objects or other players' actions is chosen or paid at the payment commit, after mana abilities (CR 601.2g-h). Copy the deferred life-gain cost.
 
 ---
 

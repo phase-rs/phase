@@ -451,6 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounter": "Counter",
       "ringBearer": "Ring",
       "keep": "Keep"
     }
@@ -466,6 +467,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounter": "Put counter",
       "ringBearer": "Choose",
       "keep": "Keep"
     },
@@ -476,6 +478,8 @@
       "protectedObject": "Pay to protect {{object}}",
       "blightCounters_one": "Put a -1/-1 counter on a creature you control",
       "blightCounters_other": "Put {{count}} -1/-1 counters on a creature you control",
+      "putCounters_one": "Choose a creature to put a {{counter}} counter on",
+      "putCounters_other": "Choose a creature to put {{count}} {{counter}} counters on",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

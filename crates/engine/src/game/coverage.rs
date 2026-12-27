@@ -1,5 +1,6 @@
 use crate::database::legality::LegalityFormat;
 use crate::database::CardDatabase;
+use crate::game::cost_payability::{spell_cost_support, SpellCostSupport};
 use crate::game::effects::candidate_scalar_reads_spell_attr;
 use crate::game::effects::token::{
     materialize_token_ability_payload, TokenAbilityMaterialization, TokenAbilitySource,
@@ -31,8 +32,8 @@ use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityUseTally,
     ActivationRestriction, AdditionalCost, AggregateFunction, AttachmentReferent, AttackSubject,
     AttackedYouScope, AttackerBlockStatus, AttackersDeclaredCountSubject, CardTypeSetSource,
-    ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
-    CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
+    CastingPermission, ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult,
+    CoinFlipRun, CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
     CounterSourceRider, CrewRelation, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
     DelayedTriggerLifetime, DieResultTally, DieRollModifier, DoublePTMode, Duration,
@@ -57,7 +58,10 @@ use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::ActivatedAbilityKind;
-use crate::types::keywords::{protection_card_type_is_satisfiable, Keyword, ProtectionTarget};
+use crate::types::keywords::{
+    protection_card_type_is_satisfiable, BestowCost, BlitzCost, BuybackCost, EntwineCost,
+    EscapeCost, EvokeCost, FlashbackCost, Keyword, ProtectionTarget,
+};
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaCostShard, ManaSpellGrant};
 use crate::types::phase::Phase;
 use crate::types::replacements::ReplacementEvent;
@@ -6550,13 +6554,102 @@ fn printed_color_set_protection_is_unexpanded(kw: &Keyword) -> bool {
     matches!(kw, Keyword::Protection(ProtectionTarget::EachColor(_)))
 }
 
+/// CR 601.2h: the coverage label for a spell cost the engine has no payment
+/// for, including an unpayable branch of an otherwise payable choice. An
+/// unreadable cost keeps its own `Cost:` label.
+fn spell_cost_gap(cost: &AbilityCost) -> Option<String> {
+    if cost.contains_unimplemented() {
+        return None;
+    }
+    let mut reason = match spell_cost_support(cost) {
+        SpellCostSupport::Supported => None,
+        SpellCostSupport::Unsupported(reason) => Some(reason),
+    };
+    cost.for_each_cost_node(&mut |node| {
+        if let AbilityCost::OneOf { costs } = node {
+            for branch in costs {
+                if let SpellCostSupport::Unsupported(branch_reason) = spell_cost_support(branch) {
+                    reason.get_or_insert(branch_reason);
+                }
+            }
+        }
+    });
+    reason.map(|reason| format!("unsupported spell cost: {reason}"))
+}
+
+fn push_spell_cost_gap(cost: &AbilityCost, missing: &mut Vec<String>) {
+    if let Some(gap) = spell_cost_gap(cost) {
+        let label = format!("Cost:{gap}");
+        if !missing.contains(&label) {
+            missing.push(label);
+        }
+    }
+}
+
+fn collect_spell_cost_missing_parts(cost: &AbilityCost, missing: &mut Vec<String>) {
+    collect_ability_cost_missing_parts(cost, missing);
+    push_spell_cost_gap(cost, missing);
+}
+
+/// The non-mana cost a keyword adds to, or substitutes into, casting its spell.
+fn keyword_spell_cost(kw: &Keyword) -> Option<(&'static str, &AbilityCost)> {
+    match kw {
+        Keyword::Flashback(FlashbackCost::NonMana(cost)) => Some(("Flashback", cost)),
+        Keyword::Escape(EscapeCost::NonMana(cost)) => Some(("Escape", cost)),
+        Keyword::Buyback(BuybackCost::NonMana(cost)) => Some(("Buyback", cost)),
+        Keyword::Evoke(EvokeCost::NonMana(cost)) => Some(("Evoke", cost)),
+        Keyword::Blitz(BlitzCost::NonMana(cost)) => Some(("Blitz", cost)),
+        Keyword::Bestow(BestowCost::NonMana(cost)) => Some(("Bestow", cost)),
+        Keyword::Entwine(EntwineCost::NonMana(cost)) => Some(("Entwine", cost)),
+        Keyword::Escalate(cost) => Some(("Escalate", cost)),
+        _ => None,
+    }
+}
+
+/// The spell cost a static ability's cast permission or tax imposes.
+fn static_spell_cost(mode: &StaticMode) -> Option<&AbilityCost> {
+    match mode {
+        StaticMode::GraveyardCastPermission { extra_cost, .. }
+        | StaticMode::ExileCastPermission { extra_cost, .. } => {
+            extra_cost.as_ref().map(|extra| &extra.cost)
+        }
+        StaticMode::CastWithAlternativeCost { cost, .. }
+        | StaticMode::ImposeAdditionalCost { cost, .. } => Some(cost),
+        StaticMode::TopOfLibraryCastPermission { alt_cost, .. } => alt_cost.as_ref(),
+        _ => None,
+    }
+}
+
+/// The spell cost a cast granted by an effect asks for.
+fn effect_granted_spell_cost(effect: &Effect) -> Option<&AbilityCost> {
+    match effect {
+        Effect::CastFromZone {
+            alt_ability_cost, ..
+        } => alt_ability_cost.as_ref(),
+        Effect::GrantCastingPermission { permission, .. } => match permission {
+            CastingPermission::ExileWithAltCost {
+                alt_ability_cost, ..
+            } => alt_ability_cost.as_deref(),
+            CastingPermission::PlayFromExile {
+                alt_ability_cost, ..
+            } => alt_ability_cost.as_ref(),
+            CastingPermission::ExileWithAltAbilityCost { cost, .. } => Some(cost),
+            CastingPermission::AdventureCreature
+            | CastingPermission::WarpExile { .. }
+            | CastingPermission::Plotted { .. }
+            | CastingPermission::Foretold { .. } => None,
+        },
+        _ => None,
+    }
+}
+
 fn keyword_supported(kw: &Keyword) -> bool {
     match kw {
         Keyword::Unknown(_) => false,
         Keyword::CumulativeUpkeep(cost) => cost.supports_cumulative_upkeep_payment(),
         Keyword::Morph(cost) => cost.is_supported(),
         kw if printed_color_set_protection_is_unexpanded(kw) => false,
-        _ => true,
+        kw => keyword_spell_cost(kw).is_none_or(|(_, cost)| spell_cost_gap(cost).is_none()),
     }
 }
 
@@ -6572,7 +6665,9 @@ fn keyword_gap_label(kw: &Keyword) -> Option<String> {
         kw if printed_color_set_protection_is_unexpanded(kw) => {
             Some("Keyword:ProtectionColorSetUnexpanded".to_string())
         }
-        _ => None,
+        kw => keyword_spell_cost(kw)
+            .filter(|(_, cost)| spell_cost_gap(cost).is_some())
+            .map(|(name, _)| format!("Keyword:{name}UnsupportedCost")),
     }
 }
 
@@ -7246,8 +7341,9 @@ fn build_cost_item(cost: &AbilityCost, items: &mut Vec<ParsedItem>) {
 ///   existing `build_cost_item` path which emits a `Cost:Unimplemented` item
 ///   (so `extract_gap_details` still surfaces the gap). This preserves the
 ///   pre-existing one-item-per-line parity in the unsupported case.
-/// - Otherwise, emit a single supported `ParsedItem` describing the additional
-///   cost kind, restoring parity for the supported case.
+/// - Otherwise, emit a single `ParsedItem` describing the additional cost kind,
+///   restoring parity for the supported case. A cost with no spell payment
+///   makes that item unsupported, labelled with the gap.
 fn build_additional_cost_items(additional_cost: &AdditionalCost, items: &mut Vec<ParsedItem>) {
     if additional_cost_has_unimplemented(additional_cost) {
         match additional_cost {
@@ -7267,6 +7363,16 @@ fn build_additional_cost_items(additional_cost: &AdditionalCost, items: &mut Vec
         }
         return;
     }
+
+    let gap = match additional_cost {
+        AdditionalCost::Optional { cost, .. } | AdditionalCost::Required(cost) => {
+            spell_cost_gap(cost)
+        }
+        AdditionalCost::Kicker { costs, .. } | AdditionalCost::Choice(costs) => {
+            costs.iter().find_map(spell_cost_gap)
+        }
+    };
+    let supported = gap.is_none();
 
     let label = match additional_cost {
         AdditionalCost::Optional {
@@ -7292,9 +7398,9 @@ fn build_additional_cost_items(additional_cost: &AdditionalCost, items: &mut Vec
         pawprint_row: None,
         face_pawprint_block: None,
         category: ParseCategory::Cost,
-        label: label.to_string(),
+        label: gap.unwrap_or_else(|| label.to_string()),
         source_text: None,
-        supported: true,
+        supported,
         details: vec![],
         children: vec![],
         diagnoses: Vec::new(),
@@ -7327,7 +7433,7 @@ fn additional_cost_has_unimplemented(additional_cost: &AdditionalCost) -> bool {
 /// `count_effective_parsed_items` aligned with `effective_oracle_lines`
 /// so pitch spells (Force of Will, Force of Negation, Misdirection, …) are
 /// not falsely flagged by the silent-drop audit. The item is unsupported only
-/// when the option carries an `Unimplemented` cost component.
+/// when the option's cost has an `Unimplemented` component or no spell payment.
 fn build_casting_option_item(option: &SpellCastingOption, items: &mut Vec<ParsedItem>) {
     let kind_label = match option.kind {
         SpellCastingOptionKind::AlternativeCost => "AlternativeCost",
@@ -7335,16 +7441,18 @@ fn build_casting_option_item(option: &SpellCastingOption, items: &mut Vec<Parsed
         SpellCastingOptionKind::AsThoughHadFlash => "AsThoughHadFlash",
         SpellCastingOptionKind::CastAdventure => "CastAdventure",
     };
-    let supported = option
-        .cost
-        .as_ref()
-        .is_none_or(|c| !c.contains_unimplemented());
+    let gap = option.cost.as_ref().and_then(spell_cost_gap);
+    let supported = gap.is_none()
+        && option
+            .cost
+            .as_ref()
+            .is_none_or(|c| !c.contains_unimplemented());
     items.push(ParsedItem {
         pawprint_block: None,
         pawprint_row: None,
         face_pawprint_block: None,
         category: ParseCategory::Cost,
-        label: format!("CastingOption:{kind_label}"),
+        label: gap.unwrap_or_else(|| format!("CastingOption:{kind_label}")),
         source_text: None,
         supported,
         details: vec![],
@@ -8850,6 +8958,7 @@ pub fn compute_card_face_coverage(
         &mut missing,
     );
     check_additional_cost(&face.additional_cost, &mut missing);
+    check_casting_options(&face.casting_options, &mut missing);
     check_replacements(
         &face.replacements,
         trigger_registry,
@@ -9725,6 +9834,12 @@ fn check_additional_cost(additional_cost: &Option<AdditionalCost>, missing: &mut
     }
 }
 
+fn check_casting_options(options: &[SpellCastingOption], missing: &mut Vec<String>) {
+    for cost in options.iter().filter_map(|option| option.cost.as_ref()) {
+        collect_spell_cost_missing_parts(cost, missing);
+    }
+}
+
 fn check_statics(
     statics: &[StaticDefinition],
     trigger_registry: &HashMap<TriggerMode, crate::game::triggers::TriggerMatcher>,
@@ -9776,6 +9891,9 @@ fn check_static_definition(
         }
     }
     check_graveyard_permission_extra_cost(def, missing);
+    if let Some(cost) = static_spell_cost(&def.mode) {
+        push_spell_cost_gap(cost, missing);
+    }
     // Flag unrecognized conditions — these represent parser gaps where
     // the condition text wasn't decomposed into typed building blocks.
     // Recurse through And/Or/Not (`contains_unrecognized`/`unrecognized_texts`)
@@ -10625,6 +10743,9 @@ fn collect_ability_missing_parts(
     if let Some(cost) = unimplemented_cost {
         collect_ability_cost_missing_parts(cost, missing);
     }
+    if let Some(cost) = effect_granted_spell_cost(&def.effect) {
+        collect_spell_cost_missing_parts(cost, missing);
+    }
 
     if let Some(sub_ability) = &def.sub_ability {
         collect_ability_missing_parts(
@@ -10773,16 +10894,16 @@ fn collect_additional_cost_missing_parts(
 ) {
     match additional_cost {
         AdditionalCost::Optional { cost, .. } | AdditionalCost::Required(cost) => {
-            collect_ability_cost_missing_parts(cost, missing);
+            collect_spell_cost_missing_parts(cost, missing);
         }
         AdditionalCost::Kicker { costs, .. } => {
             for cost in costs {
-                collect_ability_cost_missing_parts(cost, missing);
+                collect_spell_cost_missing_parts(cost, missing);
             }
         }
         AdditionalCost::Choice(costs) => {
             for cost in costs {
-                collect_ability_cost_missing_parts(cost, missing);
+                collect_spell_cost_missing_parts(cost, missing);
             }
         }
     }
@@ -32058,6 +32179,99 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             card_face_coverage(&uses_printed).gap_handlers(),
             vec!["ParserMisfire:InvalidSubtype(Zzyzx)".to_string()]
         );
+    }
+
+    /// CR 601.2h: coverage reports a spell cost the engine has no payment for,
+    /// wherever a spell cost is carried, and leaves ability costs alone.
+    #[test]
+    fn coverage_reports_a_spell_cost_without_a_payment() {
+        const GAP: &str = "Cost:unsupported spell cost: instruction cost";
+
+        let parse = |text: &str, name: &str| {
+            crate::parser::oracle::parse_oracle_text(text, name, &[], &["Sorcery".to_string()], &[])
+        };
+        let handlers = |face: &CardFace| {
+            card_face_coverage(face)
+                .gaps
+                .into_iter()
+                .map(|gap| gap.handler)
+                .collect::<Vec<_>>()
+        };
+        let required_cost =
+            |parsed: crate::parser::oracle::ParsedAbilities| match parsed.additional_cost {
+                Some(AdditionalCost::Required(cost)) => cost,
+                other => panic!("expected a required cost, got {other:?}"),
+            };
+
+        let assault = required_cost(parse(
+            "As an additional cost to cast this spell, put a card an opponent owns from exile into that player's graveyard.",
+            "Processor Assault",
+        ));
+        let hunt = required_cost(parse(
+            "As an additional cost to cast this spell, choose a creature type.",
+            "Caller of the Hunt",
+        ));
+        for cost in [assault.clone(), hunt] {
+            let mut face = CardFace::default();
+            face.additional_cost = Some(AdditionalCost::Required(cost));
+            assert!(handlers(&face).contains(&GAP.to_string()));
+        }
+
+        let mut face = CardFace::default();
+        let mut ability = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+        ability.cost = Some(assault.clone());
+        face.abilities.push(ability);
+        assert!(!handlers(&face).contains(&GAP.to_string()));
+
+        let mut face = CardFace::default();
+        face.casting_options = parse(
+            "If you have no land cards in hand, you may reveal your hand rather than pay this spell's mana cost.",
+            "Land Grant",
+        )
+        .casting_options;
+        assert!(!face.casting_options.is_empty());
+        assert!(!handlers(&face)
+            .iter()
+            .any(|handler| handler.contains("spell cost")));
+
+        for (cost, reported) in [
+            (assault, true),
+            (
+                AbilityCost::Discard {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    filter: None,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    self_scope: crate::types::ability::DiscardSelfScope::FromHand,
+                },
+                false,
+            ),
+        ] {
+            let mut face = CardFace::default();
+            face.keywords.push(Keyword::Escalate(cost.clone()));
+            assert_eq!(
+                handlers(&face).contains(&"Keyword:EscalateUnsupportedCost".to_string()),
+                reported
+            );
+
+            let mut face = CardFace::default();
+            face.abilities.push(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::CastFromZone {
+                    target: TargetFilter::Any,
+                    without_paying_mana_cost: false,
+                    mode: crate::types::ability::CardPlayMode::Cast,
+                    cast_transformed: false,
+                    alt_ability_cost: Some(cost),
+                    constraint: None,
+                    duration: None,
+                    driver: CastFromZoneDriver::DuringResolution,
+                    mana_spend_permission: None,
+                    additional_cost: None,
+                    cast_cost_modifier: None,
+                },
+            ));
+            assert_eq!(handlers(&face).contains(&GAP.to_string()), reported);
+        }
     }
 }
 

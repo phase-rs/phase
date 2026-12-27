@@ -5210,7 +5210,9 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
         PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
-        PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
+        PayCostKind::RemoveCounter { .. } | PayCostKind::PutCounter { .. } => {
+            InteractionIntentCode::Pay
+        }
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
             crate::types::ability::TapStateChange::Untap => InteractionIntentCode::Untap,
@@ -5460,6 +5462,7 @@ fn selection_projection(
                 | PayCostKind::ExileFromManaZone { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::RemoveCounter { .. }
+                | PayCostKind::PutCounter { .. }
                 | PayCostKind::Behold { .. } => count_constraint(*min_count, *count),
             };
             Some(SelectionProjection {
