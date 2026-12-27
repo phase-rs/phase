@@ -216,7 +216,7 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
   const w = size?.width ?? "var(--card-w)";
   const h = size?.height ?? "var(--card-h)";
   const backFacesAway = sleeve != null && sleeve.seat !== myId;
-  const backClass = `h-full w-full ${backFacesAway ? "rotate-180" : ""}`;
+  const backRotation = backFacesAway ? "rotate-180" : "";
 
   return (
     <div
@@ -271,12 +271,12 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
           <VisibleTopCard object={visibleTopObject} />
         ) : (
           // An opponent's library faces them, so its back reads upside down to the viewer.
-          <CardBackFallback sleeve={sleeve} className={`${backClass} rounded-lg`} />
+          <CardBackFallback sleeve={sleeve} className={`h-full w-full rounded-lg ${backRotation}`} />
         )}
       </button>
       {showRiffle && (
         <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
-          duration={riffle.duration} sleeve={sleeve} backClass={backClass}
+          duration={riffle.duration} sleeve={sleeve} backClass={`h-full w-full ${backRotation}`}
           facing={backFacesAway ? -1 : 1} />
       )}
       <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />

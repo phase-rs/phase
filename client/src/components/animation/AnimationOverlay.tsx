@@ -157,7 +157,6 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const liveReducedMotion = useSyncExternalStore(subscribeDrawMotion, skipsDrawMotion, () => false);
   const reduceMotion = useReducedMotion();
   const instant = usePreferencesStore((s) => s.animationSpeedMultiplier <= 0);
-  const effectsOff = usePreferencesStore((s) => s.pacingMultipliers.effects <= 0);
   const motionEnabled = !reduceMotion && !liveReducedMotion && !instant;
   const cardAnimationStyle = usePreferencesStore((s) => s.cardAnimationStyle);
   // Style Classic, tier minimal, reduced motion and no WebGL 2 mount no layer,
@@ -512,12 +511,18 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   }, [context, classicPresenter]);
 
   useLayoutEffect(() => {
-    if (!motionEnabled || effectsOff) clearLibraryRiffles();
     if (motionEnabled) return;
     // A hold must not come back to life if motion is turned on again.
     cancelTargetsIllegalHolds();
     cancelPresentationTails();
-  }, [motionEnabled, effectsOff]);
+  }, [motionEnabled]);
+
+  useLayoutEffect(() => {
+    if (!motionEnabled) clearLibraryRiffles();
+    return usePreferencesStore.subscribe((next, previous) => {
+      if (next.pacingMultipliers.effects <= 0 && previous.pacingMultipliers.effects > 0) clearLibraryRiffles();
+    });
+  }, [motionEnabled]);
 
   // Explicit invalidation is independent of natural step promotion/drain. It
   // also ends every live swing, so none outlives a skipped, abandoned or

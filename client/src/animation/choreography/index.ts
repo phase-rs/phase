@@ -63,7 +63,8 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
     const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
     const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
     if (effectsPace <= 0) return;
-    const committed = useGameStore.getState().gameState;
+    const { gameState: committed, pendingUndoId } = useGameStore.getState();
+    if (pendingUndoId !== null) return;
     const state = useAnimationStore.getState().animationNewState ?? committed;
     const seat = resolvePileSeat(state, "library", event.data.player_id);
     if ((committed?.players[seat]?.library?.length ?? 0) < 2) return;

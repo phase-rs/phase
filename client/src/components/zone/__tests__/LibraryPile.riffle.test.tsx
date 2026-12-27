@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { trackFlight } from "../../../animation/presentationTail.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useLibraryRiffleStore } from "../../../stores/libraryRiffleStore.ts";
@@ -252,6 +253,32 @@ it.each(["instant preference", "media query", "effects pace"])("clears a running
   expect(riffle()).toBeNull();
   setMotion(true);
   expect(riffle()).toBeNull();
+});
+
+it("does not restart the riffle while undo is pending", () => {
+  start();
+  expect(riffle()).toBeInTheDocument();
+  act(() => useGameStore.setState({ pendingUndoId: 1 }));
+  reportShuffle();
+  expect(riffle()).toBeNull();
+  expect(useLibraryRiffleStore.getState().bySeat.has(0)).toBe(false);
+
+  act(() => useGameStore.setState({ pendingUndoId: null }));
+  reportShuffle();
+  expect(riffle()).toBeInTheDocument();
+});
+
+it("leaves other presentation tails alone when effects pace changes with motion off", () => {
+  motion.reduced = true;
+  render(tree());
+  const cancel = vi.fn();
+  const untrack = trackFlight(1, cancel);
+  try {
+    act(() => usePreferencesStore.getState().setPacingMultiplier("effects", 0));
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    untrack();
+  }
 });
 
 it.each(["reduced motion", "zero effects pace", "zero speed"])("does not record a shuffle at %s", (mode) => {
