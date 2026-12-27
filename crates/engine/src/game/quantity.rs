@@ -7929,19 +7929,49 @@ fn resolve_ref_exact(
             }
         }
         // CR 606.1 + CR 603.4: Per-player loyalty-ability activation count for
-        // the current turn. Reads from `GameState::loyalty_abilities_activated_this_turn`,
-        // a player-id-keyed counter populated in
-        // `planeswalker::record_loyalty_activation`.
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player: scope } => {
-            resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
+        // the current turn. Without a source filter it is the counter
+        // `planeswalker::record_loyalty_activation` increments.
+        // CR 603.4 + CR 608.2h: "of a planeswalker" is a fact about the
+        // activation, so it is read from the source as it was then, in the
+        // activation journal. A save from an older release can hold a counted
+        // activation with no journal row; those are added. Every release before
+        // this one let only planeswalkers activate loyalty abilities, so an
+        // activation without a row was a planeswalker's.
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+            player: scope,
+            source,
+        } => resolve_per_player_scalar(state, scope, controller, ctx, targets, ability, |p| {
+            let counted = state
+                .loyalty_abilities_activated_this_turn
+                .get(&p.id)
+                .copied()
+                .unwrap_or(0);
+            let Some(filter) = source else {
+                return u32_to_i32_saturating(counted);
+            };
+            let loyalty_rows = || {
                 state
-                    .loyalty_abilities_activated_this_turn
+                    .abilities_activated_this_turn_by_player
                     .get(&p.id)
-                    .copied()
-                    .map(u32_to_i32_saturating)
-                    .unwrap_or(0)
-            })
-        }
+                    .into_iter()
+                    .flatten()
+                    .filter(|record| record.is_loyalty_ability)
+            };
+            let matching = loyalty_rows()
+                .filter(|record| {
+                    crate::game::filter::matches_target_filter_on_lki_snapshot(
+                        state,
+                        record.source,
+                        &record.source_lki,
+                        filter,
+                        &filter_ctx,
+                    )
+                })
+                .count();
+            let journaled = u32::try_from(loyalty_rows().count()).unwrap_or(u32::MAX);
+            usize_to_i32_saturating(matching)
+                .saturating_add(u32_to_i32_saturating(counted.saturating_sub(journaled)))
+        }),
         QuantityRef::CardsCycled {
             scope,
             window,
@@ -13215,6 +13245,92 @@ mod tests {
         assert_eq!(resolve_quantity(&state, &qty, PlayerId(0), p0_ring), 1);
     }
 
+    /// CR 606.1 + CR 608.2h: a source filter counts the scoped player's loyalty
+    /// activations from the journal; no filter reads the per-player counter.
+    #[test]
+    fn resolve_loyalty_activations_this_turn_limits_by_source() {
+        let mut state = GameState::new_two_player(42);
+        let source = |state: &mut GameState, player, core_type| {
+            let id = create_object(
+                state,
+                CardId(state.next_object_id),
+                player,
+                "Source".to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(core_type);
+            id
+        };
+        let loyalty = AbilityDefinition::new(
+            AbilityKind::Activated,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        )
+        .cost(crate::types::ability::AbilityCost::Loyalty { amount: 1 });
+        let other = AbilityDefinition::new(AbilityKind::Activated, (*loyalty.effect).clone());
+        let walker = source(&mut state, P0, CoreType::Planeswalker);
+        let artifact = source(&mut state, P0, CoreType::Artifact);
+        let theirs = source(&mut state, P1, CoreType::Planeswalker);
+        for (player, id, def) in [
+            (P0, walker, &loyalty),
+            (P0, artifact, &loyalty),
+            (P0, walker, &other),
+            (P1, theirs, &loyalty),
+        ] {
+            let record = crate::game::casting::capture_activation_record_from(
+                &state,
+                player,
+                id,
+                Some(def),
+                &[],
+            )
+            .unwrap();
+            state
+                .abilities_activated_this_turn_by_player
+                .entry(player)
+                .or_default()
+                .push_back(record);
+        }
+        state.loyalty_abilities_activated_this_turn.insert(P0, 2);
+
+        let count = |source| {
+            let expr = QuantityExpr::Ref {
+                qty: QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                    player: PlayerScope::Controller,
+                    source,
+                },
+            };
+            resolve_quantity(&state, &expr, P0, walker)
+        };
+        assert_eq!(
+            count(Some(TargetFilter::Typed(TypedFilter::new(
+                TypeFilter::Planeswalker
+            )))),
+            1
+        );
+        assert_eq!(count(None), 2);
+
+        // A save written before the field reads as the unlimited count.
+        let unfiltered = QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+            player: PlayerScope::Controller,
+            source: None,
+        };
+        let wire = serde_json::to_value(&unfiltered).unwrap();
+        assert!(wire.get("source").is_none(), "{wire}");
+        assert_eq!(
+            serde_json::from_value::<QuantityRef>(wire).unwrap(),
+            unfiltered
+        );
+    }
+
     #[test]
     fn resolve_attacked_this_turn_counts_creatures_attacked_with_by_controller() {
         let mut state = GameState::new_two_player(42);
@@ -14873,6 +14989,7 @@ mod tests {
             },
             QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
                 player: recipient.clone(),
+                source: None,
             },
             QuantityRef::SacrificedThisTurn {
                 player: recipient.clone(),
