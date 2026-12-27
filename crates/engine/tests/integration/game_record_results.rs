@@ -2185,10 +2185,10 @@ fn an_emblem_is_shown_as_the_card_that_made_it() {
     );
 }
 
-/// CR 114.3: Chandra's emblem triggers on the Shock and kills before it resolves; the final blow is
-/// the card that made the emblem.
+/// CR 114.4 + CR 114.5: Chandra's emblem kills before Shock resolves. The emblem is not a card
+/// or permanent; its damage does not name its maker as the final blow.
 #[test]
-fn an_emblems_last_hit_names_the_card_that_made_it() {
+fn an_emblems_lethal_hit_names_no_card() {
     let mut scenario = duel();
     let chandra = on_board(&mut scenario, P0, "Chandra, Torch of Defiance");
     let shock = in_hand(&mut scenario, P0, "Shock");
@@ -2201,22 +2201,23 @@ fn an_emblems_last_hit_names_the_card_that_made_it() {
         next_turn_of(&mut runner, P0);
     }
     runner.activate(chandra, ultimate).resolve();
+    let emblem = *runner
+        .state()
+        .command_zone
+        .last()
+        .expect("Chandra's emblem");
     set_life(&mut runner, &[P1], 5);
     ready(&mut runner, P0, &[RED]);
     runner.cast(shock).target_player(P1).resolve();
     assert_over(&runner, false);
     let state = runner.state();
     assert_eq!(state.objects[&shock].zone, Zone::Stack);
-    assert_eq!(
-        final_blow(state, P1),
-        blow(
-            "Chandra, Torch of Defiance",
-            P0,
-            BlowCause::Damage,
-            5,
-            Some(P1)
-        )
-    );
+    assert_eq!(hit_amounts(state, emblem, P1), [5]);
+    assert!(hit_amounts(state, shock, P1).is_empty());
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(final_blow(state, P1), None);
 }
 
 /// CR 114.3 + CR 608.2h: an emblem made by a copy of Chandra credits Chandra
@@ -4861,10 +4862,10 @@ fn conceding_during_a_scry_names_nobody() {
     assert_eq!(final_blow(state, P1), None);
 }
 
-/// The engine's emergency loss check can remove the scrying player. An opponent
-/// at 0 life stays until the spell finishes.
+/// CR 117.2e + CR 704.4: Magma Jet's lethal hit is recorded before scrying, but
+/// neither its caster nor an opponent leaves until the resolution is done.
 #[test]
-fn magma_jet_names_the_card_only_after_scry_settles() {
+fn magma_jet_keeps_its_final_blow_through_scry() {
     for target in [P0, P1] {
         let mut scenario = card_game(FormatConfig::free_for_all(), 3);
         let jet = in_hand(&mut scenario, P0, "Magma Jet");
@@ -4872,36 +4873,31 @@ fn magma_jet_names_the_card_only_after_scry_settles() {
         set_life(&mut runner, &[target], 2);
         ready(&mut runner, P0, &[RED, RED]);
         runner.cast(jet).target_player(target).commit();
-        play_until(
-            &mut runner,
-            "the scry or an emergency departure",
-            |runner| {
-                matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. })
-                    || runner.state().eliminated_players.contains(&target)
-            },
-        );
+        play_until(&mut runner, "P0's scry", |runner| {
+            matches!(runner.state().waiting_for, WaitingFor::ScryChoice { .. })
+        });
 
-        let expected = if target == P0 {
-            assert_eq!(runner.state().eliminated_players, [P0]);
-            None
-        } else {
-            let WaitingFor::ScryChoice { player, cards } = &runner.state().waiting_for else {
-                panic!("P0 must scry before P1 leaves");
-            };
-            assert_eq!(*player, P0);
-            assert_eq!(runner.life(P1), 0);
-            assert!(runner.state().eliminated_players.is_empty());
-            let cards = cards.clone();
-            runner
-                .act(GameAction::SelectCards { cards })
-                .expect("finish Magma Jet's scry");
-            blow("Magma Jet", P0, BlowCause::Damage, 2, Some(P1))
+        let state = runner.state();
+        let WaitingFor::ScryChoice { player, cards } = &state.waiting_for else {
+            unreachable!("reach guard stopped at the scry");
         };
+        assert_eq!(*player, P0);
+        assert_eq!(runner.life(target), 0);
+        assert_eq!(hit_amounts(state, jet, target), [2]);
+        assert!(state.eliminated_players.is_empty());
+        let cards = cards.clone();
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("finish Magma Jet's scry");
         let state = runner.state();
         let left = departed_player(state, target);
         assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
         assert_eq!(left.life, Some(0));
-        assert_eq!(final_blow(state, target), expected, "target {target:?}");
+        assert_eq!(
+            final_blow(state, target),
+            blow("Magma Jet", P0, BlowCause::Damage, 2, Some(target)),
+            "target {target:?}"
+        );
     }
 }
 
@@ -5421,11 +5417,10 @@ fn a_copys_ability_names_nobody_once_the_copy_ends_between_damage_clauses() {
     }
 }
 
-/// Fiery Confluence's two damage modes hit P1 and P2 twice. P1 goes out at its second damage-
-/// order prompt, while P2 has taken one hit and waits on the second. Both hits are recorded
-/// for P2, but neither can name a card.
+/// CR 117.2e + CR 704.4: Fiery Confluence hits both opponents twice. P1 still
+/// chooses the second damage order while at -2 life. Neither loss names a card.
 #[test]
-fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
+fn a_repeated_mode_hits_both_opponents_twice_before_either_leaves() {
     let mut scenario = card_game(FormatConfig::free_for_all(), 3);
     let furnace = on_board(&mut scenario, P0, "Furnace of Rath");
     on_board(&mut scenario, P0, "Torbran, Thane of Red Fell");
@@ -5459,44 +5454,36 @@ fn a_repeated_mode_keeps_both_hits_while_another_player_leaves() {
     assert_eq!(runner.life(P2), 2, "reach guard: P2 survives the first hit");
 
     let state = runner.state();
-    let left = departed_player(state, P1);
-    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-    assert_eq!(left.life, Some(-2));
-    assert_eq!(
-        final_blow(state, P1),
-        None,
-        "the rest of the spell still waits"
-    );
-    assert!(
-        matches!(
-            &state.waiting_for,
-            WaitingFor::ReplacementChoice { player, .. } if *player == P2
-        ),
-        "reach guard: P2 begins its second hit at the pause"
-    );
-    assert_eq!(runner.life(P2), 2, "reach guard: P2's first hit only");
+    assert!(state.eliminated_players.is_empty());
+    assert_eq!(hit_amounts(state, confluence, P1), [6]);
+    assert_eq!(hit_amounts(state, confluence, P2), [6]);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ));
     let mut older = save(state);
     older["state"]
         .as_object_mut()
         .expect("the state")
         .remove("loss_notes")
         .expect("the notes an older version did not write");
-    choose_replacement_first(&mut runner, P2, furnace);
-
-    assert_over(&runner, false);
-    let state = runner.state();
-    let left = departed_player(state, P2);
-    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
-    assert_eq!(left.life, Some(-4));
-    assert_eq!(hit_amounts(state, confluence, P2), [6, 6]);
-    assert_eq!(final_blow(state, P2), None);
-
-    // A save without the notes doesn't know of the first hit, so the second is not alone.
     let mut loaded = GameRunner::from_state(restore(older));
-    choose_replacement_first(&mut loaded, P2, furnace);
-    assert_over(&loaded, false);
-    assert_eq!(hit_amounts(loaded.state(), confluence, P2), [6, 6]);
-    assert_eq!(final_blow(loaded.state(), P2), None);
+    for runner in [&mut runner, &mut loaded] {
+        choose_replacement_first(runner, P1, furnace);
+        assert_eq!(runner.life(P1), -8);
+        assert!(runner.state().eliminated_players.is_empty());
+        choose_replacement_first(runner, P2, furnace);
+
+        assert_over(runner, false);
+        let state = runner.state();
+        for (player, life) in [(P1, -8), (P2, -4)] {
+            let left = departed_player(state, player);
+            assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+            assert_eq!(left.life, Some(life));
+            assert_eq!(hit_amounts(state, confluence, player), [6, 6]);
+            assert_eq!(final_blow(state, player), None);
+        }
+    }
 }
 
 /// A life loss that waits for its own replacement order attributes no final blow after the answer.
@@ -5572,11 +5559,11 @@ fn fury_counter_order(
     (runner, fury, giant, doubling, constrictor)
 }
 
-/// P1 loses to Chandra's Fury's 4 damage while its 1 damage to each creature waits on the
-/// `-1/-1` counter order. The already recorded player hit is named, regardless of the later choice.
+/// CR 117.2e + CR 704.4: at 0 life from Chandra's Fury, P1 still orders the
+/// `-1/-1` counter replacements. The already recorded hit remains named.
 #[test]
 fn a_counter_order_after_the_lethal_hit_does_not_hide_the_card() {
-    let (mut runner, fury, giant, doubling, constrictor) = fury_counter_order(5, true);
+    let (mut runner, fury, giant, doubling, constrictor) = fury_counter_order(4, true);
     play_until(&mut runner, "the counter order", |runner| {
         matches!(
             runner.state().waiting_for,
@@ -5584,7 +5571,8 @@ fn a_counter_order_after_the_lethal_hit_does_not_hide_the_card() {
         )
     });
     let state = runner.state();
-    assert_eq!(runner.life(P1), 1, "reach guard: the 4 damage left 1 life");
+    assert_eq!(runner.life(P1), 0, "reach guard: the 4 damage was lethal");
+    assert!(!state.players[1].is_eliminated);
     assert_eq!(hit_amounts(state, fury, P1), [4]);
     let WaitingFor::ReplacementChoice {
         player, candidates, ..
@@ -5615,10 +5603,9 @@ fn a_counter_order_after_the_lethal_hit_does_not_hide_the_card() {
         stash.target
     );
 
-    let (mut runner, fury, _, _, _) = fury_counter_order(4, true);
-    play_until(&mut runner, "the game over", |runner| {
-        matches!(runner.state().waiting_for, WaitingFor::GameOver { .. })
-    });
+    choose_replacement_first(&mut runner, P1, doubling);
+    assert!(!runner.state().players[1].is_eliminated);
+    choose_replacement_first(&mut runner, P1, doubling);
     assert_over(&runner, false);
     let state = runner.state();
     let left = departed_player(state, P1);

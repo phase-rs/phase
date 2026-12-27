@@ -8,7 +8,6 @@ use crate::game::game_object::{
 
 use super::counter::CounterType;
 use super::definitions::ReplacementIdentity;
-use super::display_only::DisplayOnly;
 
 use super::ability::{
     AbilityTag, ContinuousModification, CopiableValues, DieRollIgnoreRule, Duration,

@@ -436,8 +436,8 @@ fn card_shown_by(state: &GameState, dealer: DamageDealer<'_>) -> Option<ShownCar
     {
         return None;
     }
-    let public = public_source(state, source)?;
-    shown_name(state, dealer.name, &public).map(|name| shown_card(name, &public))
+    let name = visible_damage_name(dealer.name)?;
+    live_face_is_public(state, object.id).then(|| shown_card(name, &PublicSource::Live(object)))
 }
 
 /// CR 903.10a: the commander whose combat damage `player` loses to, as its last hit on them this
@@ -502,7 +502,7 @@ pub(super) fn count_damage(state: &mut GameState, record: &DamageRecord) {
     let Some(source) = record_source(record).and_then(|source| public_source(state, source)) else {
         return;
     };
-    let Some(name) = shown_name(state, &record.source_name, &source) else {
+    let Some(name) = tally_source_name(state, &record.source_name, &source) else {
         return;
     };
     let known = state.damage_tally.get().as_ref().and_then(|tally| {
@@ -598,17 +598,7 @@ fn public_source(state: &GameState, dealer: ObjectIncarnationRef) -> Option<Publ
         .get(&dealer.object_id)
         .filter(|object| object.incarnation == dealer.incarnation);
     if let Some(object) = live {
-        return match visibility::unseated_identity(state, object.id) {
-            // CR 730.2a + CR 730.2e: a pile has the top card's face and face-down status.
-            None | Some(IdentityProjection::FaceDownComponentRedacted) => {
-                Some(PublicSource::Live(object))
-            }
-            Some(
-                IdentityProjection::Hidden
-                | IdentityProjection::FaceDownRedacted
-                | IdentityProjection::FaceDownRevealed,
-            ) => None,
-        };
+        return live_face_is_public(state, object.id).then_some(PublicSource::Live(object));
     }
     let (departure, context) = departure_of(state, dealer)?;
     // CR 708.9: departure reveals a face-down permanent. That reveal does not make its identity
@@ -628,6 +618,18 @@ fn public_source(state: &GameState, dealer: ObjectIncarnationRef) -> Option<Publ
                     && visibility::unseated_identity(state, arrived.object_id).is_none()
             });
     was_public.then_some(PublicSource::Departed(context))
+}
+
+fn live_face_is_public(state: &GameState, object: ObjectId) -> bool {
+    // CR 730.2a + CR 730.2e: a pile has the top card's face and face-down status.
+    match visibility::unseated_identity(state, object) {
+        None | Some(IdentityProjection::FaceDownComponentRedacted) => true,
+        Some(
+            IdentityProjection::Hidden
+            | IdentityProjection::FaceDownRedacted
+            | IdentityProjection::FaceDownRevealed,
+        ) => false,
+    }
 }
 
 /// CR 608.2h: this turn's zone change in which `source` stopped being that object (CR 400.7), with
@@ -678,7 +680,7 @@ fn may_have_left_as_a_pile(
 
 /// The name `source` had when it dealt the damage. That is `dealt_as`, the damage record's: the
 /// object may lack its copied name while a loop shortcut's repetitions are applied.
-fn shown_name<'a>(
+fn tally_source_name<'a>(
     state: &GameState,
     dealt_as: &'a str,
     source: &PublicSource<'a>,
@@ -714,6 +716,10 @@ fn shown_name<'a>(
         }
         PublicSource::Departed(_) => dealt_as,
     };
+    visible_damage_name(name)
+}
+
+fn visible_damage_name(name: &str) -> Option<&str> {
     // CR 708.2a: this also keeps out a face-down object whose own face was not kept, which
     // `unseated_identity` does not report.
     (!name.is_empty() && name != HIDDEN_CARD_NAME).then_some(name)
