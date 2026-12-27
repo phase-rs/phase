@@ -20,8 +20,14 @@ const printings = { [oracle]: [{ id, set: "mdd", set_name: "Fixture", collector_
   frame: "2015", full_art: false, border_color: "black", frame_effects: [], faces }] };
 const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 const HAND = 10;
-const ART_RGB = [0xb0, 0x20, 0x80];
-const FRAME_RGB = [0x18, 0x35, 0x5a];
+const ART_WIDTH = 410;
+const ART_HEIGHT = 299;
+const LANDMARKS = [
+  { name: "top left", col: 0, row: 0, rgb: [0xb0, 0x20, 0x80] },
+  { name: "top right", col: 1, row: 0, rgb: [0x38, 0xb0, 0x48] },
+  { name: "bottom left", col: 0, row: 1, rgb: [0xe0, 0xb0, 0x30] },
+  { name: "bottom right", col: 1, row: 1, rgb: [0x30, 0xa8, 0xd0] },
+];
 
 function state() {
   const types = { core_types: ["Land"], supertypes: ["Basic"], subtypes: ["Plains"] };
@@ -58,12 +64,18 @@ async function load(page: Page, backend: Backend) {
   }));
   await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", data: [], has_more: false } }));
+  const quadrants = LANDMARKS.map(({ col, row, rgb }) =>
+    `<rect x="${col * ART_WIDTH / 2}" y="${row * ART_HEIGHT / 2}" width="${ART_WIDTH / 2}" height="${ART_HEIGHT / 2}" fill="rgb(${rgb.join(",")})"/>`,
+  ).join("");
   await page.route("https://cards.scryfall.io/**", (route) => {
     const crop = new URL(route.request().url()).pathname.startsWith("/art_crop/");
-    const art = `rgb(${ART_RGB.join(",")})`, frame = `rgb(${FRAME_RGB.join(",")})`;
-    return route.fulfill({ contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*" }, body: crop
-      ? `<svg xmlns="http://www.w3.org/2000/svg" width="410" height="299"><rect width="410" height="299" fill="${art}"/></svg>`
-      : `<svg xmlns="http://www.w3.org/2000/svg" width="488" height="680"><rect width="488" height="680" fill="${frame}"/><rect x="39" y="78" width="410" height="299" fill="${art}"/></svg>` });
+    const pictureWidth = crop ? ART_WIDTH : 488, pictureHeight = crop ? ART_HEIGHT : 680;
+    const picture = crop ? quadrants
+      : `<rect width="488" height="680" fill="#18355a"/><g transform="translate(39 78)">${quadrants}</g>`;
+    return route.fulfill({
+      contentType: "image/svg+xml", headers: { "access-control-allow-origin": "*" },
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${pictureWidth}" height="${pictureHeight}">${picture}</svg>`,
+    });
   });
   await page.addInitScript((cardAnimationStyle) => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
@@ -144,32 +156,30 @@ async function observe(page: Page, backend: Backend) {
 }
 
 async function expectArtPixels(page: Page, png: string) {
-  const bands = await page.evaluate(async ({ png, art, frame }) => {
+  const samples = await page.evaluate(async ({ png, landmarks }) => {
     const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
     const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
     context.drawImage(image, 0, 0);
-    // At 50% even a wrongly centred crop can still hit the art. At 90% it
-    // samples the card below the art, without hitting the flight's clipped edge.
-    const bands = [0.5, 0.9].map((height) => {
-      const left = Math.floor(image.width * 0.4), right = Math.ceil(image.width * 0.6);
-      const top = Math.floor(image.height * (height - 0.03)), bottom = Math.ceil(image.height * (height + 0.03));
+    // The press scales the screenshot with the flight. Sample in fractions of
+    // that box, close enough to both seams to catch shifts but clear of their
+    // antialiasing and of the outside edges.
+    const bounds = (size: number, half: number) =>
+      half === 0 ? [Math.ceil(size * 0.2), Math.floor(size * 0.45)] as const
+        : [Math.ceil(size * 0.55), Math.floor(size * 0.8)] as const;
+    const samples = landmarks.map(({ name, col, row, rgb }) => {
+      const [left, right] = bounds(image.width, col);
+      const [top, bottom] = bounds(image.height, row);
       const { data } = context.getImageData(left, top, right - left, bottom - top);
-      const matches = (rgb: number[], offset: number) =>
-        rgb.every((c, channel) => Math.abs(data[offset + channel] - c) <= 24);
-      let artPixels = 0, framePixels = 0;
+      let matching = 0;
       for (let i = 0; i < data.length; i += 4) {
-        if (matches(art, i)) artPixels++;
-        if (matches(frame, i)) framePixels++;
+        if (rgb.every((c, channel) => Math.abs(data[i + channel] - c) <= 24)) matching++;
       }
-      return { height, artShare: artPixels / (data.length / 4), frameShare: framePixels / (data.length / 4) };
+      return { name, share: matching / (data.length / 4) };
     });
     image.close();
-    return bands;
-  }, { png, art: ART_RGB, frame: FRAME_RGB });
-  for (const { height, artShare, frameShare } of bands) {
-    expect(frameShare, `frame colour at ${height * 100}% of art height`).toBeLessThan(0.1);
-    expect(artShare, `art colour at ${height * 100}% of art height`).toBeGreaterThan(0.9);
-  }
+    return samples;
+  }, { png, landmarks: LANDMARKS });
+  expect(samples.filter(({ share }) => share <= 0.9)).toEqual([]);
 }
 
 // Chromium needs explicit software WebGL opt-in on GPU-less workers.
