@@ -6330,7 +6330,10 @@ fn drake_earthcraft_play(s: &GameState, pick: IslandPick) -> Option<GameAction> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analysis::loop_check::ShortcutResponse;
     use crate::game::period_confirm::confirm_for_tests;
+    use crate::types::events::{GameEvent, PlayerActionKind};
+    use crate::types::game_state::LibrarySearchMemory;
 
     /// CR 701.23a: the landfall family's falling library is the proposer's, not an opponent's.
     #[test]
@@ -6391,5 +6394,535 @@ mod tests {
                 "{verdicts:?}"
             );
         }
+    }
+
+    fn db() -> &'static CardDatabase {
+        crate::test_support::shared_card_db()
+    }
+
+    /// The board played to its offer of a fixed count, and that count.
+    fn offered_at(board: Board) -> (GameState, u32) {
+        let (reading, state) = board.played_to();
+        match reading {
+            Some(Driven::Offered {
+                count: IterationCount::Fixed(n),
+                ..
+            }) => (state, n),
+            other => panic!("reach guard: the board is offered a count: {other:?}"),
+        }
+    }
+
+    /// `n` declared at `offer`, and every responder's `response` given.
+    fn responded(offer: &GameState, n: u32, response: ShortcutResponse) -> GameRunner {
+        let mut runner = GameRunner::from_state(offer.clone());
+        runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("the count is declared");
+        while matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ) {
+            runner
+                .act(GameAction::RespondToShortcut { response })
+                .expect("the answer is given");
+        }
+        runner
+    }
+
+    /// The search dialogue's cards and count.
+    fn dialogue(state: &GameState) -> (Vec<ObjectId>, usize) {
+        match &state.waiting_for {
+            WaitingFor::SearchChoice { cards, count, .. } => (cards.clone(), *count),
+            other => panic!("the search dialogue is the prompt: {other:?}"),
+        }
+    }
+
+    fn select(cards: &[ObjectId]) -> GameAction {
+        GameAction::SelectCards {
+            cards: cards.to_vec(),
+        }
+    }
+
+    /// P0's `name` cards in `zone`.
+    fn owned(state: &GameState, zone: Zone, name: &str) -> usize {
+        (state.objects.values())
+            .filter(|object| object.owner == P0 && object.zone == zone && object.name == name)
+            .count()
+    }
+
+    fn library(state: &GameState) -> Vec<ObjectId> {
+        state.library_of(P0).iter().copied().collect()
+    }
+
+    fn held_empty(state: &GameState) -> bool {
+        (state.library_search_memory.as_deref()).is_none_or(|memory| memory.held.is_empty())
+    }
+
+    /// CR 701.24a: P0's library after the take is `at_dialogue`'s, kept to the cards still in it,
+    /// shuffled once, with the RNG advanced by that one shuffle.
+    fn assert_shuffled_once_from(at_dialogue: &GameState, after: &GameState) {
+        let left = library(after);
+        let mut expected = at_dialogue.clone();
+        expected.library_of_mut(P0).retain(|id| left.contains(id));
+        crate::game::library::resolve_and_apply_library_shuffle(&mut expected, P0, &mut Vec::new())
+            .expect("P0 is in the game");
+        assert_eq!(left, library(&expected), "P0's library order");
+        assert_eq!(
+            after.rng.get_word_pos(),
+            expected.rng.get_word_pos(),
+            "the RNG position"
+        );
+    }
+
+    /// P0's library Forests at `state`, by id.
+    fn library_forests(state: &GameState) -> Vec<ObjectId> {
+        let mut forests: Vec<ObjectId> = (state.library_of(P0).iter())
+            .copied()
+            .filter(|id| state.objects[id].name == "Forest")
+            .collect();
+        forests.sort();
+        forests
+    }
+
+    /// CR 701.23h + CR 732.2a: an accepted Scute Swarm, Retreat to Coralhelm and Wight of the
+    /// Reliquary take asks P0 once for every Forest its repetitions find, and finds exactly those.
+    #[test]
+    fn an_accepted_search_take_asks_for_its_picks_in_one_dialogue() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let forests = library_forests(&offer);
+        assert!(
+            matches!(
+                &runner.state().waiting_for,
+                WaitingFor::SearchChoice {
+                    player,
+                    library_owner: Some(owner),
+                    cards,
+                    count,
+                    up_to: false,
+                    allows_partial_find: false,
+                    ..
+                } if *player == P0 && *owner == P0 && *cards == forests && *count == n as usize
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().parked_take.is_some());
+        assert_eq!(library_forests(runner.state()), forests, "no Forest moved");
+        let (cards, count) = dialogue(runner.state());
+        let battlefield_forest = on_bf(runner.state(), "Forest")[0];
+        let short = &cards[..count - 1];
+        for rejected in [
+            short.to_vec(),
+            [short, &cards[..1]].concat(),
+            [short, &[battlefield_forest]].concat(),
+        ] {
+            let (waiting, parked) = (
+                runner.state().waiting_for.clone(),
+                runner.state().parked_take.clone(),
+            );
+            assert!(runner.act(select(&rejected)).is_err(), "{rejected:?}");
+            assert_eq!(runner.state().waiting_for, waiting);
+            assert_eq!(runner.state().parked_take, parked);
+        }
+        runner
+            .act(select(&cards))
+            .expect("the dialogue is answered");
+        let state = runner.state();
+        assert_eq!(owned(state, Zone::Library, "Forest"), 0);
+        for id in &cards {
+            let object = &state.objects[id];
+            assert!(
+                object.zone == Zone::Battlefield && object.controller == P0 && object.tapped,
+                "{id:?}"
+            );
+        }
+        assert!(state.parked_take.is_none());
+    }
+
+    /// CR 701.24a + CR 603.2: each search of a held take publishes its shuffle, and the release
+    /// at the take's end shuffles once more without an event.
+    #[test]
+    fn a_held_take_publishes_one_shuffle_per_search_and_none_at_release() {
+        let (offer, _) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        for k in [2, 3] {
+            let mut runner = responded(&offer, k, ShortcutResponse::Accept);
+            let at_dialogue = runner.state().clone();
+            let (cards, count) = dialogue(&at_dialogue);
+            let events = runner
+                .act(select(&cards[..count]))
+                .expect("answered")
+                .events;
+            let mut recorded: Vec<(u32, usize)> = Vec::new();
+            for event in &events {
+                match event {
+                    GameEvent::ShortcutRepetition { repetition, .. } => {
+                        recorded.push((*repetition, 0));
+                    }
+                    GameEvent::PlayerPerformedAction {
+                        player_id,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    } if *player_id == P0 => {
+                        recorded.last_mut().expect("after a repetition marker").1 += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(recorded.last().map(|(at, _)| *at), Some(k), "{recorded:?}");
+            assert!(
+                recorded.iter().all(|(_, shuffles)| *shuffles == 1),
+                "{recorded:?}"
+            );
+            assert_shuffled_once_from(&at_dialogue, runner.state());
+        }
+    }
+
+    /// CR 701.24a: the release randomizes every card the take left in P0's library, Islands and
+    /// Grizzly Bears included, and keeps P0's search record.
+    #[test]
+    fn the_release_shuffles_every_card_left_in_the_library() {
+        let board = scute_coralhelm_board_over(
+            db(),
+            &[],
+            &[("Forest", 7), ("Island", 7), ("Grizzly Bears", 6)],
+            6,
+        )
+        .expect("fixture cards");
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        assert!(!cards.is_empty(), "reach guard: the dialogue on this board");
+        runner.act(select(&cards[..count])).expect("answered");
+        let state = runner.state();
+        assert!(owned(state, Zone::Library, "Island") > 0);
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(held_empty(state));
+        assert!(LibrarySearchMemory::current(state, P0).is_some());
+    }
+
+    /// CR 701.24a + CR 732.2a: a take that stops where Hedron Crab mills the Grizzly Bears buried
+    /// in P1's library into Syr Konrad, the Grim's trigger still releases P0's library.
+    #[test]
+    fn a_take_stopped_short_releases_the_held_library() {
+        let mut board = scute_coralhelm_board_over(
+            db(),
+            &[("Hedron Crab", P0), ("Syr Konrad, the Grim", P0)],
+            &[("Forest", 20)],
+            6,
+        )
+        .expect("fixture cards");
+        board.score = |s, a| match a {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            } => {
+                if *player == P1 {
+                    1
+                } else {
+                    -1
+                }
+            }
+            _ => scute_coralhelm_score(s, a),
+        };
+        let face = db()
+            .get_face_by_name("Grizzly Bears")
+            .expect("fixture card");
+        let bears = crate::game::deck_loading::create_object_from_card_face(
+            board.runner.state_mut(),
+            face,
+            P1,
+        );
+        let (mut offer, n) = offered_at(board);
+        let at = offer
+            .library_of(P1)
+            .index_of(&bears)
+            .expect("in P1's library");
+        let p1_library = offer.library_of_mut(P1);
+        p1_library.remove(at);
+        p1_library.insert(4, bears);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        runner.act(select(&cards[..count])).expect("answered");
+        let state = runner.state();
+        assert!(
+            owned(state, Zone::Battlefield, "Forest")
+                < owned(&offer, Zone::Battlefield, "Forest") + n as usize
+        );
+        for id in &cards[..count] {
+            assert!(
+                state.objects[id].zone == Zone::Battlefield || state.library_of(P0).contains(id),
+                "{id:?}"
+            );
+        }
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(held_empty(state));
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    }
+
+    /// CR 732.2b + CR 732.2c: P1, holding Lightning Bolt ("Lightning Bolt deals 3 damage to any
+    /// target.") with a Mountain, shortens to the third repetition; the dialogue asks for three
+    /// Forests and the take finds the three P0 chose, then gives P1 priority.
+    #[test]
+    fn a_shortened_search_take_asks_for_the_shortened_count() {
+        let mut board = scute_coralhelm_board(db(), &[("Mountain", P1)]).expect("fixture cards");
+        {
+            let state = board.runner.state_mut();
+            let face = db()
+                .get_face_by_name("Lightning Bolt")
+                .expect("fixture card");
+            let bolt = crate::game::deck_loading::create_object_from_card_face(state, face, P1);
+            crate::game::zones::remove_from_zone(state, bolt, Zone::Library, P1);
+            crate::game::zones::add_to_zone(state, bolt, Zone::Hand, P1);
+            state.objects.get_mut(&bolt).expect("created").zone = Zone::Hand;
+            crate::game::layers::mark_layers_full(state);
+            crate::game::public_state::finalize_public_state(state);
+        }
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Shorten { at_iteration: 3 });
+        let at_dialogue = runner.state().clone();
+        let (cards, count) = dialogue(&at_dialogue);
+        assert_eq!(count, 3);
+        let chosen = &cards[cards.len() - 3..];
+        runner.act(select(chosen)).expect("answered");
+        let state = runner.state();
+        for id in &cards {
+            assert_eq!(
+                state.objects[id].zone == Zone::Battlefield,
+                chosen.contains(id),
+                "{id:?}"
+            );
+        }
+        assert_shuffled_once_from(&at_dialogue, state);
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1));
+    }
+
+    /// The AI holder answers a dialogue whose count exceeds its search beam with the one exact
+    /// selection; a dialogue for fewer cards keeps the beam's combinations.
+    #[test]
+    fn the_ai_answers_an_exact_dialogue_over_its_beam() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            crate::ai_support::legal_actions(state)
+                .into_iter()
+                .filter_map(|action| match action {
+                    GameAction::SelectCards { mut cards } => {
+                        cards.sort();
+                        Some(cards)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let full = responded(&offer, n, ShortcutResponse::Accept);
+        let (cards, _) = dialogue(full.state());
+        assert_eq!(selections(full.state()), vec![cards]);
+        let eight = responded(&offer, 8, ShortcutResponse::Accept);
+        assert_eq!(dialogue(eight.state()).1, 8);
+        assert_eq!(selections(eight.state()).len(), 495);
+    }
+
+    /// No viewer's projection carries the parked take, which holds the offer's period.
+    #[test]
+    fn no_viewer_receives_the_parked_take() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let runner = responded(&offer, n, ShortcutResponse::Accept);
+        let live = runner.state();
+        assert!(live.parked_take.is_some());
+        assert!(serde_json::to_string(live)
+            .expect("serializes")
+            .contains("\"parked_take\""));
+        for viewer in [P0, P1] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(live, viewer);
+            assert!(filtered.parked_take.is_none());
+            assert!(!serde_json::to_string(&filtered)
+                .expect("serializes")
+                .contains("\"parked_take\""));
+            assert!(matches!(
+                filtered.waiting_for,
+                WaitingFor::SearchChoice { .. }
+            ));
+        }
+    }
+
+    /// CR 104.3a + CR 800.4a: the parked take leaves with its holder, and a later search is
+    /// answered by its own prompt.
+    #[test]
+    fn the_parked_take_retires_with_its_prompt() {
+        // Three seats: P0 concedes; P1's Evolving Wilds ("{T}, Sacrifice this land: Search your
+        // library for a basic land card, put it onto the battlefield tapped, then shuffle.") later
+        // searches by its own prompt.
+        let mut sc = GameScenario::new_n_player(3, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        put_n(&mut sc, db(), P0, "Forest", Zone::Library, 20).expect("fixture card");
+        for seat in [P1, PlayerId(2)] {
+            put_n(&mut sc, db(), seat, "Island", Zone::Library, 30).expect("fixture card");
+        }
+        for card in [
+            "Scute Swarm",
+            "Retreat to Coralhelm",
+            "Wight of the Reliquary",
+            "Grizzly Bears",
+        ] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("fixture card");
+        }
+        let wilds = put(&mut sc, db(), P1, "Evolving Wilds", Zone::Battlefield).expect("fixture");
+        put_n(&mut sc, db(), P0, "Forest", Zone::Battlefield, 6).expect("fixture card");
+        let mut board = scute_coralhelm_board(db(), &[]).expect("fixture cards");
+        board.runner = finish(sc);
+        let (offer, n) = offered_at(board);
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        assert!(runner.state().parked_take.is_some());
+        crate::game::engine::apply(
+            runner.state_mut(),
+            P0,
+            GameAction::Concede { player_id: P0 },
+        )
+        .expect("a concession is legal");
+        assert!(runner.state().parked_take.is_none());
+        let activate =
+            ab_id(runner.state(), wilds, nonmana).expect("Evolving Wilds has its ability");
+        let mut activated = false;
+        for _ in 0..40 {
+            let state = runner.state();
+            match &state.waiting_for {
+                WaitingFor::SearchChoice { player, cards, .. } if *player == P1 => {
+                    let island = cards[0];
+                    runner
+                        .act(select(&[island]))
+                        .expect("P1 answers its search");
+                    let object = &runner.state().objects[&island];
+                    assert!(
+                        object.zone == Zone::Battlefield && object.tapped,
+                        "{object:?}"
+                    );
+                    return;
+                }
+                WaitingFor::Priority { player } if *player == P1 && !activated => {
+                    activated = true;
+                    runner
+                        .act(activate.clone())
+                        .expect("P1 activates Evolving Wilds");
+                }
+                _ => {
+                    let action = scored(|_| None, |_, _| 0)(state);
+                    runner.act(action).expect("the game proceeds");
+                }
+            }
+        }
+        panic!(
+            "P1's search was never asked: {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    /// CR 104.1: with two seats, P1's concession ends the game and the parked take with it; no
+    /// resolution is live at the dialogue.
+    #[test]
+    fn the_parked_take_ends_with_the_game() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let mut runner = responded(&offer, n, ShortcutResponse::Accept);
+        let state = runner.state();
+        assert!(state.parked_take.is_some());
+        assert!(state.resolving_stack_entry.is_none() && state.resolution_stack.is_empty());
+        crate::game::engine::apply(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        )
+        .expect("a concession is legal");
+        assert!(runner.state().game_end.is_some());
+        assert!(runner.state().parked_take.is_none());
+    }
+
+    /// A parked take answers only its own dialogue: P0's real Wight of the Reliquary search,
+    /// made from priority after a take, is resolved by its own prompt.
+    #[test]
+    fn the_parked_take_is_keyed_on_its_own_prompt() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let parked = responded(&offer, n, ShortcutResponse::Accept)
+            .state()
+            .parked_take
+            .clone();
+        assert!(parked.is_some());
+        let mut runner = responded(&offer, 1, ShortcutResponse::Accept);
+        let (cards, count) = dialogue(runner.state());
+        runner
+            .act(select(&cards[..count]))
+            .expect("the take of one");
+        let answer = scored(|_| None, scute_coralhelm_score);
+        let mut activated = false;
+        for _ in 0..40 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::SearchChoice { .. } if activated => break,
+                _ if crate::ai_support::legal_actions(state)
+                    .contains(&GameAction::DeclineShortcut) =>
+                {
+                    GameAction::DeclineShortcut
+                }
+                _ if idle(state) && !activated => {
+                    activated = true;
+                    ab(state, "Wight of the Reliquary", nonmana).expect("the Wight's ability")
+                }
+                _ => answer(state),
+            };
+            runner.act(action).expect("the game proceeds");
+        }
+        let (cards, _) = dialogue(runner.state());
+        let forest = cards
+            .iter()
+            .copied()
+            .find(|id| runner.state().objects[id].name == "Forest")
+            .expect("a Forest is offered");
+        runner.state_mut().parked_take = parked.clone();
+        runner
+            .act(select(&[forest]))
+            .expect("the Wight's search is answered");
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
+        assert_eq!(runner.state().parked_take, parked);
+    }
+
+    /// The parked take and the search record are not restored together: a restore before the
+    /// dialogue or during it withdraws the take and leaves P0's board unchanged.
+    #[test]
+    fn a_restored_take_is_withdrawn() {
+        let (offer, n) = offered_at(scute_coralhelm_board(db(), &[]).expect("fixture cards"));
+        let roundtrip = |state: &GameState| -> GameRunner {
+            let json = serde_json::to_string(state).expect("serializes");
+            GameRunner::from_state(serde_json::from_str(&json).expect("deserializes"))
+        };
+        let unchanged = |before: &GameState, after: &GameState| {
+            assert!(matches!(after.waiting_for, WaitingFor::Priority { player } if player == P0));
+            assert_eq!(library(after), library(before));
+            assert_eq!(on_bf(after, "Forest"), on_bf(before, "Forest"));
+            assert!(after.parked_take.is_none());
+        };
+        let mut declared = GameRunner::from_state(offer.clone());
+        declared
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(n),
+                template: None,
+            })
+            .expect("declared");
+        let mut restored = roundtrip(declared.state());
+        restored
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("accepted");
+        unchanged(declared.state(), restored.state());
+
+        let at_dialogue = responded(&offer, n, ShortcutResponse::Accept);
+        let mut restored = roundtrip(at_dialogue.state());
+        let parked = restored.state().parked_take.clone().expect("serialized");
+        assert_eq!(restored.state().waiting_for, parked.prompt);
+        let (cards, count) = dialogue(restored.state());
+        restored.act(select(&cards[..count])).expect("answered");
+        unchanged(at_dialogue.state(), restored.state());
     }
 }

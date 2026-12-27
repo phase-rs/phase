@@ -298,6 +298,24 @@ fn authority_matrix() -> Value {
             }],
             "composition_policy": "top-frame semantic transition only; use ResolutionStack top-only APIs and never reconstruct a prompt from an effect AST."
         }));
+    // A parked take is written beside its search dialogue and retired with it, and is
+    // classified as that prompt's continuation state.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "parked_take",
+            "classification": "proposed_authority",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/engine.rs",
+            "final_authority": "crate::game::effects::apply_resolution_prompt_transition (P2, new)",
+            "command_family": "Continuation/prompt state",
+            "command_scopes": [{
+                "family": "Continuation/prompt state",
+                "scope": "typed prompt/frame transition captures the exact active frame, answer, and return boundary."
+            }],
+            "composition_policy": "top-frame semantic transition only; use ResolutionStack top-only APIs and never reconstruct a prompt from an effect AST."
+        }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived
     // DisplayOnly values. record_frame_transition omits them from the journal

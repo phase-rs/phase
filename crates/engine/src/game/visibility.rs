@@ -2129,6 +2129,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // The replacement-resume cursor is server authority and can retain private
     // object IDs and last-known snapshots from a cost payment.
     filtered.pending_cost_move_resume = None;
+    // A parked take carries the offer's confirmed period; its prompt is the viewer's surface.
+    filtered.parked_take = None;
     // The EFFECT layer's twin of the cursor above, redacted for the same
     // reason: `PendingDiscardBatch` retains the object IDs of cards still in a
     // hand (a hidden zone, CR 400.2), the instruction's pre-pause event span,

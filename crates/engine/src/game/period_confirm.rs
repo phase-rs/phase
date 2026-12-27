@@ -1867,6 +1867,9 @@ struct FrameEnd {
     standing: Vec<StandingRead>,
     /// CR 701.23a: each answer the run gave its holder's search inside its window, in order.
     searched: std::cell::RefCell<Vec<SearchAnswer>>,
+    /// CR 701.23h + CR 732.2a: on a take, the cards its holder's one dialogue chose for all of
+    /// its searches.
+    picks: Vec<ObjectId>,
 }
 
 /// CR 701.23a: one answer to a search inside its window: how many cards of each name its pool
@@ -2122,6 +2125,7 @@ impl FrameEnd {
             answers: UnaskedAnswers::Pending,
             standing: Vec::new(),
             searched: Default::default(),
+            picks: Vec::new(),
         }
     }
 
@@ -3180,6 +3184,27 @@ fn rebind_cost_selection(
     }
 }
 
+/// CR 701.23h + CR 732.2a: for each card `recorded` names, the first of `picks` in `library` with
+/// that card's name and not already chosen; `None` when a name has none.
+fn dialogue_selection(
+    recorded: &[ObjectId],
+    chosen: &[String],
+    picks: &[ObjectId],
+    library: &im::Vector<ObjectId>,
+    replay: &GameState,
+) -> Option<Vec<ObjectId>> {
+    let name = |id: &ObjectId| replay.objects.get(id).map(|object| object.name.as_str());
+    let mut selection: Vec<ObjectId> = Vec::with_capacity(recorded.len());
+    for (index, id) in recorded.iter().enumerate() {
+        let printed = name(id).or_else(|| chosen.get(index).map(String::as_str))?;
+        let pick = picks.iter().copied().find(|pick| {
+            library.contains(pick) && name(pick) == Some(printed) && !selection.contains(pick)
+        })?;
+        selection.push(pick);
+    }
+    Some(selection)
+}
+
 /// One replayed cycle from `replay`'s current state; the source of each triggered ability it
 /// resolved, in order. `frames`, when given, collects every priority frame the cycle passes, and
 /// `events` collects every event its actions emit.
@@ -3831,8 +3856,11 @@ fn replay_cycle_judged(
         if let Some(reveal) = end.reveal.borrow_mut().as_mut() {
             match reveal {
                 Reveal::Watch { hidden, last } => {
+                    // CR 701.23a: the holder chose the picks in their dialogue.
                     let hidden = hidden.get_or_insert_with(|| {
-                        crate::game::visibility::hidden_from(replay, end.holder)
+                        let mut hidden = crate::game::visibility::hidden_from(replay, end.holder);
+                        hidden.retain(|id| !end.picks.contains(id));
+                        hidden
                     });
                     // CR 401.2: shown to the holder. CR 800.4a: a card whose owner left the game
                     // leaves it with them, which shows the holder nothing.
@@ -4889,6 +4917,24 @@ fn answer(
         let action = keyed.unwrap_or_else(|| {
             rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay)
         });
+        // CR 701.23h + CR 732.2a: a take's searches find the cards its dialogue chose.
+        let action = match (&item.action, &replay.waiting_for) {
+            (
+                GameAction::SelectCards { cards: recorded },
+                WaitingFor::SearchChoice {
+                    player,
+                    library_owner,
+                    ..
+                },
+            ) if !end.picks.is_empty() => {
+                let library = replay.library_of(library_owner.unwrap_or(*player));
+                match dialogue_selection(recorded, chosen, &end.picks, library, replay) {
+                    Some(cards) => GameAction::SelectCards { cards },
+                    None => continue,
+                }
+            }
+            _ => action,
+        };
         // CR 400.7 + CR 601.2h: in a run that asks only whether the plays can be made, a recorded
         // payment of objects the period minted, or the repetition minted and the replay lost, that
         // names one the prompt does not offer is made with the prompt's one payment, since the
@@ -7917,6 +7963,11 @@ impl TakeRun {
             reanswered.first.set(first_reanswer);
         }
         run
+    }
+
+    /// CR 701.23h + CR 732.2a: the run with the dialogue's `picks` answering its searches.
+    pub(crate) fn with_picks(self, picks: Vec<ObjectId>) -> Self {
+        Self(FrameEnd { picks, ..self.0 })
     }
 
     /// The first 0-based repetition the run answered otherwise than the period's record.

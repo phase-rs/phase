@@ -24,6 +24,19 @@ pub fn resolve_and_apply_library_shuffle(
     resolve_and_apply_library_shuffle_excluding(state, player, &[], events)
 }
 
+/// CR 701.24a: ends `owner`'s hold and randomizes their library; the release is no shuffle
+/// instruction, so its event is not published.
+pub(crate) fn release_held_library(state: &mut GameState, owner: PlayerId) {
+    if state
+        .library_search_memory
+        .as_deref_mut()
+        .is_some_and(|memory| memory.held.remove(&owner))
+    {
+        resolve_and_apply_library_shuffle(state, owner, &mut Vec::new())
+            .expect("a held library's owner must exist");
+    }
+}
+
 /// Identifies the shuffle reserved by the delivering member's own move.
 pub(super) fn capture_delivery_shuffle(
     state: &GameState,
@@ -164,6 +177,17 @@ pub(crate) fn resolve_and_apply_library_shuffle_excluding(
         let shuffled: Vec<_> = shuffled.into_iter().collect();
         settle_library_shuffle(state, player, &shuffled, events);
         crate::game::visibility::close_search_window(state, player);
+        return Ok(());
+    }
+    // CR 701.24a + CR 603.2: a library a live take holds is shuffled at the take's end, so each
+    // of its shuffles keeps every effect but the permutation, its event included.
+    if state
+        .library_search_memory
+        .as_deref()
+        .is_some_and(|memory| memory.held.contains(&player))
+    {
+        let shuffled: Vec<_> = shuffled.into_iter().collect();
+        settle_library_shuffle(state, player, &shuffled, events);
         return Ok(());
     }
 

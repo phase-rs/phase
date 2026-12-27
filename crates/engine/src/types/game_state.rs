@@ -9910,6 +9910,16 @@ pub(crate) struct LibrarySearchMemory {
     /// The searchers whose own library a view searched with no window open; a replay takes its
     /// holder's at its next beat.
     pub(crate) unwindowed: BTreeSet<PlayerId>,
+    /// CR 701.24a: the players whose library a live take holds unrandomized until it ends.
+    pub(crate) held: BTreeSet<PlayerId>,
+}
+
+/// CR 701.23h + CR 732.2a: an accepted shortcut whose searches are answered by one dialogue
+/// before it is taken, and that dialogue's prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ParkedTake {
+    pub(crate) proposal: crate::analysis::loop_check::ShortcutProposal,
+    pub(crate) prompt: WaitingFor,
 }
 
 /// One player's last whole-library search: the cards it looked at and, once its decision ends,
@@ -41395,6 +41405,11 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_cost_move_resume: Option<PendingCostMoveResume>,
 
+    /// CR 701.23h + CR 732.2a: an accepted search shortcut waiting on its holder's one search
+    /// dialogue; serialized with that prompt and dropped from every projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) parked_take: Option<Box<ParkedTake>>,
+
     /// CR 118.3b + CR 119.4 + CR 616.1: Typed owner for a surrounding cost
     /// action whose life payment committed before an interactive replacement
     /// post-effect paused. Serialized with the prompt so restore resumes the
@@ -52623,6 +52638,7 @@ impl GameState {
             pending_taps_for_mana_overrides: std::collections::HashMap::new(),
             current_triggered_mana_override: None,
             pending_cost_move_resume: None,
+            parked_take: None,
             pending_deferred_life_cost_resume: None,
             pending_triggered_mana_resume: None,
             pending_trigger_construction_priority_recipient: None,
@@ -57119,6 +57135,7 @@ impl GameState {
             pending_scoped_library_search: _,
             pending_player_scope_reveal: _,
             pending_library_search_delivery: _,
+            parked_take: _,
             // Pin-bearing damage/discard pauses drain before Priority is restored;
             // see their existing classification in `_gamestate_partition_is_total`.
             pending_damage_post_loss: _,
@@ -58978,6 +58995,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_taps_for_mana_overrides: _,
         current_triggered_mana_override: _,
         pending_cost_move_resume: _,
+        parked_take: _,
         pending_deferred_life_cost_resume: _,
         pending_triggered_mana_resume: _,
         pending_trigger_construction_priority_recipient: _,
@@ -59642,6 +59660,7 @@ impl PartialEq for GameState {
             && self.pending_search_found_batch == other.pending_search_found_batch
             && self.pending_die_roll_instruction == other.pending_die_roll_instruction
             && self.pending_cost_move_resume == other.pending_cost_move_resume
+            && self.parked_take == other.parked_take
             && self.pending_triggered_mana_resume == other.pending_triggered_mana_resume
             && self.pending_trigger_construction_priority_recipient
                 == other.pending_trigger_construction_priority_recipient

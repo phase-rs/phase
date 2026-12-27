@@ -6921,11 +6921,47 @@ fn apply_confirmed_shortcut(
     result: &mut ActionResult,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
 ) -> Result<(), EngineError> {
+    if shortcut_withdrawn(state, proposal) {
+        // CR 732.2a: the refused shortcut is declined, so the proposer's plays leave the trace.
+        super::play_trace::discard_seat(state, proposal.proposer);
+        hand_back_shortcut(state, result, proposal.proposer);
+        return Ok(());
+    }
+    match proposal.count {
+        crate::analysis::decision_template::IterationCount::Fixed(n) => {
+            match (n >= 1)
+                .then_some(proposal.period.searched.as_ref())
+                .flatten()
+            {
+                Some(searched) => {
+                    park_or_withdraw(state, result, proposal, n, searched);
+                    result.waiting_for = state.waiting_for.clone();
+                    Ok(())
+                }
+                None => materialize_fixed_shortcut(state, result, proposal, n, &[]),
+            }
+        }
+        // CR 104.4b + CR 732.4: only a period whose in-loop actions are all mandatory is
+        // offered without end, and every player accepted it, so the game is a draw.
+        crate::analysis::decision_template::IterationCount::WithoutEnd => {
+            super::elimination::end_game(state, None, &mut result.events);
+            result.waiting_for = state.waiting_for.clone();
+            Ok(())
+        }
+    }
+}
+
+/// The consumption guards of a confirmed shortcut: whether it is withdrawn on the board it would
+/// be taken on.
+fn shortcut_withdrawn(
+    state: &GameState,
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+) -> bool {
     // CR 104.3a / CR 104.2a / CR 800.4a: re-validate the proposer and any latched winner at
     // consumption. `GameAction::Concede` (and a board-mutating `Debug`) bypass the WaitingFor
     // dispatch, so either authority can leave during the APNAP window. A departed proposer
     // invalidates the sequence they suggested; a departed predicted winner cannot be crowned.
-    if !crate::game::players::is_alive(state, proposal.proposer)
+    !crate::game::players::is_alive(state, proposal.proposer)
         || proposal
             .predicted_winner
             .is_some_and(|winner| !crate::game::players::is_alive(state, winner))
@@ -6994,24 +7030,104 @@ fn apply_confirmed_shortcut(
                 )
                 .is_err()
             })
+}
+
+/// CR 701.23h + CR 732.2a: an accepted take of `n` repetitions whose holder searches their own
+/// library asks for all of its picks in one search, among the holder's library cards of the names
+/// its repetitions find while their record of that library is current; with fewer such cards than
+/// picks, or no current record, the take is withdrawn.
+fn park_or_withdraw(
+    state: &mut GameState,
+    result: &mut ActionResult,
+    proposal: &crate::analysis::loop_check::ShortcutProposal,
+    n: u32,
+    searched: &super::period_confirm::SearchedLibrary,
+) {
+    let holder = proposal.proposer;
+    let picks = n as usize
+        * (searched.per_repetition.values())
+            .map(|&count| count as usize)
+            .sum::<usize>();
+    let cards = crate::types::game_state::LibrarySearchMemory::current(state, holder).map(|_| {
+        let mut cards: Vec<ObjectId> = (state.library_of(holder).iter())
+            .copied()
+            .filter(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| searched.per_repetition.contains_key(&object.name))
+            })
+            .collect();
+        cards.sort();
+        cards
+    });
+    let Some(cards) = cards.filter(|cards| cards.len() >= picks) else {
+        end_shortcut_at_priority(state, result, proposal, false, TakeEnd::Boundary);
+        return;
+    };
+    let prompt = WaitingFor::SearchChoice {
+        player: holder,
+        library_owner: Some(holder),
+        cards,
+        count: picks,
+        reveal: false,
+        up_to: false,
+        allows_partial_find: false,
+        constraint: Default::default(),
+        ordering_hint: Default::default(),
+        split: None,
+    };
+    state.parked_take = Some(Box::new(crate::types::game_state::ParkedTake {
+        proposal: proposal.clone(),
+        prompt: prompt.clone(),
+    }));
+    state.set_waiting_for(prompt);
+}
+
+/// CR 701.23h + CR 732.2a: an exact selection of a parked take's offered cards takes it with those
+/// picks under a hold on the holder's library, unless it is withdrawn on the board it now meets.
+fn answer_parked_take(
+    state: &mut GameState,
+    holder: PlayerId,
+    offered: &[ObjectId],
+    count: usize,
+    cards: Vec<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<ActionResult, EngineError> {
+    if cards.len() != count
+        || !super::effects::search_library::selection_is_distinct_subset(&cards, offered)
     {
-        // CR 732.2a: the refused shortcut is declined, so the proposer's plays leave the trace.
-        super::play_trace::discard_seat(state, proposal.proposer);
-        hand_back_shortcut(state, result, proposal.proposer);
-        return Ok(());
+        return Err(EngineError::InvalidAction(format!(
+            "CR 701.23h: the search answers with exactly {count} distinct offered cards"
+        )));
     }
-    match proposal.count {
-        crate::analysis::decision_template::IterationCount::Fixed(n) => {
-            materialize_fixed_shortcut(state, result, proposal, n)
+    let proposal = state
+        .parked_take
+        .take()
+        .expect("the dialogue arm answers only a parked take")
+        .proposal;
+    let mut result = ActionResult::applied(std::mem::take(events), state.waiting_for.clone());
+    let n = match proposal.count {
+        crate::analysis::decision_template::IterationCount::Fixed(n)
+            if !shortcut_withdrawn(state, &proposal)
+                && crate::types::game_state::LibrarySearchMemory::current(state, holder)
+                    .is_some() =>
+        {
+            n
         }
-        // CR 104.4b + CR 732.4: only a period whose in-loop actions are all mandatory is
-        // offered without end, and every player accepted it, so the game is a draw.
-        crate::analysis::decision_template::IterationCount::WithoutEnd => {
-            super::elimination::end_game(state, None, &mut result.events);
-            result.waiting_for = state.waiting_for.clone();
-            Ok(())
+        crate::analysis::decision_template::IterationCount::Fixed(_)
+        | crate::analysis::decision_template::IterationCount::WithoutEnd => {
+            end_shortcut_at_priority(state, &mut result, &proposal, false, TakeEnd::Boundary);
+            return Ok(result);
         }
-    }
+    };
+    state
+        .library_search_memory
+        .get_or_insert_with(Box::default)
+        .held
+        .insert(holder);
+    materialize_fixed_shortcut(state, &mut result, &proposal, n, &cards)?;
+    Ok(result)
 }
 
 /// The largest `measure` of the template's rotating target schedules; a `Constant` schedule, any
@@ -7308,6 +7424,7 @@ fn materialize_fixed_shortcut(
     result: &mut ActionResult,
     proposal: &crate::analysis::loop_check::ShortcutProposal,
     n: u32,
+    picks: &[ObjectId],
 ) -> Result<(), EngineError> {
     // CR 732.2c: "Once the last player has either accepted or shortened the shortcut proposal,
     // the shortcut is taken" — the accepted count is performed here.
@@ -7353,6 +7470,7 @@ fn materialize_fixed_shortcut(
                 &mut result.events,
                 before.is_some().then_some(&mut relieved),
                 &mut end,
+                picks,
             )
         },
     )?;
@@ -8557,6 +8675,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     events: &mut Vec<GameEvent>,
     relieved: Option<&mut std::collections::BTreeMap<ObjectId, i64>>,
     end: &mut TakeEnd,
+    picks: &[ObjectId],
 ) -> Result<u32, EngineError> {
     use super::period_confirm::Reveal;
     #[cfg(feature = "test-support")]
@@ -8572,7 +8691,8 @@ pub(crate) fn drive_persistent_axis_collapse(
     let journal_start = snapshot.resolved_rules_journal.entries().len();
     reseed_take(state, controller);
     let alive = super::period_confirm::seats(state);
-    let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared);
+    let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared)
+        .with_picks(picks.to_vec());
     let repetition = super::period_confirm::Repetition::of_period(
         period,
         &run,
@@ -8625,6 +8745,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     };
     let refused = |state: &mut GameState, events: &mut Vec<GameEvent>, player| {
         *state = snapshot.clone();
+        super::library::release_held_library(state, controller);
         events.truncate(committed_events);
         Err(EngineError::LifeChangeUnrepresentable { player })
     };
@@ -8720,6 +8841,8 @@ pub(crate) fn drive_persistent_axis_collapse(
             }
         }
     };
+    // CR 701.24a: every end of a take randomizes the library it held.
+    super::library::release_held_library(state, controller);
     close_take(
         state,
         journal_start,
@@ -20233,6 +20356,21 @@ fn apply_non_priority_pass_action(
             if input_wait.is_turn_face_up_announcement() =>
         {
             WaitingFor::Priority { player: *player }
+        }
+        // CR 701.23h + CR 732.2a: the holder answers a parked take's search dialogue.
+        (
+            WaitingFor::SearchChoice {
+                player,
+                cards: offered,
+                count,
+                ..
+            },
+            GameAction::SelectCards { cards },
+        ) if state.parked_take.as_deref().is_some_and(|parked| {
+            parked.prompt == input_wait && parked.proposal.proposer == *player
+        }) =>
+        {
+            return answer_parked_take(state, *player, offered, *count, cards, &mut events);
         }
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);

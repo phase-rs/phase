@@ -636,6 +636,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         play_trace,
         // CR 701.23a: a player's knowledge of their last search, outside `GameState` equality.
         library_search_memory: _,
+        // CR 732.2a: set only while its own search dialogue is the prompt, never at a repetition.
+        parked_take: _,
         precast_shortcut_runtime,
         life_safety_probe,
         next_timestamp,
