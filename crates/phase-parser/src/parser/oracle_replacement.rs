@@ -8159,15 +8159,15 @@ fn replacement_condition_from_static(
             GatePolarity::OnlyIf => Some(ReplacementCondition::HasMaxSpeed),
             GatePolarity::Unless => None,
         },
-        // CR 725.1 + CR 301.5a: read live by the static-condition authority.
-        condition @ (StaticCondition::IsMonarch { .. } | StaticCondition::SourceIsEquipped) => {
-            match polarity {
-                GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
-                    condition: Box::new(condition),
-                }),
-                GatePolarity::Unless => None,
-            }
-        }
+        // CR 725.1 + CR 301.5a + CR 719.3b: read live by the static-condition authority.
+        condition @ (StaticCondition::IsMonarch { .. }
+        | StaticCondition::SourceIsEquipped
+        | StaticCondition::SourceIsSolved) => match polarity {
+            GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
+                condition: Box::new(condition),
+            }),
+            GatePolarity::Unless => None,
+        },
         StaticCondition::ClassLevelGE { level } => match polarity {
             GatePolarity::OnlyIf => Some(ReplacementCondition::ClassLevelGE { level }),
             GatePolarity::Unless => None,
@@ -8270,6 +8270,27 @@ fn replacement_condition_from_static(
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => None,
     }
+}
+
+/// CR 604.2 + CR 614.1: gate the replacement effect of a static ability on a
+/// state its label states (CR 702.169b: a Case's "Solved — "). The gate goes
+/// through `replacement_condition_from_static`, the single bridge, and is
+/// conjoined with any condition the replacement already carries, as
+/// `oracle_class::wrap_replacement_with_class_level` does for a Class level.
+/// `None` when the replacement surface cannot carry `gate`; the caller fails
+/// closed.
+pub(crate) fn gate_replacement_on_static_condition(
+    mut ir: ReplacementIr,
+    gate: StaticCondition,
+) -> Option<ReplacementIr> {
+    let gate = replacement_condition_from_static(gate, GatePolarity::OnlyIf)?;
+    ir.definition.condition = Some(match ir.definition.condition.take() {
+        Some(existing) => ReplacementCondition::And {
+            conditions: vec![gate, existing],
+        },
+        None => gate,
+    });
+    Some(ir)
 }
 
 fn parse_replacement_ability_word_condition(text: &str) -> Option<ReplacementCondition> {
