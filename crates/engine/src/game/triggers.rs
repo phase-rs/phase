@@ -74373,11 +74373,16 @@ mod legacy_object_tap_tally_restore_tests {
                 source,
                 count: 1,
                 name: TALE.to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: true,
             up_to: false,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         type Plant = fn(&mut GameState, CardFace);
         let surfaces: [(&str, Plant); 5] = [
@@ -74414,11 +74419,16 @@ mod legacy_object_tap_tally_restore_tests {
                         },
                         count: 1,
                         name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     }],
                     count: 1,
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
                 };
             }),
             ("revealed companion choice", |state, card| {
@@ -74431,11 +74441,16 @@ mod legacy_object_tap_tally_restore_tests {
                         },
                         count: 1,
                         name: TALE.to_string(),
+                        max_selectable: None,
+                        conflict_keys: Vec::new(),
                     }],
                     count: 1,
                     reveal: true,
                     up_to: false,
                     destination: Zone::Hand,
+                    constraint: Default::default(),
+                    stage: Default::default(),
+                    selection_mode: Default::default(),
                 };
             }),
         ];

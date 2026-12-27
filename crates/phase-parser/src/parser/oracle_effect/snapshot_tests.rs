@@ -547,6 +547,8 @@ fn hand_restatement_keeps_the_singular_legacy_contract() {
             reveal: true,
             destination: Zone::Hand,
             source_pool: Default::default(),
+            selection_constraint: Default::default(),
+            opponent_choice: None,
         },
     ];
     for effect in prior {
