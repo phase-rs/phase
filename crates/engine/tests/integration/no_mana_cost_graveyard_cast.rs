@@ -776,6 +776,40 @@ fn the_tomb_of_aclazotz_makes_the_spell_a_vampire_for_morophon() {
     }
 }
 
+/// CR 611.2f + CR 601.2f: the type The Tomb of Aclazotz adds counts for the total with a kicker
+/// too. Morophon makes Kavu Titan, {1}{G} with kicker {2}{G}, cost {3}{G} with Vampire chosen.
+#[test]
+fn the_tomb_of_aclazotz_makes_a_kicked_spell_a_vampire_for_morophon() {
+    for (chosen, mana) in [("Vampire", "CCCG"), ("Elf", "CCCGG")] {
+        let (mut r, ids) = board(&[
+            (P0, "The Tomb of Aclazotz", Zone::Battlefield),
+            (P0, "Morophon, the Boundless", Zone::Hand),
+            (P0, "Kavu Titan", Zone::Graveyard),
+        ]);
+        let [tomb, morophon, titan] = ids[..] else {
+            unreachable!()
+        };
+        cast_morophon(&mut r, morophon, chosen);
+        r.activate(tomb, 1).resolve();
+        fund(&mut r, mana);
+        assert_castable(&mut r, titan);
+        assert!(matches!(
+            &r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { player: P0, .. }
+        ));
+        r.act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("the kicker is paid");
+        settle(&mut r, None);
+        let object = &r.state().objects[&titan];
+        assert_eq!(object.zone, Zone::Battlefield, "{chosen}");
+        let counters = object
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1);
+        assert_eq!(counters, Some(&3), "{chosen}: kicked");
+        assert_eq!(pool(&r), 0, "{chosen}");
+    }
+}
+
 /// CR 202.3a + CR 118.6a: Demon of Fate's Design casts an enchantment spell for life equal to
 /// its mana value, 0 for Lotus Bloom, "once during each of your turns". Secret Arcade makes
 /// the spell an enchantment.
