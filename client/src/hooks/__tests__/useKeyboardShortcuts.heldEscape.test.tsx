@@ -16,6 +16,10 @@ import {
   buildTargetSelectionSlot,
   buildTriggerTargetSelectionWaitingFor,
 } from "../../test/factories/gameStateFactory";
+import { forgetPassPresses } from "../../game/passPressState";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../game/dispatch", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();

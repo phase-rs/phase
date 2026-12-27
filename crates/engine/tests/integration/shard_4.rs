@@ -674,6 +674,7 @@ mod phased_out_keyword_activations;
 mod phased_out_permanent_gains_no_control;
 mod phyrexian_fleshgorger_ward;
 mod phyrexian_processor_entry_payment;
+mod phyrexian_symbol_left_to_life;
 mod physical_contest;
 mod pitfall_trap_attacking_count_alt_cost;
 mod plagon_toughness_combat_damage;

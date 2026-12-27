@@ -654,6 +654,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         static_mode_presence,
         loop_decision_tally,
         play_trace,
+        // CR 603.3b: batch bookkeeping keyed by stack entry id, outside the position.
+        trigger_placements: _,
         precast_shortcut_runtime,
         life_safety_probe,
         next_timestamp,

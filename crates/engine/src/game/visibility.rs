@@ -10323,7 +10323,9 @@ mod tests {
         }
         let mut out = Vec::new();
         walk(
-            &serde_json::to_value(state).expect("state serializes"),
+            &state
+                .to_value_with_client_unread_journals()
+                .expect("state serializes"),
             key,
             "",
             &mut out,
