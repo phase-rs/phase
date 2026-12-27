@@ -3129,8 +3129,15 @@ fn granted_spell_keywords_for(
     // CR 601.2a: single origin-zone chain (see `spell_cast_origin_zone`).
     let origin_zone = spell_cast_origin_zone(state, spell_obj);
     // CR 601.2a: Secret Arcade makes a card an enchantment, which Mothlight Processionist
-    // gives convoke, only as the proposed spell.
-    let proposed = proposed_graveyard_spell_state(state, caster, object_id);
+    // gives convoke, only as the proposed spell. The projection copies the state, so it is
+    // taken only while something can grant a keyword.
+    let keyword_can_be_granted = static_kind_present(state, StaticModeKind::CastWithKeyword)
+        || !state.pending_next_spell_modifiers.is_empty()
+        || super::static_abilities::player_scoped_transient_grant_definitions(state, Some(caster))
+            .any(|(_, _, def)| matches!(def.mode, StaticMode::CastWithKeyword { .. }));
+    let proposed = keyword_can_be_granted
+        .then(|| proposed_graveyard_spell_state(state, caster, object_id))
+        .flatten();
     let state = proposed.as_deref().unwrap_or(state);
     let spell_obj = &state.objects[&object_id];
 
