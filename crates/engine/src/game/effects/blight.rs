@@ -222,6 +222,7 @@ pub fn resolve(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
 
     Ok(())

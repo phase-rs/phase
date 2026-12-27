@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::RoomDoor;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -286,6 +287,49 @@ fn creature_from_gruesome_encore_is_still_exiled() {
     for (loads, mut game) in with_loads(&runner) {
         cast(&mut game, spells[0], &[bears]);
         assert_eq!(zone(&game, bears), Zone::Exile, "{loads} loads");
+    }
+}
+
+/// CR 702.84a: a load keeps the saved text of a card with perpetual edits, which already holds
+/// the clause, so the clause is there once after any number of loads. Rothga, Bonded Engulfer
+/// gives the boon "When you cast a creature spell, it perpetually gets +X/+X, where X is its
+/// power.", so the Zombie is 4/3 when it is unearthed.
+#[test]
+fn unearthed_creature_with_a_perpetual_edit_has_one_exile_clause() {
+    let (mut runner, ids) = board(&[
+        (P0, "Rothga, Bonded Engulfer", Zone::Hand),
+        (P0, "Dregscape Zombie", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let zombie = ids[1];
+    cast(&mut runner, ids[0], &[]);
+    cast(&mut runner, zombie, &[]);
+    cast(&mut runner, ids[2], &[zombie]);
+    assert_eq!(zone(&runner, zombie), Zone::Graveyard);
+    fund(&mut runner);
+    runner.activate(zombie, 0).resolve();
+    settle(&mut runner);
+    assert_eq!(zone(&runner, zombie), Zone::Battlefield);
+
+    for (loads, mut game) in with_loads(&runner) {
+        let object = &game.state().objects[&zombie];
+        assert_eq!(object.perpetual_mods.len(), 1, "{loads} loads");
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(3)),
+            "{loads} loads"
+        );
+        assert_eq!(
+            count(&game, zombie, is_exile_clause),
+            (1, 1),
+            "{loads} loads"
+        );
+        cast(&mut game, ids[3], &[zombie]);
+        assert_eq!(zone(&game, zombie), Zone::Exile, "{loads} loads");
     }
 }
 
