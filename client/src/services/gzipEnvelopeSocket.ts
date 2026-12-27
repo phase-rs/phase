@@ -18,7 +18,6 @@ export class GzipEnvelopeSocket implements PhaseSocketTransport {
   private readonly pendingReceives: unknown[] = [];
   private nextReceive = 0;
   private receiving = false;
-  private decoding: Promise<string> | null = null;
   private rawCloseEvent: CloseEvent | null = null;
   private retired = false;
   private closeNotified = false;
@@ -46,10 +45,6 @@ export class GzipEnvelopeSocket implements PhaseSocketTransport {
       this.pendingReceives.push(event.data);
       this.startReceiveDrain();
     };
-  }
-
-  get decodeInFlight(): Promise<void> | null {
-    return this.decoding?.then(() => undefined, () => undefined) ?? null;
   }
 
   get readyState(): number {
@@ -182,8 +177,7 @@ export class GzipEnvelopeSocket implements PhaseSocketTransport {
         }
         let json: string;
         try {
-          this.decoding = this.decodeIncoming(data);
-          json = await this.decoding;
+          json = await this.decodeIncoming(data);
         } catch {
           if (this.retired) return;
           // A corrupt frame retires its queued successors. After raw death,
@@ -194,8 +188,6 @@ export class GzipEnvelopeSocket implements PhaseSocketTransport {
             this.close();
           }
           return;
-        } finally {
-          this.decoding = null;
         }
         if (this.retired) return;
         const decoded = new MessageEvent<string>("message", { data: json });

@@ -2295,9 +2295,7 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   async initialize(): Promise<void> {
-    const watching = this.mode === "spectate" && !this.isNativeSocket();
-    let watchDeadline: SetupConfirmation | undefined;
-    const initialization = new Promise<void>((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       this.initResolve = resolve;
       this.initReject = reject;
 
@@ -2354,25 +2352,13 @@ export class WebSocketAdapter implements EngineAdapter {
                   },
                 };
 
-        this.attachSocket(setupFrame, watching ? (transport, signal) => {
-          watchDeadline = new SetupConfirmation(SETUP_CONFIRMATION_TIMEOUT_MS, () =>
-            transport instanceof StateCodecSocket || transport instanceof GzipEnvelopeSocket
-              ? transport.decodeInFlight : null);
-          watchDeadline.watchAbort(signal);
-          return watchDeadline.settled.then<false>((outcome) => {
-            if (outcome === "timeout") {
-              this.rejectInitialization(new AdapterError("WS_ERROR", "Timed out waiting for the watched game", true));
-            }
-            return false;
-          });
-        } : undefined).catch(() => {
+        this.attachSocket(setupFrame).catch(() => {
           // `attachSocket` emits reject via initReject; swallow the
           // rejection here so it doesn't surface as an unhandled promise.
         });
       };
       void initializeConnection().catch((error: Error) => this.rejectInitialization(error));
     });
-    return watching ? initialization.finally(() => watchDeadline?.dispose()) : initialization;
   }
 
   /**
@@ -2512,10 +2498,7 @@ export class WebSocketAdapter implements EngineAdapter {
    * sends `setupFrame`. Used by both `initialize()` and `tryReconnect()`
    * so the handshake policy lives in exactly one place.
    */
-  private async attachSocket(
-    setupFrame: unknown,
-    startWatchDeadline?: (transport: PhaseSocketTransport, signal: AbortSignal) => Promise<false>,
-  ): Promise<void> {
+  private async attachSocket(setupFrame: unknown): Promise<void> {
     if (this.disposed) return;
     this.attachGeneration += 1;
     this.socketOpening = true;
@@ -2836,8 +2819,8 @@ export class WebSocketAdapter implements EngineAdapter {
         if (writePending && !this.disposed) {
           closedDuringWrite = true;
           const owns = this.stateCodecPreparation === preparation && !preparation.signal.aborted;
-          // Retire the candidate and settle Watch's receipt race before initialization disposes its deadline.
-          preparation.abort();
+          if (this.setupWritePreparation === preparation) this.setupWritePreparation = null;
+          retireSocket();
           // A successor owns its own initialization: only an attachment that
           // still owns the episode settles it.
           if (owns) failUnwrittenSetup("Connection closed during setup");
@@ -2933,7 +2916,6 @@ export class WebSocketAdapter implements EngineAdapter {
       // Why the interval after the write did not end in a positive bootstrap.
       let unconfirmed: SetupConfirmationOutcome | null = null;
       try {
-        const watchTimeout = startWatchDeadline?.(socket.ws, preparation.signal);
         if (confirmsSetup) {
           this.confirmingPreparation = preparation;
           this.submissionGatePreparation = preparation;
@@ -2980,9 +2962,9 @@ export class WebSocketAdapter implements EngineAdapter {
             // (A transport without a receipt wrote synchronously: nothing to bound.)
             written = socket.ws.sendReceipt === undefined
               ? await write
-              : watchTimeout
-                ? await Promise.race([write, answered!, watchTimeout])
-                : await Promise.race([settledWithin(write, SETUP_CONFIRMATION_TIMEOUT_MS, false), answered!]);
+              : await Promise.race([
+                settledWithin(write, SETUP_CONFIRMATION_TIMEOUT_MS, false), answered!,
+              ]);
           } finally {
             writePending = false;
             noteSetupAnswer = null;
