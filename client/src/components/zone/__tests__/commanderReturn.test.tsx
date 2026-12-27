@@ -118,7 +118,7 @@ describe("a commander returning to its tile", () => {
     const late = new Promise<void>((resolve) => { resolveLate = resolve; });
     supplyImage(first.name);
     supplyImage(second.name, () => late);
-    await advance(40);
+    await advance(500);
     expect(art(first.name)).toHaveAttribute("data-commander-phase", "waiting");
     expect(art(second.name)).toHaveAttribute("data-commander-phase", "waiting");
     resolveLate();
@@ -146,13 +146,33 @@ describe("a commander returning to its tile", () => {
     expect(tax).not.toHaveAttribute("data-commander-return-glow");
   });
 
+  it("reveals the tile at the deadline without phasing in a late picture", async () => {
+    const commander = COMMANDER.build();
+    stage([commander, "Graveyard"])();
+    const picture = art(commander.name);
+    const tax = screen.getByText("Tax: +2");
+    await advance(999);
+    expect(picture).toHaveAttribute("data-commander-phase", "waiting");
+    expect(tax).toBeVisible();
+    expect(tax).not.toHaveAttribute("data-commander-return-glow");
+    await advance(1);
+    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(picture).toBeVisible();
+    expect(tax).toHaveAttribute("data-commander-return-glow", "still");
+    supplyImage(commander.name);
+    await advance(40);
+    expect(picture).not.toHaveAttribute("data-commander-phase");
+    expect(picture).toBeVisible();
+    expect(tax).toHaveAttribute("data-commander-return-glow", "still");
+  });
+
   it("gives a missing picture back to main's plain fallback at the deadline", async () => {
     images.src = null;
     const commander = COMMANDER.build();
     stage([commander, "Library"])();
     const picture = art(commander.name);
     expect(picture).toHaveAttribute("data-commander-phase", "waiting");
-    await advance(170);
+    await advance(1_000);
     expect(picture).not.toHaveAttribute("data-commander-phase");
     expect(screen.getByTestId("card-art-fallback")).toHaveTextContent(commander.name);
   });

@@ -6,7 +6,7 @@ import { rememberCardLanding } from "./cardLanding.ts";
 import { trackFlight } from "./presentationTail.ts";
 import type { AnimationEvent } from "./types.ts";
 
-const DECODE_WAIT_MS = 160;
+const DECODE_WAIT_MS = 1_000;
 // CSS runs for 350 ms; leave one paint of slack before retiring its end state.
 const CLEAR_PHASE_MS = 380;
 
