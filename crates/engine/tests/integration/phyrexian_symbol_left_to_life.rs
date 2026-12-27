@@ -963,7 +963,7 @@ fn life_instead_of_black_mana_counts_for_trinisphere() {
         let life = dismember.cast(&[ManaOrLife; 3], &choices);
         assert_eq!(
             (dismember.mana_spent(), life),
-            (4 - by_life as u32, 2 * by_life as i32)
+            (4 - by_life as u32, 2 * by_life)
         );
     }
 }
