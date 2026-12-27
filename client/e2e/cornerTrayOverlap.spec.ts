@@ -398,8 +398,7 @@ for (const [name, width, height, options] of [
     // Premise: with collapsing off, the support cards are on the board one by one.
     if ("crowded" in options) {
       await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(22);
-      // ... and too wide for the narrowed row, so they wrap inside it instead of pushing its end back under the rail.
-      await expect(page.locator("[data-rail-yield][data-rail-crowded]")).toHaveCount(1);
+      // They must fit the narrowed row instead of pushing its end back under the rail.
       await expect.poll(() => page.locator("[data-rail-yield] [data-debug-label='Middle Row']")
         .evaluate((row) => row.scrollWidth - row.clientWidth)).toBeLessThanOrEqual(1);
     }

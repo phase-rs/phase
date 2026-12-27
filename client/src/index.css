@@ -3211,9 +3211,14 @@ button.permanent-count-badge:hover {
 /* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
    keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
    The split's ratio still applies wherever both fit. */
-[data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
+[data-rail-padded]:not([data-rail-padded="dock"], [data-rail-crowded]) [data-flex-zone="support-col"] {
   min-width: fit-content;
 }
+
+/* Docked: give support its single-line basis, but let flex shrink it and wrap
+   if that line and the lands' minimum cannot both fit inside the rail gutter. */
+[data-rail-padded="dock"] [data-flex-zone="support-col"] { flex-basis: max-content; }
+[data-rail-padded="dock"] [data-flex-zone="lands-col"] { min-width: min-content; }
 
 /* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
    (BattlefieldRow spaces them for it). */

@@ -824,6 +824,7 @@ export function PlayerArea({
     >
       <div
         ref={seatContentRef}
+        data-docked-rail-reserve={isOwnArea && !fitSeat ? "" : undefined}
         data-tap-through={mode === "full" ? "" : undefined}
         className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
       >
@@ -877,12 +878,12 @@ export function PlayerArea({
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
+            <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea && landCount + supportCount > 0 ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
               {hudBand}
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
-              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
+              <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-rail-occupied={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
                 <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}
