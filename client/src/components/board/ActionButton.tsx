@@ -2,11 +2,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { resolveDeclareAttackersOwner, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
+  declarationKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
@@ -262,6 +263,28 @@ export function ActionButton() {
   const [skipArmed, setSkipArmed] = useState<"attackers" | "blockers" | null>(null);
   const skipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Attacker IDs offered to this viewer for CR 508.1a ("Attack with All")
+  // and per-creature selection alike. The engine publishes one scoped list
+  // per living team member (CR 805.10b); the client looks up the decision
+  // owner this viewer answers for — their own seat, or the controlled seat
+  // on a controlled turn — and uses that list unchanged, never a local
+  // controller filter (which breaks on a controlled turn and offers a
+  // teammate the wrong head's creatures). Falls back to the holder-scoped
+  // list, then the whole-team set, when no owner-scoped entry exists.
+  const declaringOwnerId = useMemo(
+    () => resolveDeclareAttackersOwner(gameState, playerId),
+    [gameState, playerId],
+  );
+  const offeredAttackerIds = useMemo(() => {
+    if (waitingFor?.type !== "DeclareAttackers") return [];
+    const byOwner = waitingFor.data.valid_attacker_ids_by_owner;
+    if (declaringOwnerId != null && byOwner != null) {
+      const scoped = byOwner[String(declaringOwnerId)];
+      if (scoped) return scoped;
+    }
+    return waitingFor.data.declarer_valid_attacker_ids ?? waitingFor.data.valid_attacker_ids ?? [];
+  }, [waitingFor, declaringOwnerId]);
+
   // Attack target picker visibility (multiplayer)
   const [showTargetPicker, setShowTargetPicker] = useState(false);
   // The picker returns focus here on Cancel even when Safari's pointer
@@ -278,7 +301,7 @@ export function ActionButton() {
   // A chosen creature the engine no longer lists as a possible attacker leaves the selection: one that
   // left with a conceding owner (CR 800.4a) could otherwise be neither aimed nor deselected. The others
   // keep their targets.
-  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? waitingFor.data.valid_attacker_ids : null;
+  const listedAttackers = mode === "combat-attackers" && waitingFor?.type === "DeclareAttackers" ? offeredAttackerIds : null;
   useLayoutEffect(() => {
     if (!listedAttackers) return;
     const { selectedAttackers: selected, selectAllAttackers } = useUiStore.getState();
@@ -292,8 +315,17 @@ export function ActionButton() {
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
 
   // Reset skip-confirm when mode changes, or when the declaration decision it was armed
-  // on is replaced (a restored or re-minted blocker prompt keeps the mode but is a new
-  // decision, so the first tap must not carry over to it).
+  // on is replaced (a restored, re-minted, or handed-off attacker/blocker prompt keeps the
+  // mode but is a new decision, so the first tap must not carry over to it).
+  const viewerInteraction = useGameStore((s) => s.viewerInteraction);
+  const rewindCount = useGameStore((s) => s.rewindCount);
+  const attackOfferKey = useMemo(
+    () =>
+      waitingFor?.type === "DeclareAttackers"
+        ? declarationKey(waitingFor, gameSessionGeneration, viewerInteraction, rewindCount)
+        : null,
+    [waitingFor, gameSessionGeneration, viewerInteraction, rewindCount],
+  );
   const blockOfferKey = offer?.key ?? null;
   useEffect(() => {
     setSkipArmed(null);
@@ -301,7 +333,7 @@ export function ActionButton() {
       clearTimeout(skipTimerRef.current);
       skipTimerRef.current = null;
     }
-  }, [mode, blockOfferKey]);
+  }, [mode, blockOfferKey, attackOfferKey]);
 
   // Set combat mode and register click handlers
   useEffect(() => {
@@ -352,11 +384,13 @@ export function ActionButton() {
     setPendingBlocker(null);
   }, [mode, setPendingBlocker]);
 
-  // Valid attacker IDs from engine
-  const validAttackerIds =
+  // A failed multi-share completion clears every share and re-parks on the
+  // first declarer; the engine attaches why so the recovery is explained.
+  // Engine-authored content: rendered verbatim, never through t().
+  const reopenedReason =
     waitingFor?.type === "DeclareAttackers"
-      ? (waitingFor.data.valid_attacker_ids ?? [])
-      : [];
+      ? (waitingFor.data.reopened_reason ?? null)
+      : null;
 
   // -- Handlers --
 
@@ -608,6 +642,14 @@ export function ActionButton() {
     <>
         {mode === "combat-attackers" && (
           <>
+            {reopenedReason != null && (
+              <div
+                role="status"
+                className="corner-action-note flex min-w-0 items-center justify-center gap-[3.5px] rounded-lg border border-amber-300/25 bg-amber-950/40 px-1.5 py-1 text-center text-xs font-semibold leading-tight text-amber-200"
+              >
+                {reopenedReason}
+              </div>
+            )}
             {selectedAttackers.length > 0 ? (
               <button {...corner("main", "confirmAttackers", String(selectedAttackers.length), "resolve")}
                 ref={confirmAttackersRef}
@@ -644,7 +686,7 @@ export function ActionButton() {
               ) : (
                 <button {...corner("turn", "attackAll", "attackAll", "amber")}
                   disabled={actionBlocked}
-                  onClick={() => selectAllAttackers(validAttackerIds)}
+                  onClick={() => selectAllAttackers(offeredAttackerIds)}
                   className={cornerButtonClass("amber", "secondary", actionBlocked)}
                 >
                   <CornerLabel>{t("actionButton.attackWithAll")}</CornerLabel>

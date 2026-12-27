@@ -103,9 +103,18 @@ describe("activation copy", () => {
     expect(board.stillThere(state([dragon()]))).toBe(false);
   });
 
+  it.each([99, 100])("applies pressure at a true stack depth of %i", (depth) => {
+    const lower = Array.from({ length: depth - 1 }, (_, i) => entry(1000 + i));
+    present(activated(), state([dragon()], lower), state([dragon()], [...lower, entry()]));
+    expect(copies).toHaveLength(depth === 99 ? 1 : 0);
+    if (depth === 99) {
+      expect(copies[0].board.stillThere(state([dragon()], [...lower, entry(), entry(2000)]))).toBe(false);
+    }
+  });
+
   it("is still near its source a quarter of the way through its flight", () => {
     const from = { x: 0, y: 0, w: 90, h: 64, angleDeg: 0 };
-    const at = (elapsed: number) => boardFlightFrame("activation-copy", from, { ...from, x: 100 }, elapsed, ACTIVATION_COPY_MS, 0).x;
+    const at = (elapsed: number) => boardFlightFrame("activation-copy", from, { ...from, x: 100 }, elapsed, ACTIVATION_COPY_MS, 0, null).x;
     expect(at(ACTIVATION_COPY_MS / 4)).toBeLessThan(20);
     expect(at(ACTIVATION_COPY_MS)).toBe(100);
   });

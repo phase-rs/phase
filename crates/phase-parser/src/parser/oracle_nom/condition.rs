@@ -38,14 +38,15 @@ use crate::types::ability::{
     AttackedYouScope, CardTypeSetSource, CastManaObjectScope, CastManaSpentMetric,
     CommanderOwnership, Comparator, ControllerRef, CountScope, DamageChannel, DamageGroupKey,
     DamageKindFilter, EffectOutcomeSignal, FilterProp, NumberQuality, ObjectProperty, ObjectScope,
-    Parity, PlayerFilter, PlayerRelation, PlayerScope, PropertyAggregate, PtStat, PtValueScope,
-    QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition, TargetFilter,
-    ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    Parity, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtStat,
+    PtValueScope, QuantityExpr, QuantityRef, SharedQuality, SharedQualityRelation, StaticCondition,
+    TargetFilter, ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::event_kinds::PlayerActionKind;
 use crate::types::game_state_kinds::DayNight;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
@@ -747,8 +748,8 @@ fn parse_remaining_state_presence_conditions_tail(
         // Must precede `parse_card_exiled_with_source_condition` — both share
         // the "... exiled with [source]" tail, but this arm's leading "cards
         // with N or more different <quality>" noun phrase is the longer,
-        // more specific match.
-        parse_cards_distinct_quality_exiled_with_source_condition,
+        // more specific match. The arm also reads "... are revealed this way".
+        parse_cards_distinct_quality_in_pool_condition,
         // CR 400.1 + CR 401.1 + CR 402.1 + CR 404.1: existential absence over the
         // controller's hand, library, or graveyard. The bounded "cards in your"
         // grammar distinguishes it from the following linked-exile arm.
@@ -5033,15 +5034,15 @@ pub(crate) fn parse_anaphoric_player_counter_absence(
 }
 
 /// Parse "they have exactly N [or exactly M ...] cards in hand" and
-/// "they control N or more [type]" for scoped-player unless/if gates
-/// (Skullcage, Furnace Punisher class). "They" binds to
+/// "they control/own N or more [type]" for scoped-player unless/if gates
+/// (Skullcage, Furnace Punisher, Etrata, the Silencer class). "They" binds to
 /// `PlayerScope::ScopedPlayer` — the relative-player slot established by
 /// trigger `relative_player_scope` / event-player context for per-player
 /// damage and punishment riders.
 fn parse_they_scoped_player_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         parse_they_hand_size_exact_disjunction,
-        parse_they_control_count_ge,
+        parse_they_possess_count_ge,
     ))
     .parse(input)
 }
@@ -5077,9 +5078,15 @@ fn parse_they_hand_size_exact_disjunction(input: &str) -> OracleResult<'_, Stati
     Ok((rest, condition))
 }
 
-fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = terminated(
-        controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, possession) = terminated(
+        alt((
+            value(
+                PossessionAxis::Controller,
+                controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
+            ),
+            value(PossessionAxis::Owner, tag("they own")),
+        )),
         tag(" "),
     )
     .parse(input)?;
@@ -5092,7 +5099,22 @@ fn parse_they_control_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
             nom::error::ErrorKind::Fail,
         )));
     }
-    let filter = inject_controller(filter, ControllerRef::ScopedPlayer);
+    let filter = match possession {
+        PossessionAxis::Controller => inject_controller(filter, ControllerRef::ScopedPlayer),
+        // CR 108.3 + CR 109.4: a card neither on the battlefield nor on the
+        // stack has an owner but no controller. CR 108.2b: a token isn't a
+        // card. Battlefield and compound populations are declined.
+        PossessionAxis::Owner => match filter {
+            TargetFilter::Typed(_)
+                if filter
+                    .extract_in_zone()
+                    .is_some_and(|zone| zone != Zone::Battlefield) =>
+            {
+                add_owned_with_props(filter, ControllerRef::ScopedPlayer, &[FilterProp::NonToken])
+            }
+            _ => return Err(oracle_err(input)),
+        },
+    };
     let consumed = remainder.as_ptr() as usize - input.as_ptr() as usize;
     Ok((
         &input[consumed..],
@@ -5177,10 +5199,13 @@ fn parse_parent_target_controller_more_life_than_you(
 }
 
 /// Parse the compound target-referent axis shared by player-or-planeswalker
-/// effects. The sequence is deliberately ordered and fail-closed: reversing
-/// its referents changes the Oracle sentence rather than expressing a variant
-/// of the same target relation.
-fn parse_player_or_planeswalker_controller_referent(input: &str) -> OracleResult<'_, ()> {
+/// effects: a life condition (Pulse of the Forge) and an acting subject
+/// (Blightning, Rakdos's Return, Nicol Bolas, Planeswalker). The sequence is
+/// deliberately ordered and fail-closed: reversing its referents changes the
+/// Oracle sentence rather than expressing a variant of the same target relation.
+pub(crate) fn parse_player_or_planeswalker_controller_referent(
+    input: &str,
+) -> OracleResult<'_, ()> {
     let (rest, first) = parse_parent_target_referent(input)?;
     if !matches!(first, ParentTargetReferent::Player) {
         return Err(oracle_err(input));
@@ -11816,33 +11841,49 @@ fn parse_all_cards_exiled_with_source_share_quality(
 }
 
 /// CR 202.3 + CR 607.2a: Parse
-/// "cards with N or more different <quality> are exiled with [source]" →
-/// `QuantityComparison { ObjectCountDistinct[quality](ExiledBySource) >= N }`.
+/// "cards with N or more different <quality> are exiled with [source]" and
+/// "cards with at least N different <quality> are revealed this way" →
+/// `QuantityComparison { ObjectCountDistinct[quality](pool) >= N }`
+/// (CR 202.3 + CR 607.2a + CR 608.2c). The pool is `ExiledBySource` for the
+/// first and the preceding instruction's tracked set for the second.
 ///
 /// Azor's Gateway: "If cards with five or more different mana values are
 /// exiled with Azor's Gateway, ...". Structural mirror of
 /// `parse_control_count_ge_distinct_quality` (Field of the Dead / Coven's
 /// "you control N or more [type] with different [quality]"): both read a GE
 /// threshold plus a "different <quality>" suffix into the same
-/// `ObjectCountDistinct` quantity, but here the population is the source's
-/// exile-linked pool (`ExiledBySource`) rather than a `you control` filter,
+/// `ObjectCountDistinct` quantity, but here the population is a linked or
+/// tracked pool rather than a `you control` filter,
 /// and the threshold sits inside the leading "cards with N or more different
 /// quality" noun phrase instead of after "you control".
-fn parse_cards_distinct_quality_exiled_with_source_condition(
+fn parse_cards_distinct_quality_in_pool_condition(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
     let (rest, _) = tag("cards with ").parse(input)?;
     let (rest, n) = parse_ge_threshold(rest)?;
     let (rest, _) = tag("different ").parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
-    let (rest, _) = tag(" are exiled with ").parse(rest)?;
-    let (rest, _) = parse_exiled_with_source_self_ref(rest)?;
+    let (rest, filter) = alt((
+        // CR 607.2a: the pool linked to this object.
+        value(
+            TargetFilter::ExiledBySource,
+            preceded(tag(" are exiled with "), parse_exiled_with_source_self_ref),
+        ),
+        // CR 608.2c + CR 701.20a: the cards the preceding instruction revealed.
+        value(
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            tag(" are revealed this way"),
+        ),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         StaticCondition::QuantityComparison {
             lhs: QuantityExpr::Ref {
                 qty: QuantityRef::ObjectCountDistinct {
-                    filter: TargetFilter::ExiledBySource,
+                    filter,
                     qualities: vec![quality],
                 },
             },
@@ -13827,6 +13868,46 @@ pub fn parse_you_draw_this_way_condition(input: &str) -> OracleResult<'_, Abilit
     ))
 }
 
+/// CR 608.2c + CR 122.5: Parse "<threshold | no> [<kind>] counter[s] are/were
+/// moved/removed this way" (Black Panther, Wakandan King; Bounty of the Luxa).
+/// Reads the total the preceding counter move or removal published. The kind
+/// word names what that instruction handled, so it is not filtered again.
+pub fn parse_counters_moved_or_removed_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    fn counter_noun(input: &str) -> OracleResult<'_, &str> {
+        alt((tag("counters "), tag("counter "))).parse(input)
+    }
+    let (rest, (threshold, comparator)) = alt((
+        parse_count_threshold,
+        value((0, Comparator::EQ), tag("no ")),
+    ))
+    .parse(input)?;
+    let (rest, _) = alt((
+        preceded(terminated(parse_counter_type_typed, tag(" ")), counter_noun),
+        counter_noun,
+    ))
+    .parse(rest)?;
+    let (rest, _) = alt((tag("are "), tag("is "), tag("were "), tag("was "))).parse(rest)?;
+    let (rest, _) = alt((tag("moved "), tag("removed "))).parse(rest)?;
+    let (rest, _) = tag("this way").parse(rest)?;
+    Ok((
+        rest,
+        AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PreviousEffectAmount {
+                    channel: DamageChannel::Total,
+                    aggregate: AggregateFunction::Sum,
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(threshold).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
 /// CR 701.23a + CR 701.24a + CR 608.2c: Parse "you search your library this way": the guard of
 /// "search your library for …, put it into your hand. If you search your library this way,
 /// shuffle." True only when the preceding search instruction of the same chain searched the
@@ -14204,7 +14285,7 @@ mod tests {
     #[test]
     fn they_control_count_ge_marker() {
         let (rest, condition) =
-            parse_they_control_count_ge("they control three or more creatures").unwrap();
+            parse_they_possess_count_ge("they control three or more creatures").unwrap();
         assert_eq!(rest, "");
         assert_eq!(
             condition,
@@ -14226,8 +14307,54 @@ mod tests {
         );
         for declined in NOT_THEY_CONTROL {
             assert!(
-                parse_they_control_count_ge(&format!("{declined} three or more creatures"))
+                parse_they_possess_count_ge(&format!("{declined} three or more creatures"))
                     .is_err(),
+                "{declined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn they_own_count_ge() {
+        const TAIL: &str = "exiled cards with hit counters on them";
+        for (threshold, n) in [("three or more", 3), ("at least two", 2)] {
+            let text = format!("they own {threshold} {TAIL}");
+            let (rest, condition) = parse_inner_condition(&text).unwrap();
+            assert_eq!(rest, "");
+            assert_eq!(
+                condition,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCount {
+                            filter: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                                FilterProp::InZone { zone: Zone::Exile },
+                                FilterProp::Counters {
+                                    counters: CounterMatch::OfType(
+                                        crate::types::counter::parse_counter_type("hit")
+                                    ),
+                                    comparator: Comparator::GE,
+                                    count: QuantityExpr::Fixed { value: 1 },
+                                },
+                                FilterProp::Owned {
+                                    controller: ControllerRef::ScopedPlayer,
+                                },
+                                FilterProp::NonToken,
+                            ])),
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                }
+            );
+        }
+        for declined in [
+            "they own three or more creatures".to_string(),
+            "they own three or more exiled artifacts and creatures".to_string(),
+            format!("you own three or more {TAIL}"),
+            format!("that player owns three or more {TAIL}"),
+        ] {
+            assert!(
+                parse_they_possess_count_ge(&declined).is_err(),
                 "{declined:?}"
             );
         }
@@ -17399,6 +17526,53 @@ mod tests {
                 rhs: QuantityExpr::Fixed { value: 5 },
             }
         );
+    }
+
+    /// CR 202.3 + CR 608.2c + CR 701.20a: "cards with N different <quality>
+    /// are revealed this way" counts over the preceding reveal's tracked set.
+    /// "this way" is required.
+    #[test]
+    fn test_cards_with_different_quality_revealed_this_way() {
+        for (text, quality, n) in [
+            (
+                "cards with at least six different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with six or more different mana values are revealed this way",
+                SharedQuality::ManaValue,
+                6,
+            ),
+            (
+                "cards with three or more different names are revealed this way",
+                SharedQuality::Name,
+                3,
+            ),
+        ] {
+            let (rest, c) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                c,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::ObjectCountDistinct {
+                            filter: TargetFilter::TrackedSet {
+                                id: TrackedSetId(0),
+                            },
+                            qualities: vec![quality],
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: n },
+                },
+                "{text}"
+            );
+        }
+        assert!(parse_inner_condition(
+            "cards with at least six different mana values are revealed"
+        )
+        .is_err());
     }
 
     /// The plain existence check ("a card is exiled with ~") must still route

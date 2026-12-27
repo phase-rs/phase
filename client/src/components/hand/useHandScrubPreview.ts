@@ -22,7 +22,9 @@ function cardAtPoint(container: HTMLElement, x: number, y: number) {
   let closest: { card: HTMLElement; rect: DOMRect } | null = null;
   let bestDistance = Infinity;
   for (const card of container.querySelectorAll<HTMLElement>("[data-hand-card][data-object-id]")) {
-    if (card.style.visibility === "hidden") continue;
+    // A watched player's hidden card has nothing to look at, and a leaving card
+    // lies over the ones that take its place.
+    if (card.style.visibility === "hidden" || card.dataset.cardBack !== undefined || card.closest("[inert]")) continue;
     const rect = carryFaceRect(card);
     if (x < rect.left || x > rect.right
       || y < rect.top - VERTICAL_SCRUB_TOLERANCE_PX
@@ -603,5 +605,6 @@ export function useHandScrubPreview(
   return {
     handlers: { onPointerDown, onPointerMove, onPointerUp, onPointerCancel, onLostPointerCapture: onPointerCancel },
     consumeClick,
+    invalidateScrub,
   };
 }

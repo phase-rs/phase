@@ -315,4 +315,43 @@ describe("DraftPodPage host set selection", () => {
     const [config] = mocks.multiplayerState.hostDraft.mock.calls[0] as unknown as [Record<string, unknown>];
     expect(config).not.toHaveProperty("listing");
   });
+
+  it("renders the uniform set-selector hint once rather than duplicating it under the mode radios", async () => {
+    const user = userEvent.setup();
+    await openHostSetup(user);
+
+    // Uniform mode is the default alongside the Chaos radio group: the hint
+    // must appear exactly once, not both under the radios and in the callout.
+    expect(
+      screen.getAllByText(/Arrange the sets your pod drafts/),
+    ).toHaveLength(1);
+
+    // Switching to Chaos swaps to the distinct Chaos hint and detail copy.
+    await user.click(screen.getByRole("radio", { name: "Chaos Draft" }));
+    expect(screen.queryByText(/Arrange the sets your pod drafts/)).toBeNull();
+    expect(screen.getAllByText(/Choose the candidate sets\./)).toHaveLength(1);
+    expect(screen.getAllByText(/Every player receives a random set from these candidates/)).toHaveLength(1);
+  });
+
+  it("keeps the uniform set-selector hint when the Chaos radio group is hidden", async () => {
+    mocks.draftProcedure.mockResolvedValue(draftProcedureFixture({
+      pod_size: 2,
+      human_seats: 2,
+      min_pod_size: 2,
+      max_pod_size: 4,
+      allowed_pod_sizes: [2, 3, 4],
+      packs_per_player: 3,
+      cards_per_pick: 1,
+      distribution: { SharedStackPiles: { pile_count: 3 } },
+      min_deck_size: 40,
+      match_config: { match_type: "Bo1" },
+    }));
+    const user = userEvent.setup();
+    await openHostSetup(user);
+
+    expect(screen.queryByRole("radio", { name: "Chaos Draft" })).toBeNull();
+    expect(
+      screen.getAllByText(/Arrange the sets your pod drafts/),
+    ).toHaveLength(1);
+  });
 });
