@@ -1711,8 +1711,11 @@
     },
     "outsideGame": {
       "title": "Aus dem Sideboard wählen",
+      "titleRevealed": "Aus aufgedeckten Karten wählen",
       "subtitleExact": "Wähle {{count}}",
-      "subtitleUpTo": "Wähle bis zu {{count}}"
+      "subtitleUpTo": "Wähle bis zu {{count}}",
+      "subtitleDifferentNames": "Wähle {{count}} mit unterschiedlichen Namen",
+      "subtitleUpToDifferentNames": "Wähle bis zu {{count}} mit unterschiedlichen Namen"
     },
     "chooseFromZone": {
       "title": "Karten wählen",
@@ -2078,8 +2081,8 @@
     },
     "revealUntilBottom": {
       "title": "Die restlichen Karten unter die Bibliothek legen",
-      "subtitle_one": "{{count}} aufgedeckte Karte unter deine Bibliothek legen",
-      "subtitle_other": "Lege {{count}} aufgedeckte Karten in beliebiger Reihenfolge unter deine Bibliothek",
+      "subtitle_one": "{{count}} Karte unter deine Bibliothek legen",
+      "subtitle_other": "Lege {{count}} Karten in beliebiger Reihenfolge unter deine Bibliothek",
       "hint": "Ziehen zum Neuordnen · Position 1 landet oben auf diesem Stapel"
     },
     "libraryArrangement": {
@@ -3036,6 +3039,7 @@
   "outsideGame": {
     "fromExile": "Aus dem Exil",
     "fromCompanion": "Als Gefährte",
+    "fromBasicLandSupply": "Aus dem Standardland-Vorrat",
     "fromSideboard": "Aus dem Sideboard",
     "fromBoosterPack": "Aus einem {{setCode}}-Booster",
     "fromCubeBoosterPack": "Aus einem Cube-Booster"

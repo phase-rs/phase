@@ -235,6 +235,15 @@ fn effective_authority_for_player(state: &GameState, semantic_player: PlayerId) 
     }
 }
 
+/// CR 723.4 + CR 805.8: True iff another player currently controls
+/// `semantic_player`'s decisions via an active player-control effect
+/// (Mindslaver, Emrakul, Worst Fears, etc.). False during normal turns,
+/// ordinary Two-Headed Giant shared turns without turn control, and when
+/// a player controls themselves.
+pub fn is_controlled_by_another_player(state: &GameState, semantic_player: PlayerId) -> bool {
+    effective_authority_for_player(state, semantic_player) != semantic_player
+}
+
 /// The current, unfrozen controller for a semantic player. Resolve All uses
 /// this only to verify that a consent-time submitter was not rebound before
 /// materializing its shared stack-resolution session.
@@ -1127,6 +1136,63 @@ mod tests {
         assert_eq!(
             DecisionBinding::for_owner(&ready, P0).authorized_actor,
             AiDecisionContract::issue(&ready, P0).authorized_actor,
+        );
+    }
+
+    #[test]
+    fn is_controlled_by_another_player_distinguishes_normal_self_control_and_2hg() {
+        let mut solo = GameState::new(FormatConfig::standard(), 2, 42);
+        solo.active_player = P0;
+        assert!(
+            !is_controlled_by_another_player(&solo, P0),
+            "normal turn without turn control must return false"
+        );
+        assert!(!is_controlled_by_another_player(&solo, P1));
+
+        // Mindslaver: P1 controls P0's turn.
+        solo.turn_decision_controller = Some(P1);
+        assert!(
+            is_controlled_by_another_player(&solo, P0),
+            "CR 723.4: active player controlled by another player must return true"
+        );
+        assert!(
+            !is_controlled_by_another_player(&solo, P1),
+            "uncontrolled opponent must return false"
+        );
+
+        // Self-control: P0 controls their own turn.
+        solo.turn_decision_controller = Some(P0);
+        assert!(
+            !is_controlled_by_another_player(&solo, P0),
+            "self-control must return false"
+        );
+
+        // Uncontrolled Two-Headed Giant shared turn: no false positive.
+        let mut two_hg = two_hg_priority_state();
+        two_hg.active_player = P0;
+        two_hg.turn_decision_controller = None;
+        assert!(
+            !is_controlled_by_another_player(&two_hg, P0),
+            "uncontrolled 2HG shared turn must return false for P0"
+        );
+        assert!(
+            !is_controlled_by_another_player(&two_hg, P1),
+            "uncontrolled 2HG shared turn must return false for teammate P1"
+        );
+
+        // CR 805.8: Opponent P2 controls team (P0, P1)'s shared turn -> both teammates are controlled.
+        two_hg.turn_decision_controller = Some(P2);
+        assert!(
+            is_controlled_by_another_player(&two_hg, P0),
+            "CR 805.8: P0 is controlled by opponent P2"
+        );
+        assert!(
+            is_controlled_by_another_player(&two_hg, P1),
+            "CR 805.8: teammate P1 is also controlled by opponent P2 on shared turn"
+        );
+        assert!(
+            !is_controlled_by_another_player(&two_hg, P2),
+            "turn controller P2 is not controlled by another player"
         );
     }
 }

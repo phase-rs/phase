@@ -3425,7 +3425,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3495,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
@@ -5521,6 +5528,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5528,7 +5537,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
@@ -6110,6 +6118,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -13704,6 +13713,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -30467,7 +30478,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30476,6 +30487,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",

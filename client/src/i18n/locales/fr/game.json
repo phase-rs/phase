@@ -1711,8 +1711,11 @@
     },
     "outsideGame": {
       "title": "Choisir depuis la réserve",
+      "titleRevealed": "Choisir parmi les cartes révélées",
       "subtitleExact": "Choisissez {{count}}",
-      "subtitleUpTo": "Choisissez jusqu'à {{count}}"
+      "subtitleUpTo": "Choisissez jusqu'à {{count}}",
+      "subtitleDifferentNames": "Choisissez {{count}} avec des noms différents",
+      "subtitleUpToDifferentNames": "Choisissez jusqu'à {{count}} avec des noms différents"
     },
     "chooseFromZone": {
       "title": "Choisir des cartes",
@@ -2078,8 +2081,8 @@
     },
     "revealUntilBottom": {
       "title": "Mettez le reste en dessous",
-      "subtitle_one": "Mettez {{count}} carte révélée au-dessous de votre bibliothèque",
-      "subtitle_other": "Mettez {{count}} cartes révélées au-dessous de votre bibliothèque, dans l'ordre de votre choix",
+      "subtitle_one": "Mettez {{count}} carte au-dessous de votre bibliothèque",
+      "subtitle_other": "Mettez {{count}} cartes au-dessous de votre bibliothèque, dans l'ordre de votre choix",
       "hint": "Faites glisser pour réorganiser · la position 1 se retrouve au-dessus de ce tas"
     },
     "libraryArrangement": {
@@ -3036,6 +3039,7 @@
   "outsideGame": {
     "fromExile": "Depuis l'exil",
     "fromCompanion": "Depuis le compagnon",
+    "fromBasicLandSupply": "Depuis la réserve de terrains de base",
     "fromSideboard": "Depuis la réserve",
     "fromBoosterPack": "D'un booster {{setCode}}",
     "fromCubeBoosterPack": "D'un booster du cube"

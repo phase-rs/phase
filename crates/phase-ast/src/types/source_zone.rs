@@ -99,6 +99,7 @@ impl<'a> ZoneConditionNode<'a> {
             | StaticCondition::SourceIsEnchanted
             | StaticCondition::SourceIsMonstrous
             | StaticCondition::SourceIsHarnessed
+            | StaticCondition::SourceIsSolved
             | StaticCondition::SourceAttachedToCreature
             | StaticCondition::TopOfLibraryMatches { .. }
             | StaticCondition::RecipientMatchesFilter { .. }

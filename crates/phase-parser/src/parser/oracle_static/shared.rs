@@ -2496,23 +2496,92 @@ fn parse_bare_symmetric_block_conjunction_static(
     Some(vec![block_half, evasion_half])
 }
 
-/// CR 613.1f (Layer 6) + CR 105.2: a per-recipient COLOR-qualified keyword grant —
-/// "[subject] has <K0> if it's <C0>, <K1> if it's <C1>, …, and <Kn> if it's <Cn>."
-/// (Scion of Draco: "Each creature you control has vigilance if it's white, hexproof
-/// if it's blue, lifelink if it's black, first strike if it's red, and trample if
-/// it's green.").
+/// One item of a recipient-qualified grant list: what is granted, and the quality
+/// a recipient must have to get it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RecipientQualifiedGrant {
+    pub(crate) modifications: Vec<ContinuousModification>,
+    pub(crate) quality: FilterProp,
+}
+
+/// The list that follows the verb in "<subject> has|gets <G0> if <quality 0>, …,
+/// and <Gn> if <quality n>[, and so on for <keyword>, …]" (Scion of Draco: "vigilance
+/// if it's white, hexproof if it's blue, …"; Akroma, Vision of Ixidor: "+1/+1 if it
+/// has flying, +1/+1 if it has first strike, and so on for double strike, …").
 ///
-/// Each `if it's <color>` qualifies ONLY the creature its own keyword lands on, so the
-/// color folds into that branch's AFFECTED FILTER as `FilterProp::HasColor` — the same
-/// fold [`parse_continuous_subject_filter`] already applies to a color-named subject
+/// Two axes: the grant (a keyword, CR 613.1f, or a P/T modifier, CR 613.4c) and the
+/// quality (a color, CR 105.2, or a keyword). Input is lowercase; unread text is
+/// returned to the caller, which decides whether the list must be the whole clause.
+///
+/// The "and so on for" tail repeats the explicit items' grant once per named keyword,
+/// so it is read only when every explicit item grants the same thing for a keyword.
+pub(crate) fn parse_recipient_qualified_grants(
+    input: &str,
+) -> OracleResult<'_, Vec<RecipientQualifiedGrant>> {
+    let (i, mut grants) = separated_list1(
+        recipient_qualified_grant_separator,
+        parse_recipient_qualified_grant,
+    )
+    .parse(input)?;
+    let (i, repeated) = opt(preceded(
+        tag(", and so on for "),
+        separated_list1(
+            recipient_qualified_grant_separator,
+            nom_primitives::parse_keyword_presence_kind,
+        ),
+    ))
+    .parse(i)?;
+    if let Some(kinds) = repeated {
+        let shared = grants[0].modifications.clone();
+        let uniform = grants.iter().all(|grant| {
+            grant.modifications == shared
+                && matches!(grant.quality, FilterProp::HasKeywordKind { .. })
+        });
+        if !uniform {
+            return Err(nom::Err::Error(OracleError::new(
+                input,
+                nom::error::ErrorKind::Verify,
+            )));
+        }
+        grants.extend(kinds.into_iter().map(|value| RecipientQualifiedGrant {
+            modifications: shared.clone(),
+            quality: FilterProp::HasKeywordKind { value },
+        }));
+    }
+    Ok((i, grants))
+}
+
+/// One continuous definition per grant, each quality folded into its own affected
+/// filter so it qualifies only the recipient, never the whole line.
+pub(crate) fn recipient_qualified_definitions(
+    base: &TargetFilter,
+    grants: Vec<RecipientQualifiedGrant>,
+    description: &str,
+) -> Vec<StaticDefinition> {
+    grants
+        .into_iter()
+        .map(|grant| {
+            StaticDefinition::continuous()
+                .affected(add_property(base.clone(), grant.quality))
+                .modifications(grant.modifications)
+                .description(description.to_string())
+        })
+        .collect()
+}
+
+/// CR 613.1f (Layer 6) + CR 613.4c (Layer 7c) + CR 105.2: the static form of a
+/// recipient-qualified grant list, "[subject] has <K0> if it's <C0>, …".
+///
+/// Each qualifier folds into that branch's AFFECTED FILTER — the same fold
+/// [`parse_continuous_subject_filter`] already applies to a color-named subject
 /// ("White creatures you control") — and never becomes a `StaticCondition`, which
-/// would gate every listed keyword on one shared board check. One `StaticDefinition`
+/// would gate every listed grant on one shared board check. One `StaticDefinition`
 /// per listed pair, mirroring the per-keyword expansion
 /// [`parse_keyword_grant_from_exiled_object_static`] emits for the Rayami class.
 ///
 /// Declines (returns `None`) unless the predicate is ENTIRELY such a list, so a plain
 /// keyword grant ("Creatures you control have flying") is left to its own path.
-fn parse_color_conditional_keyword_grants(text: &str) -> Option<Vec<StaticDefinition>> {
+fn parse_recipient_qualified_grant_static(text: &str) -> Option<Vec<StaticDefinition>> {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
     let (subject_tp, predicate_tp) = tp
@@ -2520,37 +2589,16 @@ fn parse_color_conditional_keyword_grants(text: &str) -> Option<Vec<StaticDefini
         .or_else(|| tp.split_around(" have "))?;
     let base = parse_continuous_subject_filter(subject_tp.original.trim())?;
     let predicate = predicate_tp.lower.trim().trim_end_matches('.').trim();
-    let (rest, grants) = parse_color_conditional_keyword_list(predicate).ok()?;
+    let (rest, grants) = parse_recipient_qualified_grants(predicate).ok()?;
     if !rest.trim().is_empty() {
         return None;
     }
-    Some(
-        grants
-            .into_iter()
-            .map(|(keyword, color)| {
-                StaticDefinition::continuous()
-                    .affected(add_property(base.clone(), FilterProp::HasColor { color }))
-                    .modifications(vec![ContinuousModification::AddKeyword { keyword }])
-                    .description(text.to_string())
-            })
-            .collect(),
-    )
+    Some(recipient_qualified_definitions(&base, grants, text))
 }
 
-/// The `"<keyword> if it's <color>"` enumeration, one or more items joined by the
-/// ordinary list connectors. Ordered longest-first so an Oxford `", and "` wins over a
-/// bare `", "` and never leaves a dangling comma on an item.
-fn parse_color_conditional_keyword_list(
-    input: &str,
-) -> OracleResult<'_, Vec<(Keyword, ManaColor)>> {
-    separated_list1(
-        color_conditional_keyword_separator,
-        parse_color_conditional_keyword_grant,
-    )
-    .parse(input)
-}
-
-fn color_conditional_keyword_separator(input: &str) -> OracleResult<'_, ()> {
+/// List connectors. Ordered longest-first so an Oxford `", and "` wins over a bare
+/// `", "` and never leaves a dangling comma on an item.
+fn recipient_qualified_grant_separator(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
@@ -2562,17 +2610,52 @@ fn color_conditional_keyword_separator(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
-/// One `<keyword> if it's <color>` pair. The keyword is read by the shared
-/// `parse_keyword_name` atom (so every keyword the engine knows is accepted) and the
-/// color by the shared `parse_color` atom — no bespoke vocabulary here.
-fn parse_color_conditional_keyword_grant(input: &str) -> OracleResult<'_, (Keyword, ManaColor)> {
-    let (i, name) = nom_primitives::parse_keyword_name(input)?;
-    let keyword: Keyword = name
-        .parse()
-        .map_err(|_| nom::Err::Error(OracleError::new(input, nom::error::ErrorKind::Tag)))?;
-    let (i, _) = alt((tag(" if it's "), tag(" if it\u{2019}s "))).parse(i)?;
-    let (i, color) = nom_primitives::parse_color(i)?;
-    Ok((i, (keyword, color)))
+/// One `<grant> if it's <color>` / `<grant> if it has <keyword>` pair, built from the
+/// shared P/T, keyword and color atoms — no bespoke vocabulary here.
+fn parse_recipient_qualified_grant(input: &str) -> OracleResult<'_, RecipientQualifiedGrant> {
+    let (i, modifications) = alt((
+        map(nom_primitives::parse_pt_modifier, |(power, toughness)| {
+            vec![
+                ContinuousModification::AddPower { value: power },
+                ContinuousModification::AddToughness { value: toughness },
+            ]
+        }),
+        map_opt(nom_primitives::parse_keyword_name, |name: &str| {
+            let Ok(keyword) = name.parse::<Keyword>();
+            match keyword {
+                Keyword::Unknown(_) => None,
+                keyword => Some(vec![ContinuousModification::AddKeyword { keyword }]),
+            }
+        }),
+    ))
+    .parse(input)?;
+    let (i, quality) = alt((
+        map(
+            preceded(
+                alt((
+                    tag::<_, _, OracleError<'_>>(" if it's "),
+                    tag(" if it\u{2019}s "),
+                )),
+                nom_primitives::parse_color,
+            ),
+            |color| FilterProp::HasColor { color },
+        ),
+        map(
+            preceded(
+                tag(" if it has "),
+                nom_primitives::parse_keyword_presence_kind,
+            ),
+            |value| FilterProp::HasKeywordKind { value },
+        ),
+    ))
+    .parse(i)?;
+    Ok((
+        i,
+        RecipientQualifiedGrant {
+            modifications,
+            quality,
+        },
+    ))
 }
 
 /// CR 104.2b + CR 104.3e + CR 810.8a: Compound player-scope game-outcome lock —
@@ -3044,13 +3127,13 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // CR 613.1f + CR 105.2 (Scion of Draco): "<subject> has <K0> if it's <C0>, …, and
-    // <Kn> if it's <Cn>." — the COLOR-qualified sibling of the exiled-object grant
-    // above: one independent grant per listed pair, each color folded into its own
+    // CR 613.1f + CR 613.4c + CR 105.2 (Scion of Draco): "<subject> has <K0> if it's
+    // <C0>, …, and <Kn> if it's <Cn>." — the recipient-qualified sibling of the exiled-object grant
+    // above: one independent grant per listed pair, each quality folded into its own
     // branch's affected filter. Must precede the single-sentence pipeline, which reads
     // only the first keyword and drops the "if it's <color>" qualifier — the observed
     // bug (the whole static vanished, so the card did nothing).
-    if let Some(defs) = parse_color_conditional_keyword_grants(&stripped) {
+    if let Some(defs) = parse_recipient_qualified_grant_static(&stripped) {
         return defs;
     }
 
