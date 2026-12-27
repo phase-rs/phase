@@ -5,6 +5,7 @@
 //! to support "for each [X]" patterns on Draw, DealDamage, GainLife, LoseLife, Mill.
 
 use crate::game::object_reads::Reader;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::game::arithmetic::{
@@ -8149,6 +8150,15 @@ fn resolve_ref_exact(
             .as_ref()
             .filter(|_| ctx.entering.is_none())
             .map(|source| usize_to_i32_saturating(source.source_read(state).kickers_paid().len()))
+            // CR 601.2b + CR 702.33d: the resolving spell's own announcement,
+            // which precedes the object stamp while targets are declared.
+            .or_else(|| {
+                ability
+                    .filter(|_| ctx.entering.is_none())
+                    .map(|ability| ability.context.kickers_paid.len())
+                    .filter(|&kicks| kicks > 0)
+                    .map(usize_to_i32_saturating)
+            })
             .or_else(|| {
                 state
                     .objects
@@ -10174,6 +10184,41 @@ where
     )
 }
 
+/// CR 208.2a + CR 604.3: a characteristic-defining ability works in every zone, but the
+/// layer system does not write to hidden zones. Returns a card in hand with its defined
+/// power and toughness applied; any other object is returned as it is.
+pub(crate) fn hand_card_with_defined_pt<'a>(
+    state: &GameState,
+    obj: &'a GameObject,
+) -> Cow<'a, GameObject> {
+    let mut view = Cow::Borrowed(obj);
+    if obj.zone != Zone::Hand {
+        return view;
+    }
+    for definition in crate::game::functioning_abilities::active_static_definitions(state, obj)
+        .filter(|definition| definition.characteristic_defining)
+    {
+        for modification in &definition.modifications {
+            match modification {
+                ContinuousModification::SetDynamicPower { value } => {
+                    let power = resolve_quantity(state, value, obj.controller, obj.id);
+                    let card = view.to_mut();
+                    card.set_power(Some(power));
+                    card.set_layer_base_power(Some(power));
+                }
+                ContinuousModification::SetDynamicToughness { value } => {
+                    let toughness = resolve_quantity(state, value, obj.controller, obj.id);
+                    let card = view.to_mut();
+                    card.set_toughness(Some(toughness));
+                    card.set_layer_base_toughness(Some(toughness));
+                }
+                _ => {}
+            }
+        }
+    }
+    view
+}
+
 fn resolve_object_pt<F, G>(
     state: &GameState,
     scope: ObjectScope,
@@ -10388,6 +10433,17 @@ where
                         },
                     )
                     .or_else(|| lki_extract(&snapshot.lki))
+                } else if snapshot.resolution_read_zone == Some(Zone::Hand)
+                    && snapshot.is_current(state)
+                {
+                    // CR 608.2h + CR 208.2a: a revealed card still in hand is
+                    // read live, its characteristic-defining P/T included.
+                    state
+                        .objects
+                        .get(&snapshot.object_id)
+                        .filter(|obj| obj.zone == Zone::Hand)
+                        .and_then(|obj| obj_extract(hand_card_with_defined_pt(state, obj).as_ref()))
+                        .or_else(|| lki_extract(&snapshot.lki))
                 } else {
                     lki_extract(&snapshot.lki)
                 }
@@ -18104,6 +18160,35 @@ mod tests {
             qty: QuantityRef::KickerCount,
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), obj_id), 3);
+    }
+
+    /// CR 601.2b: the announcement is read before the object stamp.
+    #[test]
+    fn kicker_count_prefers_the_abilitys_own_announcement() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1000),
+            PlayerId(0),
+            "Multikicked".to_string(),
+            Zone::Stack,
+        );
+        state.objects.get_mut(&obj_id).unwrap().kickers_paid = vec![KickerVariant::First];
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::KickerCount,
+        };
+        let mut ability = ResolvedAbility::new(
+            crate::types::ability::Effect::TargetOnly {
+                target: crate::types::ability::TargetFilter::Any,
+            },
+            vec![],
+            obj_id,
+            PlayerId(0),
+        );
+        // An empty announcement falls back to the object.
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 1);
+        ability.context.kickers_paid = vec![KickerVariant::First; 2];
+        assert_eq!(resolve_quantity_with_targets(&state, &expr, &ability), 2);
     }
 
     #[test]
