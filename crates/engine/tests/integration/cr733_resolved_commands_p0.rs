@@ -342,6 +342,17 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::layers::evaluate_layers",
             "derivability": "Every full layer pass replaces the set from the static effects that started in that pass; incremental passes never write it, and it is never serialized, so no command carries it."
         }));
+    // The compressed P0 snapshot predates the memo of announced X ranges
+    // (`exile_window_memo`), a serde-skipped cache.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "exile_window_memo",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::casting_costs::graveyard_exile_x_range_once",
+            "derivability": "Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -358,6 +369,20 @@ fn authority_matrix() -> Value {
             "classification": "derived",
             "rebuild_entry": "crate::game::combat::build_declare_attackers_waiting_for_cached",
             "derivability": "Pure derived cache of the unstaged attacker-target support for the live DeclareAttackers prompt. Never serialized, cleared by any non-DeclareAttackers/SetAutoPass action, departure, refresh, tax decline, empty attackers, or combat commit, and recomputed on demand."
+        }));
+    // The compressed P0 snapshot predates the canonical multi-face pairs for
+    // outside-the-game pools. `rehydrate_game_from_card_db` rebuilds this
+    // serde-skipped cache from the card database; payment shadows copy it from
+    // the live state, the repetition comparison includes it, and the manual
+    // `GameState` equality ignores it.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "outside_game_back_faces",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
+            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b) from the card database."
         }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived

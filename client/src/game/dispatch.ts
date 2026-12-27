@@ -1006,7 +1006,7 @@ async function runAction(
         onMarked?.(prompt);
       }
       await director.play({
-        steps: timed, snapshotSeq: snapshot.seq, state: newState,
+        steps: timed, snapshotSeq: snapshot.seq, state: newState, events,
         legalActionsByObject: snapshot.legalResult.legalActionsByObject,
       });
     }
@@ -1904,7 +1904,7 @@ async function processRemoteUpdateInner(
   const clears = targetsIllegalClearCount();
   if (timed.length > 0) {
     await director.play({
-      steps: timed, snapshotSeq: snapshot.seq, state, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
+      steps: timed, snapshotSeq: snapshot.seq, state, events, legalActionsByObject: snapshot.legalResult.legalActionsByObject,
     });
   }
   if (reports.length > 0 && isCurrentDispatchGeneration(generation)

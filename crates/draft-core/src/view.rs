@@ -1150,6 +1150,11 @@ pub struct DraftPlayerView {
     pub tournament_format: TournamentFormat,
     /// Pod policy from config.
     pub pod_policy: PodPolicy,
+    /// Effective pick-clock classification when known to the authority
+    /// publishing the view. Absent (`None`) when omitted by an older peer or
+    /// when a legacy-barrier core session does not own an external host timer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick_clock: Option<PickClockClassification>,
     /// What the session does once every seat has submitted a deck: an
     /// in-session tournament, or completion with play arranged outside it
     /// (CR 903.13a: Commander Draft). Published for the same reason as
@@ -1355,21 +1360,42 @@ fn source_view_for_spectator(session: &DraftSession) -> DraftSourceView {
     }
 }
 
+/// View-safe source metadata for a pre-start lobby (`DraftStatus::Lobby`),
+/// applying the same Chaos assignment redaction as [`filter_for_player`].
+pub fn lobby_source_view(source: &DraftSource) -> DraftSourceView {
+    match source {
+        DraftSource::Set { layout } => DraftSourceView::Set {
+            layout: set_source_view_for_player(layout, DraftStatus::Lobby, 0, 0, None),
+        },
+        DraftSource::Cube { id, name } => DraftSourceView::Cube {
+            id: id.clone(),
+            name: name.clone(),
+        },
+    }
+}
+
 /// Legacy progress metadata that remains safe for every viewer.
 ///
-/// Uniform drafts expose their round sequence as before. Chaos intentionally
-/// returns no sequence: callers must use `DraftSourceView`'s scoped values
-/// instead of accidentally treating seat zero's schedule as public.
-fn visible_pack_set_codes(session: &DraftSession) -> Vec<String> {
-    match &session.config.source {
+/// Uniform drafts expose their round sequence by expanding via
+/// [`DraftSource::set_code_for_pack`], cubes repeat their cube id, and Chaos
+/// intentionally returns no sequence so callers use `DraftSourceView`'s scoped
+/// values instead of treating seat zero's schedule as public.
+pub fn visible_pack_set_codes_for_source(source: &DraftSource, pack_count: u8) -> Vec<String> {
+    match source {
         DraftSource::Set {
             layout: SetLayout::UniformByRound { .. },
         }
-        | DraftSource::Cube { .. } => session.pack_set_code_sequence(),
+        | DraftSource::Cube { .. } => (0..pack_count)
+            .map(|pack| source.set_code_for_pack(pack))
+            .collect(),
         DraftSource::Set {
             layout: SetLayout::Chaos { .. },
         } => Vec::new(),
     }
+}
+
+fn visible_pack_set_codes(session: &DraftSession) -> Vec<String> {
+    visible_pack_set_codes_for_source(&session.config.source, session.config.pack_count)
 }
 
 fn visible_chaos_concessions(session: &DraftSession) -> bool {
@@ -1939,6 +1965,20 @@ pub fn filter_for_player(session: &DraftSession, seat_index: u8) -> DraftPlayerV
         next_pairing_round: session.next_pairing_round(),
         tournament_format: session.config.tournament_format,
         pod_policy: session.config.pod_policy,
+        pick_clock: match distribution {
+            PackDistribution::AllAtOnce => Some(PickClockClassification::Inapplicable),
+            PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => {
+                match session.config.flow {
+                    DraftFlow::FifoAsync => {
+                        Some(PickClockClassification::from_distribution_and_policy(
+                            distribution,
+                            session.config.clock_policy.pick,
+                        ))
+                    }
+                    DraftFlow::LegacyBarrier => None,
+                }
+            }
+        },
         post_draft_play: session.kind.procedure().post_draft_play,
         deck_submission_open: session.deck_submission_open(),
         pairings,
@@ -5918,6 +5958,132 @@ mod tests {
             .collect();
         assert_eq!(statuses, vec![PickStatus::Pending; 4]);
         assert!(!statuses.contains(&PickStatus::Waiting));
+    }
+
+    #[test]
+    fn pick_clock_classification_covers_all_distributions_and_policies() {
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Traditional, PodPolicy::Competitive),
+            PickClockClassification::Timed
+        );
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Traditional, PodPolicy::Casual),
+            PickClockClassification::Untimed
+        );
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Winston, PodPolicy::Competitive),
+            PickClockClassification::Timed
+        );
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Winston, PodPolicy::Casual),
+            PickClockClassification::Untimed
+        );
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Sealed, PodPolicy::Competitive),
+            PickClockClassification::Inapplicable
+        );
+        assert_eq!(
+            PickClockClassification::for_p2p(DraftKind::Sealed, PodPolicy::Casual),
+            PickClockClassification::Inapplicable
+        );
+        assert_eq!(
+            PickClockClassification::from_distribution_and_policy(
+                PackDistribution::PickAndPass,
+                PickClockPolicy::Fixed {
+                    duration_ms: 75_000
+                }
+            ),
+            PickClockClassification::Timed
+        );
+        assert_eq!(
+            PickClockClassification::from_distribution_and_policy(
+                PackDistribution::PickAndPass,
+                PickClockPolicy::Off
+            ),
+            PickClockClassification::Untimed
+        );
+    }
+
+    #[test]
+    fn filter_for_player_publishes_pick_clock_for_fifo_and_sealed_and_omits_legacy_pick_phase() {
+        // Legacy PickAndPass: reducer does not own an external timer -> None.
+        let (legacy, _) = test_session(4);
+        assert_eq!(filter_for_player(&legacy, 0).pick_clock, None);
+
+        // Sealed (AllAtOnce): always Inapplicable.
+        let (mut sealed, _) = test_session(4);
+        sealed.kind = DraftKind::Sealed;
+        sealed.config.kind = DraftKind::Sealed;
+        assert_eq!(
+            filter_for_player(&sealed, 0).pick_clock,
+            Some(PickClockClassification::Inapplicable)
+        );
+
+        // FIFO timed (Fixed) vs untimed (Off).
+        let (mut fifo_timed, _) = test_session(4);
+        fifo_timed.config.flow = DraftFlow::FifoAsync;
+        fifo_timed.config.clock_policy = DraftClockPolicy::native(Some(60), 0).unwrap();
+        assert_eq!(
+            filter_for_player(&fifo_timed, 0).pick_clock,
+            Some(PickClockClassification::Timed)
+        );
+
+        let (mut fifo_untimed, _) = test_session(4);
+        fifo_untimed.config.flow = DraftFlow::FifoAsync;
+        fifo_untimed.config.clock_policy = DraftClockPolicy::native(Some(0), 0).unwrap();
+        assert_eq!(
+            filter_for_player(&fifo_untimed, 0).pick_clock,
+            Some(PickClockClassification::Untimed)
+        );
+    }
+
+    #[test]
+    fn lobby_source_view_and_visible_pack_set_codes_redact_chaos_and_expand_uniform() {
+        let uniform = DraftSource::Set {
+            layout: SetLayout::UniformByRound {
+                codes: vec!["ISD".to_string(), "DKA".to_string()],
+            },
+        };
+        assert_eq!(
+            lobby_source_view(&uniform),
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["ISD".to_string(), "DKA".to_string()],
+                },
+            }
+        );
+        assert_eq!(
+            visible_pack_set_codes_for_source(&uniform, 3),
+            vec!["ISD", "DKA", "DKA"]
+        );
+
+        let chaos = DraftSource::Set {
+            layout: SetLayout::Chaos {
+                candidate_codes: vec!["CMR".to_string(), "CLB".to_string()],
+                assignments: vec![vec!["CMR".to_string(); 3]],
+            },
+        };
+        assert_eq!(
+            lobby_source_view(&chaos),
+            DraftSourceView::Set {
+                layout: SetLayoutView::Chaos {
+                    candidate_codes: vec!["CMR".to_string(), "CLB".to_string()],
+                    current_pack_code: None,
+                    completed_own_pack_codes: None,
+                    actual_set_codes: None,
+                },
+            }
+        );
+        assert!(visible_pack_set_codes_for_source(&chaos, 3).is_empty());
+
+        let cube = DraftSource::Cube {
+            id: "custom-cube".to_string(),
+            name: "Vintage Cube".to_string(),
+        };
+        assert_eq!(
+            visible_pack_set_codes_for_source(&cube, 4),
+            vec!["custom-cube"; 4]
+        );
     }
 
     #[test]

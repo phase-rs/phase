@@ -1162,6 +1162,22 @@ impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
     }
 }
 
+/// CR 119.3 + CR 603.2c: position among this player's gains or losses this turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeChangePosition {
+    #[default]
+    Unreported,
+    First,
+    Later,
+}
+
+impl LifeChangePosition {
+    /// Older events and zero changes have no position.
+    fn is_unreported(&self) -> bool {
+        *self == Self::Unreported
+    }
+}
+
 /// A life total reported alongside the change that produced it, for display.
 ///
 /// Outside `RenderingStrict` its `PartialEq` is always true, which is what makes it safe to carry
@@ -1661,6 +1677,8 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        #[serde(default, skip_serializing_if = "LifeChangePosition::is_unreported")]
+        position: LifeChangePosition,
         /// CR 119.3: the life gained (positive) or lost (negative). The rules
         /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
@@ -2294,6 +2312,12 @@ pub enum GameEvent {
     Unattached {
         attachment_id: ObjectId,
         old_target: TargetRef,
+        /// CR 400.7: the incarnation of the object `old_target` when the
+        /// attachment came off it, so "that permanent" never names a later
+        /// object at the same id (Captain's Hook). `None` for a player and on
+        /// legacy events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_target_incarnation: Option<u64>,
     },
     /// CR 109.5 + CR 116.2c: the player meant by "you" took the special action
     /// of paying the printed termination cost, ending the effect. CR 116.1: the
@@ -3182,6 +3206,25 @@ impl GameEvent {
                     crate::game::ledger::spell_cast_record_at(state, occurrence, spell.id)
                 })
                 .map_or_else(Vec::new, |record| record.linked_exile.clone()),
+        }
+    }
+
+    /// CR 701.3d + CR 400.7: an `Unattached` event for an attachment that came
+    /// off a host which has not moved, stamped with the host's incarnation now.
+    /// A host that is leaving passes its pre-move incarnation instead.
+    pub(crate) fn unattached(
+        state: &super::game_state::GameState,
+        attachment_id: ObjectId,
+        old_target: TargetRef,
+    ) -> Self {
+        let old_target_incarnation = match &old_target {
+            TargetRef::Object(host) => state.objects.get(host).map(|obj| obj.incarnation),
+            TargetRef::Player(_) => None,
+        };
+        GameEvent::Unattached {
+            attachment_id,
+            old_target,
+            old_target_incarnation,
         }
     }
 
@@ -4146,6 +4189,7 @@ mod damage_result_source_tests {
     #[test]
     fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
         let loss = |amount, source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount,
             new_total: Default::default(),
@@ -4165,6 +4209,7 @@ mod damage_result_source_tests {
     #[test]
     fn an_unnamed_life_change_omits_the_damage_source_key_and_a_named_gain_round_trips() {
         let gain = |source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 2,
             new_total: Default::default(),
