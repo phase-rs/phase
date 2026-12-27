@@ -116,7 +116,9 @@ export interface AnimationStep {
   duration: number;
 }
 
-export type PositionSnapshot = Map<number, DOMRect>;
+export interface PositionSnapshot extends Map<number, DOMRect> {
+  piles: Map<string, CardPose>;
+}
 
 /** Combat pacing defaults (normal speed). */
 export const COMBAT_ENGAGEMENT_DURATION_MS = 900;

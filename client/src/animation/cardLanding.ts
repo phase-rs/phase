@@ -26,6 +26,7 @@ export function rememberCardLanding(
   id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
   arrive: Landing["arrive"], onDropped?: () => void,
   fallbackSurface?: () => HTMLElement | null,
+  batchSize = 1,
 ): boolean {
   const prior = landings.get(id);
   if (prior && (prior.generation > generation || (prior.generation === generation && prior.seq > seq))) return false;
@@ -44,14 +45,12 @@ export function rememberCardLanding(
   const unsubscribe = useGameStore.subscribe((game) => {
     if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
-      const committedAtMs = performance.now();
-      landing.staggerStartMs = committedAtMs;
+      // Own tiles and group fallbacks share the same launch window.
+      landing.staggerStartMs = performance.now() + (batchSize > 1 ? LANDING_FALLBACK_MS : 0);
       // A grouped or offscreen seat may never mount this object.
       timeout = setTimeout(() => {
         const surface = fallbackSurface?.();
         if (!surface) return cancel();
-        // The fallback wait precedes the batch, not each card's slot delay.
-        landing.staggerStartMs = committedAtMs + LANDING_FALLBACK_MS;
         takeCardLanding(id, landing.incarnation, generation, seq, surface);
       }, LANDING_FALLBACK_MS);
     }

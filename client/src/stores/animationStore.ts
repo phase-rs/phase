@@ -263,7 +263,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   setPace: (pace) => set({ pace }),
 
   captureSnapshot: () => {
-    const snapshot: PositionSnapshot = new Map();
+    const snapshot: PositionSnapshot = Object.assign(new Map<number, DOMRect>(), { piles: new Map() });
     const elements = document.querySelectorAll("[data-object-id]");
     for (const el of elements) {
       const id = Number(el.getAttribute("data-object-id"));

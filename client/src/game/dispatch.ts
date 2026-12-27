@@ -9,6 +9,7 @@ import { clearAutomaticPassHolds, isAutomaticPassHeld } from "./automaticPassHol
 import { reportStructuredActionRejection } from "./actionRejectionReporter";
 import { attemptOwnedStateRehydrate, attemptStateRehydrate, handleOwnedLocalEngineFailure, isEnginePanic, notifyEngineLost, routePanic } from "./engineRecovery";
 import { normalizeEvents } from "../animation/eventNormalizer";
+import { capturePositionSnapshot } from "../components/animation/cardVfx/cardAnchors";
 import { startRegenerationRings, type RegenerationRingTarget } from "../animation/regenerationRings";
 import { splitTrailingReports } from "../animation/choreography/targetsIllegal";
 import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } from "../animation/announcedEvents";
@@ -102,7 +103,7 @@ function flashTurnBanner(state: GameState, { player_id, turn_number }: Extract<G
 /**
  * Module-level position snapshot for AnimationOverlay position lookups.
  */
-export let currentSnapshot = useAnimationStore.getState().captureSnapshot();
+export let currentSnapshot = capturePositionSnapshot();
 
 /**
  * Why a dispatch did not supply the snapshot that was committed. Each cause is
@@ -895,7 +896,7 @@ async function runAction(
   }
 
   // 1. Capture snapshot before WASM call
-  const snapshot = useAnimationStore.getState().captureSnapshot();
+  const snapshot = capturePositionSnapshot();
   currentSnapshot = snapshot;
   const prompt = useGameStore.getState().waitingFor;
 
@@ -977,6 +978,7 @@ async function runAction(
           // `gameState` was read before the action was submitted: this is the pre-event state.
           preEventState: gameState,
           postEventState: newState,
+          positions: snapshot,
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
@@ -1865,7 +1867,7 @@ async function processRemoteUpdateInner(
   const skipAnimation = isDocumentHidden() || queued?.hiddenAtArrival || queued?.merged || stale || animatedBatches.has(events);
 
   // 1. Capture positions before updating state (for lookups during animation)
-  currentSnapshot = useAnimationStore.getState().captureSnapshot();
+  currentSnapshot = capturePositionSnapshot();
 
   // 2. A coalesced batch retains events in arrival order even when it keeps a
   // newer snapshot. Announce the turn that belongs to that snapshot.
@@ -1888,6 +1890,7 @@ async function processRemoteUpdateInner(
         announcementState: state,
         preEventState,
         postEventState: state,
+        positions: currentSnapshot,
         skipDrawMotion: skipsDrawMotion(),
         skipBoardMotion: skipsDrawMotion(),
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",

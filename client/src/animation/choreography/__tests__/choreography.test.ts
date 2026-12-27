@@ -9,6 +9,7 @@ import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
 import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxSpecs.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
+import { capturePositionSnapshot } from "../../../components/animation/cardVfx/cardAnchors.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
@@ -1523,6 +1524,9 @@ it("bursts on the life total itself when no card flies to it", () => {
 });
 
 describe("commit-owned spell landing", () => {
+  const positionsFor = (preEventState: GameState, postEventState: GameState) =>
+    ({ preEventState, postEventState, positions: capturePositionSnapshot() });
+
   it.each(["Graveyard", "Exile", "Library"] as const)("keeps the ordinary %s presentation for an unstamped arrival", (from) => {
     const before = boardObject(X, from);
     const pre = gameState(before);
@@ -1530,7 +1534,7 @@ describe("commit-owned spell landing", () => {
     seed(pre, post);
     releasedElement().setAttribute(`data-${from.toLowerCase()}-pile`, "0");
     const [step] = normalizeEvents([{ type: "ZoneChanged", data: { object_id: X, from, to: "Battlefield" } }],
-      { preEventState: pre, postEventState: post });
+      positionsFor(pre, post));
     const [effect] = step.effects;
     expect(effect.pileArrival).toBeUndefined();
     const { calls, specs } = run(effect, "decline");
@@ -1546,7 +1550,7 @@ describe("commit-owned spell landing", () => {
     const event = { type: "ZoneChanged", data: {
       object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
     expect(step.duration).toBe(400);
     const { calls, specs } = run(step.effects[0], "decline");
     const face = visible ? { cardName: "Llanowar Elves" } : null;
@@ -1563,7 +1567,7 @@ describe("commit-owned spell landing", () => {
     { from: "Graveyard", anchor: "data-graveyard-pile", key: "0", visible: true },
     { from: "Exile", anchor: "data-exile-pile", key: "0", visible: true },
     { from: "Command", anchor: "data-command-card", key: String(X), visible: true },
-  ] as const)("flies from $from only after the matching commit (visible: $visible)", ({ from, anchor, key, visible }) => {
+  ] as const)("flies from $from captured before normalization only after the matching commit (visible: $visible)", ({ from, anchor, key, visible }) => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
@@ -1583,10 +1587,13 @@ describe("commit-owned spell landing", () => {
     pile.setAttribute(anchor, key);
     // No standalone card surface (a buried graveyard card or searched library card).
     if (from === "Graveyard") pile.dataset.groupedIds = String(Y);
+    const captured = positionsFor(pre, post);
+    if (from === "Exile") pile.remove();
+    if (from === "Graveyard") pile.getBoundingClientRect = () => new DOMRect(220, 100, 80, 112);
     const event = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], captured);
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     const layer = layerFor("accept");
     const calls: string[] = [];
@@ -1600,8 +1607,6 @@ describe("commit-owned spell landing", () => {
     expect(calls).toEqual([]);
     expect(layer.specs).toEqual([]);
     expect(spawnCastArc).not.toHaveBeenCalled();
-    if (from === "Exile") pile.remove();
-    if (from === "Graveyard") pile.getBoundingClientRect = () => new DOMRect(220, 100, 80, 112);
     const surface = document.createElement("div");
     surface.dataset.permanentCard = String(X);
     onTestFinished(() => surface.remove());
@@ -1636,7 +1641,7 @@ describe("commit-owned spell landing", () => {
     const event = { type: "ZoneChanged", data: {
       object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
     expect(step.effects[0].pileArrival).toBeDefined();
     if (reason === "innerWidth" || reason === "innerHeight") vi.stubGlobal(reason, window[reason] + 100);
     if (reason === "opponent switch") setFocusedOpponent(2);
@@ -1676,7 +1681,7 @@ describe("commit-owned spell landing", () => {
       const event = { type: "ZoneChanged", data: {
         object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
       } } as const;
-      const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+      const [step] = normalizeEvents([event], positionsFor(pre, post));
       const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
       presentEffect(step.effects[0], {
         stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
@@ -1739,7 +1744,7 @@ describe("commit-owned spell landing", () => {
     const events: GameEvent[] = departure
       ? [departure, { type: "PhaseChanged", data: { phase: "PostCombatMain" } }, event]
       : [event];
-    const effect = normalizeEvents(events, { preEventState: pre, postEventState: post })
+    const effect = normalizeEvents(events, positionsFor(pre, post))
       .flatMap(({ effects }) => effects).find((effect) => effect.event === event)!;
     expect(effect.duration).toBe(400);
     const { calls, specs } = run(effect, "decline");
@@ -1747,7 +1752,8 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
-  it.each([1, 2])("staggers three returns to one group after the fallback wait (pace: %s)", (pace) => {
+  it.each([[1, false], [2, false], [1, true], [2, true]] as const)(
+    "launches grouped returns in slot order after the fallback wait (pace: %s, individually mounted middle tile: %s)", (pace, mixed) => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const ids = [40, 41, 42];
@@ -1758,11 +1764,11 @@ describe("commit-owned spell landing", () => {
     pile.dataset.exilePile = "0";
     const group = releasedElement();
     group.dataset.creaturePileLauncher = "";
-    group.dataset.groupedIds = ids.join(" ");
+    group.dataset.groupedIds = (mixed ? [40, 42] : ids).join(" ");
     const events = ids.map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
       object_id, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } }));
-    const [{ effects: stepEffects }] = normalizeEvents(events, { preEventState: pre, postEventState: post });
+    const [{ effects: stepEffects }] = normalizeEvents(events, positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     for (const effect of stepEffects) presentEffect(effect, {
       stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion: false,
@@ -1774,10 +1780,16 @@ describe("commit-owned spell landing", () => {
     useGameStore.getState().commitEngineSnapshot({
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: events });
+    if (mixed) {
+      const tile = releasedElement();
+      tile.dataset.permanentCard = "41";
+      takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, tile);
+    }
     vi.advanceTimersByTime(159);
-    expect(spawnCastArc).not.toHaveBeenCalled();
+    expect(spawnCastArc).toHaveBeenCalledTimes(mixed ? 1 : 0);
     vi.advanceTimersByTime(1);
-    expect(spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing?.leaveAtMs]))
+    const launches = spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing!.leaveAtMs]);
+    expect(launches.sort((a, b) => a[1] - b[1]))
       .toEqual(ids.map((id, index) => [id, committedAt + 160 + index * FLIGHT_STAGGER_MS * pace]));
   });
 
@@ -1793,7 +1805,7 @@ describe("commit-owned spell landing", () => {
       { type: "ZoneChanged", data: { object_id, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 } } },
       { type: "CounterAdded", data: { object_id, counter_type: "+1/+1", count: 1 } },
     ]);
-    const steps = normalizeEvents(events, { preEventState: pre, postEventState: post });
+    const steps = normalizeEvents(events, positionsFor(pre, post));
     const returns = steps.flatMap(({ effects }) => effects.filter(({ event }) => event.type === "ZoneChanged"));
     expect(returns.slice(0, 12)).toMatchObject(cards.slice(0, 12).map(({ id }, index) => ({
       event: { data: { object_id: id } }, pileArrival: { index, size: 12 }, duration: 0,
@@ -1824,8 +1836,8 @@ describe("commit-owned spell landing", () => {
       takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     }
     const launches = spawnCastArc.mock.calls.map(([, , , board]) => board.timing?.leaveAtMs);
-    expect(launches[0]).toBe(committedAt);
-    expect(launches[1]).toBeGreaterThan(committedAt);
+    expect(launches[0]).toBe(committedAt + 160);
+    expect(launches[1]).toBeGreaterThan(committedAt + 160);
   });
 
   it("shares twelve board flights across all three piles and keeps the ordinary overflow route cap", () => {
@@ -1844,7 +1856,7 @@ describe("commit-owned spell landing", () => {
       data: { object_id: card.id, from: card.zone, to: "Battlefield", record: { entered_incarnation: 2 } },
     }));
     for (const from of origins) releasedElement().setAttribute(`data-${from.toLowerCase()}-pile`, "0");
-    const [step] = normalizeEvents(events, { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents(events, positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     expect(step.effects.filter(({ boardFlightPacing }) => boardFlightPacing === 1)).toHaveLength(12);
     expect(step.effects[12].duration).toBe(400);
@@ -1900,7 +1912,7 @@ describe("commit-owned spell landing", () => {
     seed(pre, post);
     if (from === "Library") releasedElement().dataset.libraryPile = "0";
     else rememberReleaseFromElement(X, releasedElement());
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
     const effect = step.effects[0];
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     presentEffect(effect, {
@@ -1937,7 +1949,7 @@ describe("commit-owned spell landing", () => {
     const event = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
     const [effect] = step.effects;
     expect(effect.pileArrival).toBeUndefined();
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
@@ -1984,7 +1996,7 @@ describe("commit-owned spell landing", () => {
     const event = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
     const [effect] = step.effects;
     expect(effect.pileArrival).toBeUndefined();
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();

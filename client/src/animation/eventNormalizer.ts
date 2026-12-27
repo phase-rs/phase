@@ -1,6 +1,6 @@
 import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
 import type { GameEvent, GameState, ObjectId, ReportedLife } from "../adapter/types";
-import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
+import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, PositionSnapshot, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
   type UncountedDraw,
@@ -143,6 +143,7 @@ interface NormalizeEventsOptions {
   preEventState?: GameState | null;
   skipBoardMotion?: boolean;
   postEventState?: GameState | null;
+  positions?: PositionSnapshot;
   skipDrawMotion?: boolean;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
 }
@@ -1572,9 +1573,9 @@ export function normalizeEvents(
       }
       if (effect.event.type !== "ZoneChanged") continue;
       // Played lands already own a board flight, including any drag release.
-      if (after && effect.boardFlightPacing === undefined && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX
+      if (after && options?.positions && effect.boardFlightPacing === undefined && pileArrivals.length < PILE_ARRIVAL_BATCH_MAX
         && movedOnce?.get(effect.event.data.object_id)) {
-        const pose = pileDeparturePose(effect.event, before, after);
+        const pose = pileDeparturePose(effect.event, before, after, options.positions);
         if (pose) {
           effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };
           pileArrivals.push(effect.pileArrival);

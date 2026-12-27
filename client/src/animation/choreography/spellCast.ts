@@ -168,7 +168,7 @@ export const presentBoardFlight = (
         const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), staggerStartMs + spec.delayMs) } : context.boardTiming;
         launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim, timing);
       }
-    }, releaseVeil, fallbackSurface);
+    }, releaseVeil, fallbackSurface, pileArrival?.size);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or
     // drops at the 160 ms landing timeout): no flight is shown yet, so the

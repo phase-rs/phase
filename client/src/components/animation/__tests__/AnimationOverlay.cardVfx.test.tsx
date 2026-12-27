@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameEvent, GameObject, GameState } from "../../../adapter/types.ts";
 import type { InteractionId } from "../../../adapter/generated/interaction/index.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import { capturePositionSnapshot } from "../cardVfx/cardAnchors.ts";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { discardPresentationTail } from "../../../animation/presentationTail.ts";
 import { isAutomaticPassHeld } from "../../../game/automaticPassHold.ts";
@@ -655,7 +656,7 @@ describe("commit-owned cast and arrival", () => {
     const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
     pile.dataset.groupedIds = String(X);
     seed(arrival, printed.inGraveyard().params({ incarnation: 1 }).build(), printed.onBattlefield().params({ incarnation: 2 }).build(),
-      (preEventState, postEventState) => normalizeEvents([arrival], { preEventState, postEventState }));
+      (preEventState, postEventState) => normalizeEvents([arrival], { preEventState, postEventState, positions: capturePositionSnapshot() }));
     renderOverlay();
     expect(castArcs()).toEqual([]);
     expect(layer.present).not.toHaveBeenCalled();
