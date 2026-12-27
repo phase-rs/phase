@@ -5052,7 +5052,8 @@ fn chosen_set_selection_constraint(
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
         | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
-        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. })
+        | Some(ChooseFromZoneConstraint::MatchEachFilter { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5226,7 +5227,9 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
-        PayCostKind::UnattachFrom { .. } => InteractionIntentCode::Choose,
+        PayCostKind::UnattachFrom { .. } | PayCostKind::PutIntoLibrary { .. } => {
+            InteractionIntentCode::Choose
+        }
         PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
@@ -5472,6 +5475,7 @@ fn selection_projection(
                 | PayCostKind::Sacrifice
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileFromManaZone { .. }
