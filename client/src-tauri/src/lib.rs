@@ -547,7 +547,9 @@ mod tests {
     /// `update_authority` is wired into the updater through the version
     /// comparator's `UpdateAuthority::detect()` call. Drop that call and the
     /// module still compiles, its own unit tests still pass, and self-update is
-    /// silently restored inside the Flatpak sandbox, where `/app` is read-only.
+    /// silently restored inside the Flatpak sandbox (where `/app` is read-only)
+    /// and on externally managed Linux installs (`.deb`/`.rpm`, source builds,
+    /// AppImages launched without `APPIMAGE`).
     /// No test of the module can observe that, so pin the wiring here — the
     /// same reason the generated Android Gradle invariants are pinned below.
     #[test]

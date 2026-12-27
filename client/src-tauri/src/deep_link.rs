@@ -140,8 +140,11 @@ pub fn take_pending_deep_link() -> Option<Url> {
 }
 
 /// Whether the shell should write its own `phase:` handler. Flatpak never
-/// does; otherwise only when the handler is known to be missing, and a failed
-/// query skips rather than guesses. The query is a closure so the Flatpak arm
+/// does. Both host Linux installs (`Shell` and `External`) register only when
+/// the handler is known to be missing, and a failed query skips rather than
+/// guesses: tauri-bundler's `.deb`/`.rpm`/AppImage `.desktop` files declare the
+/// MIME type but omit `%u` from `Exec`, and a source or other unbundled install
+/// has no packaged `.desktop` at all. The query is a closure so the Flatpak arm
 /// never spawns `xdg-mime`.
 fn registration_needed<E: Display>(
     authority: UpdateAuthority,
@@ -149,7 +152,7 @@ fn registration_needed<E: Display>(
 ) -> bool {
     match authority {
         UpdateAuthority::Flatpak => false,
-        UpdateAuthority::Shell => match is_registered() {
+        UpdateAuthority::Shell | UpdateAuthority::External => match is_registered() {
             Ok(registered) => !registered,
             Err(error) => {
                 eprintln!(
@@ -369,18 +372,20 @@ mod tests {
 
     #[test]
     fn linux_registers_only_when_the_handler_is_missing_and_never_under_flatpak() {
-        assert!(registration_needed(
-            UpdateAuthority::Shell,
-            || -> Result<bool, String> { Ok(false) }
-        ));
-        assert!(!registration_needed(
-            UpdateAuthority::Shell,
-            || -> Result<bool, String> { Ok(true) }
-        ));
-        assert!(!registration_needed(
-            UpdateAuthority::Shell,
-            || -> Result<bool, String> { Err("no xdg-mime".into()) }
-        ));
+        for authority in [UpdateAuthority::Shell, UpdateAuthority::External] {
+            assert!(registration_needed(
+                authority,
+                || -> Result<bool, String> { Ok(false) }
+            ));
+            assert!(!registration_needed(
+                authority,
+                || -> Result<bool, String> { Ok(true) }
+            ));
+            assert!(!registration_needed(
+                authority,
+                || -> Result<bool, String> { Err("no xdg-mime".into()) }
+            ));
+        }
         assert!(!registration_needed(
             UpdateAuthority::Flatpak,
             || -> Result<bool, String> { panic!("Flatpak must not query xdg-mime") }
