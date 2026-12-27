@@ -4461,7 +4461,6 @@ are outside the detector's class.
 
 <details><summary>Cards</summary>
 
-- Assassin's Ink
 - Avenge
 - Baron Strucker, HYDRA Overlord
 - Blended Twistling
