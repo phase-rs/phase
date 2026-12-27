@@ -1905,6 +1905,7 @@ fn raw_debug_card_is_severed_by_its_move() {
             GameEvent::Unattached {
                 attachment_id,
                 old_target: TargetRef::Object(target),
+                ..
             } if *attachment_id == card && *target == host => Some(index),
             _ => None,
         })
