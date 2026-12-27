@@ -1837,6 +1837,7 @@ mod tests {
         let mut state = GameState::new_two_player(7);
         state.game_end = Some(crate::types::game_state::GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,

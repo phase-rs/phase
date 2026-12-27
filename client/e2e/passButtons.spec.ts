@@ -4,8 +4,10 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import type { Player } from "../src/adapter/types";
 import { expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit";
 import { BOLT_SAVE, database as phoneCards } from "./phoneLayoutState";
+import { openOnlineFixture } from "./onlineGameFixture";
 
 const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
 const envelope = read("../../fixtures/adapter-contract/state_update.json");
@@ -15,7 +17,7 @@ const objectDefaults = read("../../fixtures/adapter-contract/game_object.json");
 
 const game = (locale: string) => read(`../src/i18n/locales/${locale}/game.json`);
 
-type CardName = "forest" | "grizzly bears" | "calming licid" | "convulsing licid";
+type CardName = "forest" | "grizzly bears" | "calming licid" | "convulsing licid" | "lightning bolt";
 type EndCost = { type: "Cost"; shards: string[]; generic: number };
 interface CardData {
   name: string;
@@ -33,9 +35,9 @@ interface CardData {
   replacements?: unknown[];
   color_identity?: string[];
 }
-const cFixtureLines = readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/c.jsonl", import.meta.url), "utf8").split("\n");
 const fixtureCard = (key: string): CardData => {
-  const line = cFixtureLines.find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
+  const lines = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8").split("\n");
+  const line = lines.find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`));
   if (!line) throw new Error(`Missing card fixture: ${key}`);
   const parsed: unknown = JSON.parse(line);
   if (typeof parsed === "object" && parsed !== null && "card" in parsed && typeof parsed.card === "object" && parsed.card !== null) {
@@ -43,7 +45,7 @@ const fixtureCard = (key: string): CardData => {
   }
   throw new Error(`Malformed card fixture: ${key}`);
 };
-const CARD_IDS: Record<CardName, number> = { forest: 1, "grizzly bears": 2, "calming licid": 3, "convulsing licid": 4 };
+const CARD_IDS: Record<CardName, number> = { forest: 1, "grizzly bears": 2, "calming licid": 3, "convulsing licid": 4, "lightning bolt": 5 };
 const database: Record<CardName, CardData> = {
   forest: {
     name: "Forest", mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
@@ -58,6 +60,7 @@ const database: Record<CardName, CardData> = {
   },
   "calming licid": fixtureCard("calming licid"),
   "convulsing licid": fixtureCard("convulsing licid"),
+  "lightning bolt": fixtureCard("lightning bolt"),
 };
 const ptNumber = (value: unknown): number | null => {
   if (value === null || value === undefined) return null;
@@ -81,7 +84,7 @@ const licidParts = (card: CardData): { modifications: unknown[]; endCost: EndCos
   if (shards.length !== cost.shards.length) throw new Error(`${card.name}: invalid end cost`);
   return { modifications: first.modifications, endCost: { type: "Cost", shards, generic: cost.generic } };
 };
-function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battlefield" | "Library") {
+function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battlefield" | "Library" | "Stack") {
   const card = database[name];
   const power = ptNumber(card.power);
   const toughness = ptNumber(card.toughness);
@@ -101,13 +104,21 @@ function object(name: CardName, id: number, owner: number, zone: "Hand" | "Battl
   };
 }
 
-// A made-up permanent (not a card) is the source, so no real card is given an ability it does not print.
-const STACK_SOURCE = "Test Stun Source";
-// A trigger of the viewer's own on the stack, for the stack scene (the engine holds it only under Full Control).
-const stackTrigger = {
-  effect: { type: "PutCounter", counter_type: "Stun", count: { type: "Fixed", value: 1 }, target: { type: "ParentTarget" } },
-  source_id: 101, controller: 0, targets: [], description: "Put a stun counter.",
-};
+/** A cast Lightning Bolt with one legal target (CR 115.4), using its parsed printed effect. */
+function bolt(id: number, target: { Player: number } | { Object: number }, caster = 0) {
+  const card = database["lightning bolt"];
+  const printed = card.abilities?.[0];
+  if (!printed || typeof printed !== "object" || !("effect" in printed)) throw new Error("Missing Lightning Bolt's spell effect");
+  const spell = object("lightning bolt", id, caster, "Stack");
+  const entry = {
+    id, source_id: id, controller: caster,
+    kind: { type: "Spell", data: {
+      card_id: spell.card_id, actual_mana_spent: 1, casting_variant: "Normal",
+      ability: { effect: printed.effect, source_id: id, controller: caster, targets: [target], description: card.oracle_text },
+    } },
+  };
+  return { spell, entry };
+}
 
 function state(seats: number, phase: string, { populated = false, active = 0, stack = false, yields = false } = {}) {
   const objects = populated ? [
@@ -116,7 +127,8 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
     // A seat that draws from an empty library loses, so the Upkeep to Draw cases keep every library non-empty.
     ...Array.from({ length: seats * 5 }, (_, i) => object("forest", 200 + i, Math.floor(i / 5), "Library")),
   ] : [];
-  for (const o of objects) if (stack && o.id === 101) Object.assign(o, { name: STACK_SOURCE, base_name: STACK_SOURCE });
+  const pending = stack ? bolt(400, { Player: 1 }) : null;
+  if (pending) objects.push(pending.spell);
   return {
     ...native, rng_seed: 1, turn_number: 3, active_player: active, phase,
     // Standard is a fixed two-seat format (the engine rejects other counts); 3 and 4 seats are Free-for-All with that many seats.
@@ -129,16 +141,20 @@ function state(seats: number, phase: string, { populated = false, active = 0, st
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((o) => [o.id, o])),
     battlefield: objects.filter((o) => o.zone === "Battlefield").map((o) => o.id),
-    stack: stack ? [{ id: 400, source_id: 101, controller: 0, kind: { type: "TriggeredAbility", data: { source_id: 101, ability: stackTrigger, source_name: STACK_SOURCE } } }] : [],
+    stack: pending ? [pending.entry] : [],
     // A standing yield makes the status row's "Auto-passing" chip render (it renders nothing without one).
-    ...(yields ? { priority_yields: [{ player: 0, target: { ThisObject: { source_id: 101, incarnation: null } } }] } : {}),
+    ...(yields ? { priority_yields: [{ player: 0, target: { ThisObject: { source_id: pending?.spell.id ?? 101, incarnation: null } } }] } : {}),
     exile: [], command_zone: [], next_object_id: 500,
     priority_player: 0, priority_passes: [],
     waiting_for: { type: "Priority", data: { player: 0 } },
   };
 }
 
-type Observation = Window & { passCompleted: string[]; passPending: number };
+type Observation = Window & {
+  passCompleted: string[]; passPending: number; passAsked: number;
+  /** While set, the viewer's pass is kept from the engine; `releasePass` hands it over. */
+  holdPass?: boolean; releasePass?: () => void;
+};
 
 /** Records which typed actions the engine worker has completed, and how many requests are still in flight (as stackReview.spec.ts does). */
 async function observeEngine(page: Page) {
@@ -146,13 +162,21 @@ async function observeEngine(page: Page) {
     const seen = window as unknown as Observation;
     seen.passCompleted = [];
     seen.passPending = 0;
+    seen.passAsked = 0;
     type Reply = { id?: number; type?: string; data?: { kind?: string; outcome?: { status?: string } } };
     type Request = { id?: number; type?: string; request?: { command?: { kind: string; action?: { type?: string } } } };
     const workers = new WeakMap<Worker, Map<number, string | null>>();
     const send = Worker.prototype.postMessage as (...args: unknown[]) => void;
     Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
-      send.apply(this, args);
       const request = args[0] as Request | null;
+      const asked = request?.type === "mutateLocal" ? request.request?.command : undefined;
+      // The viewer's pass goes as the submission the engine offered, or as the plain action.
+      const passes = asked?.kind === "interaction" || (asked?.kind === "action" && asked.action?.type === "PassPriority");
+      if (passes || asked?.action?.type === "SetAutoPass") seen.passAsked++;
+      if (passes && seen.holdPass) {
+        seen.holdPass = false;
+        seen.releasePass = () => send.apply(this, args);
+      } else send.apply(this, args);
       if (typeof request?.id !== "number") return;
       let pending = workers.get(this);
       if (!pending) {
@@ -193,6 +217,41 @@ async function load(page: Page, st: unknown, language = "en", fullControl = fals
   await page.getByRole("textbox").fill(typeof st === "string" ? st : JSON.stringify(st));
   await page.getByRole("button", { name: menu.loadState.load, exact: true }).click();
   await page.getByTestId("player-area-0").waitFor();
+}
+
+/** The passes and Pass turns the page has asked the engine for on the viewer's behalf: the AI seats send theirs another way. */
+const viewerPasses = (page: Page) => page.evaluate(() => (window as unknown as Observation).passAsked);
+
+/**
+ * Passes by the main button and presses again by click, Space and Enter, on the page and on the button: it takes none of
+ * them, and nothing beside it does either. The pass is held back from the engine meanwhile, so no answer can come first.
+ */
+async function passAndPressAgain(page: Page, label: string) {
+  const button = page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
+  await expect(button).toHaveText(label);
+  await expect(button).toBeEnabled();
+  const box = (await button.boundingBox())!;
+  const at = [box.x + box.width / 2, box.y + box.height / 2] as const;
+  await page.evaluate(() => { (window as unknown as Observation).holdPass = true; });
+  await page.mouse.click(...at);
+  await expect(button).toHaveAttribute("aria-disabled", "true");
+  // End turn, or Pass All on another player's turn, is off from the press.
+  await expect(page.locator('[data-action-button-panel] [data-corner-slot="turn"]:not(.corner-action-fading *)')).toHaveAttribute("aria-disabled", "true");
+  await page.mouse.click(...at);
+  await page.keyboard.press(" ");
+  await page.keyboard.press("Enter");
+  // Reached by keyboard, the button owns Enter and Space.
+  await page.keyboard.press("Tab");
+  await button.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press(" ");
+  // The page makes its requests of the engine one at a time, so a press it took would still be waiting behind the held
+  // one: the count that says it took none is the one read after the next decision is there.
+  await page.waitForFunction(() => !!(window as unknown as Observation).releasePass);
+  await page.evaluate(() => (window as unknown as Observation).releasePass!());
+  await expect(button).toBeEnabled({ timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window as unknown as Observation).passPending)).toBe(0);
+  expect(await viewerPasses(page)).toBe(1);
 }
 
 /** Visible controls, the log panel, the status row and line, and the hand cards that intersect either pass button; empty when nothing overlaps. */
@@ -278,12 +337,13 @@ test.describe("step names", () => {
   // the viewer then receives disables Pass turn. Nothing here is a hand-written priority_passes value. This is NOT a guard
   // for the Space gate; that is guarded by the unit tests in useKeyboardShortcuts.enterAutoPass.test.tsx.
   for (const seats of [3]) {
-    test(`after the viewer really passes (${seats} seats) Pass turn and Waiting are disabled`, async ({ page }) => {
-      await load(page, state(seats, "PreCombatMain", { populated: true }));
-      await page.getByRole("button", { name: "Go to Combat", exact: true }).click();
-      await expect(page.getByRole("button", { name: "End turn", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
-      await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
+    test(`after the viewer really passes (${seats} seats) nothing passes again before their next decision`, async ({ page }) => {
+      await observeEngine(page);
+      // Full Control: every window of the viewer's is theirs to decide, so no pass but the pressed one is sent for them.
+      await load(page, state(seats, "PreCombatMain", { populated: true }), "en", true);
+      await passAndPressAgain(page, "Go to Combat");
+      await expect(page.getByRole("button", { name: "Go to Attackers", exact: true })).toBeEnabled();
+      expect(await viewerPasses(page)).toBe(1);
       expect(await noOverflow(page)).toBe(true);
     });
   }
@@ -296,12 +356,15 @@ test.describe("another player's turn", () => {
 
   for (const seats of [2, 4]) {
     test(`${seats} seats: the main button says Pass Priority, and passes it`, async ({ page }) => {
+      await observeEngine(page);
       await load(page, state(seats, "PreCombatMain", { populated: true, active: 1 }), "en", true);
       const panel = page.locator("[data-action-button-panel]");
       await expect(panel.getByRole("button", { name: "Pass All", exact: true })).toBeEnabled();
       await expect(panel.getByRole("button", { name: "Go to Combat", exact: true })).toHaveCount(0);
-      await panel.getByRole("button", { name: "Pass Priority", exact: true }).click();
-      await expect(panel.getByRole("button", { name: "Waiting", exact: true })).toBeDisabled();
+      await passAndPressAgain(page, "Pass Priority");
+      // The viewer's next window: the button takes a press again.
+      await expect(panel.getByRole("button", { name: "Pass Priority", exact: true })).toBeEnabled();
+      expect(await viewerPasses(page)).toBe(1);
     });
   }
 
@@ -365,7 +428,7 @@ test.describe("the change between button sets", () => {
     { turn: "another player's turn", active: 1, stack: true, name: /^Pass Priority$/ },
     { turn: "your own turn", active: 0, stack: false, name: /^Go to / },
   ]) {
-    test(`on ${turn}, only one label is readable at a time`, async ({ page }) => {
+    test(`on ${turn}, the words cross-fade and never leave a button blank`, async ({ page }) => {
       // Four times slower, so the 160ms change spans enough frames to see its middle.
       await load(page, state(4, "PreCombatMain", { populated: true, active, stack }), "en", true, 4);
       const panel = page.locator("[data-action-button-panel]");
@@ -386,10 +449,15 @@ test.describe("the change between button sets", () => {
           seen.frames++;
           const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
             .filter((label) => label.text && label.box.width && label.opacity > 0.2);
-          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-            }
+          for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+            // A button that is fading in or out has nothing to say yet, or any more.
+            if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+            const box = slot.getBoundingClientRect();
+            const here = new Set(labels.filter((label) => {
+              const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+              return x > box.left && x < box.right && y > box.top && y < box.bottom;
+            }).map((label) => label.text));
+            if (box.width && (here.size === 0 || here.size > 2)) seen.overlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
           }
           if (seen.recording) requestAnimationFrame(frame);
         };
@@ -481,7 +549,7 @@ test.describe("the change between button sets", () => {
   // Selecting a creature changes the panel; clicking it again in the middle of that change must not stack a second
   // picture on the same place. Every frame is read until the fading layer is gone.
   for (const { half, at } of [{ half: "first", at: 0.25 }, { half: "second", at: 0.75 }]) {
-    test(`interrupting a crossfade in the ${half} half keeps one picture per place and one readable label`, async ({ page }) => {
+    test(`interrupting a crossfade in the ${half} half keeps one picture per place and a word on every button`, async ({ page }) => {
       await load(page, attackerPrompt(), "en", false, 4);
       const panel = page.locator("[data-action-button-panel]");
       const bears = page.locator('[data-permanent-card="101"]');
@@ -501,10 +569,15 @@ test.describe("the change between button sets", () => {
           seen.frames++;
           const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({ text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el) }))
             .filter((label) => label.text && label.box.width && label.opacity > 0.2);
-          for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-            if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-              seen.overlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-            }
+          for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+            // A button that is fading in or out has nothing to say yet, or any more.
+            if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+            const box = slot.getBoundingClientRect();
+            const here = new Set(labels.filter((label) => {
+              const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+              return x > box.left && x < box.right && y > box.top && y < box.bottom;
+            }).map((label) => label.text));
+            if (box.width && (here.size === 0 || here.size > 2)) seen.overlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
           }
           const slots = Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"), (el) => ({ slot: el.dataset.cornerSlot!, box: el.getBoundingClientRect() }));
           const counts = new Map<string, number>();
@@ -599,10 +672,15 @@ test.describe("the change between button sets", () => {
       const labels = Array.from(root.querySelectorAll("[data-corner-label]"), (el) => ({
         text: el.textContent ?? "", box: el.getBoundingClientRect(), opacity: shown(el),
       })).filter((label) => label.text && label.box.width && label.opacity > 0.2);
-      for (const [i, a] of labels.entries()) for (const b of labels.slice(i + 1)) {
-        if (a.text !== b.text && a.box.left < b.box.right && b.box.left < a.box.right && a.box.top < b.box.bottom && b.box.top < a.box.bottom) {
-          seen.labelOverlaps.push(`"${a.text}" ${a.opacity.toFixed(2)} over "${b.text}" ${b.opacity.toFixed(2)}`);
-        }
+      for (const slot of Array.from(root.querySelectorAll<HTMLElement>("[data-corner-slot]"))) {
+        // A button that is fading in or out has nothing to say yet, or any more.
+        if (slot.closest(".corner-action-fading") || shown(slot) < 0.99) continue;
+        const box = slot.getBoundingClientRect();
+        const here = new Set(labels.filter((label) => {
+          const x = label.box.left + label.box.width / 2, y = label.box.top + label.box.height / 2;
+          return x > box.left && x < box.right && y > box.top && y < box.bottom;
+        }).map((label) => label.text));
+        if (box.width && (here.size === 0 || here.size > 2)) seen.labelOverlaps.push(`${slot.dataset.cornerSlot}: ${[...here].join(" + ") || "blank"}`);
       }
       if (seen.recording) requestAnimationFrame(frame);
     };
@@ -614,7 +692,7 @@ test.describe("the change between button sets", () => {
     return { overlaps: seen.labelOverlaps, frames: seen.labelFrames };
   });
 
-  // Resolve all and Resolving Stack... are one control: the change shows one label at a time, and a press in the
+  // Resolve all and Resolving Stack... are one control: the change never leaves it blank, and a press in the
   // first half waits for the incoming words.
   for (const direction of ["resolveAll", "resolvingStack"] as const) {
     test(`Resolve all and Resolving Stack... swap in one place (${direction} first)`, async ({ page }) => {
@@ -1319,3 +1397,570 @@ for (const viewport of VIEWPORTS) {
     });
   });
 }
+
+// One press answers one decision, and changes the button once: to the next decision.
+test.describe("one press, one pass", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  const mainButton = (page: Page) => page.locator('[data-action-button-panel] [data-corner-slot="main"]:not(.corner-action-fading *)');
+  /** Four Lightning Bolts on the viewer's turn, all aimed at different legal targets. */
+  const fourOnStack = () => {
+    const base = state(2, "PreCombatMain", { populated: true });
+    const spells = [{ Player: 0 }, { Player: 1 }, { Object: 101 }, { Object: 102 }]
+      .map((target, i) => bolt(400 + i, target));
+    return {
+      ...base,
+      objects: { ...base.objects, ...Object.fromEntries(spells.map(({ spell }) => [spell.id, spell])) },
+      stack: spells.map(({ entry }) => entry),
+    };
+  };
+  const onStack = (page: Page) => page.evaluate(() => [...new Set(Array.from(
+    document.querySelectorAll("[data-stack-entry]"), (entry) => Number(entry.getAttribute("data-stack-entry")),
+  ))].sort((a, b) => a - b));
+  const stackIds = [400, 401, 402, 403];
+  const expectFourBolts = async (page: Page) => {
+    await expect(page.locator('[data-stack-entry][aria-label*="Lightning Bolt"]')).toHaveCount(4);
+  };
+  type Faces = Window & { faces: string[] };
+  /** Every face the main button shows from now on, frame by frame: its words, and whether it looks switched off. */
+  const watchFaces = (page: Page) => page.evaluate(() => {
+    const seen = window as unknown as Faces;
+    seen.faces = [];
+    const look = () => {
+      const button = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-action-button-panel] [data-corner-slot="main"]')).find((each) => !each.closest(".corner-action-fading"));
+      const face = button ? `${button.querySelector("[data-corner-label]")?.textContent?.trim()}${button.matches(':disabled, [aria-disabled="true"]:not([data-corner-still])') ? " (off)" : ""}` : "none";
+      if (seen.faces.at(-1) !== face) seen.faces.push(face);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  const faces = (page: Page) => page.evaluate(() => (window as unknown as Faces).faces);
+
+  for (const speed of [1, 0]) {
+    test(`holding Space resolves one of four, at speed ${speed}, and the next press the next one`, async ({ page }) => {
+      await load(page, fourOnStack(), "en", true, speed);
+      await expect(mainButton(page)).toBeEnabled();
+      await expectFourBolts(page);
+      for (let i = 0; i < 40; i++) { await page.keyboard.down(" "); await page.waitForTimeout(33); }
+      await page.waitForTimeout(2500);
+      expect(await onStack(page)).toEqual(stackIds.slice(0, 3));
+      await page.keyboard.up(" ");
+      await expect(mainButton(page)).toBeEnabled();
+      await page.keyboard.press(" ");
+      await expect.poll(() => onStack(page)).toEqual(stackIds.slice(0, 2));
+    });
+  }
+
+  test("four calm clicks resolve four, and the button only ever says what it does", async ({ page }) => {
+    await load(page, fourOnStack(), "en", true, 1);
+    await expect(mainButton(page)).toBeEnabled();
+    await expectFourBolts(page);
+    await watchFaces(page);
+    for (let left = 3; left >= 0; left--) {
+      await expect(mainButton(page)).toBeEnabled();
+      await mainButton(page).click();
+      await expect.poll(() => onStack(page)).toEqual(stackIds.slice(0, left));
+      // The next click starts outside the double-press interval, even if resolution is fast.
+      if (left > 0) await page.waitForTimeout(250);
+    }
+    await expect(mainButton(page)).toBeEnabled();
+    const seen = await faces(page);
+    // Between two decisions it is its own words, switched off: never other words, and never back and forth.
+    expect(seen.filter((face) => /Waiting|none/.test(face))).toEqual([]);
+    expect(seen.length, seen.join(" > ")).toBeLessThanOrEqual(9);
+  });
+
+  test("somebody else decides for longer than a second: the button says Waiting, and takes nothing", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const { passes: passed, deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const word = (await button.textContent())!.trim();
+    // Every face in turn, frame by frame, so that no check depends on when it happens to look.
+    await watchFaces(page);
+    await button.click();
+    await expect(button).toHaveText("Waiting");
+    // It was switched off under its own word before it said so.
+    expect(await faces(page)).toEqual([word, `${word} (off)`, "Waiting (off)"]);
+    await page.keyboard.press(" ");
+    expect(passed).toHaveLength(1);
+    deliver(mine, []);
+    await expect(button).toHaveText(word);
+    await expect(button).toBeEnabled();
+  });
+
+  test("releasing Enter preserves a held Space across a replacement Resolve offer", async ({ page }) => {
+    const empty = state(3, "PreCombatMain", { populated: true });
+    const theirs = { ...empty, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const b = bolt(400, { Player: 0 }, 1);
+    const c = bolt(401, { Player: 0 }, 2);
+    const twoBolts = {
+      ...empty,
+      objects: { ...empty.objects, [b.spell.id]: b.spell, [c.spell.id]: c.spell },
+      stack: [b.entry, c.entry],
+    };
+    const afterConcession = {
+      ...empty,
+      players: empty.players.map((player: Player) => player.id === 2 ? { ...player, is_eliminated: true } : player),
+      objects: Object.fromEntries(Object.entries(twoBolts.objects).filter(([, card]) => !(typeof card === "object" && card !== null && "owner" in card && card.owner === 2))),
+      battlefield: empty.battlefield.filter((id: number) => id !== 103),
+      stack: [b.entry],
+    };
+    const { passes, deliver } = await openOnlineFixture(page, empty, {
+      database, playerCount: 3, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled();
+    await page.keyboard.press("Tab");
+    await button.focus();
+    await page.keyboard.down("Enter");
+    await expect.poll(() => passes).toEqual(["pass-0"]);
+    await expect(button).toHaveText("Waiting");
+    deliver(twoBolts, []);
+    await expect.poll(() => onStack(page)).toEqual([400, 401]);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await button.focus();
+    await page.keyboard.down("Enter"); // A repeat on the new window is still the original press.
+    await page.keyboard.down(" ");
+    await page.keyboard.up("Enter");
+
+    // The authority publishes the state after C concedes (CR 800.4a).
+    deliver(afterConcession, []);
+    await expect.poll(() => onStack(page)).toEqual([400]);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await expect(button).toBeFocused();
+    // Give the old keyup cleanup and the initial pass's double-press window time to expire.
+    await page.waitForTimeout(250);
+    await page.keyboard.up(" ");
+    await page.waitForTimeout(250);
+    expect(passes).toEqual(["pass-0"]);
+
+    await page.keyboard.press(" ");
+    await expect.poll(() => passes).toEqual(["pass-0", "pass-3"]);
+  });
+
+  for (const input of ["Space", "pointer"] as const) {
+    test(`Pass All drops a held ${input} when its Fewer stops offer is replaced`, async ({ page }) => {
+      const snapshot = state(3, "PreCombatMain", { populated: true, active: 1 });
+      const base = {
+        ...snapshot,
+        turn_decision_controller: 1,
+        derived: { ...snapshot.derived, turn: { owner: { type: "Individual", data: 1 } } },
+      };
+      const first = bolt(400, { Player: 0 }, 1);
+      const second = bolt(401, { Player: 0 }, 2);
+      const mine = { ...base, objects: { ...base.objects, [first.spell.id]: first.spell }, stack: [first.entry] };
+      const replacement = {
+        ...mine, objects: { ...mine.objects, [second.spell.id]: second.spell }, stack: [first.entry, second.entry],
+      };
+      const { deliver, passTurns } = await openOnlineFixture(page, mine, {
+        database, playerCount: 3, legalActions: [{ type: "PassPriority" }],
+        offersPass: true, offersPassTurn: true, preferences: { priorityPassingMode: "SkipLowUseWindows" },
+      });
+      const button = page.locator('[data-action-button-panel] button[data-corner-press="passAll"]:not(.corner-action-fading *)');
+      await expect(button).toHaveText("Pass All");
+      await expect(button).toBeEnabled();
+      if (input === "Space") {
+        await page.keyboard.press("Tab");
+        await button.focus();
+        await page.keyboard.down(" ");
+      } else {
+        await button.hover();
+        await page.mouse.down();
+      }
+      deliver(replacement, []);
+      await expect.poll(() => onStack(page)).toEqual([400, 401]);
+      await expect(button).toHaveText("Pass All");
+      await expect(button).toBeEnabled();
+      if (input === "Space") {
+        await expect(button).toBeFocused();
+        await page.keyboard.up(" ");
+      } else {
+        await button.hover();
+        await page.mouse.up();
+      }
+      await page.waitForTimeout(250);
+      expect(passTurns).toEqual([]);
+
+      // A new press on the very same button can submit the replacement.
+      if (input === "Space") await page.keyboard.press(" ");
+      else await button.click();
+      await expect.poll(() => passTurns).toEqual(["pass-turn.0.1.pass-turn"]);
+    });
+  }
+
+  test("a Stop queued behind an accepted pass tells the player to try again after reconnect", async ({ page }) => {
+    const held = read("../src/test-fixtures/pass-turn-envelopes/held-own-seat.json");
+    const armed = read("../src/test-fixtures/pass-turn-envelopes/armed-not-held.json");
+    const base = state(3, "PreCombatMain", { populated: true });
+    const { spell, entry } = bolt(400, { Player: 0 }, 1);
+    const mine = { ...base, objects: { ...base.objects, [spell.id]: spell }, stack: [entry], auto_pass: held.autoPass };
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    let disconnect!: () => void;
+    const loseFirstPassReply = new Promise<void>((resolve) => { disconnect = resolve; });
+    const { actions, passes, sockets } = await openOnlineFixture(page, mine, {
+      database, playerCount: 3, legalActions: [{ type: "PassPriority" }], offersPass: true,
+      afterPass: theirs, resume: true, loseFirstPassReply,
+      passTurnInteractions: { before: held.viewerInteraction, after: armed.viewerInteraction },
+      afterStop: {
+        state: { ...theirs, auto_pass: {} },
+        viewerInteraction: { ...armed.viewerInteraction, passTurnCancelSeats: [] },
+      },
+    });
+    const button = mainButton(page);
+    const stop = page.getByRole("button", { name: "Stop passing", exact: true });
+    await expect(button).toHaveText("Resolve");
+    await button.click();
+    await expect.poll(() => passes.length).toBe(1);
+    await stop.click();
+    expect(actions.some(({ action }) => action.type === "CancelAutoPass")).toBe(false);
+    disconnect();
+
+    await expect.poll(() => sockets.length).toBe(2);
+    await expect(page.locator("[data-action-button-panel]").getByRole("status")).toHaveText("Passing…");
+    await expect(stop).toBeEnabled();
+    const notice = page.getByText("Could not confirm Stop", { exact: true });
+    await expect(notice).toBeVisible();
+    await expect(page.getByText("If passing is still active after reconnecting, press Stop again.")).toBeVisible();
+    expect(actions.some(({ action }) => action.type === "CancelAutoPass")).toBe(false);
+    await stop.click();
+    await expect.poll(() => actions.filter(({ action }) => action.type === "CancelAutoPass").map(({ socket }) => sockets.indexOf(socket))).toEqual([1]);
+    await expect(stop).toBeHidden();
+    await expect(notice).toBeHidden();
+  });
+
+  test("a Space let go on a held End turn ends nothing, and a fresh Space ends the turn once", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    const { passes: passed, actions, deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs,
+    });
+    const endTurn = page.locator('[data-action-button-panel] button[data-corner-press="endTurn"]:not(.corner-action-fading *)');
+    const setAutoPasses = () => actions.filter(({ action }) => action.type === "SetAutoPass").length;
+    await expect(mainButton(page)).toBeEnabled({ timeout: 30_000 });
+    // Where each Space goes down. Noted in the page: the buttons are kept for one second only, too short to ask from here.
+    await page.evaluate(() => {
+      const seen = window as unknown as { downs: string[] };
+      seen.downs = [];
+      window.addEventListener("keydown", (event) => {
+        const button = event.target as HTMLElement;
+        if (event.key === " ") seen.downs.push(`${button.dataset.cornerPress}${button.getAttribute("aria-disabled") === "true" ? " (off)" : ""}`);
+      }, true);
+    });
+    // Reached by Tab, Space belongs to the focused button and not to the page's pass shortcut.
+    await page.keyboard.press("Tab");
+    await mainButton(page).focus();
+    await page.keyboard.press(" ");
+    // The next window is another seat's: End turn is kept, switched off.
+    await endTurn.focus();
+    await page.keyboard.down(" ");
+    await expect.poll(() => passed.length).toBe(1);
+    deliver(mine, []);
+    expect(await page.evaluate(() => (window as unknown as { downs: string[] }).downs[1])).toBe("endTurn (off)");
+    // The viewer's window comes back before the key is let go: the button is live and still has the focus.
+    await expect(endTurn).toBeEnabled();
+    await expect(endTurn).toBeFocused();
+    await page.keyboard.up(" ");
+    // Let any request from the release reach the fixture before looking.
+    await page.waitForTimeout(300);
+    expect(setAutoPasses()).toBe(0);
+    // A fresh press counts, once.
+    await page.keyboard.press(" ");
+    await expect.poll(setAutoPasses).toBe(1);
+    await page.waitForTimeout(300);
+    expect(setAutoPasses()).toBe(1);
+  });
+
+  /** A point that really lands on the given hand card: the fan overlaps and bars cover its lower edge. */
+  const pointOn = async (page: Page, id: number) => {
+    const at = () => page.evaluate((objectId) => {
+      const card = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`);
+      if (!card) return null;
+      const r = card.getBoundingClientRect();
+      for (let fy = 0.15; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
+        const x = r.left + r.width * fx, y = r.top + r.height * fy;
+        if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
+        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
+      }
+      return null;
+    }, id);
+    await expect.poll(at).not.toBeNull();
+    return (await at())!;
+  };
+
+  test("a lifted card holds the game's own pass, and Space passes once", async ({ page }) => {
+    await observeEngine(page);
+    // No motion delays the card or the draw; the pace still sets the automatic pass's beat.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    // Upkeep with a populated board and hand is a window the engine hands the game to pass by itself. The slow pace
+    // leaves time to pick a card up before the beat, which still falls inside the time the card is held.
+    await load(page, state(2, "Upkeep", { populated: true }), "en", false, 25);
+    const button = mainButton(page);
+    const hand = page.locator("[data-hand-card]");
+    await expect(button).toHaveText("Go to Draw");
+    await expect(button).toHaveAttribute("aria-disabled", "true");
+    await expect(hand).toHaveCount(7);
+    const card = 13;
+    const from = await pointOn(page, card);
+    await page.mouse.move(from.x, from.y);
+    await expect(page.locator(`[data-hand-card][data-object-id="${card}"]`).locator("..")).toHaveAttribute("data-hand-peek", "active");
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 30, { steps: 4 });
+    // Picked up, the window is the player's to pass, and it does not pass itself while the card is held.
+    await expect(button).toBeEnabled();
+    await expect(button).toHaveText("Go to Draw");
+    await page.waitForTimeout(5300);
+    expect(await viewerPasses(page)).toBe(0);
+    await expect(button).toHaveText("Go to Draw");
+    // One pass, by Space, while the card is still held; the draw moves the game on.
+    await page.keyboard.press(" ");
+    await expect.poll(() => viewerPasses(page)).toBe(1);
+    await expect(hand).toHaveCount(8);
+    expect(await viewerPasses(page)).toBe(1);
+    await page.mouse.move(from.x, from.y, { steps: 4 });
+    await page.mouse.up();
+  });
+
+  // Every animation the panel starts is held, and then stepped through, so that each frame of a change is looked at
+  // however slow the machine is. `strength` is how strongly each word on the main button shows: a picture of the old
+  // button lies over the new one and takes that much from it.
+  type Held = Window & { hold?: boolean | "slow" };
+  const holdAnimations = (page: Page) => page.addInitScript(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      const hold = (window as unknown as Held).hold;
+      if (hold === "slow") animation.playbackRate = 0.001;
+      else if (hold) animation.pause();
+      return animation;
+    };
+  });
+  // Steps every held animation through one change. Each frame gives how strongly the old and the new words show (a
+  // picture of the old button lies over the new one and takes that much from it) and, from the pixels of the button, how
+  // much ink is on it and how far it is from the frame before.
+  const FRAMES = 20;
+  const mainBox = async (page: Page) => (await mainButton(page).boundingBox())!;
+  const seek = (page: Page, ms: number | null, part = 0) => page.evaluate(({ ms, part }) => {
+    const panel = document.querySelector("[data-action-button-panel]")!;
+    for (const each of panel.getAnimations({ subtree: true })) {
+      if (each instanceof CSSTransition || each instanceof CSSAnimation) continue;
+      each.currentTime = ms ?? Number(each.effect!.getComputedTiming().duration) * part * 0.999;
+    }
+  }, { ms, part });
+
+  async function pressThroughWaitingFade(page: Page, input: "pointer" | "global Space" | "focused Space" | "focused Enter") {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    const { deliver, passes } = await openOnlineFixture(page, theirs, {
+      database, playerCount: 2, afterPass: theirs, offersPass: true,
+      legalActions: [{ type: "PassPriority" }], preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toHaveText("Waiting");
+    await page.evaluate(() => { (window as unknown as Held).hold = "slow"; });
+    deliver(mine, []);
+    await expect(button).toHaveText("Resolve");
+    await expect(button).toBeEnabled();
+    await expect.poll(() => button.evaluate((el) => el.getAnimations({ subtree: true })
+      .some((animation) => animation.playState === "running" && animation.playbackRate === 0.001))).toBe(true);
+    if (input.startsWith("focused")) {
+      // Set up keyboard focus independently of the page's tab order. Space and Enter below use native activation.
+      await button.evaluate((el: HTMLElement) => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", code: "Tab" }));
+        el.focus();
+        window.dispatchEvent(new KeyboardEvent("keyup", { key: "Tab", code: "Tab" }));
+      });
+      await expect(button).toBeFocused();
+    }
+    const key = input === "focused Enter" ? "Enter" : " ";
+    const press = async () => {
+      if (input !== "pointer") return page.keyboard.press(key);
+      const point = await mainBox(page);
+      await page.mouse.click(point.x + point.width / 2, point.y + point.height / 2);
+    };
+
+    await seek(page, null, 0.25);
+    if (input === "focused Space") await page.keyboard.down(key);
+    else await press();
+    await seek(page, null, 0.75);
+    if (input === "focused Space") await page.keyboard.up(key);
+    await page.waitForTimeout(300);
+    expect(passes).toHaveLength(0);
+    await expect(button).toBeEnabled();
+    await press();
+    await expect.poll(() => passes.length).toBe(1);
+  }
+
+  test("pointer and global Space answer Resolve only after the midpoint of its fade from Waiting", async ({ page }) => {
+    await pressThroughWaitingFade(page, "pointer");
+    const context = page.context();
+    await page.close();
+    const keyboardPage = await context.newPage();
+    await pressThroughWaitingFade(keyboardPage, "global Space");
+  });
+
+  for (const input of ["focused Space", "focused Enter"] as const) {
+    test(`${input} answers Resolve only after the midpoint of its fade from Waiting`, async ({ page }) => {
+      await pressThroughWaitingFade(page, input);
+    });
+  }
+  const strengths = (page: Page) => page.evaluate(() => {
+    const panel = document.querySelector("[data-action-button-panel]")!;
+    const main = panel.querySelector('[data-corner-slot="main"]:not(.corner-action-fading *)')!;
+    const box = main.getBoundingClientRect();
+    const opacity = (el: Element) => Number(getComputedStyle(el).opacity);
+    let old = 0, cover = 1;
+    // A picture may carry the picture it took over from on top of itself.
+    const walk = (picture: Element, above: number) => {
+      const over = picture.querySelector(":scope > [data-corner-over]");
+      const share = over ? opacity(over) : 0;
+      const label = picture.querySelector(":scope > [data-corner-label]");
+      if (label) old = Math.max(old, above * (1 - share) * opacity(label));
+      if (over) walk(over, above * share);
+    };
+    for (const picture of Array.from(panel.querySelectorAll(".corner-action-fading > *"))) {
+      if (Math.abs(picture.getBoundingClientRect().top - box.top) >= box.height / 2) continue;
+      walk(picture, opacity(picture));
+      cover *= 1 - opacity(picture);
+    }
+    return { old, new: opacity(main.querySelector("[data-corner-label]")!) * cover };
+  });
+  const pixels = (page: Page, shots: Buffer[]) => page.evaluate(async (pngs) => {
+    const images = await Promise.all(pngs.map(async (png) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height).data;
+    }));
+    const light = (data: Uint8ClampedArray, i: number) => (data[i]! + data[i + 1]! + data[i + 2]!) / 3;
+    return images.map((data, frame) => {
+      const lights = Array.from({ length: data.length / 4 }, (_, i) => light(data, i * 4));
+      const fill = [...lights].sort((a, b) => a - b)[lights.length >> 1]!;
+      let step = 0;
+      const before = images[Math.max(0, frame - 1)]!;
+      for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) step += Math.abs(data[i + c]! - before[i + c]!);
+      // Words are what stands out from the button's own fill.
+      return { ink: lights.filter((each) => each - fill > 25).length, step: step / (data.length / 4 * 3) };
+    });
+  }, shots.map((shot) => shot.toString("base64")));
+  const throughChange = async (page: Page, name: string, lead?: Buffer) => {
+    const clip = await mainBox(page);
+    const shots = lead ? [lead] : [];
+    const words: { old: number; new: number }[] = [];
+    for (let frame = 0; frame <= FRAMES; frame++) {
+      await seek(page, null, frame / FRAMES);
+      words.push(await strengths(page));
+      shots.push(await page.screenshot({ clip }));
+    }
+    const seen = await pixels(page, shots);
+    console.log(`${name}: old/new ${words.map((each) => `${each.old.toFixed(2)}/${each.new.toFixed(2)}`).join(" ")}`);
+    console.log(`${name}: ink ${seen.map((each) => each.ink).join(" ")}`);
+    console.log(`${name}: step ${seen.map((each) => each.step.toFixed(1)).join(" ")}`);
+    // In every frame a word can be read,
+    expect(Math.min(...words.map((each) => Math.max(each.old, each.new)))).toBeGreaterThan(0.3);
+    expect(Math.min(...seen.map((each) => each.ink))).toBeGreaterThan(Math.max(...seen.map((each) => each.ink)) / 5);
+    // and the change is spread over the frames: none takes a large part of it.
+    const steps = seen.map((each) => each.step);
+    expect(Math.max(...steps)).toBeLessThan(steps.reduce((sum, each) => sum + each, 0) * 0.2 + 0.5);
+    return { seen, shots };
+  };
+
+  test("words change with a cross-fade, also when the answer comes as Waiting is appearing", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    const { deliver } = await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs, preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const word = (await button.textContent())!.trim();
+    await button.click();
+    await page.mouse.move(0, 0);
+    await expect(button).not.toHaveAttribute("data-corner-still");
+    await page.evaluate(() => { (window as unknown as Held).hold = true; });
+
+    await expect(button).toHaveText("Waiting");
+    await throughChange(page, "to Waiting");
+    // Back to 50 ms after the word appeared, in the middle of its fade, and the answer comes then.
+    await seek(page, 50);
+    const then = await page.screenshot({ clip: await mainBox(page) });
+    deliver(mine, []);
+    await expect(button).toHaveText(word);
+    const back = await throughChange(page, "Waiting turned back", then);
+    // The first frame of the way back is what was on screen.
+    expect(back.seen[1]!.step).toBeLessThan(3);
+
+    await seek(page, null, 1);
+    deliver(state(2, "PreCombatMain", { populated: true }), []);
+    await expect(button).toHaveText("Go to Combat");
+    await throughChange(page, "to Go to Combat");
+  });
+
+  test("the pointer's colour stays under it until the button dims", async ({ page }) => {
+    const mine = state(2, "PreCombatMain", { populated: true, stack: true });
+    const theirs = { ...mine, priority_player: 1, waiting_for: { type: "Priority", data: { player: 1 } } };
+    await holdAnimations(page);
+    await openOnlineFixture(page, mine, {
+      database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true, afterPass: theirs, preferences: { animationSpeedMultiplier: 1 },
+    });
+    const button = mainButton(page);
+    await expect(button).toBeEnabled({ timeout: 30_000 });
+    await page.waitForTimeout(1500);
+    const colour = () => button.evaluate((el) => getComputedStyle(el).backgroundColor);
+    const plain = await colour();
+    await button.hover();
+    await expect.poll(colour).not.toBe(plain);
+    await page.waitForTimeout(500);
+    const hovered = await colour();
+    await page.evaluate(() => { (window as unknown as Held).hold = true; });
+    await button.click();
+    // The main button's action goes by its word.
+    const picture = page.locator(`[data-action-button-panel] .corner-action-fading > [data-corner-was="${(await button.textContent())!.trim()}"]`);
+    await expect(picture).toBeAttached();
+    expect(await picture.evaluate((el) => (el as HTMLElement).style.backgroundColor)).toBe(hovered);
+  });
+
+  /** Two clicks whose own times are `gap` ms apart, however late a busy machine hands the second one over. */
+  async function clicksApart(page: Page, x: number, y: number, gap: number) {
+    const cdp = await page.context().newCDPSession(page);
+    const first = Date.now();
+    for (const at of [first, first + gap]) {
+      if (at > Date.now()) await page.waitForTimeout(at - Date.now());
+      for (const type of ["mousePressed", "mouseReleased"] as const) {
+        await cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1, timestamp: at / 1000 });
+      }
+    }
+    await cdp.detach();
+  }
+
+  // Online the next window can be on screen before the second half of a double click: this stand-in server answers at once.
+  for (const [name, act, passes] of [
+    ["a double click passes once", (page: Page, x: number, y: number) => page.mouse.dblclick(x, y), 1],
+    ["two clicks 100ms apart pass once", (page: Page, x: number, y: number) => clicksApart(page, x, y, 100), 1],
+    ["two clicks half a second apart pass twice", (page: Page, x: number, y: number) => page.mouse.click(x, y).then(() => page.waitForTimeout(500)).then(() => page.mouse.click(x, y)), 2],
+  ] as const) {
+    test(`answered at once: ${name}`, async ({ page }) => {
+      const { passes: passed } = await openOnlineFixture(page, state(2, "PreCombatMain", { populated: true, stack: true }), {
+        database, playerCount: 2, legalActions: [{ type: "PassPriority" }], offersPass: true,
+      });
+      await expect(mainButton(page)).toBeEnabled({ timeout: 30_000 });
+      await page.waitForTimeout(1500);
+      const box = (await mainButton(page).boundingBox())!;
+      await act(page, box.x + box.width / 2, box.y + box.height / 2);
+      await page.waitForTimeout(1500);
+      expect(passed).toHaveLength(passes);
+      // The dropped click is gone, not kept: the next calm one counts.
+      await expect(mainButton(page)).toBeEnabled();
+      await mainButton(page).click();
+      await expect.poll(() => passed.length).toBe(passes + 1);
+    });
+  }
+});

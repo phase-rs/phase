@@ -3807,7 +3807,7 @@ mod tests {
     /// again mandatorily, so the resolution ends the game in a draw instead of emitting it.
     #[test]
     fn a_caged_sun_land_under_interactive_draws_at_its_production() {
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let (mut state, sun, ability, forest_event) =
             sun_board(true, LoopDetectionMode::Interactive, real_caged_sun);
@@ -3819,7 +3819,13 @@ mod tests {
         );
         assert!(produced_by(&events, sun).is_empty());
         assert_eq!(game_overs(&events), 1);
-        assert_eq!(state.game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            state.game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
     }
 
@@ -3828,7 +3834,7 @@ mod tests {
     #[test]
     fn an_answered_echo_that_retriggers_itself_ends_the_game_without_resuming() {
         use crate::game::scenario::P0;
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let (mut state, _, mut ability, mut event) =
             sun_board(true, LoopDetectionMode::Interactive, |sc| {
@@ -3885,7 +3891,13 @@ mod tests {
             1,
             "reach: the echo added the chosen type"
         );
-        assert_eq!(state.game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            state.game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(wait, WaitingFor::GameOver { winner: None });
         assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
         assert!(state.active_ability_continuation().is_some());
@@ -3903,7 +3915,7 @@ mod tests {
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::ability::ChosenAttribute;
         use crate::types::actions::GameAction;
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let db = crate::test_support::shared_card_db();
         let mut sc = GameScenario::new();
@@ -3959,7 +3971,13 @@ mod tests {
                 count: 1,
             })
             .expect("the type choice applies");
-        assert_eq!(runner.state().game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            runner.state().game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(answered.waiting_for, WaitingFor::GameOver { winner: None });
         assert_eq!(
             runner.state().waiting_for,

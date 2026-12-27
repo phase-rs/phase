@@ -74,7 +74,11 @@ vi.mock("../../stores/gameStore", () => ({
 }));
 
 vi.mock("../../stores/multiplayerStore", () => ({
-  useMultiplayerStore: Object.assign(vi.fn(), { getState: () => multiplayerState, setState: vi.fn() }),
+  useMultiplayerStore: Object.assign(vi.fn(), {
+    getState: () => multiplayerState,
+    setState: vi.fn(),
+    subscribe: () => vi.fn(),
+  }),
 }));
 
 vi.mock("../../stores/multiplayerDraftStore", () => ({
