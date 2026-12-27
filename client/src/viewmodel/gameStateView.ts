@@ -142,6 +142,34 @@ export function isTeammateSeat(
 }
 
 /**
+ * Whether `b` is one of `a`'s Star enemies (seats across the ring that `a` must
+ * defeat to win). Driven directly by the engine's `derived.enemies` projection;
+ * always false outside Star.
+ */
+export function isEnemySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  return gameState.derived?.enemies?.[a]?.includes(b) ?? false;
+}
+
+/**
+ * Whether `b` is an adjacent non-enemy neighbor of `a` in a Star game. Driven
+ * directly by `derived.enemies`: present only when `a` has a Star enemy list.
+ */
+export function isStarAllySeat(
+  gameState: GameState | null,
+  a: PlayerId,
+  b: PlayerId,
+): boolean {
+  if (!gameState || a === b) return false;
+  const enemies = gameState.derived?.enemies?.[a];
+  return enemies !== undefined && !enemies.includes(b);
+}
+
+/**
  * Resolves the display layout without mutating the persisted raw preference.
  * Two-player games always use the focused presentation. For multiplayer,
  * `auto` selects focused on mobile and split elsewhere; explicit choices are

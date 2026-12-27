@@ -189,7 +189,10 @@ export type BuiltInGameFormat =
   | "CommanderDraft"
   | "Freeform"
   | "FreeformCommander"
-  | "Dandan";
+  | "Dandan"
+  | "Star"
+  | "ThreeHeadedGiant"
+  | "FourHeadedGiant";
 
 /**
  * Wire form of `GameFormat::Custom(CustomFormatId)`.
@@ -1754,6 +1757,9 @@ export type CounterMatch =
  * Persistent choices attached to a permanent by the engine
  * (`serde(tag = "type", content = "value")`), e.g. "chosen card name".
  */
+/** CR 702.158b: A Space Sculptor battlefield sector designation. */
+export type Sector = "Alpha" | "Beta" | "Gamma";
+
 export type ChosenAttribute =
   | { type: "Color"; value: ManaColor }
   | { type: "CreatureType"; value: string }
@@ -1766,7 +1772,8 @@ export type ChosenAttribute =
   | { type: "TwoColors"; value: [ManaColor, ManaColor] }
   | { type: "TributeOutcome"; value: "Paid" | "Declined" }
   | { type: "Keyword"; value: Keyword }
-  | { type: "Label"; value: string };
+  | { type: "Label"; value: string }
+  | { type: "Sector"; value: Sector };
 
 export type CounterMoveChoice = {
   destination_id: ObjectId;
@@ -2231,6 +2238,8 @@ export interface GameObject {
   is_suspected?: boolean;
   case_state?: { is_solved: boolean; solve_condition?: unknown } | null;
   chosen_attributes?: ChosenAttribute[];
+  /** CR 702.158b: Sector designation on a permanent (Space Beleren). */
+  sector?: Sector;
   class_level?: number;
   devotion?: number;
   available_mana_pips?: ManaPip[];
@@ -4339,7 +4348,7 @@ export type GameAction =
   | { type: "ChooseRingBearer"; data: { target: ObjectId } }
   | { type: "ChooseLegend"; data: { keep: ObjectId } }
   | { type: "ChooseBattleProtector"; data: { protector: PlayerId } }
-  | { type: "AssignSectors"; data: { assignments: { creature: ObjectId; sector: "Alpha" | "Beta" | "Gamma" }[] } }
+  | { type: "AssignSectors"; data: { assignments: { creature: ObjectId; sector: Sector }[] } }
   | { type: "PayCombatTax"; data: { accept: boolean } }
   | { type: "ChooseUntap"; data: { object_id: ObjectId; untap: boolean } }
   | { type: "ChooseExert"; data: { exert: boolean } }
@@ -5807,6 +5816,11 @@ export interface DerivedViews {
   teammates?: Record<number, PlayerId[]>;
   /** Engine-projected winning side, including departed teammates. Omitted before a result and on draws. */
   game_winners?: PlayerId[];
+  /**
+   * Star brief rule 2: enemy membership per seat (across the ring).
+   * Absent for non-Star formats. Mirrors `engine::game::derived_views::DerivedViews::enemies`.
+   */
+  enemies?: Record<number, PlayerId[]>;
 }
 
 /** Mirrors `engine::types::game_state::CombatDamageSplit`. */

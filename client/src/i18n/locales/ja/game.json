@@ -1002,7 +1002,8 @@
     "statHand": "手札",
     "statCreatures": "クリーチャー",
     "statLands": "土地",
-    "statOther": "その他"
+    "statOther": "その他",
+    "enemy": "敵"
   },
   "combat": {
     "band": "バンド",
@@ -2885,7 +2886,8 @@
       "cardPredicateGuess": "カードの種類を推測",
       "keyword": "能力を選択",
       "counterKind": "カウンターを選択",
-      "fallback": "選択する"
+      "fallback": "選択する",
+      "sector": "セクターを選択"
     },
     "searchSubtitle": "入力してすべてのカードを検索",
     "secretAgendaTitle": "カード名を秘密裏に選ぶ（{{current}}/{{total}}）",
@@ -3755,5 +3757,15 @@
     "status": {
       "openingHands": "初手"
     }
+  },
+  "sectorAssignment": {
+    "title": "セクターを割り当てる",
+    "subtitle": "各クリーチャーをアルファ、ベータ、ガンマのいずれかのセクターに割り当ててください。",
+    "assignAll": "すべて割り当て:",
+    "alpha": "アルファ",
+    "beta": "ベータ",
+    "gamma": "ガンマ",
+    "creatureFallback": "クリーチャー",
+    "confirm": "確定"
   }
 }

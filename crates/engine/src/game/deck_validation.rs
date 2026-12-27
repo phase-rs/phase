@@ -3577,7 +3577,10 @@ fn evaluate_selected_format_summary(
         GameFormat::Brawl | GameFormat::HistoricBrawl => {
             quick_brawl_check(db, request, &format.label(), &format_rules)
         }
-        GameFormat::FreeForAll | GameFormat::TwoHeadedGiant => QuickCheckResult::compatible(),
+        GameFormat::FreeForAll
+        | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant => QuickCheckResult::compatible(),
         GameFormat::Limited => {
             let unknown_cards = collect_unknown_cards(db, request);
             let check = evaluate_limited(db, request, &format_rules, &unknown_cards);
@@ -4224,7 +4227,10 @@ fn evaluate_selected_format(
             }
             check.compatible
         }
-        GameFormat::FreeForAll | GameFormat::TwoHeadedGiant => true,
+        GameFormat::FreeForAll
+        | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant => true,
         GameFormat::Limited => {
             let check = evaluate_limited(db, request, &format_rules, unknown_cards);
             if !check.compatible {
@@ -5608,6 +5614,8 @@ pub fn is_card_commander_eligible_for_format(face: &CardFace, format: GameFormat
         | GameFormat::Archenemy
         | GameFormat::FreeForAll
         | GameFormat::TwoHeadedGiant
+        | GameFormat::ThreeHeadedGiant
+        | GameFormat::FourHeadedGiant
         | GameFormat::Limited
         | GameFormat::Freeform
         | GameFormat::Dandan

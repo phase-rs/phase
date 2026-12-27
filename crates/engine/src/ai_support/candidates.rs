@@ -19,7 +19,7 @@ use crate::types::ability::{
 };
 use crate::types::actions::{
     CastChoice, GameAction, LearnOption, MulliganChoice, OutsideGameSelection,
-    ResolutionOptionalPaymentChoice, ResolveAllConsentDecision,
+    ResolutionOptionalPaymentChoice, ResolveAllConsentDecision, SectorAssignment,
 };
 use crate::types::card::LayoutKind;
 use crate::types::card_type::CoreType;
@@ -36,6 +36,7 @@ use crate::types::mana::ManaType;
 use crate::types::match_config::DeckCardCount;
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
+use crate::types::sector::Sector;
 use crate::types::un_actions::SayPhraseReport;
 use crate::types::zones::Zone;
 
@@ -3531,11 +3532,30 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 704.5u: sector-assignment candidates. DEFERRED(P6): the stub
-        // returns empty (fail-soft) — the prompt is unreachable pre-P6 (no
-        // emitter, sculptor ungrantable), and a panic would turn any future
-        // surprise into a crash. P6 fills the arm + policy.
-        WaitingFor::SectorAssignment { .. } => Vec::new(),
+        // CR 704.5u: Offer uniform assignments across all three sectors so AI
+        // games never stall on `SectorAssignment` without exponential 3^N
+        // candidate blowup.
+        WaitingFor::SectorAssignment { player, creatures } => {
+            if creatures.is_empty() {
+                Vec::new()
+            } else {
+                [Sector::Alpha, Sector::Beta, Sector::Gamma]
+                    .into_iter()
+                    .map(|sector| {
+                        candidate(
+                            GameAction::AssignSectors {
+                                assignments: creatures
+                                    .iter()
+                                    .map(|&creature| SectorAssignment { creature, sector })
+                                    .collect(),
+                            },
+                            TacticalClass::Selection,
+                            Some(*player),
+                        )
+                    })
+                    .collect()
+            }
+        }
         // CR 701.54a: Choose a ring-bearer from candidate creatures.
         WaitingFor::ChooseRingBearer { player, candidates } => candidates
             .iter()
@@ -13845,5 +13865,35 @@ mod tests {
             resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
             2
         );
+    #[test]
+    fn sector_assignment_offers_uniform_alpha_beta_gamma_candidates() {
+        use crate::game::scenario::{GameScenario, P0};
+
+        let mut scenario = GameScenario::new();
+        let a = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let b = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+        let runner = scenario.build();
+        let mut state = runner.state().clone();
+        state.waiting_for = WaitingFor::SectorAssignment {
+            player: P0,
+            creatures: vec![a, b],
+        };
+        let actions = crate::ai_support::legal_actions(&state);
+        assert_eq!(actions.len(), 3);
+        for (action, expected) in actions
+            .iter()
+            .zip([Sector::Alpha, Sector::Beta, Sector::Gamma])
+        {
+            match action {
+                GameAction::AssignSectors { assignments } => {
+                    assert_eq!(assignments.len(), 2);
+                    assert_eq!(assignments[0].creature, a);
+                    assert_eq!(assignments[0].sector, expected);
+                    assert_eq!(assignments[1].creature, b);
+                    assert_eq!(assignments[1].sector, expected);
+                }
+                other => panic!("expected AssignSectors, got {other:?}"),
+            }
+        }
     }
 }

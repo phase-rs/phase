@@ -142,6 +142,12 @@ pub enum GameFormat {
     HistoricBrawl,
     FreeForAll,
     TwoHeadedGiant,
+    /// CR 810.11: Three-Headed Giant — two teams of three players sharing
+    /// life (45), poison (20), loss, and shared team turns.
+    ThreeHeadedGiant,
+    /// CR 810.11: Four-Headed Giant — two teams of four players sharing
+    /// life (60), poison (25), loss, and shared team turns.
+    FourHeadedGiant,
     /// Two-Headed Giant Commander: CR 810 (two teams of two sharing life,
     /// poison, and loss; shared team turns) composed with CR 903 (100-card
     /// singleton decks, command zone, 21 commander damage). The CR defines no
@@ -280,6 +286,8 @@ impl std::str::FromStr for GameFormat {
             "HistoricBrawl" => Ok(GameFormat::HistoricBrawl),
             "FreeForAll" => Ok(GameFormat::FreeForAll),
             "TwoHeadedGiant" => Ok(GameFormat::TwoHeadedGiant),
+            "ThreeHeadedGiant" => Ok(GameFormat::ThreeHeadedGiant),
+            "FourHeadedGiant" => Ok(GameFormat::FourHeadedGiant),
             "TwoHeadedGiantCommander" => Ok(GameFormat::TwoHeadedGiantCommander),
             "Archenemy" => Ok(GameFormat::Archenemy),
             "ArchenemyCommander" => Ok(GameFormat::ArchenemyCommander),
@@ -322,6 +330,8 @@ impl std::fmt::Display for GameFormat {
             GameFormat::HistoricBrawl => write!(f, "HistoricBrawl"),
             GameFormat::FreeForAll => write!(f, "FreeForAll"),
             GameFormat::TwoHeadedGiant => write!(f, "TwoHeadedGiant"),
+            GameFormat::ThreeHeadedGiant => write!(f, "ThreeHeadedGiant"),
+            GameFormat::FourHeadedGiant => write!(f, "FourHeadedGiant"),
             GameFormat::TwoHeadedGiantCommander => write!(f, "TwoHeadedGiantCommander"),
             GameFormat::Archenemy => write!(f, "Archenemy"),
             GameFormat::ArchenemyCommander => write!(f, "ArchenemyCommander"),
@@ -2591,6 +2601,8 @@ impl GameFormat {
             // restricted" claim `Unrestricted` makes.
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             // CR 903.13e: the drafted cards become the card pool, so no
@@ -2702,6 +2714,8 @@ impl GameFormat {
             | GameFormat::Pauper
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -2789,6 +2803,8 @@ impl GameFormat {
             GameFormat::TinyLeaders => SideboardPolicy::Limited(10),
             GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Limited
@@ -2855,6 +2871,8 @@ impl GameFormat {
             GameFormat::Limited
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             // CR 903.13f(2): a Commander Draft deck "may include any number of
             // cards from that player's card pool with the same name", so
             // CR 903.5b's singleton rule does NOT apply — this deliberately
@@ -2944,6 +2962,8 @@ impl GameFormat {
             | GameFormat::Brawl
             | GameFormat::HistoricBrawl
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::PlanechaseCommander
@@ -3002,6 +3022,8 @@ impl GameFormat {
             | GameFormat::Pauper
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3057,6 +3079,8 @@ impl GameFormat {
             | GameFormat::TinyLeaders
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             // Deliberately false: 2HG Commander never seats a duel (CR 810.1
             // fixes four seats), so this duel-only override is unreachable —
             // the free first mulligan arrives via CR 103.5c's 3+-seat rule.
@@ -3099,7 +3123,10 @@ impl GameFormat {
     pub fn is_two_headed_giant_family(self) -> bool {
         matches!(
             self,
-            GameFormat::TwoHeadedGiant | GameFormat::TwoHeadedGiantCommander
+            GameFormat::TwoHeadedGiant
+                | GameFormat::ThreeHeadedGiant
+                | GameFormat::FourHeadedGiant
+                | GameFormat::TwoHeadedGiantCommander
         )
     }
 
@@ -3177,6 +3204,8 @@ impl GameFormat {
             | GameFormat::Oathbreaker
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir
@@ -3276,6 +3305,8 @@ impl GameFormat {
             | GameFormat::Pauper
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Planechase
             // Horde is per-config (Commander-format survivors seat a decklist
             // commander; see the `FormatConfig`-level override), so the
@@ -3330,6 +3361,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::Archenemy
             | GameFormat::ArchenemyCommander
@@ -3411,6 +3444,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::CommanderDraft
             | GameFormat::Freeform
@@ -3449,6 +3484,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3488,6 +3525,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3530,6 +3569,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3569,6 +3610,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3609,6 +3652,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3653,6 +3698,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3690,6 +3737,8 @@ impl GameFormat {
             | GameFormat::HistoricBrawl
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::TwoHeadedGiantCommander
             | GameFormat::ArchenemyCommander
             | GameFormat::PlanechaseCommander
@@ -3734,6 +3783,8 @@ impl GameFormat {
             GameFormat::HistoricBrawl => Cow::Borrowed("Historic Brawl"),
             GameFormat::FreeForAll => Cow::Borrowed("Free-for-All"),
             GameFormat::TwoHeadedGiant => Cow::Borrowed("Two-Headed Giant"),
+            GameFormat::ThreeHeadedGiant => Cow::Borrowed("Three-Headed Giant"),
+            GameFormat::FourHeadedGiant => Cow::Borrowed("Four-Headed Giant"),
             GameFormat::TwoHeadedGiantCommander => Cow::Borrowed("Two-Headed Giant Commander"),
             GameFormat::Archenemy => Cow::Borrowed("Archenemy"),
             GameFormat::ArchenemyCommander => Cow::Borrowed("Archenemy Commander"),
@@ -4072,6 +4123,26 @@ impl GameFormat {
                 companion_slot: FormatConfig::star().companion_slot(),
                 default_config: FormatConfig::star(),
             },
+            FormatMetadata {
+                format: GameFormat::ThreeHeadedGiant,
+                label: "Three-Headed Giant",
+                short_label: "3HG",
+                description: "6 players, two teams of three",
+                group: FormatGroup::Multiplayer,
+                legality_key: GameFormat::ThreeHeadedGiant.legality_key(),
+                companion_slot: FormatConfig::three_headed_giant().companion_slot(),
+                default_config: FormatConfig::three_headed_giant(),
+            },
+            FormatMetadata {
+                format: GameFormat::FourHeadedGiant,
+                label: "Four-Headed Giant",
+                short_label: "4HG",
+                description: "8 players, two teams of four",
+                group: FormatGroup::Multiplayer,
+                legality_key: GameFormat::FourHeadedGiant.legality_key(),
+                companion_slot: FormatConfig::four_headed_giant().companion_slot(),
+                default_config: FormatConfig::four_headed_giant(),
+            },
         ]
     }
 }
@@ -4237,6 +4308,18 @@ impl FormatConfig {
         match self.format {
             GameFormat::TwoHeadedGiant => FormatTopology::FixedTeams {
                 team_size: 2,
+                team_count: 2,
+                turn_structure: TurnStructure::SharedTeamTurns,
+            },
+            // CR 810.11: Three-Headed Giant — two teams of three on shared turns.
+            GameFormat::ThreeHeadedGiant => FormatTopology::FixedTeams {
+                team_size: 3,
+                team_count: 2,
+                turn_structure: TurnStructure::SharedTeamTurns,
+            },
+            // CR 810.11: Four-Headed Giant — two teams of four on shared turns.
+            GameFormat::FourHeadedGiant => FormatTopology::FixedTeams {
+                team_size: 4,
                 team_count: 2,
                 turn_structure: TurnStructure::SharedTeamTurns,
             },
@@ -5355,6 +5438,62 @@ impl FormatConfig {
         }
     }
 
+    /// CR 810.11: Three-Headed Giant — two teams of three sharing 45 life
+    /// (30 + 15) and losing at 20 shared poison counters (15 + 5).
+    pub fn three_headed_giant() -> Self {
+        FormatConfig {
+            format: GameFormat::ThreeHeadedGiant,
+            starting_life: 45,
+            min_players: 6,
+            max_players: 6,
+            deck_size: DeckSizeRule::Minimum(60),
+            singleton: false,
+            command_zone: false,
+            commander_damage_threshold: None,
+            poison_counter_threshold: GameFormat::ThreeHeadedGiant
+                .default_poison_counter_threshold(),
+            range_of_influence: None,
+            team_based: true,
+            archenemy_player: None,
+            uses_commander: false,
+            sideboard_policy: GameFormat::ThreeHeadedGiant.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::ThreeHeadedGiant.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
+    /// CR 810.11: Four-Headed Giant — two teams of four sharing 60 life
+    /// (30 + 30) and losing at 25 shared poison counters (15 + 10).
+    pub fn four_headed_giant() -> Self {
+        FormatConfig {
+            format: GameFormat::FourHeadedGiant,
+            starting_life: 60,
+            min_players: 8,
+            max_players: 8,
+            deck_size: DeckSizeRule::Minimum(60),
+            singleton: false,
+            command_zone: false,
+            commander_damage_threshold: None,
+            poison_counter_threshold: GameFormat::FourHeadedGiant
+                .default_poison_counter_threshold(),
+            range_of_influence: None,
+            team_based: true,
+            archenemy_player: None,
+            uses_commander: false,
+            sideboard_policy: GameFormat::FourHeadedGiant.sideboard_policy(),
+            default_deck_copy_limit: GameFormat::FourHeadedGiant.default_deck_copy_limit(),
+            supplies_fixed_deck: false,
+            allow_debug_actions: false,
+            horde_ruleset: None,
+            custom_rules: None,
+            deck_size_origin: Default::default(),
+        }
+    }
+
     /// Two-Headed Giant Commander: CR 810's team shape with CR 903's deck
     /// construction. The CR defines no combined variant, so the one number
     /// neither parent fixes — the shared starting life total — is 60 per
@@ -5682,6 +5821,8 @@ impl FormatConfig {
             GameFormat::HistoricBrawl => Self::historic_brawl(),
             GameFormat::FreeForAll => Self::free_for_all(),
             GameFormat::TwoHeadedGiant => Self::two_headed_giant(),
+            GameFormat::ThreeHeadedGiant => Self::three_headed_giant(),
+            GameFormat::FourHeadedGiant => Self::four_headed_giant(),
             GameFormat::TwoHeadedGiantCommander => Self::two_headed_giant_commander(),
             GameFormat::Archenemy => Self::archenemy(),
             GameFormat::ArchenemyCommander => Self::archenemy_commander(),
@@ -7410,16 +7551,7 @@ mod tests {
         }
 
         let mut found = client_format_names(&region, "| ");
-        // STAR-P4: remove when the client mirror lands. Star registers
-        // engine-side in P1; the client union gains it in P4.
-        assert!(
-            GameFormat::iter().any(|format| format == GameFormat::Star),
-            "reach guard: Star must be registered in GameFormat::iter()"
-        );
-        let mut expected: Vec<String> = GameFormat::iter()
-            .filter(|format| *format != GameFormat::Star)
-            .map(|f| f.to_string())
-            .collect();
+        let mut expected: Vec<String> = GameFormat::iter().map(|f| f.to_string()).collect();
         found.sort();
         expected.sort();
         assert_eq!(
@@ -7463,17 +7595,8 @@ mod tests {
                 entries.push(name.clone());
             }
         }
-        // STAR-P4: remove when the client mirror lands. Star registers
-        // engine-side in P1; the client registry gains it in P4.
-        assert!(
-            GameFormat::registry()
-                .iter()
-                .any(|meta| meta.format == GameFormat::Star),
-            "reach guard: Star must be registered in GameFormat::registry()"
-        );
         let expected: Vec<String> = GameFormat::registry()
             .iter()
-            .filter(|meta| meta.format != GameFormat::Star)
             .map(|meta| meta.format.to_string())
             .collect();
         assert_eq!(
@@ -7571,17 +7694,8 @@ mod tests {
             })
             .collect();
 
-        // STAR-P4: remove when the client mirror lands. Star registers
-        // engine-side in P1; the client registry gains it in P4.
-        assert!(
-            GameFormat::registry()
-                .iter()
-                .any(|meta| meta.format == GameFormat::Star),
-            "reach guard: Star must be registered in GameFormat::registry()"
-        );
         let expected: Vec<Option<String>> = GameFormat::registry()
             .iter()
-            .filter(|meta| meta.format != GameFormat::Star)
             .map(|meta| meta.legality_key.map(str::to_owned))
             .collect();
 
@@ -8146,6 +8260,8 @@ mod tests {
             GameFormat::Momir,
             GameFormat::FreeForAll,
             GameFormat::TwoHeadedGiant,
+            GameFormat::ThreeHeadedGiant,
+            GameFormat::FourHeadedGiant,
             GameFormat::Limited,
             GameFormat::Freeform,
             GameFormat::Dandan,
@@ -8831,5 +8947,109 @@ mod tests {
         assert!(FormatConfig::commander_draft()
             .with_draft_session_minimum(59)
             .is_err());
+    }
+
+    /// CR 810.11: Three-Headed Giant (3v3) and Four-Headed Giant (4v4) scale
+    /// team size, starting life (+15 per player beyond 2), and shared team
+    /// poison loss threshold (+5 per player beyond 2).
+    #[test]
+    fn three_and_four_headed_giant_cr_810_11() {
+        use std::str::FromStr;
+
+        use crate::game::players::{
+            poison_loss_measure, team_poison_loss_threshold, PoisonLossScope,
+        };
+        use crate::game::topology;
+        use crate::types::game_state::GameState;
+
+        let thg3 = FormatConfig::three_headed_giant();
+        assert_eq!(thg3.format, GameFormat::ThreeHeadedGiant);
+        assert_eq!(thg3.starting_life, 45);
+        assert_eq!(thg3.min_players, 6);
+        assert_eq!(thg3.max_players, 6);
+        assert_eq!(thg3.poison_counter_threshold, None);
+        assert!(thg3.team_based);
+        assert!(thg3.format.is_two_headed_giant_family());
+        assert_eq!(
+            thg3.topology(),
+            FormatTopology::FixedTeams {
+                team_size: 3,
+                team_count: 2,
+                turn_structure: TurnStructure::SharedTeamTurns,
+            }
+        );
+        assert_eq!(
+            GameFormat::from_str("ThreeHeadedGiant").unwrap(),
+            GameFormat::ThreeHeadedGiant
+        );
+        assert_eq!(GameFormat::ThreeHeadedGiant.to_string(), "ThreeHeadedGiant");
+        assert!(thg3.validate_for_player_count(6).is_ok());
+        assert!(thg3.validate_for_player_count(4).is_err());
+
+        let mut state3 = GameState::new(thg3, 6, 42);
+        assert_eq!(state3.players.len(), 6);
+        assert_eq!(
+            topology::team_id(&state3, PlayerId(0)),
+            topology::team_id(&state3, PlayerId(2))
+        );
+        assert_ne!(
+            topology::team_id(&state3, PlayerId(2)),
+            topology::team_id(&state3, PlayerId(3))
+        );
+        assert_eq!(team_poison_loss_threshold(&state3), 20);
+        state3.players[0].poison_counters = 19;
+        let m3 = poison_loss_measure(&state3, &state3.players[0]).unwrap();
+        assert_eq!(m3.scope, PoisonLossScope::Team);
+        assert_eq!(m3.threshold, 20);
+        assert!(!m3.is_lethal());
+        state3.players[1].poison_counters = 1;
+        assert!(poison_loss_measure(&state3, &state3.players[0])
+            .unwrap()
+            .is_lethal());
+
+        let thg4 = FormatConfig::four_headed_giant();
+        assert_eq!(thg4.format, GameFormat::FourHeadedGiant);
+        assert_eq!(thg4.starting_life, 60);
+        assert_eq!(thg4.min_players, 8);
+        assert_eq!(thg4.max_players, 8);
+        assert_eq!(thg4.poison_counter_threshold, None);
+        assert!(thg4.team_based);
+        assert!(thg4.format.is_two_headed_giant_family());
+        assert_eq!(
+            thg4.topology(),
+            FormatTopology::FixedTeams {
+                team_size: 4,
+                team_count: 2,
+                turn_structure: TurnStructure::SharedTeamTurns,
+            }
+        );
+        assert_eq!(
+            GameFormat::from_str("FourHeadedGiant").unwrap(),
+            GameFormat::FourHeadedGiant
+        );
+        assert_eq!(GameFormat::FourHeadedGiant.to_string(), "FourHeadedGiant");
+        assert!(thg4.validate_for_player_count(8).is_ok());
+        assert!(thg4.validate_for_player_count(6).is_err());
+
+        let mut state4 = GameState::new(thg4, 8, 42);
+        assert_eq!(state4.players.len(), 8);
+        assert_eq!(
+            topology::team_id(&state4, PlayerId(0)),
+            topology::team_id(&state4, PlayerId(3))
+        );
+        assert_ne!(
+            topology::team_id(&state4, PlayerId(3)),
+            topology::team_id(&state4, PlayerId(4))
+        );
+        assert_eq!(team_poison_loss_threshold(&state4), 25);
+        state4.players[0].poison_counters = 24;
+        let m4 = poison_loss_measure(&state4, &state4.players[0]).unwrap();
+        assert_eq!(m4.scope, PoisonLossScope::Team);
+        assert_eq!(m4.threshold, 25);
+        assert!(!m4.is_lethal());
+        state4.players[3].poison_counters = 1;
+        assert!(poison_loss_measure(&state4, &state4.players[0])
+            .unwrap()
+            .is_lethal());
     }
 }

@@ -223,7 +223,9 @@ fn format_strategy(format: GameFormat) -> Option<&'static [&'static str]> {
         GameFormat::Oathbreaker => &[OATHBREAKER],
         GameFormat::Brawl | GameFormat::HistoricBrawl => &[BRAWL],
         GameFormat::FreeForAll => &[FREE_FOR_ALL],
-        GameFormat::TwoHeadedGiant => &[TWO_HEADED_GIANT],
+        GameFormat::TwoHeadedGiant | GameFormat::ThreeHeadedGiant | GameFormat::FourHeadedGiant => {
+            &[TWO_HEADED_GIANT]
+        }
         GameFormat::Archenemy => &[ARCHENEMY],
         GameFormat::Planechase => &[PLANECHASE],
         GameFormat::TwoHeadedGiantCommander => &[TWO_HEADED_GIANT, COMMANDER],

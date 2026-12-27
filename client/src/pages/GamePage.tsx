@@ -187,6 +187,7 @@ import { CombatTaxModal } from "../components/modal/CombatTaxModal.tsx";
 import { TopOrBottomChoiceModalContent } from "../components/modal/TopOrBottomChoiceModal.tsx";
 import { MutateMergeChoiceModalContent } from "../components/modal/MutateMergeChoiceModal.tsx";
 import { CipherEncodeChoiceModalContent } from "../components/modal/CipherEncodeChoiceModal.tsx";
+import { SectorAssignmentModalContent } from "../components/modal/SectorAssignmentModal.tsx";
 import { ContestOverlay } from "../components/contest/ContestOverlay.tsx";
 import { useContestStore } from "../stores/contestStore.ts";
 import { DialogHost, isClickThroughWaitingFor } from "../components/modal/DialogHost.tsx";
@@ -2915,10 +2916,11 @@ function GamePageContent({
                 <CipherEncodeModal />
               )}
 
-            {/* CR 704.5u: sector-assignment scaffold — renders nothing until
-                the P6 modal lands. Unreachable pre-regen: no card data
-                carries space sculptor, so the engine never parks this. */}
-            {waitingFor?.type === "SectorAssignment" && null}
+            {/* CR 704.5u: Space Sculptor sector-assignment prompt */}
+            {waitingFor?.type === "SectorAssignment" &&
+              canActForWaitingState && (
+                <SectorAssignmentModal />
+              )}
 
             {/* CR 701.43d: Optional "exert as it attacks" choice (Combat Celebrant). */}
             {waitingFor?.type === "ExertChoice" &&
@@ -5022,6 +5024,16 @@ function CipherEncodeModal() {
   if (waitingFor?.type !== "CipherEncodeChoice") return null;
 
   return <CipherEncodeChoiceModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
+}
+
+function SectorAssignmentModal() {
+  const dispatch = useGameDispatch();
+  const waitingFor = useGameStore((s) => s.waitingFor);
+  const objects = useGameStore((s) => s.gameState?.objects);
+
+  if (waitingFor?.type !== "SectorAssignment") return null;
+
+  return <SectorAssignmentModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
 }
 
 // ── Exert Choice Modal (CR 701.43d: exert as it attacks) ────────────────

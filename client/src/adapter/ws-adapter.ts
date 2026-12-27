@@ -1503,6 +1503,9 @@ export function lobbyProtocolRequiredForFormat(format: GameFormat): number | nul
     case "Limited":
     case "Momir":
     case "CommanderDraft":
+    case "Star":
+    case "ThreeHeadedGiant":
+    case "FourHeadedGiant":
       return null;
     default: {
       const unclassified: never = format;

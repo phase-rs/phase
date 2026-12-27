@@ -253,6 +253,8 @@ impl CommanderEligibilityRule {
             | GameFormat::Pauper
             | GameFormat::FreeForAll
             | GameFormat::TwoHeadedGiant
+            | GameFormat::ThreeHeadedGiant
+            | GameFormat::FourHeadedGiant
             | GameFormat::Archenemy
             | GameFormat::Planechase
             | GameFormat::Momir

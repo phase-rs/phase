@@ -963,7 +963,8 @@
     "statHand": "Ręka",
     "statCreatures": "Stwory",
     "statLands": "Ziemie",
-    "statOther": "Inne"
+    "statOther": "Inne",
+    "enemy": "Wróg"
   },
   "combat": {
     "band": "Banda",
@@ -2841,7 +2842,8 @@
       "cardPredicateGuess": "Zgadnij rodzaj karty",
       "keyword": "Wybierz zdolność",
       "counterKind": "Wybierz żeton",
-      "fallback": "Dokonaj wyboru"
+      "fallback": "Dokonaj wyboru",
+      "sector": "Wybierz sektor"
     },
     "searchSubtitle": "Pisz, aby przeszukać wszystkie karty",
     "secretAgendaTitle": "Potajemnie nazwij kartę ({{current}} z {{total}})",
@@ -3755,5 +3757,15 @@
     "status": {
       "openingHands": "Początkowe ręce"
     }
+  },
+  "sectorAssignment": {
+    "title": "Przypisz sektory",
+    "subtitle": "Przypisz każdą kreaturę do sektora Alfa, Beta lub Gamma.",
+    "assignAll": "Przypisz wszystkie:",
+    "alpha": "Alfa",
+    "beta": "Beta",
+    "gamma": "Gamma",
+    "creatureFallback": "Kreatura",
+    "confirm": "Potwierdź"
   }
 }

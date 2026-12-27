@@ -1206,8 +1206,20 @@ pub enum PoisonLossScope {
     Team,
 }
 
-/// CR 704.6b / CR 810.8d: fifteen shared poison counters.
+/// CR 704.6b / CR 810.8d: fifteen shared poison counters (2HG baseline).
 pub const TEAM_POISON_LOSS_THRESHOLD: u32 = 15;
+
+/// CR 704.6b / CR 810.8d / CR 810.11: shared poison loss threshold for the
+/// current format — fifteen for teams of two (2HG), plus five for each player
+/// a team has beyond the second (3HG: 20, 4HG: 25).
+pub fn team_poison_loss_threshold(state: &GameState) -> u32 {
+    match state.format_config.topology() {
+        crate::types::format::FormatTopology::FixedTeams { team_size, .. } if team_size > 2 => {
+            TEAM_POISON_LOSS_THRESHOLD + 5 * u32::from(team_size - 2)
+        }
+        _ => TEAM_POISON_LOSS_THRESHOLD,
+    }
+}
 
 /// The poison count that decides a player's poison loss and the threshold it
 /// is checked against, as returned by [`poison_loss_measure`].
@@ -1227,19 +1239,19 @@ impl PoisonLossMeasure {
 }
 
 /// The poison count that decides `player`'s poison loss and the threshold it
-/// is checked against: the team's shared total against fifteen where poison
-/// is shared (`topology::has_shared_poison`), else the player's own counters
-/// against the format's individual threshold. `None` when no poison-loss rule
-/// applies to `player` (individual branch with `poison_counter_threshold:
-/// None`). The single authority: `LossPool::poison` and the HUD's
-/// `DerivedViews.poison_loss` read it.
+/// is checked against: the team's shared total against the CR 810.8d / CR 810.11
+/// team threshold where poison is shared (`topology::has_shared_poison`), else
+/// the player's own counters against the format's individual threshold. `None`
+/// when no poison-loss rule applies to `player` (individual branch with
+/// `poison_counter_threshold: None`). The single authority: `LossPool::poison`
+/// and the HUD's `DerivedViews.poison_loss` read it.
 pub fn poison_loss_measure(state: &GameState, player: &Player) -> Option<PoisonLossMeasure> {
     if super::topology::has_shared_poison(state, player.id) {
-        // CR 704.6b + CR 810.8d / CR 810.10: the team's shared total.
+        // CR 704.6b + CR 810.8d / CR 810.10 / CR 810.11: the team's shared total.
         Some(PoisonLossMeasure {
             scope: PoisonLossScope::Team,
             count: team_poison_total(state, player.id),
-            threshold: TEAM_POISON_LOSS_THRESHOLD,
+            threshold: team_poison_loss_threshold(state),
         })
     } else {
         // CR 704.5c / CR 904.13c: the player's own counters against the

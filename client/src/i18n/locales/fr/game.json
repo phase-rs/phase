@@ -963,7 +963,8 @@
     "statLands": "Terrains",
     "statOther": "Autre",
     "compactHud": "HUD d'adversaire compact. Réduit chaque adversaire à une seule ligne fine (nom + points de vie) ; touchez un adversaire pour afficher tout son champ de bataille.",
-    "expandHud": "Développer le HUD d'adversaire. Affiche la main et le détail du champ de bataille de chaque adversaire."
+    "expandHud": "Développer le HUD d'adversaire. Affiche la main et le détail du champ de bataille de chaque adversaire.",
+    "enemy": "Ennemi"
   },
   "combat": {
     "band": "Bande",
@@ -2841,7 +2842,8 @@
       "cardPredicateGuess": "Deviner un type de carte",
       "keyword": "Choisir une capacité",
       "counterKind": "Choisir un marqueur",
-      "fallback": "Faire un choix"
+      "fallback": "Faire un choix",
+      "sector": "Choisir un secteur"
     },
     "searchSubtitle": "Tapez pour rechercher dans toutes les cartes",
     "secretAgendaTitle": "Nommez secrètement une carte ({{current}} sur {{total}})",
@@ -3755,5 +3757,15 @@
     "status": {
       "openingHands": "Mains de départ"
     }
+  },
+  "sectorAssignment": {
+    "title": "Assigner les secteurs",
+    "subtitle": "Assignez chaque créature au secteur Alpha, Bêta ou Gamma.",
+    "assignAll": "Tout assigner :",
+    "alpha": "Alpha",
+    "beta": "Bêta",
+    "gamma": "Gamma",
+    "creatureFallback": "Créature",
+    "confirm": "Confirmer"
   }
 }

@@ -13,7 +13,12 @@ import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
-import { getWaitingForPlayerChoiceIds, isTeammateSeat } from "../../viewmodel/gameStateView.ts";
+import {
+  getWaitingForPlayerChoiceIds,
+  isEnemySeat,
+  isStarAllySeat,
+  isTeammateSeat,
+} from "../../viewmodel/gameStateView.ts";
 import { seatTurnTone } from "../../viewmodel/stateDisplay.ts";
 import { LifeBar } from "../controls/LifeBar.tsx";
 import { LifeTotal } from "../controls/LifeTotal.tsx";
@@ -75,6 +80,8 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
   // perspective seat included) so both views agree in every state.
   const localPlayerId = usePerspectivePlayerId();
   const isTeammate = isTeammateSeat(gameState, localPlayerId, playerId);
+  const isEnemy = isEnemySeat(gameState, localPlayerId, playerId);
+  const isStarAlly = isStarAllySeat(gameState, localPlayerId, playerId);
   const isUnderAttack = gameState?.combat?.attackers.some(
     (attacker) => attacker.attack_target.type === "Player" && attacker.attack_target.data === playerId,
   ) ?? false;
@@ -206,9 +213,13 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
           >
             {label}
           </span>
-          {isTeammate ? (
+          {isTeammate || isStarAlly ? (
             <span className="shrink-0 rounded-sm border border-emerald-300/50 bg-emerald-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-emerald-200">
               {t("opponentHud.ally")}
+            </span>
+          ) : isEnemy ? (
+            <span className="shrink-0 rounded-sm border border-rose-300/50 bg-rose-400/15 px-1 py-px text-[8px] font-black uppercase tracking-[0.14em] text-rose-200">
+              {t("opponentHud.enemy")}
             </span>
           ) : null}
           {isOnline && (

@@ -844,6 +844,87 @@ export const FORMAT_REGISTRY: readonly FormatMetadata[] = [
       allow_debug_actions: false,
     },
   },
+  {
+    format: "Star",
+    label: "Star",
+    short_label: "STR",
+    description: "5–6 players, mono-colour decks on the colour wheel",
+    group: "Multiplayer",
+    legality_key: null,
+    companion_slot: { type: "SideboardOnly" },
+    default_config: {
+      format: "Star",
+      starting_life: 20,
+      min_players: 5,
+      max_players: 6,
+      deck_size: { type: "Minimum", data: 60 },
+      singleton: false,
+      command_zone: false,
+      commander_damage_threshold: null,
+      poison_counter_threshold: 10,
+      range_of_influence: null,
+      team_based: false,
+      uses_commander: false,
+      supplies_fixed_deck: false,
+      sideboard_policy: { type: "Unlimited" },
+      default_deck_copy_limit: { type: "UpTo", data: 4 },
+      allow_debug_actions: false,
+    },
+  },
+  {
+    format: "ThreeHeadedGiant",
+    label: "Three-Headed Giant",
+    short_label: "3HG",
+    description: "6 players, two teams of three",
+    group: "Multiplayer",
+    legality_key: null,
+    companion_slot: { type: "SideboardOnly" },
+    default_config: {
+      format: "ThreeHeadedGiant",
+      starting_life: 45,
+      min_players: 6,
+      max_players: 6,
+      deck_size: { type: "Minimum", data: 60 },
+      singleton: false,
+      command_zone: false,
+      commander_damage_threshold: null,
+      poison_counter_threshold: null,
+      range_of_influence: null,
+      team_based: true,
+      uses_commander: false,
+      supplies_fixed_deck: false,
+      sideboard_policy: { type: "Unlimited" },
+      default_deck_copy_limit: { type: "UpTo", data: 4 },
+      allow_debug_actions: false,
+    },
+  },
+  {
+    format: "FourHeadedGiant",
+    label: "Four-Headed Giant",
+    short_label: "4HG",
+    description: "8 players, two teams of four",
+    group: "Multiplayer",
+    legality_key: null,
+    companion_slot: { type: "SideboardOnly" },
+    default_config: {
+      format: "FourHeadedGiant",
+      starting_life: 60,
+      min_players: 8,
+      max_players: 8,
+      deck_size: { type: "Minimum", data: 60 },
+      singleton: false,
+      command_zone: false,
+      commander_damage_threshold: null,
+      poison_counter_threshold: null,
+      range_of_influence: null,
+      team_based: true,
+      uses_commander: false,
+      supplies_fixed_deck: false,
+      sideboard_policy: { type: "Unlimited" },
+      default_deck_copy_limit: { type: "UpTo", data: 4 },
+      allow_debug_actions: false,
+    },
+  },
 ];
 
 export function formatMetadata(format: GameFormat): FormatMetadata | undefined {
@@ -857,7 +938,11 @@ export function isSetupFormat(metadata: FormatMetadata): boolean {
 }
 
 export function isDeckConstructionFormat(metadata: FormatMetadata): boolean {
-  return metadata.group !== "Multiplayer" || metadata.format === "Planechase";
+  return (
+    metadata.group !== "Multiplayer"
+    || metadata.format === "Planechase"
+    || metadata.format === "Star"
+  );
 }
 
 export const DECK_CONSTRUCTION_FORMATS = FORMAT_REGISTRY.filter(isDeckConstructionFormat);
