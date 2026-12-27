@@ -3425,7 +3425,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::FlipPermanent { target }
         | Effect::Shuffle { target }
         | Effect::Reveal { target }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target } => {
             d.push(("target".into(), fmt_target(target)));
         }
@@ -3492,6 +3495,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             scope: EffectScope::All,
             target,
             ..
+        }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
         }
         | Effect::BounceAll { target, .. }
         | Effect::CounterAll { target, .. }
@@ -5521,6 +5528,8 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
         } => match subject {
             // CR 603.2: the object the trigger event names, not a declared target.
             ObjectScope::EventSource => format!("triggering object is {}", fmt_target(filter)),
+            // CR 702.110b: the creature the exploit event sacrificed.
+            ObjectScope::EventTarget => format!("exploited creature was {}", fmt_target(filter)),
             ObjectScope::Source
             | ObjectScope::Target
             | ObjectScope::Recipient
@@ -5528,7 +5537,6 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             | ObjectScope::Anaphoric
             | ObjectScope::Demonstrative
             | ObjectScope::AmassedArmy
-            | ObjectScope::EventTarget
             | ObjectScope::OtherRevealedCard
             | ObjectScope::OwnedLinkedExileCard
             | ObjectScope::BatchSource
@@ -6110,6 +6118,7 @@ fn fmt_static_condition(cond: &StaticCondition) -> String {
         SC::SourceIsEnchanted => "source is enchanted".into(),
         SC::SourceIsMonstrous => "source is monstrous".into(),
         SC::SourceIsHarnessed => "source is harnessed".into(),
+        SC::SourceIsSolved => "source is solved".into(),
         SC::SourceAttachedToCreature => "source is attached to a creature".into(),
         SC::SourceMatchesFilter { filter } => format!("source is {}", fmt_target(filter)),
         SC::TopOfLibraryMatches { filter } => {
@@ -6428,9 +6437,10 @@ fn without_unspecified_attack_request(debug: String) -> String {
 ///
 /// Covers every parse-time semantic axis on the struct: recipient/player
 /// scope, mode, shield kind, damage source/target/combat/modification,
-/// quantity modification, destination zone, condition, redirect target, draw
-/// scope, token owner scope/redirect, mana modification/scope, additional and
-/// ensure-all token specs, counter match, and controller overrides
+/// quantity modification, destination zone, functional zones, condition,
+/// redirect target, draw scope, token owner scope/redirect, mana
+/// modification/scope, additional and ensure-all token specs, counter match,
+/// and controller overrides
 /// (`enters_under`) and expiry. Deliberately excludes runtime-only state
 /// (`execute`, `runtime_execute`, `consume_on_apply`, `is_consumed`,
 /// `source_controller`) which carries no parse-time signal of its own.
@@ -6475,6 +6485,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(zone) = &repl.destination_zone {
         d.push(("to zone".into(), fmt_zone(zone)));
+    }
+    if !repl.active_zones.is_empty() {
+        let zones: Vec<_> = repl.active_zones.iter().map(fmt_zone).collect();
+        d.push(("active in".into(), zones.join(", ")));
     }
     if let Some(cond) = &repl.condition {
         d.push(("condition".into(), format!("{cond:?}")));
@@ -13704,6 +13718,8 @@ fn static_condition_feature(cond: &StaticCondition) -> (&'static str, FeatureSup
         StaticCondition::SourceIsMonstrous => ("SourceIsMonstrous", Handled),
         // SourceIsHarnessed resolved by layers::evaluate_condition (the ∞ gate).
         StaticCondition::SourceIsHarnessed => ("SourceIsHarnessed", Handled),
+        // CR 719.3b: SourceIsSolved resolved by layers::evaluate_condition_inner.
+        StaticCondition::SourceIsSolved => ("SourceIsSolved", Handled),
         // SourceAttachedToCreature resolved by `layers::evaluate_condition`
         StaticCondition::SourceAttachedToCreature => ("SourceAttachedToCreature", Handled),
         // SourceMatchesFilter resolved by layers::evaluate_condition.
@@ -16158,7 +16174,6 @@ fn line_has_condition_text(lower: &str) -> Option<&'static str> {
             || lower.contains("if it targets")
             // --- Exact-count conditions ("if you have exactly N") — win condition / resolve-time ---
             || lower.contains("if you have exactly")
-            || lower.contains("if target player has exactly")
             // --- Total power conditions ("if creatures you control have total power") ---
             || lower.contains("total power")
             // --- Class/type transformation conditions (resolve-time state checks) ---
@@ -19979,6 +19994,25 @@ mod tests {
                 "{label}: {named:?}"
             );
         }
+    }
+
+    /// CR 113.6b: a replacement's declared zones reach the parse details, so the card
+    /// does not read as one that works from the battlefield. One without them names none.
+    #[test]
+    fn replacement_details_name_the_declared_functional_zones() {
+        let details = |zones: Vec<Zone>| {
+            replacement_details(
+                &ReplacementDefinition::new(ReplacementEvent::ChangeZone)
+                    .destination_zone(Zone::Battlefield)
+                    .active_zones(zones),
+            )
+        };
+        assert!(details(vec![Zone::Graveyard])
+            .contains(&("active in".to_string(), "graveyard".to_string())));
+        assert_eq!(
+            details(Vec::new()),
+            [("to zone".to_string(), "battlefield".to_string())]
+        );
     }
 
     /// A token instruction's named attack destination reaches the parse
@@ -30467,7 +30501,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
     /// intentionally NOT asserted here so a future stub does not silently pass.
     #[test]
     fn source_state_static_conditions_are_marked_handled() {
-        let conditions: [(StaticCondition, &str); 7] = [
+        let conditions: [(StaticCondition, &str); 8] = [
             (
                 StaticCondition::SourceAttackingAlone,
                 "SourceAttackingAlone",
@@ -30476,6 +30510,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             (StaticCondition::SourceIsEnchanted, "SourceIsEnchanted"),
             (StaticCondition::SourceIsMonstrous, "SourceIsMonstrous"),
             (StaticCondition::SourceIsHarnessed, "SourceIsHarnessed"),
+            (StaticCondition::SourceIsSolved, "SourceIsSolved"),
             (
                 StaticCondition::SourceAttachedToCreature,
                 "SourceAttachedToCreature",

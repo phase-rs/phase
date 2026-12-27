@@ -863,16 +863,10 @@ fn parse_replacement_line_inner(
         return Some(def);
     }
 
-    if nom_primitives::scan_contains(&lower, "counters would be put on")
-        || nom_primitives::scan_contains(&lower, "counter would be put on")
-        || nom_primitives::scan_contains(&lower, "would put one or more counters")
-        || nom_primitives::scan_contains(&lower, "would put a counter")
-        // CR 614.1a: the scope-anchor combinator is the detector — every anchor routes here (Zabaz, the Glimmerwasp's keyword-triggered anchor has no other marker).
-        || nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor).is_some()
-    {
-        if let Some(def) = parse_counter_replacement(&lower, &text) {
-            return Some(def);
-        }
+    // CR 614.1a: the head reader (placer, recipient, tail) is the detector, so a
+    // line with an unread part isn't a replacement. `norm_lower` carries `~`.
+    if let Some(def) = parse_counter_replacement(&norm_lower, &text) {
+        return Some(def);
     }
 
     // --- Global counter-prohibition replacements: Solemnity class ---
@@ -4658,6 +4652,8 @@ struct PeeledEntersWithGates<'a> {
     kicker_condition: Option<ReplacementCondition>,
     unless_outcome: EntersWithGate,
     leading_if_outcome: EntersWithGate,
+    /// CR 113.6b: the zones the sentence-initial gate says the ability functions in.
+    active_zones: Vec<Zone>,
     leading_gate: &'a str,
     work_text: &'a str,
 }
@@ -4673,12 +4669,17 @@ fn peel_enters_with_gates(text: &str) -> PeeledEntersWithGates<'_> {
     // CR 614.1c + CR 207.2c: peel a SENTENCE-INITIAL "[<ability word> — ]if/as
     // long as <game-state condition>, " gate (Adamant / Spell mastery / bare
     // leading conditional). Kicker lines arrive here as "it enters with …".
-    let (work_text, leading_if_outcome) = extract_enters_with_leading_if_gate(after_unless);
+    let LeadingEntersWithGate {
+        body: work_text,
+        active_zones,
+        state: leading_if_outcome,
+    } = extract_enters_with_leading_if_gate(after_unless);
     let leading_len = (text.len() - after_kicker.len()) + (after_unless.len() - work_text.len());
     PeeledEntersWithGates {
         kicker_condition,
         unless_outcome,
         leading_if_outcome,
+        active_zones,
         leading_gate: &text[..leading_len],
         work_text,
     }
@@ -4940,7 +4941,7 @@ fn as_enters_roll_enters_with_outcome(
             let self_only = matches!(inner.event, ReplacementEvent::Moved)
                 && inner.valid_card == Some(TargetFilter::SelfRef);
             // A gate on the counter sentence would also gate the roll.
-            let ungated = inner.condition.is_none();
+            let ungated = inner.condition.is_none() && inner.active_zones.is_empty();
             let execute = inner.execute.take()?;
             (self_only && ungated && chain_is_self_entry_modifiers(&execute)).then(|| {
                 inner.execute = Some(Box::new(roll.sub_ability(*execute)));
@@ -5137,6 +5138,7 @@ fn enters_with_counters_outcome(
         kicker_condition,
         unless_outcome,
         leading_if_outcome,
+        active_zones,
         work_text,
         ..
     } = peel_enters_with_gates(norm_lower);
@@ -5352,7 +5354,7 @@ fn enters_with_counters_outcome(
             Some(None) => {}
         }
 
-        return Ok(def);
+        return Ok(def.active_zones(active_zones));
     }
 
     // The conjoined-list reader gets `after_with`, NOT
@@ -5651,7 +5653,7 @@ fn enters_with_counters_outcome(
         Some(None) => {}
     }
 
-    Ok(def)
+    Ok(def.active_zones(active_zones))
 }
 
 /// CR 614.1c: a leading "if …, " gate the head reader skipped
@@ -6478,7 +6480,7 @@ fn extract_enters_with_only_if_suffix(payload_sentence: &str) -> EntersWithGate 
 /// this guards.
 #[derive(Debug, Clone)]
 enum EntersWithGate {
-    /// No gate at this position.
+    /// No game-state condition at this position.
     Absent,
     /// A recognized game-state condition, already mapped to the position's
     /// polarity (only-if for "if"/"as long as", unless for "unless").
@@ -6548,6 +6550,17 @@ fn extract_enters_with_unless_suffix(text: &str) -> (&str, EntersWithGate) {
     (head, EntersWithGate::Unparsed)
 }
 
+/// The sentence-initial gate of an enters-with clause, split into what it says.
+struct LeadingEntersWithGate<'a> {
+    /// The clause after the gate, or the whole text when no gate was read.
+    body: &'a str,
+    /// CR 113.6b: the zones the gate says the ability functions in; empty when it
+    /// names none (the CR 113.6 default).
+    active_zones: Vec<Zone>,
+    /// The game-state condition the gate states, if any.
+    state: EntersWithGate,
+}
+
 /// CR 614.1c: Split a SENTENCE-INITIAL "if <game-state condition>, " gate off an
 /// "enters with [counter payload]" clause and classify the condition. Returns
 /// the gate-free body plus the outcome.
@@ -6576,7 +6589,12 @@ fn extract_enters_with_unless_suffix(text: &str) -> (&str, EntersWithGate) {
 /// in the corpus writes `"<one of those three> — If …, … enters with …"`, and a
 /// future one would fail closed to `Effect::unimplemented` (honest gap), never
 /// silently drop its gate. Pinned by `flavor_word_label_is_not_peelable_as_an_ability_word`.
-fn extract_enters_with_leading_if_gate(text: &str) -> (&str, EntersWithGate) {
+fn extract_enters_with_leading_if_gate(text: &str) -> LeadingEntersWithGate<'_> {
+    let unpeeled = |state| LeadingEntersWithGate {
+        body: text,
+        active_zones: Vec::new(),
+        state,
+    };
     let after_label = opt(terminated(
         super::oracle_modal::parse_known_ability_word_name,
         alt((tag(" — "), tag(" – "), tag(" - "))),
@@ -6585,25 +6603,41 @@ fn extract_enters_with_leading_if_gate(text: &str) -> (&str, EntersWithGate) {
     .map_or(text, |(rest, _)| rest);
 
     // CR 614.1c + CR 604.2: a leading "as long as <cond>, " on an enters-with
-    // replacement is the same gate with the static keyword (Dearly Departed,
-    // Vampire Socialite).
+    // replacement is the same gate with the static keyword (Vampire Socialite); a
+    // gate that names the source's zone (Dearly Departed) states where the
+    // ability functions, CR 113.6b.
     let Ok((condition_text, _)) =
         alt((tag::<_, _, OracleError<'_>>("if "), tag("as long as "))).parse(after_label)
     else {
-        return (text, EntersWithGate::Absent);
+        return unpeeled(EntersWithGate::Absent);
     };
 
     // `parse_inner_condition` is self-delimiting (not `all_consuming`), so it
     // stops at the comma that separates the gate from the payload.
     let Ok((rest, condition)) = parse_inner_condition(condition_text) else {
-        return (text, EntersWithGate::Unparsed);
+        return unpeeled(EntersWithGate::Unparsed);
     };
     let Ok((body, _)) = tag::<_, _, OracleError<'_>>(", ").parse(rest) else {
-        return (text, EntersWithGate::Unparsed);
+        return unpeeled(EntersWithGate::Unparsed);
     };
-    match replacement_condition_from_static(condition, GatePolarity::OnlyIf) {
-        Some(cond) => (body, EntersWithGate::Parsed(cond)),
-        None => (text, EntersWithGate::Unparsed),
+    // CR 113.6b: a zone statement says where the ability functions; only the rest
+    // of the gate is a condition on the replacement.
+    let Some((active_zones, state)) =
+        crate::parser::oracle_static::split_functional_zones(condition)
+    else {
+        return unpeeled(EntersWithGate::Unparsed);
+    };
+    let state = match state {
+        None => EntersWithGate::Absent,
+        Some(state) => match replacement_condition_from_static(state, GatePolarity::OnlyIf) {
+            Some(condition) => EntersWithGate::Parsed(condition),
+            None => return unpeeled(EntersWithGate::Unparsed),
+        },
+    };
+    LeadingEntersWithGate {
+        body,
+        active_zones,
+        state,
     }
 }
 
@@ -8159,15 +8193,15 @@ fn replacement_condition_from_static(
             GatePolarity::OnlyIf => Some(ReplacementCondition::HasMaxSpeed),
             GatePolarity::Unless => None,
         },
-        // CR 725.1 + CR 301.5a: read live by the static-condition authority.
-        condition @ (StaticCondition::IsMonarch { .. } | StaticCondition::SourceIsEquipped) => {
-            match polarity {
-                GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
-                    condition: Box::new(condition),
-                }),
-                GatePolarity::Unless => None,
-            }
-        }
+        // CR 725.1 + CR 301.5a + CR 719.3b: read live by the static-condition authority.
+        condition @ (StaticCondition::IsMonarch { .. }
+        | StaticCondition::SourceIsEquipped
+        | StaticCondition::SourceIsSolved) => match polarity {
+            GatePolarity::OnlyIf => Some(ReplacementCondition::OnlyIfStatic {
+                condition: Box::new(condition),
+            }),
+            GatePolarity::Unless => None,
+        },
         StaticCondition::ClassLevelGE { level } => match polarity {
             GatePolarity::OnlyIf => Some(ReplacementCondition::ClassLevelGE { level }),
             GatePolarity::Unless => None,
@@ -8270,6 +8304,27 @@ fn replacement_condition_from_static(
         | StaticCondition::FirstCombatPhaseOfTurn
         | StaticCondition::None => None,
     }
+}
+
+/// CR 604.2 + CR 614.1: gate the replacement effect of a static ability on a
+/// state its label states (CR 702.169b: a Case's "Solved — "). The gate goes
+/// through `replacement_condition_from_static`, the single bridge, and is
+/// conjoined with any condition the replacement already carries, as
+/// `oracle_class::wrap_replacement_with_class_level` does for a Class level.
+/// `None` when the replacement surface cannot carry `gate`; the caller fails
+/// closed.
+pub(crate) fn gate_replacement_on_static_condition(
+    mut ir: ReplacementIr,
+    gate: StaticCondition,
+) -> Option<ReplacementIr> {
+    let gate = replacement_condition_from_static(gate, GatePolarity::OnlyIf)?;
+    ir.definition.condition = Some(match ir.definition.condition.take() {
+        Some(existing) => ReplacementCondition::And {
+            conditions: vec![gate, existing],
+        },
+        None => gate,
+    });
+    Some(ir)
 }
 
 fn parse_replacement_ability_word_condition(text: &str) -> Option<ReplacementCondition> {
@@ -14671,16 +14726,18 @@ fn parse_active_additional_token_replacement(
     Some(def)
 }
 
-/// CR 614.1a + CR 111.1: Parse subtype-gated replacements that preserve the
-/// original token batch and append an equal-sized batch of another subtype:
+/// CR 614.1a + CR 614.6 + CR 111.10: Parse full-replacement multi-token
+/// creation worded as repeating the matched subtype plus another predefined
+/// token (e.g., Bilbo, Fellow Conspirator):
 ///
 /// ```text
 /// If you would create a <S> token, instead create a <S> token and a <T> token.
 /// ```
 ///
-/// The repeated primary subtype must match the antecedent. Keeping that check
-/// here prevents a substitution such as Food -> Clue plus Treasure from being
-/// misrepresented as an additional-token effect.
+/// Per CR 614.6 the original token creation never happens, so this lowers to
+/// `ensure_token_specs` (`[S, T]`) — matching Academy Manufactor's full
+/// substitution semantics rather than `additional_token_spec` ("those tokens
+/// plus ..."). The repeated primary subtype must match the antecedent.
 fn parse_same_subtype_plus_additional_token_replacement(
     lower: &str,
     original_text: &str,
@@ -14708,9 +14765,13 @@ fn parse_same_subtype_plus_additional_token_replacement(
         return None;
     }
 
-    let descriptor = format!("a {additional} token");
-    let token = super::oracle_effect::parse_token_description(&descriptor)?;
-    let spec = token_description_to_spec(&token)?;
+    let primary_descriptor = format!("a {repeated} token");
+    let primary_token = super::oracle_effect::parse_token_description(&primary_descriptor)?;
+    let primary_spec = token_description_to_spec(&primary_token)?;
+
+    let additional_descriptor = format!("a {additional} token");
+    let additional_token = super::oracle_effect::parse_token_description(&additional_descriptor)?;
+    let additional_spec = token_description_to_spec(&additional_token)?;
 
     Some(
         ReplacementDefinition::new(ReplacementEvent::CreateToken)
@@ -14720,10 +14781,7 @@ fn parse_same_subtype_plus_additional_token_replacement(
             // CR 109.5 + CR 111.2: "you" is the source controller, and only
             // token batches that player creates are affected.
             .token_owner_scope(ControllerRef::You)
-            .additional_token_spec(
-                spec,
-                crate::types::ability::AdditionalTokenSpec::proportional_count(),
-            )
+            .ensure_token_specs(vec![primary_spec, additional_spec])
             .description(original_text.to_string()),
     )
 }
@@ -14944,6 +15002,9 @@ fn parse_energy_get_replacement(lower: &str, original_text: &str) -> Option<Repl
 fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<ReplacementDefinition> {
     use crate::types::ability::QuantityModification;
 
+    let (_, (anchor, recipient), _) =
+        nom_primitives::scan_preceded(lower, parse_counter_replacement_head)?;
+
     let modification = if nom_primitives::scan_contains(lower, "half that many") {
         QuantityModification::Half
     } else if nom_primitives::scan_contains(lower, "twice that many") {
@@ -14966,41 +15027,13 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
         QuantityModification::Minus { value }
     };
 
-    let mut def = ReplacementDefinition::new(ReplacementEvent::AddCounter)
-        .quantity_modification(modification)
-        .description(original_text.to_string());
-    match parse_counter_replacement_scope(lower) {
-        Some((anchor, Some(valid_card))) => {
-            def = def.valid_card(valid_card);
-            if let Some(condition) = anchor.condition() {
-                def = def.condition(condition);
-            }
-        }
-        // CR 614.1a + CR 702.43a: a keyword-triggered anchor is the line's only
-        // routing evidence, and its origin gate is meaningful only on the scoped
-        // object; without a parsed scope the definition would replace every
-        // placement, so fail closed and leave the line unsupported.
-        Some((CounterScopeAnchor::KeywordTriggered(_), None)) => return None,
-        // Pre-existing behavior: bare / effect-worded lines without an object scope
-        // (actor-scoped Vorinclex wordings) keep their scope-free definition.
-        Some((CounterScopeAnchor::EffectWorded | CounterScopeAnchor::Bare, None)) | None => {}
-    }
-    // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers scope by the
-    // player *putting* the counters (the actor), per the official Vorinclex ruling
-    // — distinct from prevention/affected-controller doublers (Doubling Season)
-    // that scope by the recipient and gate via `valid_card`. Mark these actor-scoped
-    // so the runtime compares `valid_player` against `CounterPlacement::actor`.
-    if nom_primitives::scan_contains(lower, "an opponent would put")
-        || nom_primitives::scan_contains(lower, "opponent would put")
-    {
-        def.valid_player = Some(ReplacementPlayerScope::Opponent);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
-    } else if nom_primitives::scan_contains(lower, "a player would put") {
-        def.valid_player = Some(ReplacementPlayerScope::AnyPlayer);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
-    } else if nom_primitives::scan_contains(lower, "you would put") {
-        def.valid_player = Some(ReplacementPlayerScope::You);
-        def.counter_replacement_subject = CounterReplacementSubject::Actor;
+    let mut def = anchor.restrict(
+        ReplacementDefinition::new(ReplacementEvent::AddCounter)
+            .quantity_modification(modification)
+            .description(original_text.to_string()),
+    );
+    if let Some(valid_card) = recipient {
+        def = def.valid_card(valid_card);
     }
 
     // CR 122.1a + CR 614.1a: When the Oracle text names a specific counter type
@@ -15021,9 +15054,10 @@ fn parse_counter_replacement(lower: &str, original_text: &str) -> Option<Replace
 /// stamps `ReplacementCondition::EffectCausedPlacement` on the def, the
 /// keyword-triggered branch ("a modular triggered ability would put ...",
 /// Zabaz, the Glimmerwasp) stamps `ReplacementCondition::PlacementByTaggedAbility`,
-/// and the bare branch ("counters would be put on ...", Constrictor) leaves it
-/// untagged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// the player-worded branch ("you / an opponent / a player would put ...")
+/// scopes the placer, and the bare branch ("counters would be put on ...",
+/// Constrictor) leaves the definition untouched.
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum CounterScopeAnchor {
     EffectWorded,
     Bare,
@@ -15031,38 +15065,114 @@ enum CounterScopeAnchor {
     /// (Zabaz, the Glimmerwasp) — only placements proposed by that keyword's
     /// triggered ability.
     KeywordTriggered(AbilityTag),
+    /// CR 614.1a: who must put the counters.
+    PlayerWorded(ReplacementPlayerScope),
 }
 
 impl CounterScopeAnchor {
-    /// The replacement condition each scope wording carries.
-    fn condition(self) -> Option<ReplacementCondition> {
+    /// Stamp the restriction each scope wording carries.
+    fn restrict(self, def: ReplacementDefinition) -> ReplacementDefinition {
         match self {
             // CR 614.16: effect-worded doublers ("if an effect would put ...",
             // Doubling Season) apply only to effect-caused placements. The gate
             // arm reads the placement's `CounterCause` at runtime.
-            Self::EffectWorded => Some(ReplacementCondition::EffectCausedPlacement),
+            Self::EffectWorded => def.condition(ReplacementCondition::EffectCausedPlacement),
             // CR 614.1a + CR 702.43a: keyword-origin gate.
             Self::KeywordTriggered(tag) => {
-                Some(ReplacementCondition::PlacementByTaggedAbility { tag })
+                def.condition(ReplacementCondition::PlacementByTaggedAbility { tag })
+            }
+            // CR 614.1a: Vorinclex/Halving Season count doublers-and-halvers
+            // scope by the player *putting* the counters (the actor), per the
+            // official Vorinclex ruling — distinct from
+            // prevention/affected-controller doublers (Doubling Season) that
+            // scope by the recipient and gate via `valid_card`. Mark these
+            // actor-scoped so the runtime compares `valid_player` against
+            // `CounterPlacement::actor`.
+            Self::PlayerWorded(scope) => {
+                let mut def = def;
+                def.valid_player = Some(scope);
+                def.counter_replacement_subject = CounterReplacementSubject::Actor;
+                def
             }
             // Bare wordings stay cause-blind (Winding Constrictor).
-            Self::Bare => None,
+            Self::Bare => def,
         }
     }
 }
 
-/// The scope anchor a counter-replacement line uses, with its object scope
-/// when the type phrase and tail after the anchor parse (`None` otherwise).
-fn parse_counter_replacement_scope(
-    lower: &str,
-) -> Option<(CounterScopeAnchor, Option<TargetFilter>)> {
-    let (_, anchor, after_anchor) =
-        nom_primitives::scan_preceded(lower, parse_counter_replacement_scope_anchor)?;
-    let (filter, rest) = parse_type_phrase_folding(after_anchor);
-    let scope = (is_counter_replacement_object_scope(&filter)
-        && parse_counter_replacement_scope_tail(rest).is_ok())
-    .then_some(filter);
-    Some((anchor, scope))
+/// The head of a counter-replacement sentence: placer, recipient and tail. All
+/// three must be read. A `None` recipient means every permanent and player.
+fn parse_counter_replacement_head(
+    input: &str,
+) -> OracleResult<'_, (CounterScopeAnchor, Option<TargetFilter>)> {
+    terminated(
+        (
+            parse_counter_replacement_scope_anchor,
+            parse_counter_recipient,
+        ),
+        parse_counter_replacement_scope_tail,
+    )
+    .parse(input)
+}
+
+/// The recipient of a counter replacement; `None` means every permanent and
+/// player.
+fn parse_counter_recipient(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    alt((
+        value(None, tag::<_, _, OracleError<'_>>("a permanent or player")),
+        map(parse_counter_prohibition_subject_filter, Some),
+        map(parse_typed_counter_recipient, Some),
+    ))
+    .parse(input)
+}
+
+/// A type-phrase recipient, with its optional team and "yourself" riders.
+fn parse_typed_counter_recipient(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (filter, rest) = parse_type_phrase_folding(input);
+    if !is_counter_replacement_object_scope(&filter) {
+        return Err(oracle_err(input));
+    }
+    let (rest, team) = opt(preceded(
+        multispace0,
+        tag::<_, _, OracleError<'_>>("your team controls"),
+    ))
+    .parse(rest)?;
+    // CR 102.3 + CR 102.4: your team is you and your teammates, so "your team
+    // controls" is "not controlled by an opponent".
+    let filter = match team {
+        Some(_) => TargetFilter::And {
+            filters: vec![
+                filter,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    )),
+                },
+            ],
+        },
+        None => filter,
+    };
+    let (rest, yourself) = opt(preceded(
+        multispace0,
+        tag::<_, _, OracleError<'_>>("or on yourself"),
+    ))
+    .parse(rest)?;
+    if yourself.is_none() {
+        return Ok((rest, filter));
+    }
+    // CR 109.2 + CR 109.5: "yourself" is the source's controller. A union with a
+    // player leg no longer reads as battlefield-only, so each object leg names
+    // the battlefield.
+    let legs = match filter {
+        TargetFilter::Or { filters } => filters,
+        other => vec![other],
+    };
+    let filters = legs
+        .into_iter()
+        .map(|leg| attach_zone_to_filter(leg, Zone::Battlefield))
+        .chain([TargetFilter::Controller])
+        .collect();
+    Ok((rest, TargetFilter::Or { filters }))
 }
 
 fn is_counter_replacement_object_scope(filter: &TargetFilter) -> bool {
@@ -15080,34 +15190,60 @@ fn parse_counter_replacement_scope_anchor(input: &str) -> OracleResult<'_, Count
     alt((
         value(
             CounterScopeAnchor::Bare,
-            tag::<_, _, OracleError<'_>>("counters would be put on "),
+            alt((
+                tag::<_, _, OracleError<'_>>("counters would be put on "),
+                tag("counter would be put on "),
+            )),
         ),
-        value(CounterScopeAnchor::Bare, tag("counter would be put on ")),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put one or more counters on "),
-        ),
-        value(
-            CounterScopeAnchor::EffectWorded,
-            tag("an effect would put a counter on "),
-        ),
-        // CR 702.43a + CR 614.1a: "a <keyword> triggered ability would put … on " —
-        // gated to placements proposed by that keyword's triggered ability.
-        map(
-            (
-                nom_primitives::parse_article,
-                nom_primitives::parse_triggered_ability_tag,
-                tag(" triggered ability would put "),
-                alt((tag("one or more "), tag("a "))),
-                opt(terminated(
-                    nom_primitives::parse_strict_counter_type,
-                    tag(" "),
-                )),
-                alt((tag("counters on "), tag("counter on "))),
-            ),
-            |(_, ability_tag, _, _, _, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
+        terminated(
+            alt((
+                value(
+                    CounterScopeAnchor::EffectWorded,
+                    tag::<_, _, OracleError<'_>>("an effect"),
+                ),
+                // CR 702.43a + CR 614.1a: "a <keyword> triggered ability" — gated
+                // to placements proposed by that keyword's triggered ability.
+                map(
+                    (
+                        nom_primitives::parse_article,
+                        nom_primitives::parse_triggered_ability_tag,
+                        tag(" triggered ability"),
+                    ),
+                    |(_, ability_tag, _)| CounterScopeAnchor::KeywordTriggered(ability_tag),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::You),
+                    tag("you"),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::Opponent),
+                    tag("an opponent"),
+                ),
+                value(
+                    CounterScopeAnchor::PlayerWorded(ReplacementPlayerScope::AnyPlayer),
+                    tag("a player"),
+                ),
+            )),
+            parse_would_put_counters_on,
         ),
     ))
+    .parse(input)
+}
+
+/// The verb phrase after a named placer: " would put … counter(s) on ".
+fn parse_would_put_counters_on(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag::<_, _, OracleError<'_>>(" would put "),
+            alt((tag("one or more "), tag("a "))),
+            opt(terminated(
+                nom_primitives::parse_strict_counter_type,
+                tag(" "),
+            )),
+            alt((tag("counters on "), tag("counter on "))),
+        ),
+    )
     .parse(input)
 }
 
@@ -15120,6 +15256,8 @@ fn parse_counter_replacement_scope_tail(input: &str) -> OracleResult<'_, ()> {
                 tag::<_, _, OracleError<'_>>(", that many"),
                 tag(", twice that many"),
                 tag(", it puts"),
+                tag(", they put"),
+                tag(", put"),
             )),
         ),
     )
@@ -15378,8 +15516,8 @@ fn parse_no_counters_replacement(
     )
 }
 
-/// CR 303.4b + CR 614.6: Subject of a counter-placement prohibition, as a
-/// `valid_card` filter. CR 303.4b: the object an Aura is attached to is the
+/// CR 303.4b + CR 614.6: Subject of a counter-placement prohibition, or
+/// recipient of a counter-placement replacement, as a `valid_card` filter. CR 303.4b: the object an Aura is attached to is the
 /// "enchanted" permanent. Covers the source itself (`~` → `SelfRef`) and the
 /// Aura's attached host across the type hierarchy ("enchanted creature" /
 /// "enchanted permanent"). Composed as one `alt` over typed subjects so a future
@@ -30552,7 +30690,7 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         let text = "If a modular triggered ability would put one or more +1/+1 counters on a creature you control this turn, that many plus one +1/+1 counters are put on it instead.";
         let lower = text.to_lowercase();
         // Reach-guard: the anchor is found, so the gate routes the line to the
-        // counter branch and the `None` comes from the fail-closed arm.
+        // counter branch and the `None` comes from the unread tail.
         let (_, anchor, _) =
             nom_primitives::scan_preceded(&lower, parse_counter_replacement_scope_anchor)
                 .expect("keyword-triggered anchor present");
@@ -30561,6 +30699,164 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             CounterScopeAnchor::KeywordTriggered(AbilityTag::Modular)
         );
         assert_eq!(parse_replacement_line(text, "Zabaz, the Glimmerwasp"), None);
+    }
+
+    /// CR 614.1a: an unread recipient or tail isn't a replacement, for the
+    /// bare, effect-worded and player-worded anchors. Synthetic: no printed card
+    /// has " this turn" here. The unedited lines are the paired positives.
+    #[test]
+    fn counter_replacement_unread_recipient_fails_closed() {
+        for (name, line) in [
+            (
+                "Hardened Scales",
+                "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+            ),
+            (
+                "Doubling Season",
+                "If an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+            ),
+            (
+                "Doc Samson, Super Psychiatrist",
+                "If you would put one or more counters on a permanent you control, put that many plus one of each of those kinds of counters on that permanent instead.",
+            ),
+        ] {
+            assert!(parse_replacement_line(line, name).is_some(), "{name}");
+            let hostile = line.replacen("you control", "you control this turn", 1);
+            assert_eq!(parse_replacement_line(&hostile, name), None, "{name}");
+        }
+    }
+
+    /// CR 614.1a + CR 102.4 + CR 109.5: the head reader's placer and recipient
+    /// axes, on verbatim printed lines.
+    #[test]
+    fn counter_replacement_placer_and_recipient() {
+        use ReplacementPlayerScope::{Opponent, You};
+        let yours =
+            |typed: TypedFilter| Some(TargetFilter::Typed(typed.controller(ControllerRef::You)));
+        let on_battlefield = |typed: TypedFilter| {
+            TargetFilter::Typed(typed.controller(ControllerRef::You).properties(vec![
+                FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                },
+            ]))
+        };
+        let team = Some(TargetFilter::And {
+            filters: vec![
+                TargetFilter::Typed(TypedFilter::permanent()),
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    )),
+                },
+            ],
+        });
+        let laezel = Some(TargetFilter::Or {
+            filters: vec![
+                on_battlefield(TypedFilter::creature()),
+                on_battlefield(TypedFilter::new(TypeFilter::Planeswalker)),
+                TargetFilter::Controller,
+            ],
+        });
+        let plus_one = || Some(CounterMatch::OfType(CounterType::Plus1Plus1));
+        let charge = Some(CounterMatch::OfType(CounterType::Generic(
+            "charge".to_string(),
+        )));
+        let rows = [
+            (
+                "Mowu, Loyal Companion",
+                "If one or more +1/+1 counters would be put on Mowu, that many plus one +1/+1 counters are put on it instead.",
+                Some(TargetFilter::SelfRef),
+                None,
+                None,
+                plus_one(),
+            ),
+            (
+                "Pir, Imaginative Rascal",
+                "If one or more counters would be put on a permanent your team controls, that many plus one of each of those kinds of counters are put on that permanent instead.",
+                team,
+                None,
+                None,
+                None,
+            ),
+            (
+                "Doc Samson, Super Psychiatrist",
+                "If you would put one or more counters on a permanent you control, put that many plus one of each of those kinds of counters on that permanent instead.",
+                yours(TypedFilter::permanent()),
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Lae'zel, Vlaakith's Champion",
+                "If you would put one or more counters on a creature or planeswalker you control or on yourself, put that many plus one of each of those kinds of counters on that permanent or player instead.",
+                laezel,
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Dr. Joseph M'Benga",
+                "If you would put one or more counters on a creature you control, put twice that many of each of those kinds of counters on that creature instead.",
+                yours(TypedFilter::creature()),
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Lt. Cmdr. Geordi La Forge",
+                "If you would put one or more charge counters on an artifact you control, put twice that many charge counters on that artifact instead.",
+                yours(TypedFilter::new(TypeFilter::Artifact)),
+                Some(You),
+                None,
+                charge,
+            ),
+            (
+                "Vorinclex, Monstrous Raider",
+                "If you would put one or more counters on a permanent or player, put twice that many of each of those kinds of counters on that permanent or player instead.",
+                None,
+                Some(You),
+                None,
+                None,
+            ),
+            (
+                "Vorinclex, Monstrous Raider",
+                "If an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.",
+                None,
+                Some(Opponent),
+                None,
+                None,
+            ),
+            (
+                "Doubling Season",
+                "If an effect would put one or more counters on a permanent you control, it puts twice that many of those counters on that permanent instead.",
+                yours(TypedFilter::permanent()),
+                None,
+                Some(ReplacementCondition::EffectCausedPlacement),
+                None,
+            ),
+            (
+                "Hardened Scales",
+                "If one or more +1/+1 counters would be put on a creature you control, that many plus one +1/+1 counters are put on it instead.",
+                yours(TypedFilter::creature()),
+                None,
+                None,
+                plus_one(),
+            ),
+        ];
+        for (name, line, valid_card, valid_player, condition, counter_match) in rows {
+            let def = parse_replacement_line(line, name).unwrap_or_else(|| panic!("{name}"));
+            let subject = if valid_player.is_some() {
+                CounterReplacementSubject::Actor
+            } else {
+                CounterReplacementSubject::Recipient
+            };
+            assert_eq!(def.event, ReplacementEvent::AddCounter, "{name}");
+            assert_eq!(def.valid_card, valid_card, "{name}");
+            assert_eq!(def.valid_player, valid_player, "{name}");
+            assert_eq!(def.counter_replacement_subject, subject, "{name}");
+            assert_eq!(def.condition, condition, "{name}");
+            assert_eq!(def.counter_match, counter_match, "{name}");
+        }
     }
 
     fn controlled_or_branch_types(valid_card: Option<TargetFilter>) -> Vec<Vec<TypeFilter>> {
@@ -33560,9 +33856,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         let single = QuantityExpr::Fixed { value: 1 };
         let proportional = AdditionalTokenSpec::proportional_count();
         // CR 614.5 + CR 616.1f: an article adds one token per event;
-        // "that many" reads the admitted count, as does Bilbo's singular antecedent.
+        // "that many" reads the admitted count.
         let rows = [
-            ("Bilbo, Fellow Conspirator", "If you would create a Food token, instead create a Food token and a Treasure token.", &proportional),
             ("Case of the Pilfered Proof", "Solved — If one or more tokens would be created under your control, those tokens plus a Clue token are created instead. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")", &single),
             ("Chatterfang, Squirrel General", "If one or more tokens would be created under your control, those tokens plus that many 1/1 green Squirrel creature tokens are created instead.", &proportional),
             ("Donatello, the Brains", "If one or more tokens would be created under your control, those tokens plus a Mutagen token are created instead.", &single),
@@ -33751,8 +34046,10 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         );
     }
 
-    /// CR 614.1a + CR 111.10a-b: Bilbo preserves each Food token in the
-    /// proposed batch and appends one Treasure token for each of them.
+    /// CR 614.1a + CR 614.6 + CR 111.10a + CR 111.10b: Bilbo fully replaces
+    /// each Food token in the proposed batch with a predefined Food token and a
+    /// predefined Treasure token (`ensure_token_specs`, not
+    /// `additional_token_spec`).
     #[test]
     fn parses_same_subtype_plus_additional_token_replacement() {
         let text =
@@ -33767,14 +34064,25 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             Some(ReplacementCondition::TokenSubtypeMatches { ref subtypes })
                 if subtypes == &["Food".to_string()]
         ));
-        let additional = def
-            .additional_token_spec
-            .expect("Bilbo must append a token spec")
-            .spec;
+        assert!(
+            def.additional_token_spec.is_none(),
+            "Bilbo uses full-replacement ensure_token_specs, not additional_token_spec"
+        );
+        let specs = def
+            .ensure_token_specs
+            .as_deref()
+            .expect("Bilbo must populate ensure_token_specs");
+        assert_eq!(specs.len(), 2, "Bilbo must emit [Food, Treasure]");
+        assert_eq!(specs[0].characteristics.subtypes, vec!["Food".to_string()]);
         assert_eq!(
-            additional.characteristics.subtypes,
+            specs[1].characteristics.subtypes,
             vec!["Treasure".to_string()]
         );
+        for spec in specs {
+            assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
+            assert_eq!(spec.characteristics.power, None);
+            assert_eq!(spec.characteristics.toughness, None);
+        }
     }
 
     #[test]
@@ -36538,13 +36846,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             })
         );
 
-        // CR 113.6b: Dearly Departed's graveyard gate is a functional-zone
-        // statement the replacement gate cannot carry — honest decline.
-        assert!(parse_replacement_line(
-            "As long as ~ is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.",
-            "Dearly Departed",
-        )
-        .is_none());
+        // CR 113.6b: Dearly Departed's gate names the zone the ability functions in,
+        // so it is carried by `active_zones` and leaves no condition.
         let card = parse_oracle_text(
             "Flying\nAs long as this creature is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.",
             "Dearly Departed",
@@ -36552,14 +36855,41 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             &["Creature".to_string()],
             &["Spirit".to_string()],
         );
-        assert!(card.replacements.is_empty(), "{:?}", card.replacements);
+        assert!(card.abilities.is_empty(), "{:?}", card.abilities);
+        assert!(card.statics.is_empty(), "{:?}", card.statics);
+        assert!(card.triggers.is_empty(), "{:?}", card.triggers);
+        assert!(card.parse_warnings.is_empty(), "{:?}", card.parse_warnings);
+        let [def] = card.replacements.as_slice() else {
+            panic!("expected one replacement, got {:?}", card.replacements);
+        };
+        assert_eq!(def.event, ReplacementEvent::ChangeZone);
+        assert_eq!(def.destination_zone, Some(Zone::Battlefield));
+        assert_eq!(def.active_zones, vec![Zone::Graveyard]);
+        assert_eq!(def.condition, None);
+        let Some(TargetFilter::Typed(tf)) = &def.valid_card else {
+            panic!("expected a typed Human subject, got {:?}", def.valid_card);
+        };
+        assert!(tf.type_filters.contains(&TypeFilter::Creature));
+        assert!(tf
+            .type_filters
+            .contains(&TypeFilter::Subtype("Human".to_string())));
+        assert_eq!(tf.controller, Some(ControllerRef::You));
+        assert!(!tf.properties.contains(&FilterProp::Another));
+        let execute = def.execute.as_deref().expect("the counter placement");
+        assert!(execute.sub_ability.is_none());
         assert!(
-            card.abilities
-                .iter()
-                .any(|a| a.effect.unimplemented_description().is_some()),
+            matches!(
+                execute.effect.as_ref(),
+                Effect::PutCounter {
+                    counter_type: CounterType::Plus1Plus1,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::SelfRef,
+                }
+            ),
             "{:?}",
-            card.abilities
+            execute.effect
         );
+
         // Reach-guard: the gate-free distributive line parses.
         let free = parse_replacement_line(
             "Each Human creature you control enters with an additional +1/+1 counter on it.",
@@ -36567,6 +36897,130 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         )
         .expect("gate-free distributive line must parse");
         assert!(matches!(free.valid_card, Some(TargetFilter::Typed(_))));
+        assert!(free.active_zones.is_empty());
+    }
+
+    /// CR 113.6b + CR 113.6c: a printed gate splits into the zones its ability
+    /// functions in and the game-state condition it also states.
+    #[test]
+    fn split_functional_zones_separates_zones_from_state() {
+        use crate::parser::oracle_static::split_functional_zones;
+
+        let gate = |text: &str| {
+            let (rest, condition) = parse_inner_condition(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            condition
+        };
+        let in_zone = |zone| StaticCondition::SourceInZone { zone };
+
+        // Dearly Departed.
+        assert_eq!(
+            split_functional_zones(gate("~ is in your graveyard")),
+            Some((vec![Zone::Graveyard], None))
+        );
+        // Anger: "As long as this card is in your graveyard and you control a Mountain, …".
+        let mountain = gate("you control a mountain");
+        assert_eq!(
+            split_functional_zones(gate("~ is in your graveyard and you control a mountain")),
+            Some((vec![Zone::Graveyard], Some(mountain.clone())))
+        );
+        // The Ur-Dragon: "As long as ~ is in the command zone or on the battlefield, …".
+        assert_eq!(
+            split_functional_zones(gate("~ is in the command zone or on the battlefield")),
+            Some((vec![Zone::Command, Zone::Battlefield], None))
+        );
+        // CR 113.6c: a negated zone states every other zone.
+        let (zones, state) = split_functional_zones(StaticCondition::Not {
+            condition: Box::new(in_zone(Zone::Battlefield)),
+        })
+        .expect("a negated zone states zones");
+        assert_eq!(
+            zones,
+            Zone::ALL
+                .into_iter()
+                .filter(|zone| *zone != Zone::Battlefield)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(state, None);
+        // No zone statement: the whole gate is state.
+        assert_eq!(
+            split_functional_zones(mountain.clone()),
+            Some((Vec::new(), Some(mountain.clone())))
+        );
+        let two_states = StaticCondition::And {
+            conditions: vec![mountain, StaticCondition::DuringYourTurn],
+        };
+        assert_eq!(
+            split_functional_zones(two_states.clone()),
+            Some((Vec::new(), Some(two_states)))
+        );
+        // A disjunction with a state test is not a statement of zones.
+        let mixed = StaticCondition::Or {
+            conditions: vec![in_zone(Zone::Graveyard), StaticCondition::DuringYourTurn],
+        };
+        assert_eq!(
+            split_functional_zones(mixed.clone()),
+            Some((Vec::new(), Some(mixed)))
+        );
+        // Contradictory zones leave nowhere to function.
+        assert_eq!(
+            split_functional_zones(StaticCondition::And {
+                conditions: vec![in_zone(Zone::Graveyard), in_zone(Zone::Hand)],
+            }),
+            None
+        );
+    }
+
+    /// CR 113.6b + CR 614.1c: a gate that states a zone and a game-state condition
+    /// keeps both; one that mixes them in a disjunction declines. Both lines are
+    /// synthetic: no printed enters-with line has either gate. The nearest printed
+    /// gate is Anger's "As long as this card is in your graveyard and you control a
+    /// Mountain, creatures you control have haste."
+    #[test]
+    fn enters_with_gate_keeps_its_zone_and_its_condition() {
+        let def = parse_replacement_line(
+            "As long as ~ is in your graveyard and you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.",
+            "Test Creature",
+        )
+        .expect("both halves of the gate have a carrier");
+        assert_eq!(def.active_zones, vec![Zone::Graveyard]);
+        // The condition is the one the state half alone lowers to.
+        let state_only = parse_replacement_line(
+            "As long as you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.",
+            "Test Creature",
+        )
+        .expect("the state half alone parses");
+        assert!(state_only.condition.is_some());
+        assert!(state_only.active_zones.is_empty());
+        assert_eq!(def.condition, state_only.condition);
+
+        const MIXED: &str = "As long as ~ is in your graveyard or you control a Mountain, each Human creature you control enters with an additional +1/+1 counter on it.";
+        assert!(matches!(
+            extract_enters_with_leading_if_gate(&MIXED.to_lowercase()).state,
+            EntersWithGate::Unparsed
+        ));
+        assert!(parse_replacement_line(MIXED, "Test Creature").is_none());
+    }
+
+    /// CR 113.6b: Retriever Phoenix's zone-gated learn replacement has no carrier
+    /// for its body, so the line stays one explicit gap.
+    #[test]
+    fn zone_gated_learn_replacement_stays_an_explicit_gap() {
+        let card = parse_oracle_text(
+            "Flying, haste\nWhen this creature enters, if you cast it, learn. (You may reveal a Lesson card you own from outside the game and put it into your hand, or discard a card to draw a card.)\nAs long as this card is in your graveyard, if you would learn, you may instead return this card to the battlefield.",
+            "Retriever Phoenix",
+            &["Flying".to_string(), "Haste".to_string(), "Learn".to_string()],
+            &["Creature".to_string()],
+            &["Phoenix".to_string()],
+        );
+        assert!(card.replacements.is_empty(), "{:?}", card.replacements);
+        assert!(card.statics.is_empty(), "{:?}", card.statics);
+        let gaps: Vec<_> = card
+            .abilities
+            .iter()
+            .filter_map(|ability| ability.effect.unimplemented_description())
+            .collect();
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
     }
 
     /// CR 614.1c: the trailing gate is read from the payload's own sentence
@@ -37606,7 +38060,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             matches!(
                 &*definition.effect,
                 Effect::Regenerate {
-                    target: TargetFilter::SelfRef
+                    target: TargetFilter::SelfRef,
+                    scope: crate::types::ability::EffectScope::Single,
                 }
             ),
             "got {:?}",
@@ -37729,7 +38184,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
                         matches!(
                             &*definition.effect,
                             Effect::Regenerate {
-                                target: TargetFilter::SelfRef
+                                target: TargetFilter::SelfRef,
+                                scope: crate::types::ability::EffectScope::Single,
                             }
                         ),
                         "{card}: got {:?}",
@@ -37800,7 +38256,8 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         assert!(matches!(
             &*definition.effect,
             Effect::Regenerate {
-                target: TargetFilter::SelfRef
+                target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             }
         ));
     }

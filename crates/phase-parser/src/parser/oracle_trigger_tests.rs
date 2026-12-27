@@ -6451,11 +6451,34 @@ fn event_source_tap_lift_preserves_reflexive_and_untap_referents() {
         "When Snaremaster Sprite enters, you may pay {2}. When you do, tap target creature an opponent controls and put a stun counter on it.",
         "Snaremaster Sprite",
     );
+    let snare_tap = trigger_chain_abilities(&snare)
+        .into_iter()
+        .find(|def| matches!(def.effect.as_ref(), Effect::SetTapState { .. }))
+        .expect("the reflexive taps");
+    // CR 603.3d: the reflexive announces its own target, so its tap names neither the
+    // entering object nor the parent's referent (issue #9124).
+    assert!(
+        matches!(
+            snare_tap.effect.as_ref(),
+            Effect::SetTapState {
+                target: TargetFilter::Typed(filter),
+                state: TapStateChange::Tap,
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "got {:?}",
+        snare_tap.effect
+    );
+    // CR 608.2c: "it" names that target.
     assert!(matches!(
-        snare.execute.as_deref().and_then(first_tap),
-        Some(Effect::SetTapState {
+        snare_tap
+            .sub_ability
+            .as_deref()
+            .map(|def| def.effect.as_ref()),
+        Some(Effect::PutCounter {
+            counter_type: CounterType::Stun,
             target: TargetFilter::ParentTarget,
-            state: TapStateChange::Tap,
             ..
         })
     ));
@@ -39436,9 +39459,17 @@ fn basalt_golem_delayed_sacrifice_names_the_blocker_and_its_controller() {
         } => {
             assert_eq!(
                 *target,
-                TargetFilter::ParentTarget,
-                "CR 608.2c: 'sacrifices it' names the blocker the subject's possessive \
-                 introduced, never the trigger source"
+                TargetFilter::And {
+                    filters: vec![
+                        TargetFilter::ParentTarget,
+                        TargetFilter::Typed(
+                            TypedFilter::permanent()
+                                .controller(ControllerRef::ParentTargetController)
+                        ),
+                    ]
+                },
+                "CR 608.2c + CR 701.21a: 'sacrifices it' names the blocker, sacrificed by \
+                 its controller, never the trigger source"
             );
             assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
         }
@@ -45020,28 +45051,68 @@ fn card_parking_hand_reveal_is_a_chosen_object_boundary_for_the_event_source_lif
     ));
 
     // (iii) Sibling pin where the new stop fires with no liftable consumer after
-    // it: Armored Kincaller lowers exactly as before.
+    // it: Kitesail Freebooter's pick keeps its own referent.
+    let freebooter = parse_trigger_line(
+        "When this creature enters, target opponent reveals their hand. You choose a noncreature, nonland card from it. Exile that card until this creature leaves the battlefield.",
+        "Kitesail Freebooter",
+    );
+    let freebooter_exec = freebooter.execute.as_deref().expect("execute");
+    assert!(effect_parks_reveal_card_choice(&freebooter_exec.effect));
+    let exile = freebooter_exec.sub_ability.as_deref().expect("the exile");
+    assert!(
+        matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "{:?}",
+        exile.effect
+    );
+
+    // CR 701.20a: Armored Kincaller picks one Dinosaur card and reveals it.
     let kincaller = parse_trigger_line(
         "When this creature enters, you may reveal a Dinosaur card from your hand. If you do or if you control another Dinosaur, you gain 3 life.",
         "Armored Kincaller",
     );
-    let kincaller_exec = kincaller.execute.as_deref().expect("execute");
-    assert!(effect_parks_reveal_card_choice(&kincaller_exec.effect));
-    assert!(matches!(
-        &*kincaller_exec.effect,
-        Effect::RevealHand {
-            target: TargetFilter::Controller,
-            ..
-        }
-    ));
-    let base_kincaller: serde_json::Value = serde_json::from_str(
-        r#"{"kind":"Spell","effect":{"type":"RevealHand","target":{"type":"Controller"},"card_filter":{"type":"Typed","type_filters":[{"Subtype":"Dinosaur"}],"controller":null,"properties":[]},"count":null,"reveal":true},"cost":null,"sub_ability":{"kind":"Spell","effect":{"type":"GainLife","amount":{"type":"Fixed","value":3}},"cost":null,"sub_ability":null,"duration":null,"description":null,"target_prompt":null,"condition":{"type":"Or","conditions":[{"type":"EffectOutcome","signal":"OptionalEffectPerformed"},{"type":"QuantityCheck","lhs":{"type":"Ref","qty":{"type":"ObjectCount","filter":{"type":"Typed","type_filters":[{"Subtype":"Dinosaur"}],"controller":"You","properties":[{"type":"Another"},{"type":"InZone","zone":"Battlefield"}]}}},"comparator":"GE","rhs":{"type":"Fixed","value":1}}]},"optional_targeting":false,"optional":false,"forward_result":false,"sub_link":"SequentialSibling"},"duration":null,"description":null,"target_prompt":null,"condition":null,"optional_targeting":false,"optional":true,"forward_result":false}"#,
-    )
-    .expect("base Kincaller JSON");
-    assert_eq!(
-        serde_json::to_value(kincaller_exec).expect("serialize"),
-        base_kincaller,
-        "Armored Kincaller's lowered trigger is unchanged"
+    let pick = kincaller.execute.as_deref().expect("execute");
+    assert!(pick.optional);
+    assert!(
+        matches!(
+            &*pick.effect,
+            Effect::ChooseFromZone {
+                count: 1,
+                zone: Zone::Hand,
+                filter: Some(TargetFilter::Typed(typed)),
+                ..
+            } if typed.type_filters == [TypeFilter::Subtype("Dinosaur".to_string())]
+        ),
+        "{:?}",
+        pick.effect
+    );
+    let reveal = pick.sub_ability.as_deref().expect("the reveal");
+    assert!(
+        matches!(
+            &*reveal.effect,
+            Effect::Reveal {
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{:?}",
+        reveal.effect
+    );
+    let gain = reveal.sub_ability.as_deref().expect("the life gain");
+    assert!(
+        matches!(&*gain.effect, Effect::GainLife { .. }),
+        "{:?}",
+        gain.effect
+    );
+    assert!(
+        matches!(&gain.condition, Some(AbilityCondition::Or { conditions }) if conditions.len() == 2),
+        "{:?}",
+        gain.condition
     );
 
     // (iv) Predicate units: the new arm keys on card-parking, not on "is a
@@ -49305,10 +49376,9 @@ fn granted_casting_permission_indicated_action_strict_fails() {
     );
 }
 
-/// P-G4: casting a spell copy the chain put on the stack (Spellbinder's
-/// copy-then-cast body, with the copy made mandatory so the cast is the only "you
-/// may") completes in place, outside the CR 601.2i finalization that spends the
-/// limit (CR 707.12), so the CR 603.2h line strict-fails.
+/// P-G4: the CR 603.2h limit is not carried to every cast of a copy that the chain made
+/// (CR 707.12), so a copy-then-cast body strict-fails. This is Spellbinder's, with the
+/// copy made mandatory so the cast is the only "you may".
 #[test]
 fn stack_spell_copy_cast_indicated_action_strict_fails() {
     const NAME: &str = "Synthetic Copy Caster";
