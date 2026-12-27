@@ -499,25 +499,59 @@ describe("AttachLayer", () => {
     expect(copy().style.width).toBe("160px");
   });
 
-  it("shows the attachment without a flight when the seat is covered at takeoff", async () => {
-    await board(casting());
-    stackEntry();
-    const uncover = coverSeat();
-    const arrive = vi.fn();
-    rememberCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, arrive);
-    commit(enchanted(), [...RESOLVES, reading(BEARS, 1, 2)]);
-    await loadImages();
-    await pass(32);
+  it.each(["covered seat", "folded", "hidden", "outside fitted row", "clipped strip", "outside viewport"])(
+    "keeps the ordinary landing and presents P/T at commit: %s", async (veto) => {
+      await board(casting(), veto === "folded" ? 0 : 1, { hidden: veto === "hidden" });
+      stackEntry();
+      const uncover = veto === "covered seat" ? coverSeat() : undefined;
+      if (veto === "outside fitted row" || veto === "clipped strip") {
+        const row = tile(BEARS).parentElement!;
+        row.dataset.battlefieldRow = "";
+        row.style.overflowY = "auto";
+        // Bears ends at x=220; its attachment alone extends to x=242.
+        row.title = veto === "clipped strip" ? "box:0,250,220,150" : "box:0,100,800,150";
+        Object.defineProperties(row, {
+          clientWidth: { value: row.offsetWidth }, clientHeight: { value: row.offsetHeight },
+        });
+      }
+      if (veto === "outside viewport") tile(BEARS).title = `box:100,${window.innerHeight},120,90`;
+      const arrive = vi.fn();
+      const dropped = vi.fn();
+      const generation = useGameStore.getState().gameSessionGeneration;
+      rememberCardLanding(CARD, 1, generation, 1, arrive, dropped);
+      commit(enchanted(), [...RESOLVES, reading(BEARS, 1, 2)]);
 
-    expect(layers()).toHaveLength(0);
-    expect(tilesCoveredBefore({}).has(tile())).toBe(false);
-    expect(flightVeilCovers(useAnimationStore.getState(), CARD, "Stack")).toBe(false);
-    expect(tile().closest("[data-attach-arriving]")).toBeNull();
-    takeCardLanding(CARD, 1, useGameStore.getState().gameSessionGeneration, 1, tile());
-    expect(arrive).not.toHaveBeenCalled();
-    uncover();
-    expect(seen()).toBe(true);
-    expect(box(BEARS)).toBe("3/4");
+      expectAtRest();
+      expect(box(BEARS)).toBe("3/4");
+      expect(numbers()).toEqual(["+1/+2"]);
+      expect(dropped).not.toHaveBeenCalled();
+      uncover?.();
+      if (veto === "folded") {
+        expect(tile()).toBeNull();
+      } else {
+        expect(tilesCoveredBefore({}).has(tile())).toBe(false);
+        takeCardLanding(CARD, 1, generation, 1, tile());
+        expect(arrive).toHaveBeenCalledWith(tile());
+        if (veto !== "hidden") expect(seen()).toBe(true);
+      }
+    },
+  );
+
+  it("rises at the host instead of flying from an offscreen source", async () => {
+    await board(loose());
+    tile().title = `box:600,${window.innerHeight},60,45`;
+    commit(equipped(), [attached(BEARS)]);
+    await loadImages();
+    await pass(16);
+    expectCentre([182, 445]);
+  });
+
+  it("ends a flight when its host scrolls out of view", async () => {
+    await equip();
+    expect(drawn()).toHaveLength(1);
+    tile(BEARS).title = `box:100,${window.innerHeight},120,90`;
+    await pass(16);
+    expectAtRest();
   });
 
   it("cleans up an active flight when its seat becomes covered", async () => {
@@ -662,6 +696,7 @@ describe("AttachLayer", () => {
     const layer = drawn()[0];
     expect(layer.parentElement).toBe(document.body);
     expect(getComputedStyle(layer).zIndex).toBe("46");
+    expect(getComputedStyle(layer).pointerEvents).toBe("none");
     expect(Number(getComputedStyle(layer).zIndex)).toBeLessThan(GAME_Z.modal);
     expect(clips(layer)).toContain("M 334.7 230");
     expect(clips(layer)).toContain("M 258.29 355");
@@ -1126,7 +1161,7 @@ describe("AttachLayer", () => {
     expectAtRest();
   });
 
-  it("stays out of the way of pointers and screen readers", async () => {
+  it("keeps the copy inert and hidden from screen readers", async () => {
     await equip();
     for (const layer of layers()) expect(layer).toHaveAttribute("aria-hidden", "true");
     expect(copy().querySelector("[inert]")).not.toBeNull();

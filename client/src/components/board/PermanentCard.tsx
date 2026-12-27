@@ -962,10 +962,17 @@ export const PermanentCard = memo(function PermanentCard({
 
   const landingSeq = useGameStore((s) => s.lastCommittedSeq);
   useLayoutEffect(() => {
-    if (cardRef.current && landingSpeed > 0) {
-      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    const card = cardRef.current;
+    if (!card || !(landingSpeed > 0)) return;
+    // AttachLayer gets first refusal in its layout effect later in this commit.
+    if (isAttachment) {
+      queueMicrotask(() => {
+        if (cardRef.current === card) takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
+      });
+    } else {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
     }
-  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed, isAttachment]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");

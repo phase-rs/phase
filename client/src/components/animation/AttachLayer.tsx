@@ -54,7 +54,7 @@ import { PT_GLOW_STEP_MS, type StepEffect } from "../../animation/types.ts";
 import { useAnimationStore, type HeldPT } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { visibleRect } from "../../utils/visibleRect.ts";
+import { scrollportClip, visibleCardFraction } from "../../utils/visibleRect.ts";
 import { samePT } from "../../viewmodel/cardProps.ts";
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { viewportCardPose, type CardPose } from "./cardVfx/cardAnchors.ts";
@@ -198,11 +198,19 @@ function openMover(): Mover {
   return { root, card, content };
 }
 
-/** The spot on screen a card leaves, if the viewer sees it there. */
+/** An attachment must show past its host, not just intersect the clip behind it. */
 function visibleTile(tile: HTMLElement | null): HTMLElement | null {
   if (!tile || tile.classList.contains("invisible")) return null;
-  const { width, height } = visibleRect(tile);
-  return width > 0 && height > 0 ? tile : null;
+  const clip = scrollportClip(tile);
+  const rect = tile.getBoundingClientRect();
+  if (!visibleCardFraction(rect, clip)) return null;
+  const host = tile.parentElement?.closest("[data-permanent-card]");
+  if (!host) return tile;
+  const face = host.getBoundingClientRect();
+  if (host.classList.contains("invisible") || !visibleCardFraction(face, clip)) return null;
+  const exposed = Math.min(rect.right, clip.right) > face.right || Math.max(rect.left, clip.left) < face.left
+    || Math.min(rect.bottom, clip.bottom) > face.bottom || Math.max(rect.top, clip.top) < face.top;
+  return exposed ? tile : null;
 }
 
 const paintedSeat = (tile: HTMLElement | null) => tile?.closest<HTMLElement>("[data-play-surface]");
@@ -331,7 +339,8 @@ export function AttachLayer() {
       }
       const tile = findTurnTile(move);
       if (tile !== move.tile) releaseTile(move);
-      if (!tile || !hostTile?.contains(tile) || !ownTile(move, tile)) {
+      if (!tile || !hostTile?.contains(tile) || tile.classList.contains("invisible")
+        || !visibleTile(move.full ? hostTile : tile) || !ownTile(move, tile)) {
         release(move);
         return null;
       }
@@ -551,18 +560,16 @@ export function AttachLayer() {
         move.placed = true;
         const hostTile = findTurnTile(move.host);
         const tile = findTurnTile(move);
-        if (hostTile && !seatAllows(move, hostTile)) {
-          release(move, false);
-          continue;
-        }
-        if (!hostTile || hostTile.classList.contains("invisible") || tile?.classList.contains("invisible")) {
+        if (!hostTile || !seatAllows(move, hostTile) || !tile || (move.full && !move.whole)) {
           release(move);
           continue;
         }
         move.seat = paintedSeat(hostTile)?.dataset.playSurface;
-        // A collapsed, offscreen or unpaintable attachment has no flight.
-        if (!tile || !visibleTile(hostTile) || (move.full && !move.whole)) release(move);
-        else if (check(move)) watch(move);
+        if (check(move)) {
+          // Only the flight that owns the tile replaces the board's arrival.
+          dropCardLanding(move.id);
+          watch(move);
+        }
       }
       // The normalizer deferred these, but the tile was busy and no card moves.
       for (const payoff of payoffs.values()) if (!payoff.move) pay(payoff);
@@ -603,8 +610,6 @@ export function AttachLayer() {
         move.whole = { key: ++keys, snapshot, hosts, overArt: move.art !== undefined };
       }
       moves.set(id, move);
-      // The board's own arrival would fly the same card a second time.
-      dropCardLanding(id);
       return move;
     };
 
