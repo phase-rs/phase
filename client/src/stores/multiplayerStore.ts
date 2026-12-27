@@ -1009,21 +1009,22 @@ function attachAmbientListener(
  * already knows which server it is talking to (a frame that arrived on a
  * specific socket) must scope: an unscoped rescan can otherwise return a
  * colliding row listed by a different server. Unscoped stays the right call
- * for a code the user typed, which names no authority.
- *
- * During resubscription, use a source's retained listing only until its
- * fresh snapshot arrives. This preserves source order across refresh gaps. */
+ * for a code the user typed, which names no authority. */
 export function findLobbyGameByCode(
   code: string,
   sourceUrl?: string,
-  retainedListings?: ReadonlyMap<string, { games: readonly LobbyGame[] }>,
 ): LobbyGameEntry | undefined {
   const normalized = code.trim().toUpperCase();
-  for (const source of lobbySources(useMultiplayerStore.getState())) {
-    if (sourceUrl !== undefined && source.url !== sourceUrl) continue;
-    const games = subscriptionChannels.get(source.url)?.snapshot
-      ?? retainedListings?.get(source.url)?.games;
-    const game = games?.find((g) => g.game_code.toUpperCase() === normalized);
+  const sources = lobbySources(useMultiplayerStore.getState());
+  const scoped =
+    sourceUrl === undefined
+      ? sources
+      : sources.filter((source) => source.url === sourceUrl);
+  for (const source of scoped) {
+    const game = subscriptionChannels
+      .get(source.url)
+      ?.snapshot
+      ?.find((g) => g.game_code.toUpperCase() === normalized);
     if (game) return { game, source };
   }
   return undefined;

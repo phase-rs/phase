@@ -132,8 +132,6 @@ export function LobbyView({
   // A game drops out of the public list as it starts. Keep recent Watch
   // origins for this lobby visit, with no historical guess for collisions.
   const watchOrigins = useRef(new Map<string, LobbySource | null>());
-  const latestListings = useRef(listings);
-  const refreshWinners = useRef(new Map<string, LobbySource>());
   const [joinCode, setJoinCode] = useState("");
   const [passwordModal, setPasswordModal] = useState<{
     gameCode: string;
@@ -171,20 +169,7 @@ export function LobbyView({
   useEffect(() => {
     let cancelled = false;
     let lobbyDetach: (() => void) | null = null;
-    const subscribedSources = lobbySources(useMultiplayerStore.getState());
-    const awaitingFirstListing = new Set(subscribedSources.map(({ url }) => url));
-    const winners = refreshWinners.current;
-    for (const [code, source] of winners) {
-      if (!awaitingFirstListing.has(source.url)) winners.delete(code);
-    }
-    for (const [code, source] of watchOrigins.current) {
-      if (source && !awaitingFirstListing.has(source.url)) watchOrigins.current.delete(code);
-    }
-    const retained = latestListings.current;
-    if ([...retained.keys()].some((url) => !awaitingFirstListing.has(url))) {
-      latestListings.current = new Map([...retained].filter(([url]) => awaitingFirstListing.has(url)));
-      setListings(latestListings.current);
-    }
+    const previousCodes = new Map<string, Set<string>>();
 
     // `PlayerCount` and reactive `PasswordRequired` are ambient on each
     // source's subscription socket, beside the `LobbyUpdate` family. The
@@ -237,27 +222,20 @@ export function LobbyView({
     (async () => {
       const detach = await subscribeLobby((games, source) => {
         if (cancelled) return;
-        const firstListing = awaitingFirstListing.delete(source.url);
-        const previousGames = latestListings.current.get(source.url)?.games;
+        const codes = new Set(games.map((game) => game.game_code));
         const origins = watchOrigins.current;
-        if (previousGames?.length) {
-          const codes = new Set(games.map((game) => game.game_code.toUpperCase()));
-          for (const game of previousGames) {
-            const code = game.game_code.toUpperCase();
-            if (firstListing && winners.get(code)?.url !== source.url) continue;
-            if (firstListing) winners.delete(code);
-            if (codes.has(code)) continue;
-            const previous = origins.get(code);
-            origins.delete(code);
-            origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
-          }
-          while (origins.size > 256) {
-            const oldest = origins.keys().next();
-            if (!oldest.done) origins.delete(oldest.value);
-          }
+        for (const code of previousCodes.get(source.url) ?? []) {
+          if (codes.has(code)) continue;
+          const previous = origins.get(code);
+          origins.delete(code);
+          origins.set(code, previous === undefined || previous?.url === source.url ? source : null);
         }
-        latestListings.current = new Map(latestListings.current).set(source.url, { source, games });
-        setListings(latestListings.current);
+        previousCodes.set(source.url, codes);
+        while (origins.size > 256) {
+          const oldest = origins.keys().next();
+          if (!oldest.done) origins.delete(oldest.value);
+        }
+        setListings((prev) => new Map(prev).set(source.url, { source, games }));
       });
       if (cancelled) {
         detach?.();
@@ -274,14 +252,6 @@ export function LobbyView({
 
     return () => {
       cancelled = true;
-      // Freeze the outgoing resolution order before the channel caches are
-      // cleared. Only the winning authority's replacement can release a pin.
-      for (const source of subscribedSources) {
-        for (const game of latestListings.current.get(source.url)?.games ?? []) {
-          const code = game.game_code.toUpperCase();
-          if (!winners.has(code)) winners.set(code, source);
-        }
-      }
       detachAmbient();
       lobbyDetach?.();
     };
@@ -374,12 +344,11 @@ export function LobbyView({
         ok: true,
         origin:
           lastWatchOrigin
-          ?? refreshWinners.current.get(code)
-          ?? findLobbyGameByCode(code, undefined, listings)?.source
+          ?? findLobbyGameByCode(code)?.source
           ?? hostingLobbySource(useMultiplayerStore.getState()),
       };
     },
-    [listings],
+    [],
   );
 
   const handleJoinByCode = useCallback(() => {
@@ -396,7 +365,6 @@ export function LobbyView({
       showToast(t("lobbyView.invalidJoinServer"));
       return;
     }
-    // A retained row pins the authority, but only a fresh row may bypass lookup.
     onJoinGame(code, resolved.origin);
   }, [joinCode, onJoinGame, resolveTypedOrigin, showToast, t]);
 
@@ -415,12 +383,11 @@ export function LobbyView({
       showToast(t("lobbyView.invalidJoinServer"));
       return;
     }
-    // A retained row can pin the authority, but only a fresh row from that
-    // authority can supply routing context and bypass the bounded lookup.
-    const origin = resolved.origin;
-    onSpectate(code, origin, origin
-      ? findLobbyGameByCode(code, origin.url)?.game
-      : undefined);
+    // Context scoped to the resolved authority: the row that decides the
+    // draft-vs-game route must come from the server being watched, not from
+    // a colliding code on another source. A `null` origin (hosting "None")
+    // is refused by `onSpectate` before the context is ever read.
+    onSpectate(code, resolved.origin, findLobbyGameByCode(code, resolved.origin?.url)?.game);
   }, [joinCode, onSpectate, resolveTypedOrigin, showToast, sources, t]);
 
   const handlePasswordSubmit = useCallback((e: React.FormEvent) => {
