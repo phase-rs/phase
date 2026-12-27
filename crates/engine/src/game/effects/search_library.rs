@@ -806,7 +806,7 @@ pub(crate) fn prepare_effective_search(
                 .map(ObjectIncarnationRef::from_object)
         })
         .collect();
-    // CR 723.1a + CR 723.5: choose the newest applicable player-control effect
+    // CR 724.1a + CR 724.5: choose the newest applicable player-control effect
     // before exposing hidden information, then use the same snapshotted
     // controller for both audience and decision authority.
     let effective_library_owner = searched_library.then_some(searched_zone_owner);

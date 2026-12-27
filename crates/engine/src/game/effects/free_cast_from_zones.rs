@@ -345,8 +345,8 @@ pub(in crate::game) fn eligible_candidates(
 
     for id in candidate_ids {
         // CR 108.2 + CR 109.1: the pool is the CARDS in the named zones; the
-        // CR 722.3c retained prepare copy in exile is not a card and is cast
-        // only through its own CR 722.3c permission.
+        // CR 723.3c retained prepare copy in exile is not a card and is cast
+        // only through its own CR 723.3c permission.
         if !state.objects.get(&id).is_some_and(|object| {
             zones.contains(&object.zone) && object.is_card_population_member()
         }) {
@@ -1604,10 +1604,10 @@ mod tests {
         id
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: a free-cast window over exile offers
-    /// the CARDS in exile. A non-card copy of a card (the CR 722.3c retained
+    /// CR 108.2 + CR 109.1 + CR 723.3c: a free-cast window over exile offers
+    /// the CARDS in exile. A non-card copy of a card (the CR 723.3c retained
     /// prepare copy's shape: `is_copy`, not a token, an Instant owned by P0) is
-    /// not offered — it is cast only through its own CR 722.3c permission —
+    /// not offered — it is cast only through its own CR 723.3c permission —
     /// while a real Instant card of the same shape is.
     #[test]
     fn exile_card_population_free_cast_pool_offers_only_cards() {

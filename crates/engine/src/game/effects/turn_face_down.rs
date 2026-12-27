@@ -10,7 +10,7 @@ use crate::types::game_state::{CardIdentityRules, GameState};
 /// artifact creature.").
 ///
 /// Each matched permanent that is eligible (CR 708.2b: not already face down;
-/// CR 712.16 / CR 730.2j: not a double-faced or melded permanent) becomes the
+/// CR 712.16 / CR 731.2j: not a double-faced or melded permanent) becomes the
 /// body described by the effect's `profile` (CR 205.1a) — a vanilla 2/2 creature
 /// (CR 708.2a sentence 1) when none was specified. Its real face is preserved in
 /// `back_face` (mirroring morph/manifest) so it can later be turned face up,
@@ -52,7 +52,7 @@ pub fn resolve(
     Ok(())
 }
 
-/// CR 708.2a + CR 708.2b + CR 712.16 + CR 730.2j + CR 710.4: turn ONE face-up
+/// CR 708.2a + CR 708.2b + CR 712.16 + CR 731.2j + CR 710.4: turn ONE face-up
 /// battlefield permanent face down — the single direct-turn authority, shared
 /// by the resolving-effect path above and the sandbox `SetFaceState` tool, so
 /// the two cannot drift on eligibility, snapshot source, cause stamping, the
@@ -64,7 +64,7 @@ pub fn resolve(
 /// and cannot be an on-battlefield DFC/meld — none of the guards below apply there.
 ///
 /// Returns whether the permanent actually turned; `false` covers CR 708.2b
-/// (already face down — nothing happens) and CR 712.16 / CR 730.2j
+/// (already face down — nothing happens) and CR 712.16 / CR 731.2j
 /// (double-faced or melded — nothing happens). Callers that must NOT be silent
 /// (the sandbox tool) convert `false` into their own error.
 pub(crate) fn turn_permanent_face_down(
@@ -82,7 +82,7 @@ pub(crate) fn turn_permanent_face_down(
     if obj.face_down {
         return false;
     }
-    // CR 712.16 + CR 730.2j: Double-faced and melded permanents already on
+    // CR 712.16 + CR 731.2j: Double-faced and melded permanents already on
     // the battlefield can't be turned face down — nothing happens.
     if crate::game::transform::is_double_faced_permanent(obj) {
         return false;
@@ -106,7 +106,7 @@ pub(crate) fn turn_permanent_face_down(
     // Tenderfoot. Keep the flip stash; `zones::apply_zone_exit_cleanup`
     // runs the CR 708.9 face-down restore BEFORE the CR 710.4 flip revert
     // precisely so this single slot serves both.
-    // CR 730.2f: an already face-down component keeps its own printed face.
+    // CR 731.2f: an already face-down component keeps its own printed face.
     let keeps_own_face = obj.is_face_down_component() && rules == CardIdentityRules::Kept;
     if !(keeps_own_face || obj.flipped && obj.back_face.is_some()) {
         obj.back_face = Some(crate::game::printed_cards::snapshot_object_base_face(obj));
@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn meld_permanent_cannot_be_turned_face_down() {
-        // CR 730.2j: a face-up melded permanent contains a double-faced component,
+        // CR 731.2j: a face-up melded permanent contains a double-faced component,
         // so it can't be turned face down — nothing happens and no event fires.
         // Exercises the `merge_kind == Some(MergeKind::Meld)` branch of
         // `is_double_faced_permanent`, which the other DFC test (Transform

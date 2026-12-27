@@ -1444,7 +1444,7 @@ pub(crate) enum RandomDiscardOutcome {
 /// effect-caused.
 ///
 /// RNG: `state.rng` — the seeded, replay-deterministic game RNG. Never
-/// `rand::thread_rng()`: a replayed game (and the CR 732.2a loop replay) must
+/// `rand::thread_rng()`: a replayed game (and the CR 733.2a loop replay) must
 /// reproduce the identical discards, and a thread RNG would desync them.
 ///
 /// `cause` is REQUIRED and has no default. Sharing one helper across an effect
@@ -1768,7 +1768,7 @@ mod random_discard_authority_tests {
 
     /// The RNG must be the seeded, replay-deterministic `state.rng` — NOT a
     /// thread RNG. Two games with the same seed must discard the same cards,
-    /// or a replayed game (and the CR 732.2a accept-time loop replay) desyncs.
+    /// or a replayed game (and the CR 733.2a accept-time loop replay) desyncs.
     /// A `thread_rng` implementation passes the count test above but fails this.
     #[test]
     fn discard_at_random_is_seed_deterministic() {

@@ -41,7 +41,7 @@ impl PriorityCompanionAnnouncement {
     }
 }
 
-// CR 709.4c + CR 712.8a: every type a condition reads is the starting-deck
+// CR 709.4c + CR 712.6a: every type a condition reads is the starting-deck
 // card's off-stack type line (`DeckEntry::off_stack_card_type`): both halves'
 // types for a split card, the front face's for a double-faced card.
 fn is_land(entry: &DeckEntry) -> bool {
@@ -64,7 +64,7 @@ fn is_permanent(entry: &DeckEntry) -> bool {
 /// CR 702.139a + CR 613.1d: Check the starting deck's creature types after
 /// applying the card's own type-changing statics that function before the game.
 fn meets_creature_type_restriction(entry: &DeckEntry, allowed_types: &[String]) -> bool {
-    // CR 712.8a + CR 715.4: keywords and statics are the whole card's.
+    // CR 712.6a + CR 716.4: keywords and statics are the whole card's.
     let face = entry.off_stack_face();
     let mut card_types = entry.off_stack_card_type().clone();
     let mut colors = Vec::new();
@@ -211,7 +211,7 @@ pub fn validate_companion_condition_with_min_deck_size(
             if !is_permanent(entry) {
                 return true;
             }
-            // CR 712.8a + CR 715.4: the whole card's abilities, the front face's
+            // CR 712.6a + CR 716.4: the whole card's abilities, the front face's
             // for a card named by its Adventure or back face.
             let face = entry.off_stack_face();
             face.abilities
@@ -378,7 +378,7 @@ pub fn is_eligible_companion_with_min_deck_size(
 /// answers cannot see a custom format's declared rules).
 ///
 /// - Commander family: only the dedicated slot. Commander games use no
-///   sideboard (CR 903.5e).
+///   sideboard (CR 903.5f).
 /// - Otherwise: "one card you own from outside the game" is any sideboard card
 ///   (CR 400.11a), and a Limited designation is one more such card. Every
 ///   eligible candidate is offered, so an ineligible designation (a Lurrus whose

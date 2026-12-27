@@ -667,7 +667,7 @@ mod tests {
         );
     }
 
-    /// CR 714.2 + CR 608.2d + CR 122.1 + CR 122.6: Runtime proof of the composed
+    /// CR 715.2 + CR 608.2d + CR 122.1 + CR 122.6: Runtime proof of the composed
     /// The Caves of Androzani chapter — the real parsed `repeat_for` +
     /// `ChooseCounterKind` (auto-select) + optional `PutChosenCounter` chain,
     /// re-hosted as an activated ability and driven through the production
@@ -754,7 +754,7 @@ mod tests {
         );
     }
 
-    /// CR 714.2 + CR 608.2d + CR 122.1 + CR 122.6: The genuinely risky mid-repeat
+    /// CR 715.2 + CR 608.2d + CR 122.1 + CR 122.6: The genuinely risky mid-repeat
     /// continuation — a permanent bearing TWO distinct counter kinds suspends the
     /// `repeat_for` loop on an interactive `NamedChoice`, resumes on
     /// `GameAction::ChooseOption`, re-binds `ParentTarget` to the SAME iteration's

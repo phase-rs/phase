@@ -2,15 +2,15 @@ use crate::types::ability::{EffectError, EffectKind, ResolvedAbility};
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 
-/// CR 724.1: End the turn. Time Stop, Sundial of the Infinite, Obeka, Glorious
+/// CR 725.1: End the turn. Time Stop, Sundial of the Infinite, Obeka, Glorious
 /// End, Discontinuity, Day's Undoing.
 ///
 /// The steps differ from normal spell/ability resolution:
-/// - CR 724.1a: triggered abilities that fired before this process but are not
+/// - CR 725.1a: triggered abilities that fired before this process but are not
 ///   yet on the stack cease to exist.
-/// - CR 724.1b: exile every object on the stack.
-/// - CR 724.1c: check state-based actions (no priority, no new triggers stacked).
-/// - CR 724.1d: remove everything from combat and skip straight to the cleanup
+/// - CR 725.1b: exile every object on the stack.
+/// - CR 725.1c: check state-based actions (no priority, no new triggers stacked).
+/// - CR 725.1d: remove everything from combat and skip straight to the cleanup
 ///   step.
 pub fn resolve(
     state: &mut GameState,
@@ -23,15 +23,15 @@ pub fn resolve(
         return Ok(());
     }
 
-    // CR 724.1c: Check state-based actions. No player gets priority and no
+    // CR 725.1c: Check state-based actions. No player gets priority and no
     // triggered abilities are put on the stack as part of this step.
     crate::game::sba::check_state_based_actions(state, events);
 
-    // CR 724.1d: Remove all creatures and planeswalkers from combat.
+    // CR 725.1d: Remove all creatures and planeswalkers from combat.
     crate::game::turns::remove_all_from_combat(state);
 
-    // CR 724.1d: Skip straight to the cleanup step (skipping any intervening
-    // phases/steps, including the end step — CR 724.1e).
+    // CR 725.1d: Skip straight to the cleanup step (skipping any intervening
+    // phases/steps, including the end step — CR 725.1e).
     crate::game::turns::end_turn_to_cleanup(state, events);
 
     events.push(GameEvent::EffectResolved {
@@ -59,7 +59,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.phase = Phase::DeclareAttackers;
 
-        // CR 724.1b: a non-source spell on the stack must be exiled.
+        // CR 725.1b: a non-source spell on the stack must be exiled.
         let other_spell = create_object(
             &mut state,
             CardId(1),
@@ -79,7 +79,7 @@ mod tests {
             },
         });
 
-        // CR 724.1d: an attacking creature must be removed from combat.
+        // CR 725.1d: an attacking creature must be removed from combat.
         let attacker = create_object(
             &mut state,
             CardId(2),
@@ -106,14 +106,14 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // CR 724.1b: stack exiled/emptied.
+        // CR 725.1b: stack exiled/emptied.
         assert!(state.stack.is_empty(), "stack should be emptied");
         assert_eq!(
             state.objects.get(&other_spell).map(|o| o.zone),
             Some(Zone::Exile),
             "the other spell should be exiled"
         );
-        // CR 724.1d: combat removed and we skipped straight to the cleanup step.
+        // CR 725.1d: combat removed and we skipped straight to the cleanup step.
         assert!(state.combat.is_none(), "combat should be cleared");
         assert_eq!(
             state.phase,
@@ -132,7 +132,7 @@ mod tests {
         );
     }
 
-    /// CR 724.1d + CR 511.3: if a restricted extra combat is active when the
+    /// CR 725.1d + CR 511.3: if a restricted extra combat is active when the
     /// turn ends (e.g., Time Stop fired during Last Night Together's extra
     /// combat), the combat attacker restriction must be cleared. Previously,
     /// `end_turn_to_cleanup` skipped the EndCombat step where the normal clear
@@ -153,7 +153,7 @@ mod tests {
 
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // CR 724.1d: the turn ended during combat — the restriction must expire.
+        // CR 725.1d: the turn ended during combat — the restriction must expire.
         assert!(
             state.current_combat_attacker_restriction.is_none(),
             "combat attacker restriction must be cleared when the turn ends during combat"

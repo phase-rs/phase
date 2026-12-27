@@ -28,11 +28,11 @@ pub fn resolve(
     // that player's team; store the team's seat-order representative as anchor.
     let target_player =
         crate::game::topology::normalize_shared_turn_recipient(state, *target_player);
-    // CR 723.1a: player-controlling effects overwrite one another by creation
+    // CR 724.1a: player-controlling effects overwrite one another by creation
     // time, so retain provenance when this resolved effect is scheduled.
     let timestamp = state.next_timestamp();
 
-    // CR 723.1a: Deduplicate inactive future effects for this target, but keep
+    // CR 724.1a: Deduplicate inactive future effects for this target, but keep
     // the exact entry that created a control effect already governing the
     // current turn/phase. A newly resolved "next turn" effect is future-facing
     // and must not erase the active effect's release identity.
@@ -67,7 +67,7 @@ pub fn resolve(
         controller: ability.controller,
         timestamp,
         grant_extra_turn_after: *grant_extra_turn_after,
-        // CR 723.1 / CR 723.2: schedule under the parsed window. Deduplication
+        // CR 724.1 / CR 724.2: schedule under the parsed window. Deduplication
         // is window-scoped so full-turn and combat-phase controls can coexist.
         window: *window,
     });

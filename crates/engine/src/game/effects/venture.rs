@@ -41,9 +41,9 @@ pub fn resolve_venture_into(
     )
 }
 
-/// CR 726.2: Take the initiative.
+/// CR 727.2: Take the initiative.
 ///
-/// CR 726.5: Re-taking initiative when you already have it still triggers
+/// CR 727.5: Re-taking initiative when you already have it still triggers
 /// the venture into Undercity — the set is idempotent but the venture always fires.
 pub fn resolve_take_initiative(
     state: &mut GameState,
@@ -52,7 +52,7 @@ pub fn resolve_take_initiative(
 ) -> Result<(), EffectError> {
     let player = ability.controller;
 
-    // CR 726.3: Only one player can have the initiative at a time.
+    // CR 727.3: Only one player can have the initiative at a time.
     state.initiative = Some(player);
 
     events.push(GameEvent::InitiativeTaken { player_id: player });
@@ -62,7 +62,7 @@ pub fn resolve_take_initiative(
         subject: None,
     });
 
-    // CR 726.2: "Whenever a player takes the initiative, that player ventures into Undercity."
+    // CR 727.2: "Whenever a player takes the initiative, that player ventures into Undercity."
     resolve_venture_for_player(
         state,
         player,
@@ -552,7 +552,7 @@ mod tests {
 
         resolve_take_initiative(&mut state, &ability, &mut events).unwrap();
 
-        // CR 726.5: Re-taking initiative still triggers venture.
+        // CR 727.5: Re-taking initiative still triggers venture.
         // Undercity room 0 → [1, 2] (branch), so should present choice.
         match &state.waiting_for {
             WaitingFor::ChooseDungeonRoom { dungeon, .. } => {

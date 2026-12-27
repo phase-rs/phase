@@ -105,7 +105,7 @@ pub fn resolve(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
-        // CR 730.3c + CR 608.2c (D7, B1): the highest-id binding is the chain
+        // CR 731.3c + CR 608.2c (D7, B1): the highest-id binding is the chain
         // rung only when it is `chain_tracked_set_id` (`targeting::chain_rung_root`);
         // then E1's static count over this grant's own chain decides the finding.
         // Any other binding finds raw members.
@@ -1751,7 +1751,7 @@ mod tests {
             .collect()
     }
 
-    /// R9. CR 730.3c + CR 611.2a: a single-use grant over a chain set stamps
+    /// R9. CR 731.3c + CR 611.2a: a single-use grant over a chain set stamps
     /// every object the set finds, the component of a sacrificed merged member
     /// included, and spending the grant strips every stamp wherever it sits; a
     /// membership-only set stamps its members only.
@@ -1806,7 +1806,7 @@ mod tests {
         }
     }
 
-    /// R-RR-B. R-RR's positive control. CR 730.3c + CR 608.2c: from a line with
+    /// R-RR-B. R-RR's positive control. CR 731.3c + CR 608.2c: from a line with
     /// ONE publisher before the grant, the chain rung admits the finding, so the
     /// grant stamps the component of a sacrificed token-topped merged member.
     ///
@@ -1838,7 +1838,7 @@ mod tests {
         assert!(has_permission(d.host), "the member is granted");
         assert!(
             has_permission(d.rider),
-            "one publisher: the component the member split into is found (CR 730.3c)"
+            "one publisher: the component the member split into is found (CR 731.3c)"
         );
     }
 }
