@@ -1663,50 +1663,107 @@ describe("commit-owned spell landing", () => {
     expect(spawnCastArc.mock.calls[0][3].from).toMatchObject({ x: 165, y: 286 });
   });
 
-  it.each(["face down", "back face"] as const)(
-    "lands a pile arrival without borrowing art (%s)", (variant) => {
-      const prefs = usePreferencesStore.getState();
-      usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
-      onTestFinished(() => { usePreferencesStore.setState(prefs); });
-      const card = gameObjectFactory.land().withId(X).named("Plains").params({
-        display_visible_to_viewer: true, printed_ref: { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" },
-      });
-      const pre = gameState(card.params({ zone: "Exile", incarnation: 1 }).build());
-      const post = gameState(card.onBattlefield().params({
-        incarnation: 2, face_down: variant === "face down", transformed: variant === "back face",
-      }).build());
-      seed(pre, post);
-      const pile = releasedElement();
-      pile.dataset.exilePile = "0";
-      const event = { type: "ZoneChanged", data: {
-        object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
-      } } as const;
-      const [step] = normalizeEvents([event], positionsFor(pre, post));
-      const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
-      presentEffect(step.effects[0], {
-        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
-        vfxQuality: "full", reduceMotion: false,
-        classic: { ...recordingClassic([]), spawnCastArc },
-        cardVfx: createCardVfxPresenter(() => null),
-      });
-      const surface = releasedElement();
-      surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
-      surface.dataset.permanentCard = String(X);
-      useGameStore.getState().commitEngineSnapshot({
-        state: post, seq: 5, legalResult: buildLegalActionsResult(),
-      }, { presentedEvents: [event] });
-      takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
-      expect(spawnCastArc).toHaveBeenCalledTimes(1);
-      const [startFace, , , board] = spawnCastArc.mock.calls[0];
-      if (variant === "face down") {
-        expect(startFace).toBeNull();
-        expect(board.endFace).toBeNull();
-      }
-      expect(board.from).toMatchObject({ x: 165, y: 286 });
-      expect(board.aim()).toMatchObject({ x: 370, y: 236 });
-      expect(board.artAim).toBeUndefined();
-    },
-  );
+  it("lands a face-down pile arrival without borrowing art", () => {
+    const prefs = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
+    onTestFinished(() => { usePreferencesStore.setState(prefs); });
+    const card = gameObjectFactory.land().withId(X).named("Plains").params({
+      display_visible_to_viewer: true, printed_ref: { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" },
+    });
+    const pre = gameState(card.params({ zone: "Exile", incarnation: 1 }).build());
+    const post = gameState(card.onBattlefield().params({ incarnation: 2, face_down: true }).build());
+    seed(pre, post);
+    const pile = releasedElement();
+    pile.dataset.exilePile = "0";
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(step.effects[0], {
+      stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = releasedElement();
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
+    surface.dataset.permanentCard = String(X);
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    const [startFace, , , board] = spawnCastArc.mock.calls[0];
+    expect(startFace).toBeNull();
+    expect(board.endFace).toBeNull();
+    expect(board.from).toMatchObject({ x: 165, y: 286 });
+    expect(board.aim()).toMatchObject({ x: 370, y: 236 });
+    expect(board.artAim).toBeUndefined();
+  });
+
+  it("shows a printed double-faced card's front departure and back arrival without offering an art close", () => {
+    const prefs = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
+    onTestFinished(() => { usePreferencesStore.setState(prefs); });
+    // CR 712.14a: Ojer Axonil, Deepest Might // Temple of Power is a printed transforming
+    // double-faced card returning from the graveyard already on its back face.
+    const ORACLE = "ojer-axonil-oracle";
+    const frontName = "Ojer Axonil, Deepest Might";
+    const backName = "Temple of Power";
+    const front = gameObjectFactory.withId(X).named(frontName).legendary().creature(4, 4).colored("Red").params({
+      display_visible_to_viewer: true, printed_ref: { oracle_id: ORACLE, face_name: frontName },
+    }).build();
+    const back = gameObjectFactory.withId(X).named(backName).land().params({
+      display_visible_to_viewer: true, printed_ref: { oracle_id: ORACLE, face_name: backName },
+    }).build();
+    // The engine stores the face turned away in `back_face` (CR 712.16).
+    const storedFace = (card: GameObject): NonNullable<GameObject["back_face"]> => ({
+      name: card.name, power: card.power, toughness: card.toughness, card_types: card.card_types,
+      mana_cost: card.mana_cost, keywords: card.keywords, abilities: card.abilities, color: card.color,
+      printed_ref: card.printed_ref, layout_kind: "Transform",
+    });
+    const pre = gameState({
+      ...front, zone: "Graveyard", entered_battlefield_turn: null, incarnation: 1, back_face: storedFace(back),
+    });
+    const post = gameState({
+      ...back, zone: "Battlefield", incarnation: 2, tapped: true, transformed: true, back_face: storedFace(front),
+    });
+    seed(pre, post);
+    const pile = releasedElement();
+    pile.dataset.graveyardPile = "0";
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const [step] = normalizeEvents([event], positionsFor(pre, post));
+    expect(step.effects[0].pileArrival).toBeDefined();
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(step.effects[0], {
+      stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = releasedElement();
+    surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
+    surface.dataset.permanentCard = String(X);
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    const [startFace, mode, , board] = spawnCastArc.mock.calls[0];
+    expect(mode).toBe("resolve-permanent");
+    expect(startFace).toMatchObject({
+      cardName: frontName, faceName: frontName, oracleId: ORACLE, faceIndex: 0,
+    });
+    expect(board.endFace).toMatchObject({
+      cardName: backName, faceName: backName, oracleId: ORACLE, faceIndex: 1,
+    });
+    expect(board.from).toMatchObject({ x: 165, y: 286 });
+    expect(board.aim()).toMatchObject({ x: 370, y: 236 });
+    expect(board.artAim).toBeUndefined();
+  });
 
   it("keeps the ordinary reveal when Animate Dead attaches to the returning Grizzly Bears", () => {
     const bears = gameObjectFactory.withId(X).named("Grizzly Bears").creature(2, 2).params({ display_visible_to_viewer: true });
