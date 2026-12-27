@@ -408,6 +408,9 @@ export function emitDamageFlurry(
     });
   }
 
+  // Nothing landed (all prevented): the projectiles fly, and nothing marks contact.
+  if (totalDamage <= 0) return;
+
   system.addEffect({
     startTime: now + durationMs,
     duration: 520,
