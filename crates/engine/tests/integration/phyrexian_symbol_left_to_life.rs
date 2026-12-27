@@ -933,39 +933,56 @@ fn a_spell_with_casualty_costs_three_mana_beside_trinisphere() {
 fn life_instead_of_black_mana_counts_for_trinisphere() {
     // K'rrik, Son of Yawgmoth: "For each {B} in a cost, you may pay 2 life rather than pay
     // that mana." The {B} stays in the total: announced as mana, the symbols of Dismember make
-    // it three mana, and life can still pay two of them.
-    let sources = ["Trinisphere", "K'rrik, Son of Yawgmoth", "Wastes"];
-    let dismember = board("Dismember", &sources, 20);
-    assert_eq!(dismember.least_life(), Some(4));
-}
-
-#[test]
-fn a_black_symbol_added_to_the_cost_is_not_announced() {
-    // Derelor makes Dismember cost {1}{B}{B/P}{B/P}. K'rrik lets life pay that {B} as well, but
-    // the announcement is about the two printed symbols.
+    // it three mana, and life can still pay two of them. There is no announcement beforehand,
+    // so a prompt from a saved game means the same as before.
     let krrik = "K'rrik, Son of Yawgmoth";
-    let sources = ["Trinisphere", krrik, "Swamp", "Swamp", "Swamp"];
-    for (choices, life) in [([PayLife, PayMana], 2), ([PayLife, PayLife], 4)] {
-        let mut dismember = board_with(&sources, |scenario| {
+    let mut dismember = board("Dismember", &["Trinisphere", krrik, "Wastes"], 20);
+    let life = dismember.cast(&[LifeOnly, LifeOnly], &[PayLife, PayLife]);
+    assert_eq!((dismember.mana_spent(), life), (1, 4));
+    // Derelor adds a {B}, which life can pay as well.
+    let swamps = ["Trinisphere", krrik, "Swamp", "Swamp", "Swamp"];
+    let with_derelor = || {
+        board_with(&swamps, |scenario| {
             let text = "Black spells you cast cost {B} more to cast.";
             scenario.add_creature_from_oracle(P0, "Derelor", 4, 4, text);
             let db = shared_card_db().expect("the card fixture is committed");
             scenario.add_real_card(P0, "Dismember", Zone::Hand, db)
-        });
-        dismember.cast_to_prompt(&[ManaOrLife, ManaOrLife]);
-        dismember.answer(GameAction::SubmitPhyrexianChoices {
-            choices: choices.to_vec(),
-        });
-        // K'rrik asks about the ordinary {B} during the payment.
-        while let WaitingFor::PhyrexianPayment { shards, .. } =
-            &dismember.runner.state().waiting_for
-        {
-            let choices = vec![PayMana; shards.len()];
-            dismember.answer(GameAction::SubmitPhyrexianChoices { choices });
-        }
-        let paid = (dismember.mana_spent(), 20 - dismember.runner.life(P0));
-        assert_eq!(paid, (3, life));
+        })
+    };
+    for by_life in 1..=3 {
+        let choices: Vec<_> = (0..3)
+            .map(|nth| if nth < by_life { PayLife } else { PayMana })
+            .collect();
+        let mut dismember = with_derelor();
+        let life = dismember.cast(&[ManaOrLife; 3], &choices);
+        assert_eq!(
+            (dismember.mana_spent(), life),
+            (4 - by_life as u32, 2 * by_life as i32)
+        );
     }
+}
+
+#[test]
+fn a_harmless_ability_of_a_damaging_land_pays_beside_trinisphere() {
+    // At 5 life, life for both symbols leaves 1. Karplusan Forest makes {C} without damage, so
+    // it and the two Wastes pay {3}. Ancient Tomb would take the announced life.
+    let sources = [
+        "Trinisphere",
+        "Ancient Tomb",
+        "Wastes",
+        "Wastes",
+        "Karplusan Forest",
+    ];
+    let mut dismember = board("Dismember", &sources, 5);
+    dismember.cast_to_prompt(&[LifeOnly, LifeOnly]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayLife],
+    });
+    for land in ["Wastes", "Wastes", "Karplusan Forest"] {
+        dismember.tap_for_mana(land);
+    }
+    dismember.answer(GameAction::PassPriority);
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 1));
 }
 
 #[test]

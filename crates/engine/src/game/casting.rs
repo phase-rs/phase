@@ -29934,8 +29934,9 @@ pub(super) fn total_with_life_announced(
 
 /// CR 601.2b + CR 601.2f: Where the Phyrexian symbols paid with life decide what a minimum
 /// (Trinisphere) adds to the total, how many the player has the life for. `None` elsewhere: life
-/// is then chosen during the payment. So it is with {X} (another path determines that total) and
-/// compleated (it counts the symbols paid with life in the payment).
+/// is then chosen during the payment. So it is with {X} (another path determines that total),
+/// compleated (it counts the symbols paid with life in the payment) and K'rrik, Son of Yawgmoth
+/// (life pays for {B}, which the minimum counts as mana).
 pub(crate) fn life_payments_under_minimum(
     state: &GameState,
     player: PlayerId,
@@ -29945,9 +29946,12 @@ pub(crate) fn life_payments_under_minimum(
     let symbols = mana_payment::native_phyrexian_shards(cost).len();
     let spell = state.objects.get(&spell_id).filter(|_| symbols > 0)?;
     let least = total_with_life_announced(state, player, spell_id, cost, symbols);
+    let all_mana = total_with_life_announced(state, player, spell_id, cost, 0);
+    let life_colors = super::static_abilities::player_life_payment_colors(state, player);
     let applies = spell.zone != Zone::Battlefield
         && !casting_costs::cost_has_x(&spell.mana_cost)
         && !spell.has_keyword(&Keyword::Compleated)
+        && !mana_payment::cost_has_life_payable_shard(&all_mana, life_colors)
         && least.mana_value() + symbols as u32 != cost.mana_value();
     let affordable = super::life_costs::max_phyrexian_life_payments(state, player) as usize;
     applies.then(|| symbols.min(affordable))
@@ -29980,20 +29984,28 @@ pub(super) fn life_counts_under_minimum<'a>(
         super::layers::flush_layers(&mut scratch);
         match life_after_auto_tap(&scratch, player, spell_id, total, &HashSet::new()) {
             // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
+            // Karplusan Forest has an ability without damage: it stays in unless that fails.
             Some(..0) if by_life > 0 => {
-                let mut damaging =
+                use super::mana_sources::ManaSourcePenalty as Penalty;
+                let sources =
                     super::mana_sources::activatable_mana_source_selections(&scratch, player);
-                damaging.retain(|source| {
-                    use super::mana_sources::ManaSourcePenalty as Penalty;
-                    matches!(
-                        source.penalty,
-                        Penalty::DealsDamageOnResolution { .. }
-                            | Penalty::PaysLifeOnActivation { .. }
-                    )
-                });
-                let damaging = damaging.iter().map(|source| source.source.object_id);
-                life_after_auto_tap(&scratch, player, spell_id, total, &damaging.collect())
-                    .is_some()
+                let with_abilities = |that_hurt: bool| -> HashSet<ObjectId> {
+                    let abilities = sources.iter().filter(|source| {
+                        that_hurt
+                            == matches!(
+                                source.penalty,
+                                Penalty::DealsDamageOnResolution { .. }
+                                    | Penalty::PaysLifeOnActivation { .. }
+                            )
+                    });
+                    abilities.map(|source| source.source.object_id).collect()
+                };
+                let (damaging, harmless) = (with_abilities(true), with_abilities(false));
+                let only_damaging = damaging.difference(&harmless).copied().collect();
+                [only_damaging, damaging].iter().any(|excluded| {
+                    life_after_auto_tap(&scratch, player, spell_id, total, excluded)
+                        .is_some_and(|life| life >= 0)
+                })
             }
             Some(_) => true,
             None => payable(&scratch, total),

@@ -800,20 +800,25 @@ fn replacement_choice_after_a_spell_cost_paid_the_last_life_stays_open() {
     );
 }
 
+/// No printed card asks its controller something after life is lost: Bloodletter of Aclazotz,
+/// the nearest, only doubles the loss. The rider makes the payment stop between two symbols.
 #[test]
 fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
-    // Dismember's cost. With both symbols announced as life, Trinisphere makes it three mana
+    // Dismember. With both symbols announced as life, Trinisphere makes it three mana
     // (CR 601.2b, CR 601.2f).
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain).with_life(P0, 10);
+    let text = "({B/P} can be paid with either {B} or 2 life.)\nTarget creature gets -5/-5 until end of turn.";
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Phyrexian Instant", true, "You gain 1 life.")
+        .add_spell_to_hand_from_oracle(P0, "Dismember", true, text)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::PhyrexianBlack; 2],
             generic: 1,
         })
         .id();
     scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let other_bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
     scenario
         .add_creature(P0, "Life-Loss Rider", 0, 1)
         .with_replacement_definition(life_loss_rider());
@@ -821,19 +826,24 @@ fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
     let mut runner = scenario.build();
 
     let card_id = runner.state().objects[&spell].card_id;
-    runner
-        .act(GameAction::CastSpell {
+    for action in [
+        GameAction::CastSpell {
             object_id: spell,
             card_id,
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("the spell is announced");
-    runner
-        .act(GameAction::SubmitPhyrexianChoices {
+        },
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        },
+        GameAction::SubmitPhyrexianChoices {
             choices: vec![ShardChoice::PayLife; 2],
-        })
-        .expect("life is announced for both symbols");
+        },
+    ] {
+        runner
+            .act(action)
+            .expect("life is announced for both symbols");
+    }
     // Each payment opens the rider's choice, and nothing else is paid before it is made.
     for life in [8, 7] {
         assert_eq!(runner.life(P0), life);
@@ -845,6 +855,10 @@ fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
     assert_eq!(runner.life(P0), 8);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&spell].mana_spent_to_cast_amount, 3);
+    // The target was chosen before the pause.
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&other_bears].zone, Zone::Battlefield);
 }
 
 /// A `Moved` replacement sending a card headed to exile to the graveyard.

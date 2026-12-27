@@ -7557,9 +7557,6 @@ fn submit_ordinary_phyrexian_choices(
                 Some(&activation_ctx),
                 permissions,
             )
-        } else if casting_costs::announces_life_under_minimum(state, player, pending_ref) {
-            // CR 601.2b: only the printed symbols were announced, not {B} under K'rrik.
-            mana_payment::native_phyrexian_announcement_options(&cost)
         } else {
             let spell_meta = casting::build_spell_meta(state, player, spell_object);
             let spell_ctx = spell_meta
