@@ -10851,6 +10851,61 @@ mod tests {
         );
     }
 
+    /// CR 107.1c + CR 107.3a: variable-count tap costs (`AnyNumber` and `VariableX`)
+    /// distribute the candidate cap across legal sizes and reserve both empty and
+    /// maximal selections even when the board exceeds the candidate cap.
+    #[test]
+    fn candidate_actions_broad_preserves_extremes_and_all_sizes_for_variable_tap_costs() {
+        for mode in [
+            TapCreaturesSelectionMode::AnyNumber,
+            TapCreaturesSelectionMode::VariableX,
+        ] {
+            for board_size in [7usize, 14, SELECTION_CANDIDATE_CAP + 6] {
+                let mut state = GameState::new_two_player(42);
+                let choices: Vec<ObjectId> = (1..=board_size as u64).map(ObjectId).collect();
+                state.waiting_for = WaitingFor::PayCost {
+                    player: PlayerId(0),
+                    kind: PayCostKind::TapCreatures {
+                        mode,
+                        direction: crate::types::ability::TapStateChange::Tap,
+                    },
+                    choices,
+                    count: board_size,
+                    min_count: 0,
+                    resume: CostResume::Resolution,
+                };
+
+                let offered: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
+                    .into_iter()
+                    .filter_map(|candidate| match candidate.action {
+                        GameAction::SelectCards { cards } => Some(cards),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    offered.len() <= SELECTION_CANDIDATE_CAP,
+                    "{mode:?} board={board_size}: exceeded cap ({} > {})",
+                    offered.len(),
+                    SELECTION_CANDIDATE_CAP
+                );
+                let sizes: std::collections::BTreeSet<usize> =
+                    offered.iter().map(Vec::len).collect();
+                assert!(
+                    sizes.contains(&0) && sizes.contains(&board_size),
+                    "{mode:?} board={board_size}: must reserve empty and maximal selections, got {sizes:?}"
+                );
+                if board_size + 1 <= SELECTION_CANDIDATE_CAP {
+                    for expected in 0..=board_size {
+                        assert!(
+                            sizes.contains(&expected),
+                            "{mode:?} board={board_size}: missing size {expected} in {sizes:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Non-regression pin: a FIXED tap-creatures requirement has
     /// `min_count == count`, so the new range arm must still collapse to the
     /// single exact-count candidate the generic arm produced before.
