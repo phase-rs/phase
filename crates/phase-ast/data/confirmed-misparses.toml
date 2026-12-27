@@ -1861,7 +1861,6 @@ face = [
   { key = "summoner's sending", class = "condition_wrong", clauses = ["Put a +1/+1 counter on it if the exiled card's mana value is 4 or greater."] },
   { key = "summoning trap", class = "cost_wrong", clauses = ["If a creature spell you cast this turn was countered by a spell or ability an opponent controlled, you may pay {0} rather than pay this spell's mana cost.", "Put the rest on the bottom of your library in any order."] },
   { key = "sun-blessed mount", class = "condition_wrong", clauses = ["If you search your library this way, shuffle."] },
-  { key = "sunbird's invocation", class = "wrong_object", clauses = ["You may cast a spell with mana value X or less from among cards revealed this way without paying its mana cost.", "Put the rest on the bottom of your library in a random order."] },
   { key = "sundering sentinel", class = "wrong_zone", clauses = ["It gains haste."] },
   { key = "sunforger", class = "wrong_zone", clauses = ["{R}{W}, Unattach this Equipment: Search your library for a red or white instant card with mana value 4 or less and cast that card without paying its mana cost."] },
   { key = "sunrise cavalier", class = "trigger_wrong", clauses = ["If it's neither day nor night, it becomes day as this creature enters."] },
