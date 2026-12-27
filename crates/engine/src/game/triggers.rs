@@ -22274,9 +22274,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        | QuantityRef::CardsDiscardedThisTurn { player } => player_scope_unbound(player, reader),
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             player_scope_unbound(player, reader)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| filter_binding_diverges(filter, reader))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::TokensCreatedThisTurn { player, filter }

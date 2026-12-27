@@ -5600,7 +5600,8 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::SpellsCastThisGame { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => filter
+        | QuantityRef::AttackedThisTurn { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
 
@@ -5710,7 +5711,6 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::CostXPaid
