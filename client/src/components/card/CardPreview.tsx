@@ -695,10 +695,9 @@ function CardPreviewInner({
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
-  const altHeld = useRetainedWhileStale(useUiStore((s) => s.altHeld), isPresent);
+  const altHeld = useUiStore((s) => s.altHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
-  const [liveCtrlHeld, setCtrlHeld] = useState(false);
-  const ctrlHeld = useRetainedWhileStale(liveCtrlHeld, isPresent);
+  const [ctrlHeld, setCtrlHeld] = useState(false);
   const narrowViewport = useIsMobile();
   const isMobile = narrowViewport && mobileLayout !== "hover";
   const isCompactHeight = useIsCompactHeight();
@@ -1508,7 +1507,6 @@ function CardPreviewInner({
   return (
     <motion.div
       ref={previewRef}
-      inert={!isPresent}
       className={`fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)] ${coversCard ? "[&_*]:pointer-events-none!" : ""}`}
       style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
