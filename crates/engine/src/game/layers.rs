@@ -10274,7 +10274,7 @@ fn expand_granted_activated_abilities(
                 // incarnation re-expanding the same reference) re-emits a
                 // byte-identical def, which Tier-2 dedup still collapses.
                 // Layer 6 binds a transient identity to each resolution-created
-                // activated grant that carries a mana-spend concession.
+                // activated grant.
                 let provider_stamp = ObjectIncarnationRef::from_object(provider);
                 if let Some(prior) = donated.granting_object.replace(provider_stamp) {
                     if !donated.grant_chain.contains(&prior) {
