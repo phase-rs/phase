@@ -1375,7 +1375,6 @@ per-player target announcement.
 - Curse of Bloodletting
 - Curse of Exhaustion
 - Curse of Unbinding
-- Curse of the Pierced Heart
 - Cursed Rack
 - Cylian Sunsinger
 - Dalkovan Outrider
@@ -1654,7 +1653,6 @@ per-player target announcement.
 - Unravel the Aether
 - Urza, Lord Protector
 - Vesuvan Mist
-- Vial Smasher the Fierce
 - Violent Urge
 - Visions of Dominance
 - Vivid Flying Fish
