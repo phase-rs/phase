@@ -499,6 +499,7 @@ fn browser_partial_priority_equip_uses_the_shared_session_instead_of_a_prefix_pr
     // It makes the proof checkpoint intentionally fail closed, but it must not
     // erase the human request to continue through ordinary engine auto-pass.
     state.pending_trigger_event_batch = vec![GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ObjectId(398),
         target: TargetRef::Player(P0),
         amount: 4,
@@ -730,6 +731,7 @@ fn four_player_nested_land_choices_settle_before_cleanup_wraps_once() {
 fn restored_mid_stack_priority_discards_an_orphaned_trigger_event_carrier() {
     let (mut state, _, _) = browser_partial_priority_equip_state();
     state.pending_trigger_event_batch = vec![GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ObjectId(398),
         target: TargetRef::Player(P0),
         amount: 4,

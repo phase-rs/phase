@@ -7989,7 +7989,8 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// cost-modification continuous effect — "Spells you cast this turn that are
 /// [colors] cost {X} less to cast, where X is the amount of life you [lost|
 /// gained] this turn." (Rowan, Scion of War; Will, Scion of Peace, activated as
-/// `{T}: ...`). This is distinct from a *printed* cost-modification static
+/// `{T}: ...`), "Artifact spells you cast this turn cost {1} less to cast."
+/// (Armor Wars). This is distinct from a *printed* cost-modification static
 /// (which is always on) because the subject's "this turn" duration marker makes
 /// it a continuous effect created by resolution (CR 611.2a) — it must expire at
 /// end of turn.
@@ -7997,35 +7998,35 @@ fn try_parse_cast_only_from_zones_restriction(tp: TextPair<'_>) -> Option<Parsed
 /// The static-line authority (`parse_static_line`) already lowers the entire
 /// `ModifyCost` payload (color-disjunction `spell_filter`, dynamic-X
 /// `LifeLost`/`LifeGained` `dynamic_count`); we delegate to it
-/// rather than re-implementing cost-modifier parsing. The resulting static is
-/// then granted onto the resolving source for one turn via `GrantStaticAbility`
-/// on `SelfRef` (mirroring `try_parse_combat_tax_effect_clause`), so layer-6
-/// installs it on the source's `static_definitions` where
-/// `collect_battlefield_cost_modifiers` reads it at cast time.
+/// rather than re-implementing cost-modifier parsing. The grant is bound to the
+/// controller and read by the player-wide half of
+/// `collect_battlefield_cost_modifiers`.
 fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
-    // The "this turn" subject duration is the structural discriminator that
-    // separates this temporary effect from a printed cost-mod static. The
-    // subject is "spells you cast this turn ..." (a duration on the affected
-    // SET, CR 611.2a), so require the marker on the cost-modify subject before
-    // delegating to the static authority.
-    if !scan_contains_phrase(tp.lower, "spells you cast this turn") {
-        return None;
-    }
+    // CR 611.2a: "this turn" is the duration of the effect, not part of the
+    // subject. Without it the line is the printed static's own sentence, which
+    // is the only form the static reader knows.
+    let (kind, rest) = super::oracle_nom::bridge::split_once_on_lower(
+        tp.original,
+        tp.lower,
+        "spells you cast this turn",
+    )?;
     if !scan_contains_phrase(tp.lower, "less to cast")
         && !scan_contains_phrase(tp.lower, "more to cast")
     {
         return None;
     }
 
-    let static_def = super::oracle_static::parse_static_line(tp.original)?;
+    let static_def =
+        super::oracle_static::parse_static_line(&format!("{kind}spells you cast{rest}"))?
+            .description(tp.original.to_string());
     if !matches!(static_def.mode, StaticMode::ModifyCost { .. }) {
         return None;
     }
 
-    // CR 611.2c: Grant the parsed cost-mod static onto the resolving source for
-    // one turn. `affected: SelfRef` anchors the host grant to the source; the
-    // inner static carries its own controller-scoped `affected` (cards you
-    // control) so it functions exactly as if printed on the source.
+    // CR 611.2c + CR 113.7a: the effect changes a rule for the player, not an
+    // object, so it is bound to the controller and outlives its source (Ballad
+    // of the Black Flag is sacrificed after this very chapter; a scheme and a
+    // plane never were on the battlefield).
     Some(ParsedEffectClause {
         history: Vec::new(),
         damage_source_subject: None,
@@ -8035,12 +8036,12 @@ fn try_parse_temporary_spell_cost_modification(tp: TextPair<'_>) -> Option<Parse
         linked_exile_return: None,
         effect: Effect::GenericEffect {
             static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
+                .affected(TargetFilter::Controller)
                 .modifications(vec![ContinuousModification::GrantStaticAbility {
                     definition: Box::new(static_def.resolution_installed()),
                 }])],
             duration: Some(Duration::UntilEndOfTurn),
-            target: Some(TargetFilter::SelfRef),
+            target: None,
             end_cost: None,
         },
         distribute: None,
@@ -18509,14 +18510,6 @@ fn rebind_controller_to_triggering_source(mut clause: ParsedEffectClause) -> Par
     clause
 }
 
-/// Parse "it's still a/an [type]" and "that's still a/an [type]" type-retention clauses.
-///
-/// These appear as separate sentences after animation effects (e.g., "This land becomes
-/// a 3/3 creature with vigilance. It's still a land."). The retained type shares the
-/// governing animation's stated duration; a standalone clause has no governing duration
-/// and therefore lasts indefinitely (CR 611.2a).
-///
-/// CR 205.1a: An object retains types explicitly stated by the effect.
 /// CR 509.1c: "All creatures able to block [target/~] [this turn] do so."
 ///
 /// This is the "lure" requirement: *every* creature able to block the referenced
@@ -18603,6 +18596,13 @@ fn try_parse_mass_forced_block(tp: TextPair, ctx: &mut ParseContext) -> Option<P
     })
 }
 
+/// Parse "it's still a/an [type]" and "they're still [type]s" type-retention
+/// clauses (CR 205.1b: the object keeps its prior types).
+///
+/// The sentence qualifies the animation before it ("This land becomes a 3/3
+/// creature. It's still a land."), so the chunk loop folds it into that
+/// animation with `fold_retained_type_into_animation`. Only a clause with no
+/// preceding instruction lowers on its own, about its source.
 fn parse_retained_type_clause(tp: TextPair) -> Option<ParsedRetainedTypeClause> {
     // Match singular "it's still a/an [type]" / "that's still a/an [type]"
     // or plural "they're still [type]s" — CR 205.1b type retention after
@@ -18652,23 +18652,7 @@ fn parse_retained_type_clause(tp: TextPair) -> Option<ParsedRetainedTypeClause> 
 }
 
 fn try_parse_still_a_type(tp: TextPair) -> Option<ParsedEffectClause> {
-    parse_retained_type_clause(tp)
-        .map(|clause| clause.lower(RetainedTypeDurationBinding::Standalone))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum RetainedTypeDurationBinding {
-    Standalone,
-    GoverningAnimation(Duration),
-}
-
-impl RetainedTypeDurationBinding {
-    fn duration(self) -> Duration {
-        match self {
-            Self::Standalone => Duration::Permanent,
-            Self::GoverningAnimation(duration) => duration,
-        }
-    }
+    parse_retained_type_clause(tp).map(ParsedRetainedTypeClause::lower)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18678,8 +18662,9 @@ struct ParsedRetainedTypeClause {
 }
 
 impl ParsedRetainedTypeClause {
-    fn lower(self, duration_binding: RetainedTypeDurationBinding) -> ParsedEffectClause {
-        let duration = duration_binding.duration();
+    /// CR 611.2a: a standalone clause states no duration, so it lasts
+    /// indefinitely.
+    fn lower(self) -> ParsedEffectClause {
         ParsedEffectClause {
             history: Vec::new(),
             damage_source_subject: None,
@@ -18692,67 +18677,74 @@ impl ParsedRetainedTypeClause {
                     .affected(TargetFilter::SelfRef)
                     .modifications(self.modifications)
                     .description(self.description)],
-                duration: Some(duration.clone()),
+                duration: Some(Duration::Permanent),
                 target: None,
                 end_cost: None,
             },
-            duration: Some(duration),
+            duration: Some(Duration::Permanent),
             sub_ability: None,
             distribute: None,
             multi_target: None,
             condition: None,
             optional: false,
             unless_pay: None,
-            // CR 205.1b: "still a [type]" retains a prior type as part of the governing
-            // type-changing effect ("becomes …"); it is not a CR 611.2e "is" statement of
-            // its own, so it does not apply with the entry.
+            // CR 205.1b: "still a [type]" retains a prior type; it is not a CR
+            // 611.2e "is" statement of its own, so it does not apply with the entry.
             entry_onset: ContinuousEffectOnset::WhenFollowed,
         }
     }
 }
 
-/// CR 205.1b + CR 608.2c + CR 611.2a: a separate retained-type sentence
-/// modifies the immediately preceding animation. Bind it to that animation's
-/// duration in the typed clause stream, before lowering constructs sibling
-/// continuous effects. If there is no adjacent type-changing animation, the
-/// retained-type clause is standalone and keeps its indefinite duration.
-fn retained_type_duration_binding(clauses: &[ClauseIr]) -> RetainedTypeDurationBinding {
-    clauses
-        .iter()
-        .rev()
-        .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
-        .and_then(type_changing_clause_duration)
-        .map_or(
-            RetainedTypeDurationBinding::Standalone,
-            RetainedTypeDurationBinding::GoverningAnimation,
+fn static_changes_types(definition: &StaticDefinition) -> bool {
+    definition.modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::SetCardTypes { .. }
+                | ContinuousModification::AddType { .. }
+                | ContinuousModification::AddSubtype { .. }
         )
+    })
 }
 
-fn type_changing_clause_duration(clause: &ClauseIr) -> Option<Duration> {
-    match &clause.parsed.effect {
-        Effect::GenericEffect {
-            static_abilities,
-            duration,
-            ..
-        } if static_abilities.iter().any(|definition| {
-            definition.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::SetCardTypes { .. }
-                        | ContinuousModification::AddType { .. }
-                        | ContinuousModification::AddSubtype { .. }
-                )
-            })
-        }) =>
-        {
-            duration
-                .clone()
-                .or_else(|| clause.parsed.duration.clone())
-                .or(Some(Duration::Permanent))
-        }
-        Effect::Animate { .. } => clause.parsed.duration.clone().or(Some(Duration::Permanent)),
-        _ => None,
+/// CR 205.1b + CR 608.2c + CR 611.2c: a "still a [type]" sentence modifies the
+/// preceding animation, so the retained types join that one continuous effect
+/// and share its affected set and duration. Returns `false` when the preceding
+/// instruction changes no types, leaving nothing for the sentence to qualify.
+fn fold_retained_type_into_animation(
+    clauses: &mut [ClauseIr],
+    retained: ParsedRetainedTypeClause,
+    boundary: Option<ClauseBoundary>,
+) -> bool {
+    let Some(prior) = clauses
+        .iter_mut()
+        .rev()
+        .find(|clause| !matches!(clause.disposition, ClauseDisposition::Continue { .. }))
+    else {
+        return false;
+    };
+    let Effect::GenericEffect {
+        static_abilities, ..
+    } = &mut prior.parsed.effect
+    else {
+        return false;
+    };
+    if !static_abilities.iter().any(static_changes_types) {
+        return false;
     }
+    for definition in static_abilities
+        .iter_mut()
+        .filter(|definition| static_changes_types(definition))
+    {
+        // Appended, never prepended: a `SetCardTypes` before it would drop the
+        // retained type again.
+        for modification in &retained.modifications {
+            if !definition.modifications.contains(modification) {
+                definition.modifications.push(modification.clone());
+            }
+        }
+    }
+    prior.boundary = boundary;
+    true
 }
 
 /// CR 614.10a: Parse "[subject] skip[s] [their|your] next [step] step[s]" —
@@ -47787,7 +47779,14 @@ fn refine_damage_target_remainder(target: TargetFilter, remainder: &str) -> (Tar
     // Uses parse_target (not parse_type_phrase_folding) to handle special patterns
     // like "enchanted creature" that aren't plain type phrases.
     if let Ok((after_or, _)) = tag::<_, _, OracleError<'_>>("or ").parse(trimmed) {
-        let (additional, type_rem) = parse_target(after_or);
+        // CR 608.2c: when the first recipient is an already-determined player,
+        // "that player" / "they" after "or" names that player. A fresh context,
+        // so no other antecedent of the caller's can move the reading.
+        let (additional, type_rem) = match target.bound_player_controller_ref() {
+            Some(scope) => ParseContext::default()
+                .with_player_scope(scope, |ctx| parse_target_with_ctx(after_or, ctx)),
+            None => parse_target(after_or),
+        };
         if !matches!(additional, TargetFilter::Any) {
             return (
                 TargetFilter::Or {
@@ -57621,6 +57620,34 @@ fn parse_effect_chain_ir_body(
             }
         }
 
+        // CR 205.1b + CR 608.2c + CR 611.2c: "It's still a land" is about the
+        // permanents the previous sentence animated, not this ability's source.
+        // It pushes no clause of its own, so a following "it" still finds the
+        // animation's referent.
+        if !builder.is_empty() {
+            let lower = normalized_text.to_lowercase();
+            if let Some(retained) =
+                parse_retained_type_clause(TextPair::new(normalized_text, &lower))
+            {
+                // The sentence shares the animation's window; there is no new
+                // clause to carry a distributed one.
+                pending_stamp = None;
+                if !fold_retained_type_into_animation(
+                    builder.clauses_mut(),
+                    retained,
+                    chunk.boundary_after,
+                ) {
+                    unimplemented_clause(
+                        &mut builder,
+                        "retained_type_without_animation",
+                        normalized_text,
+                        chunk.boundary_after,
+                    );
+                }
+                continue;
+            }
+        }
+
         // CR 609.4b: "those abilities" refers to the immediately preceding
         // grant in this ability. Keep the rider's provenance without emitting
         // a separate instruction or changing the grant's target structure.
@@ -59697,8 +59724,7 @@ fn parse_effect_chain_ir_body(
         // first imperative parser swallow the tail.
         if let Some(ref outer_condition) = condition {
             let body_chunks = split_clause_sequence(&text);
-            if body_chunks.len() > 1 {
-                refuse_token_result_reader!();
+            if matches!(body_chunks.len(), 1 | 2) {
                 // CR 118.12 + CR 608.2c: a body that is exactly one selection from
                 // among the looked-at cards and one rest instruction continues the
                 // optional look, whose optional Dig is the "If you do" gate.
@@ -59710,20 +59736,27 @@ fn parse_effect_chain_ir_body(
                             parse_followup_continuation_ast(&body.text, &look, &mut candidate_ctx)
                         })
                         .collect::<Option<Vec<_>>>()
-                        .filter(|continuations| {
-                            matches!(
-                                continuations.as_slice(),
-                                [
-                                    ContinuationAst::DigFromAmong {
-                                        enters_under,
-                                        face_down_profile,
-                                        ..
-                                    },
-                                    ContinuationAst::PutRest { .. }
-                                ] if dig_patch_represents_from_among(enters_under, face_down_profile)
-                            )
+                        .filter(|continuations| match continuations.as_slice() {
+                            // "put one of those cards on top ... and the rest on the
+                            // bottom ...": one clause holds the keep and the rest.
+                            [ContinuationAst::DigFromAmong {
+                                destination: Some(Zone::Library),
+                                rest_destination: Some(Zone::Library),
+                                filter: TargetFilter::Any,
+                                reveal_verb: false,
+                                ..
+                            }] => true,
+                            [ContinuationAst::DigFromAmong {
+                                enters_under,
+                                face_down_profile,
+                                ..
+                            }, ContinuationAst::PutRest { .. }] => {
+                                dig_patch_represents_from_among(enters_under, face_down_profile)
+                            }
+                            _ => false,
                         });
                     if let Some(continuations) = continuations {
+                        refuse_token_result_reader!();
                         *ctx = candidate_ctx;
                         let last = body_chunks.len() - 1;
                         for (index, (body, continuation)) in
@@ -59748,6 +59781,9 @@ fn parse_effect_chain_ir_body(
                         continue;
                     }
                 }
+            }
+            if body_chunks.len() > 1 {
+                refuse_token_result_reader!();
                 if has_player_anaphoric_reference(&text.to_lowercase()) {
                     ctx.enclosing_declared_player = declared_player_reference(
                         builder.clauses(),
@@ -61744,10 +61780,6 @@ fn parse_effect_chain_ir_body(
             } else {
                 strip_any_number_quantifier(text_no_temporal)
             };
-        let retained_type_clause = {
-            let lower = text_no_qty.to_lowercase();
-            parse_retained_type_clause(TextPair::new(&text_no_qty, &lower))
-        };
         // CR 121.1 + CR 608.2c: "draw cards equal to the difference" — anaphoric draw
         // count. When a leading QuantityCheck condition establishes two operands (e.g.
         // "if you have fewer than seven cards in hand"), "the difference" draws the
@@ -61830,9 +61862,6 @@ fn parse_effect_chain_ir_body(
                     repeat_for,
                 )
             }
-        } else if let Some(retained_type_clause) = retained_type_clause {
-            let duration_binding = retained_type_duration_binding(builder.clauses());
-            (retained_type_clause.lower(duration_binding), repeat_for)
         } else if let Some(draw) = difference_draw {
             (draw, repeat_for)
         } else if let Some(rider) = entry_rider {
@@ -67538,9 +67567,13 @@ fn extract_effect_verb(effect: &Effect) -> Option<&'static str> {
             destination: Zone::Exile,
             ..
         } => Some("exile"),
+        // CR 608.2c: "Return target creature card from a graveyard and target creature on
+        // the battlefield to their owners' hands" (Rise) — one verb over both conjuncts;
+        // the carried-forward "return" defaults to the owner's hand, the head's own
+        // destination.
         Effect::ChangeZone {
             destination: Zone::Hand,
-            origin: Some(Zone::Battlefield),
+            origin: Some(Zone::Battlefield | Zone::Graveyard),
             ..
         } => Some("return"),
         Effect::Bounce { .. } | Effect::BounceAll { .. } => Some("return"),
@@ -68074,25 +68107,116 @@ mod gendered_still_type_tests {
         .is_none());
     }
 
+    /// The one `GenericEffect` static an animation chain lowers to, after
+    /// asserting the retention sentence added no instruction of its own.
+    fn folded_static(definition: &AbilityDefinition, text: &str) -> StaticDefinition {
+        assert!(definition.sub_ability.is_none(), "{text}: {definition:#?}");
+        match definition.effect.as_ref() {
+            Effect::GenericEffect {
+                static_abilities, ..
+            } => {
+                assert_eq!(static_abilities.len(), 1, "{text}");
+                static_abilities[0].clone()
+            }
+            other => panic!("{text}: expected a GenericEffect, got {other:?}"),
+        }
+    }
+
+    fn count_added_type(definition: &StaticDefinition, core_type: CoreType) -> usize {
+        definition
+            .modifications
+            .iter()
+            .filter(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddType { core_type: added } if *added == core_type
+                )
+            })
+            .count()
+    }
+
+    /// CR 205.1b + CR 611.2c: the retention sentence joins the animation's own
+    /// static, whether its subject is the source, a target or a population.
+    #[test]
+    fn retention_sentence_folds_into_the_animation_it_qualifies() {
+        for text in [
+            "This land becomes a 3/3 green Ape creature with trample until end of turn. It's still a land.",
+            "Target land becomes a 1/1 creature until end of turn. It's still a land.",
+            "All lands you control become 1/1 creatures until end of turn. They're still lands.",
+            "All lands you control become 1/1 creatures until end of turn. They’re still lands.",
+        ] {
+            let definition = parse_effect_chain(text, AbilityKind::Activated);
+            assert_eq!(
+                definition.duration,
+                Some(Duration::UntilEndOfTurn),
+                "{text}"
+            );
+            let folded = folded_static(&definition, text);
+            assert_eq!(count_added_type(&folded, CoreType::Creature), 1, "{text}");
+            assert_eq!(count_added_type(&folded, CoreType::Land), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn folded_retention_keeps_subtype_and_adds_no_duplicate_type() {
+        let text =
+            "This land becomes a 3/3 Elemental creature until end of turn. It's still a Cave land.";
+        let folded = folded_static(&parse_effect_chain(text, AbilityKind::Activated), text);
+        assert_eq!(count_added_type(&folded, CoreType::Land), 1);
+        assert!(folded
+            .modifications
+            .contains(&ContinuousModification::AddSubtype {
+                subtype: "Cave".to_string()
+            }));
+
+        let text = "target Swamp you control becomes a 0/0 black land creature and gains menace. It's still a land.";
+        let folded = folded_static(&parse_effect_chain(text, AbilityKind::Activated), text);
+        assert_eq!(count_added_type(&folded, CoreType::Land), 1);
+    }
+
     #[test]
     fn gideon_separate_retention_clause_inherits_animation_duration() {
-        let definition = parse_effect_chain(
-            "Until end of turn, Gideon becomes a Human Soldier creature with indestructible. He's still a planeswalker.",
-            AbilityKind::Activated,
-        );
+        let text = "Until end of turn, Gideon becomes a Human Soldier creature with indestructible. He's still a planeswalker.";
+        let definition = parse_effect_chain(text, AbilityKind::Activated);
         assert_eq!(definition.duration, Some(Duration::UntilEndOfTurn));
-        let retained = definition
+        let folded = folded_static(&definition, text);
+        assert_eq!(count_added_type(&folded, CoreType::Creature), 1);
+        assert_eq!(count_added_type(&folded, CoreType::Planeswalker), 1);
+    }
+
+    /// CR 608.2c: folding leaves no extra clause behind, so an instruction after
+    /// the retention sentence reads the same referent as without it.
+    #[test]
+    fn folded_retention_leaves_the_following_instruction_bound_alike() {
+        let with = parse_effect_chain(
+            "Until end of turn, target land you control becomes a 4/4 Dinosaur creature with reach and haste. It's still a land. It must be blocked this turn if able.",
+            AbilityKind::Spell,
+        );
+        // SYNTHETIC control: Disturbed Slumber's printed text minus its retention sentence.
+        let without = parse_effect_chain(
+            "Until end of turn, target land you control becomes a 4/4 Dinosaur creature with reach and haste. It must be blocked this turn if able.",
+            AbilityKind::Spell,
+        );
+        let following = with.sub_ability.as_deref().expect("must-be-blocked clause");
+        let control = without
             .sub_ability
             .as_deref()
-            .expect("separate retained-type clause");
-        assert_eq!(retained.duration, Some(Duration::UntilEndOfTurn));
-        assert!(matches!(
-            retained.effect.as_ref(),
-            Effect::GenericEffect {
-                duration: Some(Duration::UntilEndOfTurn),
-                ..
-            }
-        ));
+            .expect("must-be-blocked clause");
+        assert_eq!(following.effect, control.effect);
+        assert!(following.sub_ability.is_none());
+    }
+
+    #[test]
+    fn retention_after_a_non_animation_is_a_named_gap() {
+        let definition = parse_effect_chain(
+            "Enchanted land becomes a copy of the exiled card until end of turn and gains haste. It's still a land.",
+            AbilityKind::Activated,
+        );
+        let gap = definition.sub_ability.as_deref().expect("gap clause");
+        let Effect::Unimplemented { name, .. } = gap.effect.as_ref() else {
+            panic!("expected a gap, got {gap:#?}");
+        };
+        assert_eq!(name, "retained_type_without_animation");
     }
 
     #[test]
