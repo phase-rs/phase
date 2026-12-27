@@ -1995,7 +1995,7 @@ fn assert_cyber_converted(runner: &GameRunner, id: ObjectId) {
     assert!(obj.card_types.subtypes.iter().any(|s| s == "Cyberman"));
 }
 
-/// CR 712.16: "If a spell or ability tries to turn a double-faced permanent face
+/// CR 712.13: "If a spell or ability tries to turn a double-faced permanent face
 /// down, nothing happens." `id` still shows `name`, is no Cyberman, and keeps
 /// the stored face it had before the spell.
 fn assert_not_turned_face_down(
@@ -2007,21 +2007,21 @@ fn assert_not_turned_face_down(
     let obj = &runner.state().objects[&id];
     assert!(
         !obj.face_down,
-        "CR 712.16: a double-faced permanent stays face up"
+        "CR 712.13: a double-faced permanent stays face up"
     );
     assert_eq!(obj.name, name);
     assert!(
         !obj.card_types.subtypes.iter().any(|s| s == "Cyberman"),
-        "CR 712.16: Cyber Conversion's characteristics never apply"
+        "CR 712.13: Cyber Conversion's characteristics never apply"
     );
     assert_eq!(
         stored_face(runner, id),
         stored_before,
-        "CR 712.16: the other face is kept"
+        "CR 712.13: the other face is kept"
     );
     assert!(
         is_double_faced_permanent(obj),
-        "CR 712.16: it is a double-faced permanent"
+        "CR 712.13: it is a double-faced permanent"
     );
 }
 
@@ -2257,12 +2257,12 @@ fn grubs_copy_of_herself_transforms_into_the_matriarch() {
             .card_types
             .core_types
             .contains(&CoreType::Artifact),
-        "CR 712.16: the token is not a Cyberman artifact"
+        "CR 712.13: the token is not a Cyberman artifact"
     );
     assert_eq!(stored(&runner, token), face(AUNTIE, 2, 1, false));
     assert!(
         stored_sacrifices_itself(&runner, token),
-        "CR 712.16: the stored Auntie still has the sacrifice exception"
+        "CR 712.13: the stored Auntie still has the sacrifice exception"
     );
 
     // That turn's end step: the Matriarch is sacrificed.
@@ -2984,7 +2984,7 @@ fn soul_separators_copy_of_sage_of_ancient_lore_stays_1_1_on_both_faces() {
     assert!(!has_cda(&runner.state().objects[&token]));
 }
 
-/// CR 712.16: "If a spell or ability tries to turn a double-faced permanent face
+/// CR 712.13: "If a spell or ability tries to turn a double-faced permanent face
 /// down, nothing happens." Kessig Prowler transforms by its own ability ("{4}{G}:
 /// Transform this creature.") into Sinuous Predator, and Waxing Moon ("Transform
 /// up to one target Werewolf you control. …") turns the Werewolf back, so it is
@@ -3052,7 +3052,7 @@ fn a_double_faced_card_transformed_twice_cannot_be_turned_face_down() {
             .card_types
             .core_types
             .contains(&CoreType::Artifact),
-        "CR 712.16: the Prowler is not a Cyberman artifact"
+        "CR 712.13: the Prowler is not a Cyberman artifact"
     );
     assert_eq!(stored_face(&runner, prowler).name, PREDATOR);
     assert_settled(&runner);
@@ -3316,7 +3316,7 @@ fn a_copy_of_a_double_faced_card_copying_encouraging_aviator_keeps_both_faces_an
     );
 }
 
-/// CR 111.10i + CR 712.16: "An Incubator token is a double-faced token", so it is
+/// CR 111.10i + CR 712.13: "An Incubator token is a double-faced token", so it is
 /// a double-faced permanent with its front face up too, where its stored
 /// Phyrexian face has no layout and `transformed` is false. Converter Beast
 /// ("When this creature enters, incubate 5. …") makes one; Karn's Touch ("Target
@@ -3646,7 +3646,7 @@ fn a_back_face_up_copy_of_mirror_room_keeps_its_halves_in_printed_order() {
     assert_eq!(runner.state().objects[&token].name, FRACTURED_REALM);
     assert_settled(&runner);
 
-    // CR 701.27a + CR 712.9: setup transform. Both faces are the copied Room, so the
+    // CR 701.27a + CR 712.7: setup transform. Both faces are the copied Room, so the
     // halves, door costs and door text read the same.
     turn(&mut runner, token, FRACTURED_REALM);
     assert_eq!(
@@ -4058,7 +4058,7 @@ fn sins_copy_of_mirror_room_from_a_graveyard_has_each_doors_text_once() {
     assert_eq!(tokens(&runner).len(), 2, "no second Reflection");
 }
 
-/// CR 111.10i + CR 712.16 + CR 707.8a: Converter Beast's Incubator transforms,
+/// CR 111.10i + CR 712.13 + CR 707.8a: Converter Beast's Incubator transforms,
 /// Mirrorweave makes it a copy of Encouraging Aviator, and Cackling Counterpart
 /// copies it. The token is double-faced, back face up, with Aviator's values on
 /// its stored front face, which has no printed layout. After the game is saved

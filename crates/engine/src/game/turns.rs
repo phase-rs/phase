@@ -1733,11 +1733,11 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
         player.cards_drawn_this_step = 0;
     }
 
-    // CR 724.2 + CR 511.3 + CR 506.7d (by analogy): phase-scoped ("next combat
+    // CR 724.2 + CR 511.3 + CR 506.8d (by analogy): phase-scoped ("next combat
     // phase") player control (Secret of Bloodbending). RELEASE runs BEFORE
     // ACTIVATE so a back-to-back extra combat phase (CR 500.8) releases the FIRST
     // phase's control before we correctly decline to rebind it — "next combat
-    // phase" is the FIRST only (CR 506.7d applies to spell-casting timing; cited
+    // phase" is the FIRST only (CR 506.8d applies to spell-casting timing; cited
     // here by analogy for the control window). The bound combat phase is over on
     // entry to any phase that is NOT a later step of it: a fresh BeginCombat (new
     // combat phase) or any non-combat phase (CR 511.3 → PostCombatMain, or
@@ -16129,7 +16129,7 @@ card into your hand at the beginning of your next end step.";
         assert_eq!(turn_control::turn_decision_maker(&state), PlayerId(1));
     }
 
-    // CR 506.7d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
+    // CR 506.8d (by analogy) + CR 500.8 (test 7.2 — first-only latch): with two
     // combat phases in one turn, control binds to the FIRST only. Revert-to-red:
     // removing the `next == Phase::BeginCombat` arm of the release condition leaves
     // the controller piloting combat phase 2.

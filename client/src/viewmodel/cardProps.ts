@@ -243,7 +243,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 
 /**
  * True when `obj`'s stored `back_face` is a SEPARATELY PRINTED face the UI can
- * present on its own — a CR 712 transform/modal/meld back face, or an
+ * present on its own — a CR 712 transform/modal or CR 713 meld back face, or an
  * Adventure/Omen/Prepare alternative spell.
  *
  * False for CR 710 Kamigawa flip cards. Their alternative half is printed
@@ -258,7 +258,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 export function hasOtherPrintedFace(
   obj: Pick<GameObject, "back_face" | "face_down">,
 ): boolean {
-  // CR 712.16: a double-faced permanent can't be face down — a face-down
+  // CR 712.13: a double-faced permanent can't be turned face down — a face-down
   // permanent's `back_face` is its STORED REAL FACE (morph/manifest), not
   // another printed face, so it must not raise the DFC affordance (#7547).
   return (

@@ -193,7 +193,7 @@ pub struct ParsedAbilities {
     /// Spell-casting options parsed from Oracle text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub casting_options: Vec<SpellCastingOption>,
-    /// CR 720.1: Solve condition for Case enchantments.
+    /// CR 720.3a: Solve condition for Case enchantments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solve_condition: Option<SolveCondition>,
     /// CR 207.2c + CR 601.2f: Strive per-target surcharge cost.

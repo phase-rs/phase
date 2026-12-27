@@ -36,7 +36,7 @@ use super::oracle_util::{
     normalize_card_name_refs, parse_mana_symbols, parse_subtype, strip_reminder_text,
 };
 
-/// CR 720.1: Parse a Case's "To solve" condition text into a typed `SolveCondition`.
+/// CR 720.3a: Parse a Case's "To solve" condition text into a typed `SolveCondition`.
 /// Handles "you control no {filter}" and falls back to `Text` for others.
 pub(super) fn parse_solve_condition(text: &str) -> SolveCondition {
     use crate::types::ability::{ControllerRef, FilterProp};

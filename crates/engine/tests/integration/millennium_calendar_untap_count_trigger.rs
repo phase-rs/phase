@@ -22,7 +22,7 @@
 //! already-supported win half of the card while leg 1 drives the fix.
 //!
 //! CR references (verified against docs/MagicCompRules.txt, edition effective
-//! September 25, 2026):
+//! November 6, 2026):
 //!   - CR 502.3: the untap step's turn-based action untaps the active player's
 //!     permanents simultaneously.
 //!   - CR 502.4: no player receives priority during the untap step; abilities

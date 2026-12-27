@@ -187,7 +187,7 @@ fn mongrel_pack_destroyed_by_a_spell_during_combat_makes_four_dogs() {
 ///
 /// SYNTHETIC: the phase write models CR 725.2f. Mandate of Peace is
 /// implemented (`Effect::EndCombatPhase`), but it exiles every stack object
-/// (CR 725.2b). Only a death during the 724.2 process itself would put a
+/// (CR 725.2b). Only a death during the 725.2 process itself would put a
 /// "during combat" trigger on the stack in postcombat main, and no fixture
 /// produces one, so the mutation is labelled synthetic. Green at base by
 /// construction (base had no gate at all); it guards the design — a bare,

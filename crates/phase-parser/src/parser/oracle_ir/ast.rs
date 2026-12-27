@@ -1221,7 +1221,7 @@ pub(crate) enum ImperativeFamilyAst {
     VentureIntoDungeon,
     /// CR 701.49d: "venture into the Undercity"
     VentureIntoUndercity,
-    /// CR 726: "take the initiative"
+    /// CR 727: "take the initiative"
     TakeTheInitiative,
     /// CR 701.31c: An ability instructs a player to planeswalk (TARDIS, Start
     /// the TARDIS, TARDIS Bay). Resolves to a no-op outside a Planechase game

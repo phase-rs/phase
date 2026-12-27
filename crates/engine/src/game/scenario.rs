@@ -1009,7 +1009,7 @@ impl GameScenario {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.base_card_types = obj.card_types.clone();
         // CR 208.3: a noncreature object not on the battlefield has power or
-        // toughness only if it has a power and toughness printed on it.
+        // toughness only if it has a printed power and toughness that isn't part of an ability.
 
         let mut builder = CardBuilder {
             state: &mut self.state,

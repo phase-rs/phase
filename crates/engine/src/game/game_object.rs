@@ -298,10 +298,10 @@ mod damage_assignment_basis_serde {
     }
 }
 
-/// CR 712.4c / CR 731.2: Which merge keyword built a merged permanent.
-/// Disambiguates Meld (cannot transform — CR 712.4c) from Mutate, which
+/// CR 713.1c / CR 731.2: Which merge keyword built a merged permanent.
+/// Disambiguates Meld (cannot transform — CR 713.1c) from Mutate, which
 /// `merged_components.len()` alone cannot, since a two-creature mutate also
-/// has `len() == 2`. The transform guard (CR 712.4c) keys on
+/// has `len() == 2`. The transform guard (CR 713.1c) keys on
 /// `Some(MergeKind::Meld)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeKind {
@@ -1771,9 +1771,9 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merged_components: Vec<ObjectId>,
 
-    /// CR 712.4c / CR 731.2: Which merge keyword produced this merged permanent
+    /// CR 713.1c / CR 731.2: Which merge keyword produced this merged permanent
     /// (`Mutate` vs `Meld`), or `None` for a non-merged object. The transform
-    /// guard (CR 712.4c) keys on `Some(MergeKind::Meld)` to forbid transforming a
+    /// guard (CR 713.1c) keys on `Some(MergeKind::Meld)` to forbid transforming a
     /// melded permanent WITHOUT also blocking a two-creature mutate pile (which
     /// also has `merged_components.len() == 2`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5406,7 +5406,7 @@ impl GameObject {
         // re-entering object is not stuck carrying stale component ids. `mutate_form`
         // (stack-only, paralleling `bestow_form`) is intentionally NOT cleared here.
         self.merged_components.clear();
-        // CR 712.4c / CR 731.2 + CR 400.7: the merge-kind discriminator is
+        // CR 713.1c / CR 731.2 + CR 400.7: the merge-kind discriminator is
         // battlefield-scoped like the rest of the merge identity; clear it so a
         // re-entering object is not stuck as a phantom Meld/Mutate survivor.
         self.merge_kind = None;
@@ -5531,7 +5531,7 @@ impl GameObject {
     /// The other combination:
     ///
     /// A **flipped permanent that is then turned face down** (Ixidron, Cyber
-    /// Conversion — CR 712.16 does not cover flip cards, so this is legal) sets
+    /// Conversion — CR 712.13 does not cover flip cards, so this is legal) sets
     /// `flipped` AND `face_down` at once, and the two statuses **share the single
     /// `back_face` slot**. `effects::turn_face_down::turn_permanent_face_down`
     /// keeps the FLIP stash there rather than overwriting it with a base snapshot,

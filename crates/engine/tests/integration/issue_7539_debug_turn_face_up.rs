@@ -334,7 +334,7 @@ fn a_flipped_permanents_normal_half_survives_the_turn_face_down() {
     );
 }
 
-/// CR 712.16 + CR 731.2j: double-faced and melded permanents can't be turned
+/// CR 712.13 + CR 713.7 + CR 731.2j: double-faced and melded permanents can't be turned
 /// face down. The sandbox reports the refusal instead of silently corrupting
 /// the permanent, mirroring the face-up arm's error stance.
 #[test]

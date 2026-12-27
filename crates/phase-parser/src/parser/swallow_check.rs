@@ -2595,7 +2595,7 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
                 | crate::types::ability::AdditionalCost::Kicker { .. }
                 | crate::types::ability::AdditionalCost::Choice(_))
         )
-        // CR 117.6 + 117.9 + 702.8 + 716.3a: Every variant of
+        // CR 117.6 + 118.9 + 702.8 + 716.3a: Every variant of
         // `SpellCastingOption` is an opt-in player choice — alternative
         // casts, free casts, flash permission, Adventure casts. Their
         // presence in `parsed.casting_options` IS the "you may" capture
@@ -6544,7 +6544,7 @@ fn detect_duration_this_turn(
     if cleaned.contains("if damage is prevented this way") {
         return;
     }
-    // CR 720.2: Case solve conditions are synthesized into the Case
+    // CR 720.3a: Case solve conditions are synthesized into the Case
     // auto-solve trigger after Oracle parsing. When every "this turn"
     // occurrence lives on a "To solve" line, the phrase is a turn-history
     // condition, not an effect duration swallowed by the parser.
@@ -6880,7 +6880,7 @@ fn detect_duration_this_turn(
     //       CR 603.4  ParsedCondition::YouCastSpellCountAtLeast — "only if you've cast
     //                 another spell this turn" (Illusory Angel); the turn scope is
     //                 implicit in the per-turn cast counter.
-    //       CR 720.2  TriggerCondition::SolveConditionMet — a Case solve condition.
+    //       CR 720.3a TriggerCondition::SolveConditionMet — a Case solve condition.
     //       CR 119.3  PlayerFilter per-turn player-history filters.
     if evidence
         .any::<ParsedCondition>(|c| matches!(c, ParsedCondition::YouCastSpellCountAtLeast { .. }))

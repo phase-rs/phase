@@ -63,7 +63,7 @@ use super::printed_cards::{exchange_shown_face, snapshot_object_base_face};
 /// [`stash_flip_face`] re-stamps `LayoutKind::Flip` on **both** halves: whether
 /// the permanent is currently flipped or not, the half sitting in `back_face`
 /// always carries the tag, so no double-faced path (CR 701.27a transform,
-/// CR 712.16 turn-face-down, MDFC/Adventure face choice) can ever mistake a
+/// CR 712.13 turn-face-down, MDFC/Adventure face choice) can ever mistake a
 /// flip card for a DFC — not even after a flip → leave-the-battlefield →
 /// return round trip.
 pub(crate) fn is_flip_permanent(obj: &GameObject) -> bool {
@@ -847,7 +847,7 @@ mod tests {
     }
 
     /// CR 710.2 + CR 708.9: a flipped permanent turned FACE DOWN (Ixidron,
-    /// Cyber Conversion — CR 712.16 does not cover flip cards) and then killed
+    /// Cyber Conversion — CR 712.13 does not cover flip cards) and then killed
     /// lands in the graveyard as the NORMAL half, not as the nameless
     /// face-down shell and not as the alternative half.
     ///
@@ -879,7 +879,7 @@ mod tests {
         crate::game::effects::turn_face_down::resolve(&mut state, &turn_down, &mut events).unwrap();
         assert!(
             state.objects[&id].face_down,
-            "reach guard: CR 712.16 must NOT block a flip card, so it really is face down"
+            "reach guard: CR 712.13 must NOT block a flip card, so it really is face down"
         );
         assert!(
             state.objects[&id].flipped,

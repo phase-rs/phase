@@ -1073,7 +1073,7 @@ fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // merged permanent (CR 731.2i), a Room and every single-faced alternative.
     let stored = crate::game::transform::stored_double_face(obj)?;
     // Meld is refused. CR 713.1b: a meld card's back face determines
-    // characteristics only as half of a melded permanent; CR 712.4c: meld cards
+    // characteristics only as half of a melded permanent; CR 713.1c: meld cards
     // can't transform. `Mutate | Augment` were already refused above (CR 731.2i).
     match obj.merge_kind {
         Some(MergeKind::Meld) => return None,
@@ -8511,7 +8511,7 @@ mod tests {
     /// CR 708.2: a face-down donor's `back_face` is its face-down stash, which
     /// `transform::stored_double_face` refuses. A double-faced card can be face down: CR 712.12
     /// covers one that enters the battlefield face down, as Soul Summons ("Manifest the top card
-    /// of your library.") can manifest Kessig Prowler; CR 712.16 stops only turning a double-faced
+    /// of your library.") can manifest Kessig Prowler; CR 712.13 stops only turning a double-faced
     /// permanent face down. This stub is synthetic: it marks a Transform-layout face as the stash
     /// where that printed board stores the manifested card's own face. Nearest printed board:
     /// Cackling Counterpart copying a Kessig Prowler manifested by Soul Summons.

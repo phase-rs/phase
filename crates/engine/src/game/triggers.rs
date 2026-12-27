@@ -11554,7 +11554,7 @@ fn collect_pending_triggers_with_collection(
                     let venture_ability =
                         ResolvedAbility::new(venture_effect, Vec::new(), ObjectId(0), init_holder);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 727.2 (NOT 725.2, which is the monarch): the label a viewer
+                        // CR 727.2 (NOT 726.2, which is the monarch): the label a viewer
                         // sees for this sourceless ability.
                         .description("The Initiative".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {

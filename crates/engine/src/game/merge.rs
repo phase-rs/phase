@@ -200,7 +200,7 @@ pub fn merge_object_onto(
 
     if let Some(survivor) = state.objects.get_mut(&target_id) {
         survivor.merged_components = ordered;
-        // CR 731.2: mark this pile as Mutate-built so the CR 712.4c transform
+        // CR 731.2: mark this pile as Mutate-built so the CR 713.1c transform
         // guard can distinguish it from a Meld survivor (a two-creature mutate
         // also has `merged_components.len() == 2`).
         survivor.merge_kind = Some(crate::game::game_object::MergeKind::Mutate);
@@ -494,7 +494,7 @@ pub(crate) fn install_merge_layer_effect(
 /// survivor's resolved destination through `dest`. When the merged permanent is
 /// NOT a token (its survivor is a card, so a card-scoped redirect matches it and
 /// redirects the leave event), ALL components — token components included — take
-/// `dest` (730.3e first clause: "applies to all components of the merged
+/// `dest` (731.3e first clause: "applies to all components of the merged
 /// permanent if it's not a token, including components that are tokens").
 ///
 /// CR 731.3e SECOND clause (the merged permanent's survivor is itself a TOKEN, so

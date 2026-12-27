@@ -306,7 +306,7 @@ impl CardDatabase {
         (front.name != face.name).then_some(front)
     }
 
-    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a: The database-ordered
+    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: The database-ordered
     /// front face (face index 0: left half of a split card, front face of a
     /// DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) for `face`, regardless of
     /// which face `face` represents. Returns `None` when no recorded multi-face

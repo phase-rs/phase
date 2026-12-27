@@ -4492,7 +4492,7 @@ pub(super) fn match_commit_crime(
     }
 }
 
-/// CR 720.2: Match CaseSolved events for the trigger's source object.
+/// CR 720.3b: Match CaseSolved events for the trigger's source object.
 pub(super) fn match_case_solved(
     event: &GameEvent,
     _trigger: &TriggerDefinition,

@@ -1214,7 +1214,7 @@ fn cr_730_3e_nontoken_merged_leave_carries_token_component_with_redirect() {
     state.battlefield.retain(|&id| id != token_rider);
     assert!(
         !state.objects[&host].is_token,
-        "premise: the merged permanent must be NON-token for 730.3e clause 1"
+        "premise: the merged permanent must be NON-token for 731.3e clause 1"
     );
 
     let result = move_object(
@@ -1321,7 +1321,7 @@ fn cr_730_3e_token_survivor_card_component_split_routes_card_to_redirect() {
     state.battlefield.retain(|&id| id != card_rider);
     assert!(
         state.objects[&token_host].is_token,
-        "premise: the merged permanent must be a TOKEN for 730.3e clause 2"
+        "premise: the merged permanent must be a TOKEN for 731.3e clause 2"
     );
 
     let result = move_object(

@@ -412,7 +412,7 @@ pub fn apply_debug_action(
                     // BASE-face snapshot (a live snapshot bakes active
                     // continuous modifications into the restored card), keeps a
                     // flipped permanent's stashed normal half, refuses
-                    // double-faced and melded permanents (CR 712.16 /
+                    // double-faced and melded permanents (CR 712.13 / CR 713.7 /
                     // CR 731.2j), and emits the `TurnedFaceDown` event the
                     // triggers observe.
                     //
@@ -422,7 +422,7 @@ pub fn apply_debug_action(
                     // `was_face_down` guard rather than being re-asserted.
                     (true, false) if on_battlefield => {
                         // The guard already excludes the face-down case, so a
-                        // refusal here is the CR 712.16 / CR 731.2j class.
+                        // refusal here is the CR 712.13 / CR 713.7 / CR 731.2j class.
                         // Report it, mirroring the face-up arm's error stance,
                         // rather than silently doing nothing.
                         if !crate::game::effects::turn_face_down::turn_permanent_face_down(
@@ -434,7 +434,7 @@ pub fn apply_debug_action(
                         ) {
                             return Err(EngineError::InvalidAction(
                                 "Debug: a double-faced or melded permanent can't be turned \
-                                 face down (CR 712.16 / CR 731.2j)"
+                                 face down (CR 712.13 / CR 713.7 / CR 731.2j)"
                                     .to_string(),
                             ));
                         }

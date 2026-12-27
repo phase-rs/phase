@@ -22,7 +22,7 @@ pub(crate) fn face_disagrees_with(obj: &GameObject, designation: DayNight) -> bo
 }
 
 /// CR 702.145b + CR 702.145c + CR 702.145e + CR 702.145f: transforms every permanent whose face
-/// disagrees with `designation` (`face_disagrees_with`). CR 701.27d + CR 712.9: a permanent that
+/// disagrees with `designation` (`face_disagrees_with`). CR 701.27d + CR 712.7: a permanent that
 /// isn't a double-faced token or card is left as it is (`transform_permanent` refuses it).
 /// CR 702.26b + CR 702.26d: phased-out permanents neither exist nor are controlled.
 /// CR 702.145b + CR 702.145e: its own designation ability causes the transform.
@@ -543,7 +543,7 @@ mod tests {
         assert_eq!(obj.name, "Daybound Werewolf");
     }
 
-    /// CR 701.27d + CR 712.9: a permanent with daybound that isn't double-faced can't transform,
+    /// CR 701.27d + CR 712.7: a permanent with daybound that isn't double-faced can't transform,
     /// so nothing happens. DN3's printed shape is Clone ("You may have this creature enter as a
     /// copy of any creature on the battlefield.") copying Baneblade Scoundrel during the day,
     /// followed by Into the Night: that permanent has daybound and is front face up, but it isn't

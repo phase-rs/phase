@@ -7493,7 +7493,7 @@ fn generic_counter_is_growable(ct: &CounterType) -> bool {
         | CounterType::PowerToughness { .. }
         | CounterType::Loyalty
         | CounterType::Defense => false,
-        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 714.3: preserved
+        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 715.3: preserved
         // but SBA-/duration-gating (keyword / stun / shield / time / fade /
         // age / lore) — a loop that moves one is a real board change, so it
         // must compare strict-equal, never be equalized away as "growth".

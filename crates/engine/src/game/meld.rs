@@ -1,4 +1,4 @@
-//! Meld resolution (CR 701.42 / CR 712.4).
+//! Meld resolution (CR 701.42 / CR 713.1).
 //!
 //! Live Oracle referents are selected from current layered characteristics.
 //! The selected objects are then exiled simultaneously; only afterward are

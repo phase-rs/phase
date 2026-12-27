@@ -1,4 +1,4 @@
-//! Runtime tests for Meld (CR 701.42 / CR 712.4). Declared from `game/mod.rs`
+//! Runtime tests for Meld (CR 701.42 / CR 713.1). Declared from `game/mod.rs`
 //! so the resolver (`game/meld.rs`) stays implementation-only.
 //!
 //! These drive the real resolve pipeline (`perform_meld` against a
@@ -276,7 +276,7 @@ fn intervening_if_gates_both_ways() {
     );
 }
 
-/// CR 712.4c: a melded permanent cannot be transformed — the instruction is a
+/// CR 713.1c: a melded permanent cannot be transformed — the instruction is a
 /// silent no-op, and the permanent keeps presenting the result + its merge state.
 #[test]
 fn meld_permanent_cannot_transform() {
@@ -289,7 +289,7 @@ fn meld_permanent_cannot_transform() {
     )
     .unwrap();
 
-    // Attempt to transform the melded permanent — silent no-op (CR 712.4c).
+    // Attempt to transform the melded permanent — silent no-op (CR 713.1c).
     let mut t_events = Vec::new();
     crate::game::transform::transform_permanent(&mut state, source, &mut t_events).unwrap();
 

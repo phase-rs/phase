@@ -19159,8 +19159,8 @@ pub enum PtValueScope {
     Base,
 }
 
-/// CR 720.1: Condition that must be met for a Case to become solved.
-/// Evaluated by the auto-solve trigger at end step (CR 720.2).
+/// CR 720.3a: Condition that must be met for a Case to become solved.
+/// Evaluated by the auto-solve trigger at end step (CR 720.3a).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum SolveCondition {
@@ -28211,7 +28211,7 @@ pub enum Effect {
         #[serde(default = "default_effect_scope_single")]
         scope: EffectScope,
     },
-    /// CR 720.2: Solve the source Case — it becomes solved.
+    /// CR 720.3a: Solve the source Case — it becomes solved.
     SolveCase,
     /// CR 723.3a: Prepare — give a permanent the prepared designation. A
     /// permanent can't gain the designation unless it has a prepare spell
@@ -29638,7 +29638,7 @@ pub enum Effect {
         #[serde(default = "default_target_filter_exiled_by_source")]
         target: TargetFilter,
     },
-    /// CR 708.2a + CR 708.2b + CR 712.16: Turn the face-up permanent(s) selected
+    /// CR 708.2a + CR 708.2b + CR 712.13: Turn the face-up permanent(s) selected
     /// by `target` face down via a resolving effect. The permanent becomes the
     /// body given by `profile` (CR 205.1a) — defaulting to a vanilla 2/2 creature
     /// when `None` (CR 708.2a sentence 1). "Turn target creature face down. It's a
@@ -29647,7 +29647,7 @@ pub enum Effect {
     /// artifact creature." `FaceDownProfileSpec` continuation refines it. Inverse
     /// of [`Effect::TurnFaceUp`]; a distinct game action per CR 701.27b (turning
     /// face up and turning face down are different game actions). CR 708.2b (a
-    /// face-down permanent can't be turned face down) and CR 712.16 / CR 731.2j
+    /// face-down permanent can't be turned face down) and CR 712.13 / CR 713.7 / CR 731.2j
     /// (double-faced and melded permanents can't be turned face down) are enforced
     /// as no-ops in the handler.
     TurnFaceDown {
@@ -45369,7 +45369,7 @@ pub enum TriggerCondition {
         #[serde(default, skip_serializing_if = "CoAttackerScope::is_any")]
         scope: CoAttackerScope,
     },
-    /// CR 720.2: Intervening-if for Case auto-solve.
+    /// CR 720.3a: Intervening-if for Case auto-solve.
     /// True when the source Case is unsolved AND its solve condition is met.
     SolveConditionMet,
     /// CR 717.2a: True when the source Class enchantment is at or above the given level.

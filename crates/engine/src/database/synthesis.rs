@@ -1709,7 +1709,7 @@ pub fn synthesize_gift(face: &mut CardFace) {
     }
 }
 
-/// CR 720.2: Synthesize the intrinsic Case auto-solve trigger.
+/// CR 720.3a: Synthesize the intrinsic Case auto-solve trigger.
 /// Every Case with a solve condition has: "At the beginning of your end step,
 /// if this Case is not solved and its requirement is met, it becomes solved."
 pub fn synthesize_case_solve(face: &mut CardFace) {
@@ -1741,7 +1741,7 @@ pub fn synthesize_case_solve(face: &mut CardFace) {
                 Effect::SolveCase,
             ))
             .condition(TriggerCondition::SolveConditionMet)
-            .description("CR 720.2: Case auto-solve at end step".to_string()),
+            .description("CR 720.3a: Case auto-solve at end step".to_string()),
     );
 }
 
@@ -10375,7 +10375,7 @@ pub fn synthesize_all(face: &mut CardFace) {
     // that fires from exile when the haunted creature dies. Runs after parser
     // triggers so the creature-form payoff can clone the parsed ETB effect.
     crate::database::haunt::synthesize_haunt(face);
-    // CR 701.42 / CR 712.4: Meld parity hook. The parser fully wires the meld
+    // CR 701.42 / CR 713.1: Meld parity hook. The parser fully wires the meld
     // instigator's gated ability + `Effect::Meld`; this hook exists for parity
     // with sibling keyword synthesizers and as a future-proofing seam.
     crate::database::meld::synthesize_meld(face);

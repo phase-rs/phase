@@ -1784,7 +1784,7 @@ pub fn extend_card_face_registry(state: &mut GameState, faces: &OutsideGameFaces
     }
 }
 
-/// CR 712 / CR 716 / CR 723: Build the other printed face for a face-complete
+/// CR 712 / CR 713 / CR 716 / CR 723: Build the other printed face for a face-complete
 /// card source. This is shared by normal database hydration and debug card
 /// batches so a paused batch can retain DFC/Adventure/Omen/Meld/Prepare data
 /// without consulting the card database again on resume.
@@ -1812,7 +1812,7 @@ fn back_face_for_card_face_with_printed_ref(
             }
             // CR 716: Adventurer cards have alternative Adventure characteristics.
             CardLayout::Adventure(_, back) => Some((LayoutKind::Adventure, back)),
-            // CR 712: Transforming, modal, meld, and omen DFCs need their other face.
+            // CR 712 / CR 713: Transforming, modal, meld, and omen cards need their other face.
             CardLayout::Transform(_, back) => Some((LayoutKind::Transform, back)),
             CardLayout::Modal(_, back) => Some((LayoutKind::Modal, back)),
             CardLayout::Meld(_, back) => Some((LayoutKind::Meld, back)),
@@ -1887,7 +1887,7 @@ pub fn populate_back_face_if_dfc(obj: &mut GameObject, db: &CardDatabase, card_f
     }
 }
 
-/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a: Resolve the canonical
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Resolve the canonical
 /// database-face-order `(front, back)` pair for `card_face` against `db`.
 /// Always places face index 0 (left half of a split/Fuse card, front face of
 /// a DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) in `front` and face index 1
@@ -1933,7 +1933,7 @@ pub(crate) fn resolve_outside_game_printed_pair(
     lookup.map(|entry| (entry.front.clone(), entry.back.clone()))
 }
 
-/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a: Initialize a newly
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Initialize a newly
 /// materialized outside-game `GameObject` in canonical database face order
 /// (face index 0 as the live face, face index 1 in `back_face` with
 /// `layout_kind`, plus `specialize_faces`). Consults `state.card_db` first,
@@ -2605,7 +2605,7 @@ fn populate_outside_game_back_faces(state: &mut GameState, db: &CardDatabase) {
     }
 }
 
-/// CR 701.42b + CR 712.4: derive the physical meld-pair authority from card
+/// CR 701.42b + CR 713.1: derive the physical meld-pair authority from card
 /// database layout metadata and the parsed meld instruction. A forged effect
 /// whose three named faces are not all database-backed meld faces is excluded.
 fn build_meld_pair_registry(db: &CardDatabase) -> HashMap<String, MeldPairRecord> {
@@ -6276,7 +6276,7 @@ mod tests {
         );
     }
 
-    /// CR 701.42b + CR 712.4: the production JSON loader's layout metadata,
+    /// CR 701.42b + CR 713.1: the production JSON loader's layout metadata,
     /// not arbitrary effect text, is the authority for canonical meld pairs.
     #[test]
     fn real_card_database_builds_only_canonical_meld_pair_registry_entries() {
@@ -6387,7 +6387,7 @@ mod tests {
         assert_eq!(state.meld_pair_registry.as_ref(), &registry);
     }
 
-    /// CR 701.42b + CR 712.4: MTGJSON publishes a meld pair as three single-face
+    /// CR 701.42b + CR 713.1: MTGJSON publishes a meld pair as three single-face
     /// groups (two fronts, one shared combined back). Loaded through the real
     /// parser, that shape must still yield the canonical pair — this is the
     /// production data shape, not a hand-built `meld` layout fixture.

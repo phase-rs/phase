@@ -2051,7 +2051,7 @@ fn apply_actor_default(filter: &mut TargetFilter, ctx: &mut ParseContext) {
     }
 }
 
-/// CR 701.21a/b: "of their choice" / "of your choice" confirms who chooses
+/// CR 701.21a: "of their choice" / "of your choice" confirms who chooses
 /// what to sacrifice; it is not part of the sacrificed-object filter. Preserve
 /// trailing relative clauses so `parse_target` can consume predicates like
 /// "that shares a card type with it".

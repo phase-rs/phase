@@ -564,8 +564,8 @@ pub(crate) fn strip_non_copiable_state(copy: &mut GameObject) {
     copy.double_faced_token_alternative = None;
     copy.base_name_origin = None;
 
-    // CR 707.2: the choices made while casting are copied only from an object
-    // on the stack; the permanent's own cast (kicker, additional costs, modes,
+    // CR 707.2: the choices made while casting are copied only when copying a
+    // spell; the permanent's own cast (kicker, additional costs, modes,
     // alternative cost, timing permission, cost-paid object) is not the
     // copy's, and the copy's later cast records its own.
     copy.kickers_paid.clear();

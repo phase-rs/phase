@@ -1,4 +1,4 @@
-//! CR 701.42a + CR 712.4: meld resolves against the real card-data export.
+//! CR 701.42a + CR 713.1: meld resolves against the real card-data export.
 //!
 //! MTGJSON publishes a meld pair as three single-face groups; the loader
 //! regroups each front with its combined back so the export carries the

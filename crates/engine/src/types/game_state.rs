@@ -7996,7 +7996,7 @@ impl OutsideGameFaces {
     }
 }
 
-/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a: Database-face-order
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Database-face-order
 /// `(front, back)` pair cached for a multi-face outside-the-game card so
 /// materialization initializes face index 0 as the live face and face index 1
 /// as `back_face` even when `GameState::card_db` is absent.
@@ -41530,7 +41530,7 @@ declare_game_state! {
     #[serde(skip)]
     pub meld_pair_registry: Arc<HashMap<String, MeldPairRecord>>,
 
-    /// CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b: Canonical
+    /// CR 709.3 + CR 702.102d + CR 712.6a + CR 713.5a + CR 400.11b: Canonical
     /// database-face-order `(front, back)` pairs for multi-face cards in
     /// outside-the-game pools (sideboard, companion, booster shelf), keyed by
     /// `PrintedCardRef`. Populated by `rehydrate_card_db_metadata` so
@@ -42624,7 +42624,7 @@ declare_game_state! {
     /// honest. Empty for every non-boss-deck game.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub baxter_set_aside: Vec<ObjectId>,
-    /// CR 726: The initiative designation (like monarch — one player at a time).
+    /// CR 727: The initiative designation (like monarch — one player at a time).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiative: Option<PlayerId>,
     /// CR 510.2 + CR 615.7: Transient per-shield combat-damage prevention tally.

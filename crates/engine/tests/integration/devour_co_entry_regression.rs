@@ -1,4 +1,4 @@
-//! Regression for Devour co-entry (CR 702.82 / CR 614.12a / CR 614.13a-b):
+//! Regression for Devour co-entry (CR 702.82 / CR 614.12a / CR 614.13a):
 //! when one or more Devour creatures enter the battlefield simultaneously with
 //! other permanents (via a single `Effect::ChangeZoneAll`), the as-enters Devour
 //! sacrifice MUST NOT be able to sacrifice:

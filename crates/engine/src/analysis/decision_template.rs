@@ -755,7 +755,7 @@ pub enum TargetSchedule {
     Constant(Ranking),
     RoundRobin(Vec<Ranking>),
     /// Pre-declared switch-over: identity for [start, next-start). The switch point is
-    /// FIXED IN ADVANCE (not triggered by an in-loop event), keeping it 732.2a-predictable.
+    /// FIXED IN ADVANCE (not triggered by an in-loop event), keeping it 733.2a-predictable.
     Piecewise(Vec<(u32, Ranking)>),
     // NOTE (RULED Deferral 2): `IndexedClass { filter: TargetFilter, stride: i32 }` — an
     // iteration-indexed pick from an object class, evaluated via `matches_target_filter`

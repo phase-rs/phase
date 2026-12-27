@@ -1,4 +1,4 @@
-//! Tests for Meld (CR 701.42 / CR 712.4) parsing + synthesis. Declared from
+//! Tests for Meld (CR 701.42 / CR 713.1) parsing + synthesis. Declared from
 //! `database/mod.rs` so the implementation modules (`database/meld.rs`,
 //! `game/meld.rs`) stay free of inline test scaffolding.
 //!

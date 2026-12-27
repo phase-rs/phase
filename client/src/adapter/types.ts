@@ -2337,7 +2337,7 @@ export interface GameObject {
      * alone does NOT mean the object is double-faced: CR 710 Kamigawa flip
      * cards park their alternative (bottom) half here, and Adventure/Omen
      * cards park their alternative spell here. Only `"Transform"`, `"Modal"`,
-     * and `"Meld"` are real second faces (CR 712). Absent when the engine has
+     * and `"Meld"` are real second faces (CR 712 / CR 713). Absent when the engine has
      * no layout to report.
      */
     layout_kind?: LayoutKind | null;

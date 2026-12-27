@@ -4473,7 +4473,7 @@ fn do_eliminate(
             events.push(GameEvent::InitiativeTaken {
                 player_id: new_holder,
             });
-            // CR 726.2: "Whenever a player takes the initiative, that player ventures
+            // CR 727.2: "Whenever a player takes the initiative, that player ventures
             // into Undercity." Push as a pending trigger so it goes on the stack.
             let source_id = crate::game::dungeon::dungeon_sentinel_id(new_holder);
             let venture_ability = crate::types::ability::ResolvedAbility::new(
@@ -8751,7 +8751,7 @@ mod tests {
                 player_id: PlayerId(0)
             }
         )));
-        // CR 726.2: Venture into Undercity should be on the stack.
+        // CR 727.2: Venture into Undercity should be on the stack.
         assert!(
             !state.stack.is_empty(),
             "venture trigger should be pushed to stack"

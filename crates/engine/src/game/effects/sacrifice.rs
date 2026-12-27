@@ -259,7 +259,7 @@ pub(crate) fn sacrifice_candidates<'a>(
 ) -> impl Iterator<Item = ObjectId> + 'a {
     // CR 107.3a + CR 601.2b: ability-context filter evaluation.
     let ctx = FilterContext::from_ability(ability);
-    // CR 614.13a/b: restrict to objects present before the devourer co-entry
+    // CR 614.13a: restrict to objects present before the devourer co-entry
     // began ONLY for an as-enters Devour-shape sacrifice on `ability.source_id`.
     // General replacement sacrifices such as Land Equilibrium ("puts that land
     // onto the battlefield then sacrifices a land", CR 701.21a) must still see

@@ -275,7 +275,7 @@ fn meld_back_name(front: &AtomicCard) -> Option<&str> {
         .strip_prefix(" // ")
 }
 
-/// CR 712.4 + CR 701.42a: give every meld card its combined back face.
+/// CR 713.1 + CR 701.42a: give every meld card its combined back face.
 ///
 /// A meld card has a Magic card face on one side and half of an oversized card
 /// face on the other, but MTGJSON publishes a meld pair as three independent
@@ -510,7 +510,7 @@ mod tests {
         faces.iter().map(|face| face.face_name.as_deref()).collect()
     }
 
-    /// CR 712.4: every meld front carries its combined back face, exactly as a
+    /// CR 713.1: every meld front carries its combined back face, exactly as a
     /// transforming double-faced card carries its back.
     #[test]
     fn regroup_meld_cards_pairs_each_front_with_its_combined_back() {

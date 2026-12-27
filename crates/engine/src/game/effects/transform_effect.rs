@@ -129,7 +129,7 @@ pub fn resolve(
     // above into `resolve_all`, a non-targeting battlefield sweep with no
     // referent to pin.
     //
-    // `flip_permanent.rs` (CR 701.28a: converting follows CR 701.27a–f) CARRIES
+    // `flip_permanent.rs` (CR 701.28a: converting follows CR 701.27a–g) CARRIES
     // THE SAME DEFECT, STILL LIVE. This is a DEFERRAL, NOT A DIVERGENCE: the two
     // modules are not making different choices, one of them simply has not been
     // fixed yet. It is the SAME MECHANISM, not an analogous one —
@@ -370,7 +370,7 @@ mod tests {
             strive_cost: None,
             casting_restrictions: vec![],
             casting_options: vec![],
-            // CR 712.16: a transform DFC records the Transform layout on its back
+            // CR 712.7: a transform DFC records the Transform layout on its back
             // face so `is_double_faced_permanent` recognizes it (the mass-transform
             // resolver pre-filters on that authority).
             layout_kind: Some(crate::types::card::LayoutKind::Transform),

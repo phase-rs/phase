@@ -345,7 +345,7 @@ describe("ArtCropCard", () => {
     // The engine blanks a face-down permanent's live face (CR 708.2a), so the
     // TILE always shows the cause marker — the controller's peek lives in the
     // hover preview, not here. The stored real face must not raise the DFC
-    // badge either: a face-down permanent cannot be a DFC (CR 712.16).
+    // badge either: a face-down permanent cannot be a DFC (CR 712.13).
     mockUseCardImage.mockReturnValue({
       src: "morph-marker.png",
       isLoading: false,

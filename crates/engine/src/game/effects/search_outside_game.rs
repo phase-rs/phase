@@ -71,7 +71,7 @@ fn limited_basic_land_face(state: &GameState, land_type: BasicLandType) -> CardF
     face
 }
 
-/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for an
+/// CR 701.20a + CR 709.4a + CR 712.1 + CR 713.1: Full printed identity for an
 /// outside-the-game `CardFace` shown in choice prompts and public reveals
 /// (`"Front // Back"` for split, transform, modal, and meld cards, matching
 /// `private_library::public_pile_identity`; single face name otherwise).
@@ -97,7 +97,7 @@ pub(crate) fn outside_game_face_display_name(state: &GameState, face: &CardFace)
         .clone()
 }
 
-/// CR 701.20a + CR 709.4a + CR 712.1: Full printed identity for a live
+/// CR 701.20a + CR 709.4a + CR 712.1 + CR 713.1: Full printed identity for a live
 /// `GameObject` shown in outside-game choice prompts or direct wish reveals.
 pub(crate) fn outside_game_object_display_name(
     obj: &crate::game::game_object::GameObject,

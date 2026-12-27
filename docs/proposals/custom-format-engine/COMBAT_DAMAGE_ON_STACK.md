@@ -946,7 +946,7 @@ puts it on the stack instead.` Precedent: `game/mana_burn.rs:1-19`.
 | 702.15b / 702.15f | Lifelink |
 | 702.16a | Protection quality (D10 source view) |
 | 702.16e | Protection damage prevention |
-| 724.1b / 724.2b | Stack exile |
+| 725.1b / 725.2b | Stack exile |
 | 800.4a / 800.4e / 800.4j | Leaving player |
 | 903.10a + 704.6c | Commander damage |
 | 400.7 | New object on zone change |

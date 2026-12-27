@@ -627,7 +627,7 @@ mod tests {
         ] {
             assert!(ct.is_monotone_loop_resource(), "{ct:?} must be monotone");
         }
-        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 714.3/.4: consumable => preserved.
+        // CR 122.1b/c/d, 702.62a/63a, 702.32a, 702.24a, 715.3/.4: consumable => preserved.
         for ct in [
             CounterType::Stun,
             CounterType::Lore,

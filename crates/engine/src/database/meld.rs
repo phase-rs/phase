@@ -1,4 +1,4 @@
-//! Meld (CR 701.42 / CR 712.4) — synthesis parity hook.
+//! Meld (CR 701.42 / CR 713.1) — synthesis parity hook.
 //!
 //! Unlike `synthesize_haunt`/`synthesize_encore`/`synthesize_unearth`, this hook
 //! performs NO ability construction. The Oracle parser fully wires the meld
@@ -21,7 +21,7 @@
 use crate::types::ability::Effect;
 use crate::types::card::CardFace;
 
-/// CR 701.42 / CR 712.4: Meld parity hook. Idempotent and side-effect-free: the
+/// CR 701.42 / CR 713.1: Meld parity hook. Idempotent and side-effect-free: the
 /// parser owns all meld ability construction, so this only records (via the
 /// early return) that a meld instigator face was recognized. It is gated on the
 /// presence of a parsed `Effect::Meld` so it never touches non-meld faces.
