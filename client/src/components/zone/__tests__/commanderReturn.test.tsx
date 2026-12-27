@@ -229,8 +229,13 @@ describe("a commander returning to its tile", () => {
     images.src = null;
     const commander = COMMANDER.build();
     stage([commander, "Library"])();
+    // jsdom's nwsapi expands :has(img) using the first class as an unescaped
+    // selector. Give it a simple prefix without removing the fallback's text-[9px].
+    const fallback = screen.getByTestId("card-art-fallback");
+    const label = fallback.querySelector<HTMLElement>('[role="img"]')!;
+    label.className = `fallback-name ${label.className}`;
     const picture = art(commander.name);
-    expect(screen.getByTestId("card-art-fallback")).toBeVisible();
+    expect(fallback).toBeVisible();
     expect(picture).toHaveTextContent(commander.name);
     expect(picture).not.toHaveAttribute("data-commander-phase");
     expect(screen.getByText("Tax: +2")).toHaveAttribute("data-commander-return-glow", "still");
