@@ -237,29 +237,25 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
     const content = seat?.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col");
     if (!seat || !content) throw new Error("Missing seat fitter content");
     // Observe the switch itself: the still can disappear after only a few frames.
-    const { promise, resolve, reject } = Promise.withResolvers<{
-      visible: boolean; liveOpacity: number; copyOpacity: number; laterOpacity: number;
-    }>();
+    const readPulse = (node: Element) => {
+      const opacity = Number(getComputedStyle(node).opacity);
+      const animation = node.getAnimations().find((entry) =>
+        entry instanceof CSSAnimation && entry.animationName === "control-glow");
+      const time = animation?.currentTime;
+      const timing = animation?.effect?.getTiming();
+      // A freshly attached copy starts its own clock at zero; the negative delay carries the pulse's age.
+      const elapsed = typeof time === "number" && timing ? time - (timing.delay ?? 0) : NaN;
+      return { opacity, elapsed, state: animation?.playState, rate: animation?.playbackRate };
+    };
+    type Pulse = ReturnType<typeof readPulse>;
+    const { promise, resolve, reject } = Promise.withResolvers<{ visible: boolean; live: Pulse; copy: Pulse }>();
     const observer = new MutationObserver(() => {
       const copy = seat.querySelector(":scope > [data-seat-hold] .control-glow");
       if (!copy || !content.hasAttribute("data-seat-held")) return;
       observer.disconnect();
+      clearTimeout(timer);
       const visible = copy.checkVisibility({ visibilityProperty: true, opacityProperty: true });
-      const liveOpacity = Number(getComputedStyle(mark).opacity);
-      const copyOpacity = Number(getComputedStyle(copy).opacity);
-      const sampleNextFrame = () => {
-        if (!copy.isConnected || !content.hasAttribute("data-seat-held")) {
-          clearTimeout(timer);
-          reject(new Error("The copy did not fade while its seat was held"));
-          return;
-        }
-        const laterOpacity = Number(getComputedStyle(copy).opacity);
-        if (copyOpacity - laterOpacity > 0.005) {
-          clearTimeout(timer);
-          resolve({ visible, liveOpacity, copyOpacity, laterOpacity });
-        } else requestAnimationFrame(sampleNextFrame);
-      };
-      requestAnimationFrame(sampleNextFrame);
+      resolve({ visible, live: readPulse(mark), copy: readPulse(copy) });
     });
     const timer = window.setTimeout(() => {
       observer.disconnect();
@@ -272,11 +268,14 @@ test("a split-seat refit paints the same fading pulse on the still picture", asy
     return promise;
   });
   expect(sample.visible).toBe(true);
-  expect(sample.copyOpacity).toBeGreaterThan(0);
-  expect(sample.liveOpacity).toBeLessThan(0.8);
-  expect(Math.abs(sample.copyOpacity - sample.liveOpacity)).toBeLessThan(0.12);
-  expect(sample.laterOpacity).toBeGreaterThan(0);
-  expect(sample.laterOpacity).toBeLessThan(sample.copyOpacity);
+  expect(sample.copy.state).toBe("running");
+  expect(sample.copy.rate).toBe(1);
+  // The live timeline samples on frames, while the copy's delay is set between frames.
+  expect(Math.abs(sample.copy.elapsed - sample.live.elapsed)).toBeLessThan(50);
+  expect(sample.copy.opacity).toBeGreaterThan(0);
+  expect(sample.live.opacity).toBeGreaterThan(0);
+  expect(sample.live.opacity).toBeLessThan(0.8);
+  expect(Math.abs(sample.copy.opacity - sample.live.opacity)).toBeLessThan(0.05);
   await expect(page.locator('[data-testid="player-area-0"] > [data-seat-hold]')).toHaveCount(0);
   await expect(destination.locator(":scope > .control-glow")).toHaveCount(0);
 });
