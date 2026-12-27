@@ -1,12 +1,11 @@
 import { endsDamage, shareShieldTime, withPreventedHits } from "./preventedHits.ts";
-import type { GameEvent, GameState, ReportedLife, ViewerInteraction } from "../adapter/types";
+import type { GameEvent, GameState, ReportedLife } from "../adapter/types";
 import type { AnimationEvent, AnimationStep, CardAnimationStyle, PacingCategory, StepEffect } from "./types";
 import {
   cardDrawFlight, drawOwner, isCardDrawMove, isDrawEffect, planCardDrawSlots, withCountedDrawMoves,
   type UncountedDraw,
 } from "./cardDrawFlights.ts";
 import { CLASSIC_DRAW_FLIGHT_MS } from "./cardFlightTiming.ts";
-import { plainAttach } from "./cardAttach.ts";
 import { BOARD_STACK_SLIDE_MS, isBoardFlightEvent, stackSlideCue } from "./boardMotion.ts";
 import { pendingCastObjectId } from "../viewmodel/pendingCast.ts";
 import { classifyQuietRemovals, pairBattlefieldDepartures, QUIET_REMOVAL_BOX_MS, QUIET_REMOVAL_FLIGHT_MS } from "./quietRemoval.ts";
@@ -148,10 +147,6 @@ interface NormalizeEventsOptions {
   postEventState?: GameState | null;
   skipDrawMotion?: boolean;
   quietRemovalPresentation?: CardAnimationStyle | "instant";
-  /** Attachments move once the update commits (AttachLayer), which then shows
-   *  what they do to their creatures' power and toughness: no step does. */
-  attachmentsMove?: boolean;
-  viewerInteraction?: ViewerInteraction | null;
 }
 
 type AnnouncementState = Pick<GameState, "stack" | "has_pending_cast"> & Partial<Pick<GameState, "derived">>;
@@ -1319,14 +1314,6 @@ export function normalizeEvents(
   const skipIndices = meldPresentedZoneChanges(events, refuted);
   for (const index of [...forged, ...refuted]) skipIndices.add(index);
   const announcements = pausedSpellAnnouncements(events, options?.announcementState);
-  const attachment = before && after && options?.attachmentsMove ? plainAttach(reported, before, after, options.viewerInteraction) : null;
-  if (attachment) {
-    events.forEach((event, index) => {
-      if (event.type === "PowerToughnessChanged" && attachment.byHost.get(event.data.object_id)?.includes(event)) {
-        skipIndices.add(index);
-      }
-    });
-  }
   const targetsIllegalReports: TargetsIllegalReport[] = [];
   const combatStepHits = new Set<GameEvent>();
   const noncombatEffectHits = new Set<GameEvent>();

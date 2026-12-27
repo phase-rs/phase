@@ -15,7 +15,6 @@ import { announcedSince, arrivedNow, type EventArrival, type UpdateArrival } fro
 import { endTargetsIllegalHolds, targetsIllegalClearCount } from "../animation/targetsIllegalCues";
 import { director } from "../animation/director";
 import { skipsDrawMotion } from "../animation/cardFlightTiming";
-import { planAttachMotion } from "../animation/cardAttach.ts";
 import { commitPresentationTail, discardPresentationTail } from "../animation/presentationTail";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId, waitingPlayer } from "../hooks/usePlayerId";
@@ -1037,8 +1036,6 @@ async function runAction(
           skipBoardMotion: skipsDrawMotion() || result.delivery !== undefined,
           skipDrawMotion: skipsDrawMotion(),
           quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
-          attachmentsMove: planAttachMotion(events),
-          viewerInteraction: snapshot.legalResult.viewerInteraction,
         });
     const steps = normalized ?? [];
     // A stale reply's events are not this board's. A board the store already shows still wears its rings.
@@ -1951,8 +1948,6 @@ async function processRemoteUpdateInner(
         postEventState: state,
         skipDrawMotion: skipsDrawMotion(),
         skipBoardMotion: skipsDrawMotion(),
-        attachmentsMove: planAttachMotion(events),
-        viewerInteraction: snapshot.legalResult.viewerInteraction,
         quietRemovalPresentation: skipsDrawMotion() ? "instant" : useAnimationStore.getState().cardVfxReady ? "webgl" : "classic",
       });
   const steps = normalized ?? [];

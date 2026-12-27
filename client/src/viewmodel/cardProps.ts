@@ -289,11 +289,6 @@ export function namedOtherFace(
     : null;
 }
 
-/** Whether two states of a card show the same power and toughness. */
-export function samePT(a: GameObject, b: GameObject): boolean {
-  return a.power === b.power && a.toughness === b.toughness && a.damage_marked === b.damage_marked;
-}
-
 export function computePTDisplay(obj: GameObject): PTDisplay | null {
   if (obj.power == null || obj.toughness == null) return null;
 

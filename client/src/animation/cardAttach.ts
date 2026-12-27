@@ -4,7 +4,6 @@
  */
 import type { GameEvent, GameState, ObjectId, ViewerInteraction } from "../adapter/types.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
-import { useUiStore } from "../stores/uiStore.ts";
 import { tileEffectPace } from "./cardTurn.ts";
 import type { TileBox } from "./tilePose.ts";
 import { roundedBoxPath, type Shape } from "./tileShape.ts";
@@ -49,32 +48,15 @@ function isNested(state: GameState, id: ObjectId, hostId: ObjectId): boolean {
 }
 
 type AttachedEvent = Extract<GameEvent, { type: "Attached" }>;
-type PowerToughnessEvent = Extract<GameEvent, { type: "PowerToughnessChanged" }>;
 
 export function attachMotionPace(): number | null {
   return usePreferencesStore.getState().vfxQuality === "minimal" ? null : tileEffectPace();
 }
 
-// Preferences can change between normalization and publication. The attach report
-// keeps its presentation decision even when publication copies the events array.
-const plannedMotion = new WeakMap<GameEvent, boolean>();
-
-export function planAttachMotion(events: readonly GameEvent[]): boolean {
-  const attach = events.find((event) => event.type === "Attached");
-  if (!attach) return false;
-  const move = !useUiStore.getState().mobileHandOpen && attachMotionPace() !== null;
-  plannedMotion.set(attach, move);
-  return move;
-}
-
-export function attachmentMotionPlan(attach: AttachedEvent): boolean | undefined {
-  return plannedMotion.get(attach);
-}
-
-/** Only a plain attach may fly and defer its hosts' P/T presentation. */
+/** Fly one attachment without competing battlefield moves or card turns. */
 export function plainAttach(
   events: readonly GameEvent[] | ReadonlySet<GameEvent>, before: GameState, after: GameState, viewing: ViewerInteraction | null = null,
-): { attach: AttachedEvent; id: ObjectId; host: ObjectId; left: ObjectId | undefined; byHost: Map<ObjectId, PowerToughnessEvent[]> } | null {
+): { id: ObjectId; host: ObjectId } | null {
   let attach: AttachedEvent | undefined;
   for (const event of events) {
     if (event.type !== "Attached") continue;
@@ -86,7 +68,7 @@ export function plainAttach(
   const oldZone = before.objects[id]?.zone;
   if ((oldZone !== "Battlefield" && oldZone !== "Stack") || !isAttachedTo(after, viewing, id, host)
     || isNested(before, id, host) || isNested(after, id, host)) return null;
-  let left: ObjectId | undefined;
+  let detached = false;
   let entering = false;
   for (const event of events) {
     switch (event.type) {
@@ -96,14 +78,12 @@ export function plainAttach(
         entering = true;
         break;
       case "Unattached":
-        if (left !== undefined || event.data.attachment_id !== id || !("Object" in event.data.old_target)
+        if (detached || event.data.attachment_id !== id || !("Object" in event.data.old_target)
           || event.data.old_target.Object === host) return null;
-        left = event.data.old_target.Object;
+        detached = true;
         break;
       case "TokenCreated":
       case "ControllerChanged":
-      case "CounterAdded":
-      case "CounterRemoved":
       case "CreatureDestroyed":
       case "PermanentSacrificed":
       case "Melded":
@@ -114,18 +94,8 @@ export function plainAttach(
         return null;
     }
   }
-  if (entering !== (oldZone === "Stack") || (entering && left !== undefined)) return null;
-  const byHost = new Map<ObjectId, PowerToughnessEvent[]>();
-  for (const event of events) {
-    if (event.type !== "PowerToughnessChanged") continue;
-    const { object_id, kind, incarnation } = event.data;
-    if (object_id !== host && object_id !== left) return null;
-    if (kind !== "BoundaryPresentation" || !Number.isSafeInteger(incarnation) || (incarnation ?? -1) < 0) continue;
-    let readings = byHost.get(object_id);
-    if (!readings) byHost.set(object_id, readings = []);
-    readings.push(event);
-  }
-  return { attach, id, host, left, byHost };
+  if (entering !== (oldZone === "Stack") || (entering && detached)) return null;
+  return { id, host };
 }
 
 /** A convex outline, its points clockwise on screen. */

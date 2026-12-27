@@ -1,6 +1,6 @@
 import { useGameStore } from "../../stores/gameStore.ts";
-import { PT_GLOW_MS, PT_GLOW_STEP_MS, type StepEffect } from "../types.ts";
-import type { ChoreographyContext } from "../presenters/types.ts";
+import { PT_GLOW_MS, PT_GLOW_STEP_MS } from "../types.ts";
+import type { Choreography } from "../presenters/types.ts";
 
 const WARM = "0 0 0 3px rgba(251,191,36,.95), 0 0 24px 10px rgba(251,191,36,.8)";
 const COLD = "0 0 0 3px rgba(100,116,139,.95), 0 0 24px 10px rgba(71,85,105,.8)";
@@ -52,7 +52,6 @@ interface Glow {
   readonly label: string;
   readonly parent: AbortSignal | undefined;
   readonly step: unknown;
-  readonly fromAttach: boolean;
   /** Row index on the card, counted down from the top. */
   readonly slot: number;
   /** Occurrences that are still live objects. The number lives on while any of them does, wherever it is rendered. */
@@ -124,11 +123,7 @@ function releaseWatch(): void {
 }
 
 /** Endpoint readings are immutable; only the supplied occurrence's lifetime is live. */
-export const presentPowerToughnessChanged = (
-  effect: StepEffect,
-  context: Pick<ChoreographyContext, "presentationLifetime" | "stepEffects" | "owningStepMs" | "pace" | "reduceMotion" | "vfxQuality">
-    & { fromAttach?: boolean },
-): void => {
+export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   if (effect.event.type !== "PowerToughnessChanged") return;
   const { object_id: id, incarnation, kind, power_delta, toughness_delta } = effect.event.data;
   const parent = context.presentationLifetime;
@@ -153,12 +148,10 @@ export const presentPowerToughnessChanged = (
     ? stepIndex.index.rects.get(card) ?? card.getBoundingClientRect()
     : card.getBoundingClientRect();
   const still = context.reduceMotion === true || context.vfxQuality === "minimal";
-  const fromAttach = context.fromAttach === true;
+  // Take the first free row. Still numbers check every live number on the card; moving ones check only their own step.
   const taken = new Set<number>();
   for (const sibling of glows) {
-    if (sibling.card === card && (still || sibling.step === context.stepEffects || fromAttach || sibling.fromAttach)) {
-      taken.add(sibling.slot);
-    }
+    if (sibling.card === card && (still || sibling.step === context.stepEffects)) taken.add(sibling.slot);
   }
   let slot = 0;
   while (taken.has(slot)) slot++;
@@ -181,7 +174,7 @@ export const presentPowerToughnessChanged = (
   let retired = false;
   let halo: Animation | undefined;
   const glow: Glow = {
-    card, label: text, parent, step: context.stepEffects, fromAttach, slot, occurrences: new Set([occurrence]),
+    card, label: text, parent, step: context.stepEffects, slot, occurrences: new Set([occurrence]),
     onCard: index => card.isConnected && [...glow.occurrences].some(entry => {
       const [entryId, entryIncarnation] = entry.split(":").map(Number);
       return resolve(index, entryId, entryIncarnation) === card;

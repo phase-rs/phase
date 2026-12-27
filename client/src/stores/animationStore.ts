@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { GameEvent, GameObject, GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
+import type { GameEvent, GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
 import type { AnimationStep, PositionSnapshot } from "../animation/types";
 
 /**
@@ -27,14 +27,6 @@ interface DisplayedLifeTotals {
    * step was queued with), so each entry keeps both.
    */
   eventOrders: Map<number, { batch: number; order: number }>;
-}
-
-/** A creature's power and toughness as shown until the card that changes them
- *  has arrived on it, or lifted off it. */
-export interface HeldPT {
-  shown: GameObject;
-  /** The committed object the hold is for: any other power or toughness shows at once. */
-  committed: GameObject;
 }
 
 /** A step as queued, stamped with the `EngineSnapshot.seq` of the state it
@@ -83,8 +75,6 @@ interface AnimationStoreState {
    * mounts at commit while they still carry it.
    */
   flightVeilScopes: ReadonlyMap<number, ReadonlySet<FlightVeilScope>>;
-  /** Display only: the game already has the new values. AttachLayer owns these. */
-  heldPT: ReadonlyMap<ObjectId, HeldPT>;
   /** Whether the card VFX layer is mounted and initialised, so it presents
    *  steps as GL effects (the New style); Classic presents them otherwise. */
   cardVfxReady: boolean;
@@ -166,8 +156,6 @@ interface AnimationStoreActions {
   getPosition: (objectId: number) => DOMRect | undefined;
   setAnimationNewState: (state: GameState | null, actions?: LegalActionsResult["legalActionsByObject"], events?: readonly GameEvent[]) => void;
   holdDrawVeil: (id: ObjectId) => () => void;
-  /** Show these power and toughness until the returned release. */
-  holdPT: (id: ObjectId, hold: HeldPT) => () => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
   recordDisplayedLife: (
     members: readonly number[],
@@ -213,7 +201,6 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   veiledObjectIds: NO_VEILED_OBJECTS,
   flightVeiledObjectIds: NO_VEILED_OBJECTS,
   flightVeilScopes: NO_FLIGHT_VEIL_SCOPES,
-  heldPT: new Map(),
   cardVfxReady: false,
   pendingCastHoldShownAt: 0,
   pace: null,
@@ -309,16 +296,6 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
       const drawVeils = new Map(state.drawVeils);
       drawVeils.delete(id);
       return { drawVeils };
-    });
-  },
-
-  holdPT: (id, hold) => {
-    set((state) => ({ heldPT: new Map(state.heldPT).set(id, hold) }));
-    return () => set((state) => {
-      if (state.heldPT.get(id) !== hold) return state;
-      const heldPT = new Map(state.heldPT);
-      heldPT.delete(id);
-      return { heldPT };
     });
   },
 
