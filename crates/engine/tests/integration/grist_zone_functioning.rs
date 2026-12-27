@@ -26,8 +26,8 @@ use engine::game::stickers::{
 };
 use engine::game::zones::{apply_resolved_zone_change, move_to_zone};
 use engine::types::ability::{
-    ChosenAttribute, Effect, ManaSpendRestriction, QuantityExpr, ResolvedAbility, StaticCondition,
-    StaticDefinition, StickerTicketCostPayment, TargetFilter, TargetRef,
+    AbilityKind, ChosenAttribute, Effect, ManaSpendRestriction, QuantityExpr, ResolvedAbility,
+    StaticCondition, StaticDefinition, StickerTicketCostPayment, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -65,6 +65,8 @@ const PAINTER_ORACLE: &str = "As this creature enters, choose a color.\nAll card
 const ARCANE_PROXY: &str = "Prototype {1}{U}{U} — 2/1 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nWhen this creature enters, if you cast it, exile target instant or sorcery card with mana value less than or equal to this creature's power from your graveyard. Copy that card. You may cast the copy without paying its mana cost.";
 const TESTCARD_ORACLE: &str = "As long as Testcard is in your graveyard and you control a Forest, it's a 1/1 Insect creature in addition to its other types.";
 const MISCALCULATION_ORACLE: &str = "Counter target spell unless its controller pays {2}.\nCycling {2} ({2}, Discard this card: Draw a card.)";
+const ABRUPT_DECAY_ORACLE: &str =
+    "This spell can't be countered.\nDestroy target nonland permanent with mana value 3 or less.";
 
 fn grist_cost() -> ManaCost {
     ManaCost::Cost {
@@ -1213,6 +1215,157 @@ fn yixlid_stripped_graveyard_spell_regains_printed_abilities_on_stack() {
         "Kess exiles a spell cast from the graveyard after it resolves"
     );
     assert_eq!(runner.life(P1), 17);
+}
+
+/// CR 400.7 + CR 613.1f + CR 113.6g: a graveyard card stripped by Yixlid
+/// Jailer has its printed static abilities restored on the stack, so Abrupt
+/// Decay's own "This spell can't be countered." defeats Counterspell.
+#[test]
+fn yixlid_stripped_graveyard_spell_restores_stack_statics_and_is_uncounterable() {
+    let db = shared_card_db().expect("stack static fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Kess, Dissident Mage", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let decay = scenario
+        .add_spell_to_graveyard(P0, "Abrupt Decay", true)
+        .from_oracle_text(ABRUPT_DECAY_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+            generic: 0,
+        })
+        .id();
+    let target = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Black, ManaType::Green]));
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    let decay_card = &runner.state().objects[&decay];
+    assert!(decay_card.abilities.is_empty());
+    assert!(decay_card.static_definitions.iter_all().next().is_none());
+
+    runner.cast(decay).target_object(target).commit();
+    {
+        let spell = &runner.state().objects[&decay];
+        assert_eq!(spell.zone, Zone::Stack);
+        assert!(spell
+            .abilities
+            .iter()
+            .any(|ability| ability.kind == AbilityKind::Spell));
+        assert!(
+            spell
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "the stack object must restore the printed uncounterable static"
+        );
+    }
+    let events = cast_prohibition_counter(&mut runner, decay, counterspell);
+    assert!(
+        !events.iter().any(
+            |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == decay)
+        ),
+        "Counterspell must fail against the restored printed prohibition"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&decay].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Abrupt Decay");
+    }
+    assert_eq!(runner.state().objects[&target].zone, Zone::Graveyard);
+}
+
+/// CR 101.2 + CR 106.6 + CR 400.7: Cavern of Souls mana spent on an escaped
+/// graveyard creature spell installs a cast-bound CantBeCountered static while
+/// the card is still in the tracked zone; the zone-exit baseline restore keeps
+/// that static on the stack, so Counterspell fails.
+#[test]
+fn cavern_granted_uncounterable_survives_stripped_graveyard_to_stack_move() {
+    let db = shared_card_db().expect("Cavern escape fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let cavern = scenario.add_real_card(P0, "Cavern of Souls", Zone::Hand, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let snapcaster = scenario.add_real_card(P0, "Snapcaster Mage", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&cavern].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: cavern,
+            card_id,
+        })
+        .expect("play Cavern of Souls");
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Cavern must ask for its creature type: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(options.iter().any(|option| option == "Wizard"));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Wizard".to_string(),
+        })
+        .expect("choose Wizard");
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let cavern_action = grouped
+        .get(&cavern)
+        .into_iter()
+        .flatten()
+        .find(|action| matches!(action,
+            GameAction::TapLandForMana { selection, .. }
+                if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Wizard".to_string())]
+                    && selection.mana_type == ManaType::Blue
+                    && selection.output == ManaSourceOutput::Concrete(ManaType::Blue)))
+        .expect("Cavern's blue Wizard-restricted mana operation")
+        .clone();
+    runner.act(cavern_action).expect("tap Cavern for blue");
+    add_mana(&mut runner, 0, &[ManaType::Colorless]);
+    flush_layers_full(&mut runner);
+
+    runner
+        .cast(snapcaster)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
+    {
+        let spell = &runner.state().objects[&snapcaster];
+        assert_eq!(spell.zone, Zone::Stack);
+        assert!(
+            spell
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "Cavern's cast-bound prohibition must survive the zone-exit baseline reset"
+        );
+    }
+    let events = cast_prohibition_counter(&mut runner, snapcaster, counterspell);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == snapcaster)),
+        "Counterspell must fail against Cavern's cast-bound prohibition"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&snapcaster].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Snapcaster Mage");
+    }
+    assert_eq!(runner.state().objects[&snapcaster].zone, Zone::Battlefield);
 }
 
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the

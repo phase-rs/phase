@@ -4036,13 +4036,18 @@ fn reset_remote_layer_recipients(
         crate::game::stickers::reset_pt_to_object_baseline(object);
     }
     for id in ability_recipients {
+        let being_cast = crate::game::casting::is_spell_being_cast(state, id);
         let Some(object) = state.objects.get_mut(&id) else {
             continue;
         };
         if !remote_ability_layer_tracks_zone(object.zone) {
             continue;
         }
+        let cast_prohibition = being_cast
+            .then(|| crate::game::zones::cast_counterprohibition(object))
+            .flatten();
         reset_ability_characteristics_to_base(object);
+        restore_cast_counterprohibition(object, cast_prohibition);
         // CR 123.5 + CR 123.7 + CR 613.1f: retained stickers in a public zone
         // keep applying after the Layer-6 baseline reset. P/T stickers ride the
         // ordered SetPT pass; name stickers were never reset here; ability
@@ -4101,11 +4106,35 @@ pub(crate) fn restore_remote_ability_recipient_on_zone_exit(
     if !remote_ability_layer_tracks_zone(object.zone) {
         return;
     }
+    let cast_prohibition = (to == Zone::Stack)
+        .then(|| crate::game::zones::cast_counterprohibition(object))
+        .flatten();
     reset_ability_characteristics_to_base(object);
+    restore_cast_counterprohibition(object, cast_prohibition);
     if crate::game::stickers::zone_retains_stickers(to) {
         // CR 123.5 + CR 123.7: retained stickers continue to apply to the new
         // object in a public destination; name stickers were not reset here.
         crate::game::stickers::apply_ability_stickers(object);
+    }
+}
+
+/// CR 101.2 + CR 112.1 + CR 400.7: A cast-bound "can't be countered" rules
+/// modification follows the spell onto the stack and is not a printed
+/// characteristic the Layer-6 baseline may erase. Re-install it after a reset
+/// that runs while the spell is still in its origin zone or leaving it for the
+/// stack.
+fn restore_cast_counterprohibition(
+    object: &mut crate::game::game_object::GameObject,
+    prohibition: Option<crate::types::ability::StaticDefinition>,
+) {
+    if let Some(prohibition) = prohibition {
+        if !object
+            .static_definitions
+            .iter_all()
+            .any(|definition| *definition == prohibition)
+        {
+            object.static_definitions.push(prohibition);
+        }
     }
 }
 
