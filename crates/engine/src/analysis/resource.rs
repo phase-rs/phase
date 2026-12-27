@@ -31288,7 +31288,7 @@ mod tests {
 
     /// Llanowar Elves's "{T}: Add {G}." reads no sibling, so the growth reader walk tests it
     /// against no grown Grizzly Bears, while Gaea's Cradle's "{T}: Add {G} for each creature you
-    /// control." is tested against each.
+    /// control." is tested until it reads one.
     #[test]
     fn the_growth_reader_walk_tests_no_member_against_a_surface_that_reads_no_sibling() {
         use crate::game::perf_counters::{
