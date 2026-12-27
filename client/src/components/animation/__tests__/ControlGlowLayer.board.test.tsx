@@ -1,9 +1,10 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { nextSnapshotSeq, type EngineAdapter, type GameEvent, type LocalMutationResult } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
+import type * as CardImageHooks from "../../../hooks/useCardImage.ts";
 import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import {
   bindLocalGame, claimLocalInstallation, publishLocalMutation, requestLocalForwardRecovery, submitLocalMutation, useGameStore,
@@ -15,6 +16,7 @@ import { buildCommanderFormatConfig, buildLegalActionsResult, buildStackEntry, g
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../../board/BattlefieldRow.tsx";
+import { BattlefieldZoneOverflow } from "../../board/BattlefieldZoneOverflow.tsx";
 import { ControlGlowLayer } from "../ControlGlowLayer.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: vi.fn() }));
@@ -24,6 +26,12 @@ vi.mock("../../../adapter/wasm-adapter", () => ({
 // Keep the real rows, but leave shared layout projection to the browser spec.
 vi.mock("framer-motion", async (importOriginal) => ({
   ...await importOriginal<Record<string, unknown>>(), useReducedMotion: () => true,
+}));
+
+const bearFace = "/grizzly-bears-fixture.png";
+vi.mock("../../../hooks/useCardImage.ts", async (importOriginal) => ({
+  ...await importOriginal<typeof CardImageHooks>(),
+  useCardImage: (name: string) => ({ src: name === "Grizzly Bears" ? bearFace : null, isLoading: false }),
 }));
 
 const bear = (id: number, owner = 0) => gameObjectFactory.creature().onBattlefield()
@@ -47,15 +55,18 @@ const board = (...cards: GameObjectFactory[]) => {
 const change = (id = 1, from = 0, to = 1): GameEvent => ({
   type: "ControllerChanged", data: { object_id: id, old_controller: from, new_controller: to },
 });
-const spell = (id: number, controller: number, ...targets: number[]) => buildStackEntry({
+const spell = (id: number, controller: number, targets: number[] = [], chosenX?: number) => buildStackEntry({
   id, source_id: id, controller,
-  kind: { type: "Spell", data: { card_id: id, ability: { targets: targets.map((target) => ({ Object: target })) } } },
+  kind: { type: "Spell", data: { card_id: id, ability: {
+    targets: targets.map((target) => ({ Object: target })),
+    ...(chosenX === undefined ? {} : { chosen_x: chosenX }),
+  } } },
 });
 const treason = gameObjectFactory.sorcery().withId(20).ownedBy(1).named("Act of Treason").withCost(["Red"], 2).colored("Red");
 const onStack = (card: GameObjectFactory) => card.params({ zone: "Stack", incarnation: 1, entered_battlefield_turn: null });
 const resolved = (card: GameObjectFactory) => card.inGraveyard().params({ incarnation: 2 });
 const stolen = bear(1).controlledBy(1).params({ keywords: ["Haste"] });
-const treasonStack = (...cards: GameObjectFactory[]) => board(...cards, onStack(treason)).withStack(spell(20, 1, 1))
+const treasonStack = (...cards: GameObjectFactory[]) => board(...cards, onStack(treason)).withStack(spell(20, 1, [1]))
   .params({ priority_player: 0 }).priority(0);
 const beforeTreason = treasonStack(bear(1)).build();
 const afterTreason = board(stolen, resolved(treason)).build();
@@ -284,6 +295,21 @@ it.each([true, false])("glows only if the destination fits the scrollport (clipp
   expect(glows()).toHaveLength(clipped ? 0 : 1);
 });
 
+it.each(["scroll", "resize"])("retires a live glow on %s without replaying it", (type) => {
+  show(beforeTreason, { destination: "scrollport" });
+  commit();
+  expect(glows()).toHaveLength(1);
+
+  const target = type === "scroll" ? tile().closest("[data-seat-rows-scroller]")! : window;
+  target.dispatchEvent(new Event(type, { bubbles: false }));
+  expect(animations[0].stop).toHaveBeenCalledOnce();
+  expect(glows()).toHaveLength(0);
+
+  target.dispatchEvent(new Event(type, { bubbles: false }));
+  expect(animations).toHaveLength(1);
+  expect(glows()).toHaveLength(0);
+});
+
 it("does not start on a held seat or replay after the trial ends", () => {
   const view = show(beforeTreason, { destination: "held" });
   commit();
@@ -302,16 +328,27 @@ it("does not glow behind an open battlefield drawer or on its copy of the Bears"
   expect(glows()).toHaveLength(0);
 });
 
-it("retires the pulse when a drawer opens and doesn't restart it on close", async () => {
-  const view = show();
-  commit();
-  expect(glows()).toHaveLength(1);
-  await act(async () => { view.rerender(<><Board destination="drawer" /><ControlGlowLayer /></>); });
-  expect(animations[0].stop).toHaveBeenCalledOnce();
-  expect(glows()).toHaveLength(0);
-  view.rerender(<><Board /><ControlGlowLayer /></>);
-  expect(animations).toHaveLength(1);
-  expect(glows()).toHaveLength(0);
+it("retires the pulse when a drawer opens and doesn't restart it on close", () => {
+  const { collapseLands } = usePreferencesStore.getState();
+  usePreferencesStore.setState({ collapseLands: "on" });
+  try {
+    setGameStoreForTest({ gameState: beforeTreason });
+    render(<><Board /><BattlefieldZoneOverflow groups={[]} zone="lands" side="left" /><ControlGlowLayer /></>);
+    commit();
+    expect(glows()).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+    expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
+    expect(animations[0].stop).toHaveBeenCalledOnce();
+    expect(glows()).toHaveLength(0);
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
+    expect(animations).toHaveLength(1);
+    expect(glows()).toHaveLength(0);
+  } finally {
+    act(() => usePreferencesStore.setState({ collapseLands }));
+  }
 });
 
 it("does not glow on the equipment that Stolen Uniform attaches to the new controller's Bears", () => {
@@ -319,7 +356,7 @@ it("does not glow on the equipment that Stolen Uniform attaches to the new contr
     .params({ incarnation: 1, card_types: { subtypes: ["Equipment"] } });
   const uniform = gameObjectFactory.instant().withId(21).ownedBy(1).named("Stolen Uniform").withCost(["Blue"]).colored("Blue");
   const host = bear(1, 1);
-  show(board(host, sword, onStack(uniform)).withStack(spell(21, 1, 1, 2)).build());
+  show(board(host, sword, onStack(uniform)).withStack(spell(21, 1, [1, 2])).build());
   commit(board(host.params({ power: 4, attachments: [2] }),
     sword.controlledBy(1).params({ attached_to: { type: "Object", data: 1 } }), resolved(uniform)).build(),
   [change(2), zoneChanged(21, "Stack", "Graveyard")]);
@@ -410,7 +447,7 @@ it("glows once per permanent taken by Blatant Thievery", () => {
     .withCost(["Blue", "Blue", "Blue"], 4).colored("Blue");
   const looter = gameObjectFactory.creature(1, 1).withId(2).ownedBy(2).named("Merfolk Looter").withCost(["Blue"], 1).colored("Blue")
     .params({ incarnation: 1, card_types: { subtypes: ["Merfolk", "Rogue"] } });
-  show(board(bear(1), looter, onStack(thievery)).withStack(spell(21, 1, 1, 2)).build());
+  show(board(bear(1), looter, onStack(thievery)).withStack(spell(21, 1, [1, 2])).build());
   commit(board(bear(1).controlledBy(1).params({ has_summoning_sickness: true }),
     looter.controlledBy(1).params({ has_summoning_sickness: true }), resolved(thievery)).build(),
   [change(), change(2, 2), zoneChanged(21, "Stack", "Graveyard")]);
@@ -426,7 +463,7 @@ it.each([1, 4])("does not light a Rat Colony taken by Dominate into a group with
   // Rat Colony allows any number in a deck. P1's Rats all entered this turn.
   const stayers = Array.from({ length: count }, (_, index) => rat.withId(index + 2).ownedBy(1)
     .params({ has_summoning_sickness: true, entered_battlefield_turn: 12, power: count + 1 }));
-  show(board(taken, ...stayers, onStack(dominate)).withStack(spell(21, 1, 1)).build());
+  show(board(taken, ...stayers, onStack(dominate)).withStack(spell(21, 1, [1], 2)).build());
   commit(board(taken.controlledBy(1).params({ has_summoning_sickness: true, power: count + 2 }),
     ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(),
   [change(), zoneChanged(21, "Stack", "Graveyard")]);
@@ -458,7 +495,7 @@ it.each([false, true])("replaces the live glow on Homeward Path only for the sam
   // Path returns the Bears to P0, Flicker blinks them, then Reins takes P0's current creatures.
   const stackCards = blink ? intervening.map((card) => onStack(card).params({ incarnation: 2 })) : [];
   commit(board(stolen, path.tapped(), resolved(treason), ...stackCards)
-    .withStack(...(blink ? [exchange, spell(21, 0, 1), reclaim] : [reclaim])).params({ next_object_id: 94 }).build(), []);
+    .withStack(...(blink ? [exchange, spell(21, 0, [1]), reclaim] : [reclaim])).params({ next_object_id: 94 }).build(), []);
   expect(glows()).toEqual([oldGlow]);
   const graveyard = blink ? intervening.map((card) => resolved(card).params({ incarnation: 3 })) : [];
   const destination = blink ? 2 : 0;
@@ -495,7 +532,7 @@ it.each([
   const first = dominate(21, 1);
   const last = dominate(22, 2);
   // P2's Dominate (X=2) was cast first; P1's response (also X=2) resolves first.
-  show(board(bear(1), onStack(first), onStack(last)).withStack(spell(22, 2, 1), spell(21, 1, 1)).build());
+  show(board(bear(1), onStack(first), onStack(last)).withStack(spell(22, 2, [1], 2), spell(21, 1, [1], 2)).build());
   commit(board(bear(1).controlledBy(2), resolved(first), resolved(last)).build(),
     [...reports, zoneChanged(21, "Stack", "Graveyard"), zoneChanged(22, "Stack", "Graveyard")]);
   expectSeat(2);
@@ -519,7 +556,7 @@ it.each([
   expect(glows()).toHaveLength(0);
 });
 
-it("glows on the card back when Ixidron and Homeward Path resolve in the same publication", () => {
+it("glows on the card back when Ixidron and Homeward Path resolve in the same publication", async () => {
   const leyline = gameObjectFactory.enchantment().withId(3).ownedBy(1)
     .named("Leyline of Anticipation").withCost(["Blue", "Blue"], 2).colored("Blue");
   const ixidron = gameObjectFactory.creature(0, 0).withId(4).ownedBy(1).named("Ixidron").withCost(["Blue", "Blue"], 3).colored("Blue")
@@ -533,7 +570,10 @@ it("glows on the card back when Ixidron and Homeward Path resolve in the same pu
   show(board(stolen, path, leyline, onStack(ixidron), resolved(treason)).withStack(reclaim, spell(4, 1))
     .params({ next_object_id: 94 }).build());
   expectSeat(1);
-  expect(within(tile()).getByRole("img", { name: "Grizzly Bears" })).toBeInTheDocument();
+  const face = within(tile()).getByRole("img", { name: "Grizzly Bears" });
+  expect(face).toHaveAttribute("src", bearFace);
+  await act(async () => { fireEvent.load(face); });
+  expect(face.closest("[data-painted-face]")).toBeInTheDocument();
   const turned = bear(1).named("").colored().params({
     face_down: true, face_down_cause: "TurnedFaceDown", card_types: { subtypes: [] },
     mana_cost: { type: "NoCost" }, keywords: ["Haste"],
@@ -545,8 +585,12 @@ it("glows on the card back when Ixidron and Homeward Path resolve in the same pu
   ]);
   expectSeat(0);
   expect(within(tile()).getByRole("img", { name: /card back/i })).toBeInTheDocument();
-  expect(screen.queryByRole("img", { name: "Grizzly Bears", hidden: true })).not.toBeInTheDocument();
-  expect(document.querySelector(".card-turn-copy")).toBeNull();
+  const oldFace = /Grizzly Bears|grizzly-bears-fixture\.png/i;
+  expect(document.documentElement).not.toHaveTextContent(oldFace);
+  // This fixture has no legitimate canvas; a bitmap copy need not expose its source URL.
+  expect([...document.querySelectorAll("*")].filter((node) => node.matches("canvas")
+    || [...node.attributes].some(({ value }) => oldFace.test(value))
+    || oldFace.test(getComputedStyle(node).backgroundImage))).toEqual([]);
   expect(glows()).toHaveLength(1);
   expect(glows()[0].parentElement).toBe(tile());
   expect(glows()[0]).toHaveStyle({ color: SEAT_COLORS[0] });

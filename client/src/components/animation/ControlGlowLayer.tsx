@@ -41,12 +41,9 @@ export function ControlGlowLayer() {
         if (!glow.node.isConnected || object?.zone !== "Battlefield" || object.controller !== glow.controller || object.incarnation !== glow.incarnation) glow.stop();
       }
     });
-    const board = new MutationObserver(() => {
-      if (!glows.size) return;
-      if (document.querySelector("[data-battlefield-drawer]")) clear();
-      else for (const glow of glows.values()) if (!glow.node.isConnected) glow.stop();
-    });
-    board.observe(document.body, { childList: true, subtree: true });
+    document.addEventListener("battlefield-drawer-open", clear);
+    window.addEventListener("scroll", clear, true);
+    window.addEventListener("resize", clear);
     const stopIfStill = () => {
       if (glowPace() > 0) return;
       pending.current = null;
@@ -56,7 +53,9 @@ export function ControlGlowLayer() {
     const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
     document.addEventListener("visibilitychange", stopIfStill);
     return () => {
-      board.disconnect();
+      document.removeEventListener("battlefield-drawer-open", clear);
+      window.removeEventListener("scroll", clear, true);
+      window.removeEventListener("resize", clear);
       unsubscribeGame();
       unsubscribePreferences();
       unsubscribeMotion();
