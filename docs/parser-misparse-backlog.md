@@ -4603,7 +4603,6 @@ are outside the detector's class.
 - Thanos, the Mad Titan
 - V.A.T.S.
 - Valor's Reach Tag Team
-- Void Winnower
 - Zimone's Hypothesis
 
 </details>
