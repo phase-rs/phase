@@ -103,12 +103,8 @@ test("Evolving Wilds riffles without intercepting hits on the library pile", asy
     return proof;
   }, riffleSelector);
   await search.getByRole("button", { name: "Confirm", exact: true }).click();
-  await expect.poll(() => observation.evaluate((proof) => proof.appeared), {
-    timeout: 10_000, message: "Confirming the library search should start a riffle",
-  }).toBe(true);
-  await expect.poll(() => observation.evaluate((proof) => proof.ended), {
-    timeout: 5_000, message: "The riffle should leave the pile after playing",
-  }).toBe(true);
+  await expect.poll(() => observation.evaluate((proof) => proof.appeared), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => observation.evaluate((proof) => proof.ended), { timeout: 5_000 }).toBe(true);
   const proof = await observation.jsonValue();
   expect(proof).toMatchObject({ moved: true, hitsPile: true, intercepts: false });
   expect(proof.duration).toBeGreaterThanOrEqual(0.6);

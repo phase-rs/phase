@@ -14,12 +14,13 @@ import type { GameState, ObjectId } from "../../adapter/types.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { drawCancelled, presentationCancelEpoch } from "../presentationTail.ts";
 import type { DrawPresentation } from "../presenters/types.ts";
+import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { startLibraryRiffle } from "../../stores/libraryRiffleStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { libraryBack, objectBack } from "../../services/sleeves.ts";
-import { resolvePileSeat } from "../../viewmodel/gameStateView.ts";
+import { isLibraryCardRevealedToViewer, resolvePileSeat } from "../../viewmodel/gameStateView.ts";
 import { visibleAnimationImageSnapshot } from "../../components/animation/ResolvedAnimationImage.tsx";
 import type { AnimationEvent, StepEffect } from "../types.ts";
 import type { Choreography, ChoreographyContext } from "../presenters/types.ts";
@@ -63,7 +64,10 @@ const CHOREOGRAPHIES: Partial<Record<AnimationEvent["type"], Choreography>> = {
     const effectsPace = animationSpeedMultiplier * pacingMultipliers.effects;
     if (effectsPace <= 0) return;
     const state = useAnimationStore.getState().animationNewState ?? useGameStore.getState().gameState;
-    startLibraryRiffle(resolvePileSeat(state, "library", event.data.player_id), 600 * Math.max(1, effectsPace));
+    const seat = resolvePileSeat(state, "library", event.data.player_id);
+    const library = state?.players[seat]?.library;
+    if (!library || library.length < 2 || isLibraryCardRevealedToViewer(state, library[0], getPlayerId())) return;
+    startLibraryRiffle(seat, 600 * Math.max(1, effectsPace));
   },
 };
 
