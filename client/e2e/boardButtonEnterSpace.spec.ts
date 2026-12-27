@@ -155,7 +155,7 @@ const AUTO_PASS_ACTIONS = ["SetAutoPass", "CancelAutoPass"] as const;
 const gameMenuButton = (page: Page) => page.getByRole("button", { name: "Game menu", exact: true });
 const gameMenuSurface = (page: Page) => page.locator(".game-menu-scroll");
 
-test("a Tab-reached board button owns Enter and Space without passing priority", async ({ page }) => {
+test("a Tab-reached board button owns Enter and Space without passing priority", { tag: "@smoke" }, async ({ page }) => {
   await observeEngine(page);
   await openScene(page, "board", 2);
   const menu = gameMenuButton(page);
@@ -242,7 +242,7 @@ test("a mouse-clicked board button is not pressed by Space, Space, Enter", async
   expect({ expanded: await menu.getAttribute("aria-expanded"), surfaces: await surface.count() }).toEqual(afterClick);
 });
 
-test("Space still passes priority after a mouse click opens and closes the button", async ({ page }) => {
+test("Space still passes priority after a mouse click opens and closes the button", { tag: "@smoke" }, async ({ page }) => {
   await observeEngine(page);
   await openScene(page, "board", 2);
   const menu = gameMenuButton(page);

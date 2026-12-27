@@ -1,0 +1,43 @@
+name: Build browser test engines
+description: >
+  Build the wasm-e2e engines once and upload them as `browser-wasm-engines`, for
+  every job of the same run that needs real WASM. Run after checkout.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+      with:
+        target: wasm32-unknown-unknown
+        cache-shared-key: rust-wasm
+        rustflags: ""
+
+    - uses: taiki-e/install-action@9983c65e42da123ff25d1f78505eb6de315aa172 # v2.87.20
+      with:
+        tool: wasm-bindgen-cli@0.2.121
+
+    # build-wasm.sh reads each module's memory section with plain node.
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: 24
+
+    - name: Build both WASM engines
+      shell: bash
+      run: ./scripts/build-wasm.sh wasm-e2e
+
+    - name: Require generated bindings
+      shell: bash
+      run: |
+        test -s client/src/wasm/draft_wasm.js
+        test -s client/src/wasm/draft_wasm_bg.wasm
+        test -s client/src/wasm/engine_wasm.js
+        test -s client/src/wasm/engine_wasm_bg.wasm
+
+    - name: Upload WASM engines
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: browser-wasm-engines
+        # build-wasm.sh writes all of its output here.
+        path: client/src/wasm
+        retention-days: 1
+        if-no-files-found: error
