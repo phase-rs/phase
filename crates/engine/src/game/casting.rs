@@ -9661,8 +9661,9 @@ pub(super) fn apply_pending_next_spell_stack_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }
@@ -33134,8 +33135,9 @@ fn apply_mana_spell_grants(
                 .iter_all()
                 .any(|sd| sd.mode == StaticMode::CantBeCountered)
             {
-                obj.static_definitions
-                    .push(StaticDefinition::new(StaticMode::CantBeCountered));
+                obj.static_definitions.push(
+                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
+                );
             }
         }
     }

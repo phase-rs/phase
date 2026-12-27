@@ -36,7 +36,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, GameState, LayersDirty, ManaChoice, ManaChoicePrompt,
-    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    PayCostKind, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -50,7 +50,7 @@ use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneChangeCommand};
 use engine::types::statics::StaticMode;
 use engine::types::stickers::{AppliedSticker, StickerKind};
-use engine::types::zones::Zone;
+use engine::types::zones::{ExileCostSourceZone, Zone};
 use std::sync::Arc;
 
 const GRIST_ORACLE: &str = "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.\n+1: Create a 1/1 black and green Insect creature token, then mill a card. If an Insect card was milled this way, put a loyalty counter on Grist and repeat this process.\n\u{2212}2: You may sacrifice a creature. When you do, destroy target creature or planeswalker.\n\u{2212}5: Each opponent loses life equal to the number of creature cards in your graveyard.";
@@ -78,7 +78,11 @@ fn cast_prohibition_count(state: &GameState, id: ObjectId) -> usize {
     state.objects[&id]
         .static_definitions
         .iter_unchecked()
-        .filter(|definition| **definition == canonical)
+        .filter(|definition| {
+            let mut normalized = (*definition).clone();
+            normalized.origin = engine::types::ability::DefinitionOrigin::Characteristic;
+            normalized == canonical
+        })
         .count()
 }
 
@@ -1069,6 +1073,83 @@ fn graveyard_ability_sticker_survives_underworld_breach_and_yixlid_jailer() {
     assert_sticker_grants(runner.state(), "after Yixlid Jailer leaves");
 }
 
+/// CR 400.7 + CR 123.5 + CR 123.7 + CR 613.1f: when a graveyard card that
+/// received Underworld Breach's Layer-6 grant moves to the stack, the retained
+/// ability stickers are re-applied after the zone-exit baseline reset and keep
+/// granting their keyword and activated ability on the stack.
+#[test]
+fn graveyard_ability_sticker_survives_remote_layer_six_zone_exit_to_stack() {
+    let db = shared_card_db().expect("zone-exit sticker test requires the CardDB");
+    let mut scenario = main_phase();
+    let breach = scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Blue, ManaType::Colorless, ManaType::Colorless]),
+    );
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &[
+            "Ancestral Hot Dog Minotaur".to_string(),
+            "Playable Delusionary Hydra".to_string(),
+        ],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 10);
+    let printed_abilities = runner.state().objects[&prowler].base_abilities.len();
+    put_sticker_through_resolver(
+        &mut runner,
+        breach,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    put_sticker_through_resolver(
+        &mut runner,
+        breach,
+        prowler,
+        StickerKind::Ability,
+        &pick_looting,
+    );
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&prowler]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied and cached the card"
+    );
+
+    runner
+        .cast(prowler)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
+    let assert_stack_sticker_grants = |state: &GameState, context: &str| {
+        let spell = &state.objects[&prowler];
+        assert_eq!(spell.zone, Zone::Stack, "{context}");
+        assert_eq!(spell.stickers.len(), 2, "{context}");
+        assert!(spell.has_keyword(&Keyword::Flying), "{context}");
+        assert_eq!(
+            spell.abilities.len(),
+            printed_abilities + 1,
+            "{context}: the retained ability sticker's activated ability must survive the zone exit"
+        );
+    };
+    assert_stack_sticker_grants(
+        runner.state(),
+        "immediately after the Graveyard -> Stack move",
+    );
+    flush_layers_full(&mut runner);
+    assert_stack_sticker_grants(runner.state(), "after the stack layer pass");
+}
+
 /// CR 400.7 + CR 123.5 + CR 613.1f: a creature that received Levitation's
 /// battlefield Layer-6 grant and dies with a retained ability sticker does
 /// not become a remote ability recipient; its sticker still grants Flying in
@@ -1374,6 +1455,193 @@ fn cavern_granted_uncounterable_survives_stripped_graveyard_to_stack_move() {
             .expect("resolve Snapcaster Mage");
     }
     assert_eq!(runner.state().objects[&snapcaster].zone, Zone::Battlefield);
+}
+
+/// CR 601.2a + CR 101.2 + CR 106.6 + CR 613.1f: Cavern of Souls' cast-bound
+/// "can't be countered" grant must survive a full layer pass forced while the
+/// announced spell still sits in a Yixlid-Jailer-stripped graveyard, before
+/// the cast finalizes onto the stack. The synthetic creature's "discard your
+/// hand" additional cost is deferred until after mana payment (CR 601.2g-h),
+/// supplying a production pause with the spell still in its origin zone.
+#[test]
+fn cavern_granted_uncounterable_survives_midcast_layer_pass_under_yixlid() {
+    let db = shared_card_db().expect("mid-cast Cavern fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let cavern = scenario.add_real_card(P0, "Cavern of Souls", Zone::Hand, db);
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let outrider = scenario
+        .add_creature_to_graveyard(P0, "Synthetic Outrider", 5, 3)
+        .with_subtypes(vec!["Warrior"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 1,
+        })
+        // CR 601.2g-h: "discard your hand" is deferred until after mana is paid.
+        .from_oracle_text("As an additional cost to cast this spell, discard your hand.")
+        .id();
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&cavern].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: cavern,
+            card_id,
+        })
+        .expect("play Cavern of Souls");
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Cavern must ask for its creature type: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(options.iter().any(|option| option == "Warrior"));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Warrior".to_string(),
+        })
+        .expect("choose Warrior");
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let cavern_action = grouped
+        .get(&cavern)
+        .into_iter()
+        .flatten()
+        .find(|action| matches!(action,
+            GameAction::TapLandForMana { selection, .. }
+                if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Warrior".to_string())]
+                    && selection.mana_type == ManaType::Black
+                    && selection.output == ManaSourceOutput::Concrete(ManaType::Black)))
+        .expect("Cavern's black Warrior-restricted mana operation")
+        .clone();
+    runner.act(cavern_action).expect("tap Cavern for black");
+    add_mana(&mut runner, 0, &[ManaType::Black, ManaType::Colorless]);
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&outrider]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied and cached the card"
+    );
+
+    let card_id = runner.state().objects[&outrider].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: outrider,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the synthetic creature through Underworld Breach");
+    let mut midcast_flushed = false;
+    let mut midcast_flush_needed = false;
+    for _ in 0..12 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                let index = options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Escape)
+                    .expect("Underworld Breach offers escape");
+                GameAction::ChooseCastingVariant { index }
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                ..
+            } => GameAction::SelectCards {
+                cards: fodder.to_vec(),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                choices,
+                count,
+                ..
+            } => {
+                assert_eq!(*count, hand_choices.len());
+                assert!(hand_choices.iter().all(|id| choices.contains(id)));
+                midcast_flush_needed = !midcast_flushed;
+                GameAction::SelectCards {
+                    cards: hand_choices.to_vec(),
+                }
+            }
+            other => panic!("unexpected prompt while casting the synthetic spell: {other:?}"),
+        };
+        if midcast_flush_needed {
+            midcast_flush_needed = false;
+            let object = &runner.state().objects[&outrider];
+            assert_eq!(
+                object.zone,
+                Zone::Graveyard,
+                "the announced spell is still in its origin container"
+            );
+            assert!(object.spell_announcement.is_some());
+            assert_eq!(
+                runner.state().players[0].mana_pool.units().count(),
+                0,
+                "reach guard: Cavern's granted mana was already spent"
+            );
+            assert_eq!(
+                cast_prohibition_count(runner.state(), outrider),
+                1,
+                "reach guard: paying with Cavern installed the cast-bound prohibition"
+            );
+            flush_layers_full(&mut runner);
+            assert_eq!(
+                cast_prohibition_count(runner.state(), outrider),
+                1,
+                "the mid-cast layer pass under Yixlid Jailer must not erase Cavern's prohibition"
+            );
+            midcast_flushed = true;
+        }
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    }
+    assert!(
+        midcast_flushed,
+        "the deferred discard cost must open a pause after mana payment"
+    );
+    let spell = &runner.state().objects[&outrider];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert_eq!(
+        cast_prohibition_count(runner.state(), outrider),
+        1,
+        "Cavern's cast-bound prohibition must reach the stack"
+    );
+    let events = cast_prohibition_counter(&mut runner, outrider, counterspell);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == outrider)),
+        "Counterspell must fail against Cavern's prohibition after the mid-cast pass"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&outrider].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve the synthetic creature");
+    }
+    assert_eq!(runner.state().objects[&outrider].zone, Zone::Battlefield);
 }
 
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the

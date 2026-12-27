@@ -1586,12 +1586,23 @@ fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Z
 /// (Cavern of Souls' mana), as opposed to one its own text prints.
 pub(crate) fn cast_counterprohibition(object: &GameObject) -> Option<StaticDefinition> {
     let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
-    (object
+    let canonical_signature = |definition: &StaticDefinition| {
+        let mut normalized = definition.clone();
+        normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
+        normalized == canonical
+    };
+    let live = object
         .static_definitions
         .iter_all()
-        .any(|definition| *definition == canonical)
-        && !object.base_static_definitions.contains(&canonical))
-    .then_some(canonical)
+        .find(|definition| canonical_signature(definition))?;
+    if object
+        .base_static_definitions
+        .iter()
+        .any(|definition| canonical_signature(definition))
+    {
+        return None;
+    }
+    Some(live.clone())
 }
 
 pub fn apply_resolved_zone_change(

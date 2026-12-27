@@ -2625,17 +2625,30 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             continue;
         };
 
-        let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
-        // actual spell, including its parked resolving carrier, until Stack exit.
-        let cast_prohibition = (zone == Zone::Stack
-            && state.stack.iter().chain(state.resolving_stack_entry.iter()).any(|entry| {
-                entry.id == object_id && entry.source_id == object_id
-                    && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)
-            })
-            && !object.base_static_definitions.contains(&canonical))
-            .then(|| object.static_definitions.iter_all().find(|definition| **definition == canonical).cloned())
-            .flatten();
+        // actual spell, including its parked resolving carrier and an
+        // announced cast still in its origin zone, until Stack exit.
+        let pending_cast = state
+            .pending_cast
+            .as_deref()
+            .is_some_and(|pending| pending.object_id == object_id);
+        let cast_prohibition = if zone == Zone::Stack
+            || (pending_cast && crate::game::casting::is_spell_being_cast(state, object_id))
+        {
+            state
+                .stack
+                .iter()
+                .chain(state.resolving_stack_entry.iter())
+                .any(|entry| {
+                    entry.id == object_id
+                        && entry.source_id == object_id
+                        && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)
+                })
+                .then(|| crate::game::zones::cast_counterprohibition(object))
+                .flatten()
+        } else {
+            None
+        };
         // CR 718.3b + CR 718.4 + CR 601.2a: a saved prototype form is live only
         // for the spell (including one still being cast, which is on the stack)
         // and the permanent it becomes; in every other zone the card has only
@@ -5627,6 +5640,95 @@ mod tests {
             .iter_all()
             .any(|definition| *definition == canonical));
         assert_eq!(state.objects[&ids[1]].name, "Paired source");
+    }
+
+    /// CR 112.1 + CR 601.2a + CR 611.2c: an announced spell still sitting in
+    /// its origin graveyard keeps Cavern's cast-bound prohibition across a
+    /// card-database rehydration, while the same rehydration drops it once no
+    /// pending cast owns the object.
+    #[test]
+    fn cast_prohibition_restore_pending_origin_zone_spell_keeps_cast_bound_prohibition() {
+        let face = test_face(
+            "Pending source",
+            "pending-source",
+            vec![CoreType::Creature],
+            ManaCost::default(),
+        );
+        let db =
+            CardDatabase::from_json_str(&serde_json::json!({ "pending source": face }).to_string())
+                .unwrap();
+        let mut state = GameState::new_two_player(42);
+        let id = create_object_from_card_face(
+            &mut state,
+            db.get_face_by_name("Pending source").unwrap(),
+            PlayerId(0),
+        );
+        let announcement = state.mint_spell_announcement();
+        super::super::zones::remove_from_zone(&mut state, id, Zone::Library, PlayerId(0));
+        let card_id = state.objects[&id].card_id;
+        {
+            let object = state.objects.get_mut(&id).unwrap();
+            object.zone = Zone::Graveyard;
+            object.name = "stale display".to_string();
+            object.spell_announcement = Some(announcement);
+            object
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed());
+        }
+        state.players[0].graveyard.push_back(id);
+        state.stack.push_back(crate::types::game_state::StackEntry {
+            id,
+            source_id: id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                casting_variant: crate::types::game_state::CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        state.pending_cast = Some(Box::new(crate::types::game_state::PendingCast::new(
+            id,
+            card_id,
+            ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0)),
+            ManaCost::NoCost,
+        )));
+
+        let assert_cast_prohibition_count = |state: &GameState, expected: usize| {
+            let object = &state.objects[&id];
+            let prohibitions: Vec<_> = object
+                .static_definitions
+                .iter_all()
+                .filter(|definition| definition.mode == StaticMode::CantBeCountered)
+                .collect();
+            assert_eq!(prohibitions.len(), expected);
+            assert!(prohibitions
+                .iter()
+                .all(|definition| definition.is_resolution_installed()));
+            assert!(!object
+                .base_static_definitions
+                .iter()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered));
+        };
+
+        for _ in 0..2 {
+            rehydrate_game_from_card_db_with_finalization(
+                &mut state,
+                &db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            assert_eq!(state.objects[&id].name, "Pending source");
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert_cast_prohibition_count(&state, 1);
+        }
+
+        state.pending_cast = None;
+        rehydrate_game_from_card_db_with_finalization(
+            &mut state,
+            &db,
+            CardDbRehydrationFinalization::Defer,
+        );
+        assert_cast_prohibition_count(&state, 0);
     }
 
     fn test_class_face(name: &str, oracle_id: &str) -> CardFace {

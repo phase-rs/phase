@@ -42570,7 +42570,7 @@ mod declared_zone_self_static_tests {
             object.stickers.push(AppliedSticker::Ability {
                 locator: StickerLocator {
                     sheet: "Ancestral Hot Dog Minotaur".into(),
-                    index: 12,
+                    index: 7,
                 },
                 ticket_cost: 3,
                 text: "Flying".into(),
@@ -42579,7 +42579,7 @@ mod declared_zone_self_static_tests {
             object.stickers.push(AppliedSticker::Ability {
                 locator: StickerLocator {
                     sheet: "Playable Delusionary Hydra".into(),
-                    index: 9,
+                    index: 6,
                 },
                 ticket_cost: 2,
                 text: "{T}: Draw a card, then discard a card.".into(),
@@ -42675,7 +42675,7 @@ mod declared_zone_self_static_tests {
             .push(AppliedSticker::Ability {
                 locator: StickerLocator {
                     sheet: "Ancestral Hot Dog Minotaur".into(),
-                    index: 12,
+                    index: 7,
                 },
                 ticket_cost: 3,
                 text: "Flying".into(),
