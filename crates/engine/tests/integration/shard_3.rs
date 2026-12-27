@@ -194,6 +194,7 @@ mod eternal_wanderer_sacrifice_choice_7153;
 mod etrata_silencer_hit_counter_loss;
 mod eureka_moment_draw_trigger_strands_optional_frame;
 mod evelyn_regression;
+mod event_batch_pick;
 mod event_controller_last_known;
 mod event_deadline_duration;
 mod event_referent_identity;

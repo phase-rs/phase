@@ -8866,7 +8866,7 @@ fn try_parse_two_targets(rest: &str, ctx: &mut ParseContext) -> Option<ChooseImp
     })
 }
 
-pub(super) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
+pub(crate) fn parse_counted_group_anaphor(input: &str) -> OracleResult<'_, u32> {
     terminated(
         nom_primitives::parse_number,
         alt((tag(" of them"), tag(" of those"))),
