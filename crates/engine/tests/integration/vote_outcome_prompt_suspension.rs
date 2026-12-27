@@ -40,7 +40,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::left_the_game;
+use crate::support::{is_in_no_zone, left_the_game};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -789,11 +789,12 @@ fn sail_into_the_west_its_conceding_caster_leaves_the_embark_to_the_others() {
 
     concede(&mut runner, P1);
     assert!(
-        left_the_game(runner.state(), sail),
+        is_in_no_zone(runner.state(), sail),
         "CR 800.4a: Sail left the game with its owner"
     );
     assert_embark_prompt(&runner, P2);
     answer_embark(&mut runner, P2, true);
+    assert!(left_the_game(runner.state(), sail));
 
     assert_eq!(hand(&runner, P2).len(), 7, "P2 drew seven");
     assert_eq!(hand(&runner, P0), before_p0, "P0 kept its hand");

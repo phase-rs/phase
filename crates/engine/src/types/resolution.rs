@@ -5747,6 +5747,17 @@ impl ResolutionStack {
         self.frames.iter()
     }
 
+    /// The repeat loop at `index` of [`Self::iter`], if that frame is one.
+    pub(crate) fn repeat_for_at_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut PendingRepeatIteration> {
+        match self.frames.iter_mut().nth(index) {
+            Some(ResolutionFrame::RepeatFor(frame)) => Some(frame),
+            _ => None,
+        }
+    }
+
     /// Held deliveries in enclosing-to-nested order. A paused member's
     /// delivery_events is a view of the batch, not another occurrence.
     pub(super) fn uncollected_delivery_batches_mut(

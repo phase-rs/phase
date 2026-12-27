@@ -39,9 +39,9 @@ use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog, AUTO_PASS_EXPIRY_FORMAT_VERSION,
     CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
-    EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    DEPARTED_CARD_COPY_FORMAT_VERSION, EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION,
+    EXILE_CARD_COPY_FORMAT_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
+    FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
@@ -55,7 +55,9 @@ use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
-use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
+use super::effects::cast_copy_of_card::{
+    copy_cards_of_leaving_players, departed_player_had_card_to_copy,
+};
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
@@ -455,6 +457,8 @@ impl ReplayPlayer {
                 .filter(|_| divides_among_cast_targets(&state))
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
+            let copied_cards_leave =
+                concedes_with_copied_cards(self.log.format_version, &state, &recorded.action);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -495,6 +499,7 @@ impl ReplayPlayer {
                 &state,
                 recorded.seq,
             )?;
+            reject_pre_departure_copies(copied_cards_leave, &state, recorded.seq)?;
             if let Some(rerun) = targetless_rerun {
                 rerun.reject_changed_step(&state, recorded.seq, |before| {
                     Some(apply_recorded(before, recorded).ok()?.events)
@@ -733,6 +738,41 @@ fn reject_pre_departed_card_copies(
                 "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: a \
                  player left the game with copies of cards still to cast, and the engine that \
                  recorded it went on with that instruction (CR 800.4a)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 800.4a: whether a recording made before `DEPARTED_CARD_COPY_FORMAT_VERSION` has a player
+/// concede whose card another player may still cast copies of.
+fn concedes_with_copied_cards(
+    format_version: Option<u32>,
+    state: &GameState,
+    action: &GameAction,
+) -> bool {
+    let GameAction::Concede { player_id } = action else {
+        return false;
+    };
+    let leaving = living_loss_departure_seats(state, *player_id).collect();
+    format_version.is_some_and(|version| version < DEPARTED_CARD_COPY_FORMAT_VERSION)
+        && copy_cards_of_leaving_players(&mut state.clone(), &leaving)
+}
+
+/// CR 707.12: formats before `DEPARTED_CARD_COPY_FORMAT_VERSION` made those copies later, one at
+/// a time. The concession is refused unless it ends the game.
+fn reject_pre_departure_copies(
+    copied_cards_leave: bool,
+    after: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if copied_cards_leave && after.game_end.is_none() {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {DEPARTED_CARD_COPY_FORMAT_VERSION}: a \
+                 player left the game with a card that another player was casting copies of, and \
+                 the engine that recorded it made those copies later (CR 707.12)"
             ),
         });
     }

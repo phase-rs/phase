@@ -79,7 +79,7 @@ use super::mana::{
 use super::match_config::{MatchConfig, MatchForfeitResult, MatchPhase, MatchScore};
 use super::object_map::ObjectMap;
 use super::phase::{Phase, PhaseStop, PhaseStopScope, TurnDirection, TurnSegment};
-use super::player::{Player, PlayerCounterKind, PlayerId};
+use super::player::{DepartedObject, Player, PlayerCounterKind, PlayerId};
 use super::proposed_event::{
     AppliedReplacementKey, CopyTokenSpec, CounterCause, ProposedEvent, ReplacementId, TokenBatch,
     TokenBlockingChoice, TokenSpec,
@@ -17419,8 +17419,22 @@ impl GameState {
     pub(crate) fn departed_object_owner(&self, id: ObjectId) -> Option<PlayerId> {
         self.players
             .iter()
-            .find(|player| player.departed_objects.contains(&id))
+            .find(|player| {
+                player
+                    .departed_objects
+                    .iter()
+                    .any(|departed| departed.object().id == id)
+            })
             .map(|player| player.id)
+    }
+
+    /// CR 800.4a: the object `id` as it was when it left the game with its owner, if it did.
+    pub(crate) fn departed_object(&self, id: ObjectId) -> Option<&GameObject> {
+        self.players
+            .iter()
+            .flat_map(|player| &player.departed_objects)
+            .map(DepartedObject::object)
+            .find(|object| object.id == id)
     }
 
     /// CR 800.4a: Whether the object `id` left the game with its owner this turn.

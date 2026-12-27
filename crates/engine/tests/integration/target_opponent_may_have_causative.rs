@@ -52,7 +52,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::{left_the_game, shared_card_db};
+use crate::support::{is_in_no_zone, left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -1841,7 +1841,7 @@ fn sacrifice_picker_concession(
     assert!(state.game_end.is_none(), "P0 and P1 are still in the game");
     for id in departing_objects {
         // CR 800.4a: these leave the game with their owner, not by sacrifice.
-        assert!(left_the_game(state, *id));
+        assert!(is_in_no_zone(state, *id));
     }
     assert!(!result.events.iter().any(|event| matches!(
         event, GameEvent::PermanentSacrificed { object_id, .. } if candidates.contains(object_id)

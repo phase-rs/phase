@@ -272,6 +272,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         "skips what object_content_eq skips",
     ),
     (
+        "DepartedObject",
+        PositionRead::Fieldwise,
+        "compares the occurrence of a record that never changes",
+    ),
+    (
         "TriggerSourceContext",
         PositionRead::Fieldwise,
         "skips nothing; printing and subject_scope only under the scope",

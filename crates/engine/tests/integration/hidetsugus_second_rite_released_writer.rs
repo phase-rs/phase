@@ -40,8 +40,9 @@ use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
-    ReplayLog, REPLAY_FORMAT_VERSION, RESOLUTION_LOSS_TIMING_FORMAT_VERSION,
-    STORED_FACE_CLEANUP_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    ReplayLog, DEPARTED_CARD_COPY_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    RESOLUTION_LOSS_TIMING_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use engine::types::zones::Zone;
 
@@ -943,6 +944,71 @@ fn leaving_with_a_repeated_copy_to_cast_is_refused_at_the_concession() {
         let cards = vec![shock];
         actions.push((P0, GameAction::SelectCards { cards }));
         assert_concession_is_refused_unless_it_ends_the_game(player_count, runner.state(), actions);
+    }
+}
+
+/// CR 707.12 + CR 800.4a: P0 casts Flawless Forgery on P1's Shock ("Copy that card. You may cast the
+/// copy"), and P1 leaves while P0 is asked. The copy is now made at the departure. An older
+/// recording is refused there, even if P0 declined: it gave later objects other ids. When P2
+/// leaves instead, or the departure ends the game, both formats replay.
+#[test]
+fn a_copied_cards_owner_leaving_is_refused_at_the_concession() {
+    let db = shared_card_db().expect("the integration card database");
+    for (player_count, leaver, refused) in [(3, P1, true), (3, PlayerId(2), false), (2, P1, false)]
+    {
+        let mut scenario = GameScenario::new_n_player(player_count, 5);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..5 {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let shock = scenario.add_real_card(P1, "Shock", Zone::Graveyard, db);
+        let forgery = scenario.add_real_card(P0, "Flawless Forgery", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(forgery).target_object(shock).commit();
+
+        let concession = u32::from(player_count);
+        let replay = |version| {
+            let (released, _) = released(CAST);
+            let mut log = ReplayLog::new(released.header);
+            log.format_version = Some(version);
+            for seat in 0..player_count {
+                log.push_action(PlayerId(seat), PASS);
+            }
+            log.push_action(leaver, GameAction::Concede { player_id: leaver });
+            ReplayPlayer::from_test_checkpoint(log, runner.state().clone())
+        };
+        let mut current = replay(REPLAY_FORMAT_VERSION);
+        assert!(
+            matches!(
+                current
+                    .seek(concession)
+                    .expect("the prefix replays")
+                    .waiting_for,
+                WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+            ),
+            "reach: P0 is asked whether to cast the copy"
+        );
+        current
+            .seek(concession + 1)
+            .expect("the current format replays");
+
+        let mut older = replay(DEPARTED_CARD_COPY_FORMAT_VERSION - 1);
+        let replayed = older.seek(concession + 1).map(|_| ());
+        if refused {
+            assert!(
+                matches!(
+                    &replayed,
+                    Err(ReplayError::Desync { index, message })
+                        if *index == concession
+                            && message.contains(&format!(
+                                "version {DEPARTED_CARD_COPY_FORMAT_VERSION}"
+                            ))
+                ),
+                "{replayed:?}"
+            );
+        } else {
+            replayed.expect("both formats replay");
+        }
     }
 }
 

@@ -80,7 +80,7 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
-use crate::support::left_the_game;
+use crate::support::{is_in_no_zone, left_the_game};
 
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 
@@ -812,7 +812,7 @@ fn a_paused_spell_whose_owner_leaves_still_finishes_for_its_controller() {
 
     let mut events = concede(&mut runner, P0);
     assert!(
-        left_the_game(runner.state(), looting),
+        is_in_no_zone(runner.state(), looting),
         "CR 800.4a: the spell leaves the game with its departing owner"
     );
     assert!(
@@ -1836,7 +1836,7 @@ fn a_spell_whose_controller_leaves_while_another_player_answers_is_reported_reso
         runner.state().waiting_for
     );
     assert!(
-        left_the_game(runner.state(), edict),
+        is_in_no_zone(runner.state(), edict),
         "reach guard: CR 800.4a: the Edict left the game with its departing controller"
     );
 

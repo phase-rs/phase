@@ -23,7 +23,7 @@ use engine::types::player::PlayerId;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 
-use crate::support::{left_the_game, shared_card_db};
+use crate::support::{is_in_no_zone, left_the_game, shared_card_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -818,7 +818,7 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes");
-    assert!(left_the_game(runner.state(), mercy));
+    assert!(is_in_no_zone(runner.state(), mercy));
     assert_eq!(zone(&runner, borrowed), Zone::Exile);
 
     // CR 608.2m + CR 800.4g + CR 800.4h: the started resolution finishes. The
@@ -835,6 +835,7 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
         assert!(answered <= 8, "the table choices did not finish");
     }
     assert!(answered > 0, "the owed table choices are answered");
+    assert!(left_the_game(runner.state(), mercy));
     drive_trigger_prompts(&mut runner);
     assert_eq!(
         triggers_from(&runner, watcher),

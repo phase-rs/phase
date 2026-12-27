@@ -46,7 +46,7 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
-use crate::support::left_the_game;
+use crate::support::{is_in_no_zone, left_the_game};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -496,7 +496,7 @@ fn the_spells_controller_leaving_at_their_own_prompt_continues_for_the_others() 
         (P1, set(&[board.c1a, board.c1b])),
         "CR 608.2m: P1 still chooses for the departed controller's spell"
     );
-    assert!(left_the_game(board.runner.state(), board.blood));
+    assert!(is_in_no_zone(board.runner.state(), board.blood));
 
     events.extend(choose(&mut board.runner, &[board.c1a]));
     assert_eq!(

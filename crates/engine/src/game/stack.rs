@@ -84,7 +84,33 @@ pub(super) fn begin_resolving_stack_entry(
         .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
     state.resolving_stack_entry = Some(entry);
     state.resolving_trigger_firing = firing;
+    read_departed_objects_while_resolving(state);
     Ok(())
+}
+
+/// The spell being resolved, or the ability being resolved and its source.
+fn objects_of_the_resolution_under_way(state: &GameState) -> Vec<ObjectId> {
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .map(|entry| vec![entry.id, entry.source_id])
+        .unwrap_or_default()
+}
+
+/// CR 608.2m + CR 113.7a: a spell whose card left the game with its owner (CR 800.4a) is resolved
+/// to its end, and so is an ability whose source did. Its instructions read that object and
+/// record choices on it ("choose a card type", "the color of your choice"). So its last record is
+/// in `state.objects` from here until [`finish_resolving_stack_entry`]. It is in no zone, and no
+/// instruction can move it (`zone_pipeline::zone_move_is_primitive_noop`).
+pub(super) fn read_departed_objects_while_resolving(state: &mut GameState) {
+    for id in objects_of_the_resolution_under_way(state) {
+        if state.objects.contains_key(&id) {
+            continue;
+        }
+        if let Some(object) = state.departed_object(id).cloned() {
+            state.objects.insert(id, object);
+        }
+    }
 }
 
 /// Settles the active resolution carrier after its owning resolution completes.
@@ -96,6 +122,11 @@ pub(super) fn finish_resolving_stack_entry(
     state: &mut GameState,
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
+    for id in objects_of_the_resolution_under_way(state) {
+        if state.departed_object_owner(id).is_some() {
+            state.objects.remove(&id);
+        }
+    }
     let entry = state.resolving_stack_entry.take();
     state.arranged_libraries_this_resolution = Default::default();
     if entry.is_some() {

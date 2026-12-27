@@ -1152,6 +1152,11 @@ pub(crate) fn eliminate_players(
     let mut looked_back_observers = (!leaving_set.is_empty())
         .then(|| super::triggers::ImmediatelyBeforeObservers::latch(state));
 
+    if object_departure == ObjectDeparture::LeaveTheGame && !leaving_set.is_empty() {
+        // CR 800.4a: the leavers' cards go, but not what other players copy from them.
+        super::effects::cast_copy_of_card::copy_cards_of_leaving_players(state, &leaving_set);
+    }
+
     for &(player, _) in &leaving {
         leave_nodes.push((
             player,
@@ -1745,6 +1750,23 @@ pub(crate) fn eliminate_players(
                     debug_assert!(
                         false,
                         "zone choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
+        // CR 118.3 + CR 800.4a: an open choice of what to sacrifice or return for an unless
+        // cost loses the permanents that left with their owner.
+        let unless_selection =
+            match super::engine_payment_choices::settle_unless_selection_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "unless selection was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "unless selection was not reconciled after a departure: {error}"
                     );
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
@@ -2373,6 +2395,7 @@ pub(crate) fn eliminate_players(
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
+                unless_selection,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
@@ -3569,7 +3592,9 @@ fn stays_hidden_when_leaving_game(object: &GameObject) -> bool {
 /// exile, but outside the game is not a zone (CR 400.11), so the object is then removed from
 /// the game's zones and from `state.objects` by [`remove_departed_objects_from_game`].
 /// Its event records and last-known information still describe it. It is absent from queries
-/// over the game's zones (CR 400.11).
+/// over the game's zones (CR 400.11). The leaver's `departed_objects` keep its last record, which
+/// is read only while a spell or ability of it is being resolved
+/// ([`super::stack::read_departed_objects_while_resolving`]).
 ///
 /// `audiences` names the seats that knew each hidden card before the departure
 /// ([`super::visibility::departing_card_audiences`]). A hidden card whose departure does not
@@ -3753,6 +3778,7 @@ fn remove_departed_objects_from_game(state: &mut GameState, player: PlayerId) {
         super::zones::remove_from_zone(state, id, Zone::Stack, player);
         super::zones::cease_object(state, id, zone, player);
     }
+    super::stack::read_departed_objects_while_resolving(state);
 }
 
 /// CR 708.4: whether the object is a spell that was cast face down. Its stack entry says so from

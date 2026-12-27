@@ -1044,10 +1044,12 @@ fn no_viewer_is_sent_the_lists_of_departed_cards() {
         Some(1),
         "reach: the save marks Shivan Dragon"
     );
+    let taken_along = &save["state"]["players"][usize::from(P1.0)][DEPARTED_OBJECT_LIST];
+    assert_eq!(taken_along.as_array().map(Vec::len), Some(1));
     assert_eq!(
-        save["state"]["players"][usize::from(P1.0)][DEPARTED_OBJECT_LIST],
-        serde_json::json!([dragon]),
-        "reach: the save lists what P1 took along"
+        taken_along[0]["id"],
+        serde_json::json!(dragon),
+        "reach: the save keeps what P1 took along"
     );
     let restored = serde_json::from_value::<PersistedGameState>(save)
         .expect("the save parses")

@@ -22640,7 +22640,7 @@ pub(crate) fn publish_fresh_tracked_set(
 
 /// Allocates a set strictly greater than every earlier one and publishes
 /// `members`, with `stamps` when given, as its row in one rewrite.
-fn publish_new_tracked_set(
+pub(super) fn publish_new_tracked_set(
     state: &mut GameState,
     members: Vec<ObjectId>,
     stamps: Option<Vec<MemberStamp>>,

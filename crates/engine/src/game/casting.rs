@@ -12119,9 +12119,12 @@ fn prepare_spell_cast_announced_inner(
     announcement: Option<&crate::types::game_state::AnnouncedGraveyardPermission>,
     election: InstanceElection<'_>,
 ) -> Result<PreparedSpellCast, EngineError> {
+    // CR 400.11: a spell that left the game with its owner while it was being resolved is only a
+    // record (`stack::read_departed_objects_while_resolving`). It can't be cast again.
     let obj = state
         .objects
         .get(&object_id)
+        .filter(|_| state.departed_object_owner(object_id).is_none())
         .ok_or_else(|| EngineError::InvalidAction("Object not found".to_string()))?;
     // CR 702.102b + CR 202.3d: Pre-payment fused discriminator. Invariant: a fused
     // split cast is reachable at this seam ONLY through an explicit

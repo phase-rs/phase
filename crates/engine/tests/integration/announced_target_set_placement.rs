@@ -48,7 +48,7 @@ use engine::types::player::PlayerId;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
 
-use crate::support::left_the_game;
+use crate::support::{is_in_no_zone, left_the_game};
 
 const CONJURERS_BAUBLE_ORACLE: &str = "{T}, Sacrifice this artifact: Put up to one target card \
      from your graveyard on the bottom of your library. Draw a card.";
@@ -2842,7 +2842,7 @@ fn misinformation_controller_concession_has_the_next_player_elect_the_arranger()
     // CR 800.4g + CR 800.4h — P1 elects the player who arranges them.
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
     assert!(
-        left_the_game(runner.state(), misinformation),
+        is_in_no_zone(runner.state(), misinformation),
         "CR 800.4a: P0's spell leaves the game with P0"
     );
     for card in cards {
@@ -3275,7 +3275,7 @@ fn misinformation_cast_from_its_owners_exile_is_reelected_by_its_departed_caster
         .act(GameAction::Concede { player_id: P2 })
         .expect("P2 concedes");
     assert!(runner.state().players[P2.0 as usize].is_eliminated);
-    assert!(left_the_game(runner.state(), misinformation));
+    assert!(is_in_no_zone(runner.state(), misinformation));
     assert_eq!(
         runner.state().lki_cache[&misinformation].controller,
         P2,
@@ -3731,7 +3731,7 @@ fn commandeered_misinformation_departed_nominee_is_reelected_by_the_last_known_c
         .expect("P0 concedes");
     assert!(runner.state().players[P0.0 as usize].is_eliminated);
     assert!(
-        left_the_game(runner.state(), misinformation),
+        is_in_no_zone(runner.state(), misinformation),
         "CR 800.4a: P0's spell leaves the game with P0"
     );
     for card in cards {
