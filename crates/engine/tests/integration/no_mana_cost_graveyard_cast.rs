@@ -29,6 +29,8 @@ const LOTUS: &str = "Black Lotus";
 const DIVINATION: &str = "Divination";
 const ASMOR: &str = "Asmoranomardicadaistinaculdacar";
 const LURRUS: &str = "Lurrus of the Dream-Den";
+const KENTARO: &str = "Kentaro, the Smiling Cat";
+const DRACOGENESIS: &str = "Dracogenesis";
 
 /// P0's precombat main phase with the named real cards added, each player with
 /// a five-card library below them, and no mana in the pools.
@@ -402,23 +404,28 @@ fn as_foretold_replaces_no_unpayable_alternative_cost() {
 }
 
 /// CR 202.3a + CR 118.6a: Kentaro lets {X} be paid for a Samurai spell, where X is
-/// its mana value: 0 for a card with no mana cost. Only Maskwood Nexus makes this
-/// one a Samurai.
+/// its mana value: 0 for a card with no mana cost. Dracogenesis casts Dragon spells for
+/// free. Only Maskwood Nexus makes this one a Samurai and a Dragon.
 #[test]
-fn kentaro_keeps_the_graveyard_cast_of_a_samurai() {
-    for samurai in [true, false] {
-        let other = if samurai {
+fn a_cost_for_one_creature_type_keeps_the_graveyard_cast_of_that_type() {
+    for (source, matches) in [
+        (KENTARO, true),
+        (KENTARO, false),
+        (DRACOGENESIS, true),
+        (DRACOGENESIS, false),
+    ] {
+        let other = if matches {
             "Maskwood Nexus"
         } else {
             "Ornithopter"
         };
         let (mut r, ids) = board(&[
-            (P0, "Lurrus of the Dream-Den", Zone::Battlefield),
-            (P0, "Kentaro, the Smiling Cat", Zone::Battlefield),
+            (P0, LURRUS, Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
             (P0, other, Zone::Battlefield),
             (P0, ASMOR, Zone::Graveyard),
         ]);
-        if samurai {
+        if matches {
             assert_castable(&mut r, ids[3]);
             settle(&mut r, None);
             assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
@@ -429,35 +436,41 @@ fn kentaro_keeps_the_graveyard_cast_of_a_samurai() {
 }
 
 /// CR 601.2a + CR 112.2: the player who casts another player's card controls the
-/// spell, so that player's Maskwood Nexus makes it a Samurai spell. In the graveyard
-/// the card is none.
+/// spell, so that player's Maskwood Nexus makes it a Samurai and a Dragon spell. In the
+/// graveyard the card is neither.
 #[test]
-fn kentaro_keeps_the_cast_from_an_opponents_graveyard() {
-    for samurai in [true, false] {
-        let other = if samurai {
+fn a_cost_for_one_creature_type_keeps_the_cast_from_an_opponents_graveyard() {
+    for (source, matches) in [
+        (KENTARO, true),
+        (KENTARO, false),
+        (DRACOGENESIS, true),
+        (DRACOGENESIS, false),
+    ] {
+        let other = if matches {
             "Maskwood Nexus"
         } else {
             "Ornithopter"
         };
         let (mut r, ids) = board(&[
-            (P0, "Kentaro, the Smiling Cat", Zone::Battlefield),
+            (P0, "Grizzly Bears", Zone::Battlefield),
             (P0, "Whispersteel Dagger", Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
             (P0, other, Zone::Battlefield),
             (P1, ASMOR, Zone::Graveyard),
             (P1, "Grizzly Bears", Zone::Graveyard),
         ]);
-        let [kentaro, dagger, _, asmor, bears] = ids[..] else {
+        let [attacker, dagger, _, _, asmor, bears] = ids[..] else {
             unreachable!()
         };
         fund(&mut r, "CCC");
-        r.activate(dagger, 0).target_object(kentaro).resolve();
-        attack(&mut r, kentaro, asmor);
-        assert_eq!(r.state().players[1].life, 16, "Kentaro and the Dagger hit");
+        r.activate(dagger, 0).target_object(attacker).resolve();
+        attack(&mut r, attacker, asmor);
+        assert_eq!(r.state().players[1].life, 16, "the Dagger's bearer hits");
         let subtypes = &r.state().objects[&asmor].card_types.subtypes;
-        assert!(!subtypes.iter().any(|subtype| subtype == "Samurai"));
+        assert_eq!(subtypes, &["Human", "Wizard"]);
         fund(&mut r, "CC");
         assert_control(&r, bears);
-        if samurai {
+        if matches {
             assert_castable(&mut r, asmor);
             settle(&mut r, None);
             let object = &r.state().objects[&asmor];
@@ -467,6 +480,40 @@ fn kentaro_keeps_the_cast_from_an_opponents_graveyard() {
             assert_refused(&mut r, asmor);
         }
     }
+}
+
+/// CR 118.6: Chandra's emblem lets one spell be cast for free "Once during each of your
+/// turns", so after that the missing mana cost is unpayable again.
+#[test]
+fn chandras_emblem_used_this_turn_changes_nothing() {
+    let (mut r, ids) = board(&[
+        (P0, LURRUS, Zone::Battlefield),
+        (P0, "Chandra, Pride of Avishkar", Zone::Battlefield),
+        (P0, BLOOM, Zone::Graveyard),
+        (P0, "Grizzly Bears", Zone::Hand),
+    ]);
+    let [_, chandra, bloom, bears] = ids[..] else {
+        unreachable!()
+    };
+    let object = r.state_mut().objects.get_mut(&chandra).expect("Chandra");
+    object.set_loyalty(Some(7));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 7);
+    assert_refused(&mut r, bloom);
+    r.activate(chandra, 3).resolve();
+    assert_eq!(r.state().objects[&chandra].zone, Zone::Graveyard);
+    assert_control(&r, bloom);
+    let mut actions = legal_actions(r.state()).into_iter();
+    let free = actions
+        .find(|action| {
+            matches!(action, GameAction::CastSpellForFree { object_id, .. } if *object_id == bears)
+        })
+        .expect("the emblem casts Grizzly Bears");
+    r.act(free).expect("Grizzly Bears is cast");
+    settle(&mut r, None);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+    assert_refused(&mut r, bloom);
 }
 
 /// CR 118.6a: an alternative cost for a cast from the hand, or for another player's cast,
@@ -502,33 +549,34 @@ fn an_alternative_cost_for_another_cast_opens_no_graveyard_cast() {
 }
 
 /// CR 118.6a: Chainer's "You may cast a creature spell from your graveyard this turn" casts
-/// Asmoranomardicadaistinaculdacar for its own {B/R}, with the card discarded to Chainer.
-/// Nothing casts it without that mana, or for {B/R} with nothing discarded.
+/// Asmoranomardicadaistinaculdacar, the card discarded to Chainer, for its own {B/R}. Nothing
+/// casts it without that mana, or for {B/R} with nothing discarded.
 #[test]
 fn chainer_casts_asmoranomardicadaistinaculdacar_for_its_own_cost() {
     let (mut r, ids) = board(&[
         (P0, "Chainer, Nightmare Adept", Zone::Battlefield),
+        (P0, ASMOR, Zone::Hand),
         (P0, "Ornithopter", Zone::Hand),
-        (P0, ASMOR, Zone::Graveyard),
     ]);
-    fund(&mut r, "G");
+    let [chainer, asmor, _] = ids[..] else {
+        unreachable!()
+    };
     r.act(GameAction::ActivateAbility {
-        source_id: ids[0],
+        source_id: chainer,
         ability_index: 0,
         payment_mode: Default::default(),
     })
     .expect("Chainer is activated");
-    if matches!(r.state().waiting_for, WaitingFor::PayCost { .. }) {
-        pay_with(&mut r, ids[1]);
-    }
+    pay_with(&mut r, asmor);
     settle(&mut r, None);
-    assert_eq!(r.state().objects[&ids[1]].zone, Zone::Graveyard);
-    assert_refused(&mut r, ids[2]);
-    fund(&mut r, "R");
-    assert_castable(&mut r, ids[2]);
+    assert_refused(&mut r, asmor);
+    fund(&mut r, "G");
+    assert_refused(&mut r, asmor);
+    fund(&mut r, "BB");
+    assert_castable(&mut r, asmor);
     settle(&mut r, None);
-    assert_eq!(r.state().objects[&ids[2]].zone, Zone::Battlefield);
-    assert_eq!(pool(&r), 1, "{{B/R}} is paid");
+    assert_eq!(r.state().objects[&asmor].zone, Zone::Battlefield);
+    assert_eq!(pool(&r), 2, "exactly {{B/R}} is paid");
 
     let (mut r, ids) = board(&[
         (P0, LURRUS, Zone::Battlefield),
@@ -538,17 +586,20 @@ fn chainer_casts_asmoranomardicadaistinaculdacar_for_its_own_cost() {
     assert_refused(&mut r, ids[1]);
 }
 
-/// CR 118.6a + CR 601.2f: Jodah's {W}{U}{B}{R}{G} casts a card with no mana cost from the
-/// graveyard, and Morophon, with Human chosen, reduces it to {0}.
+/// CR 118.6a + CR 601.2f: the {W}{U}{B}{R}{G} of Jodah or Fist of Suns casts a card with no
+/// mana cost from the graveyard, and Morophon, with Human chosen, reduces it to {0}.
 #[test]
-fn jodahs_cost_is_paid_and_reduced_by_morophon() {
-    for morophon in [true, false] {
+fn a_five_color_cost_is_paid_and_reduced_by_morophon() {
+    const JODAH: &str = "Jodah, Archmage Eternal";
+    const FIST: &str = "Fist of Suns";
+    for (source, morophon) in [(JODAH, true), (JODAH, false), (FIST, true), (FIST, false)] {
         let (mut r, ids) = board(&[
             (P0, LURRUS, Zone::Battlefield),
-            (P0, "Jodah, Archmage Eternal", Zone::Battlefield),
+            (P0, source, Zone::Battlefield),
             (P0, "Morophon, the Boundless", Zone::Hand),
             (P0, ASMOR, Zone::Graveyard),
         ]);
+        assert_refused(&mut r, ids[3]);
         if morophon {
             fund(&mut r, "CCCCCCC");
             cast(&mut r, ids[2]).expect("Morophon is cast");
@@ -577,15 +628,24 @@ fn jodahs_cost_is_paid_and_reduced_by_morophon() {
 /// the spell an enchantment.
 #[test]
 fn demon_of_fates_design_casts_lotus_bloom_for_no_life() {
-    for arcade in [true, false] {
+    for (permission, arcade) in [
+        (LURRUS, true),
+        (LURRUS, false),
+        ("Yawgmoth's Will", true),
+        ("Yawgmoth's Will", false),
+    ] {
+        let will = permission != LURRUS;
+        let zone = if will { Zone::Hand } else { Zone::Battlefield };
         let (mut r, ids) = board(&[
-            (P0, "Yawgmoth's Will", Zone::Hand),
+            (P0, permission, zone),
             (P0, "Demon of Fate's Design", Zone::Battlefield),
             (P0, "Secret Arcade", Zone::Hand),
             (P0, BLOOM, Zone::Graveyard),
             (P0, BLOOM, Zone::Graveyard),
         ]);
-        open_the_graveyard(&mut r, ids[0]);
+        if will {
+            open_the_graveyard(&mut r, ids[0]);
+        }
         if arcade {
             fund(&mut r, "WCCCC");
             cast(&mut r, ids[2]).expect("Secret Arcade is cast");
@@ -593,6 +653,7 @@ fn demon_of_fates_design_casts_lotus_bloom_for_no_life() {
                 .expect("Secret Arcade's half is chosen");
             choose_cost(&mut r, 2, 1);
             settle(&mut r, None);
+            assert_eq!(pool(&r), 0, "Secret Arcade is cast for mana");
             assert_castable(&mut r, ids[3]);
             settle(&mut r, None);
             assert_eq!(r.state().objects[&ids[3]].zone, Zone::Battlefield);
@@ -600,6 +661,7 @@ fn demon_of_fates_design_casts_lotus_bloom_for_no_life() {
         } else {
             assert_refused(&mut r, ids[3]);
         }
+        // Yawgmoth's Will would allow a second cast; the Demon doesn't pay for it.
         assert_refused(&mut r, ids[4]);
     }
 }
@@ -962,7 +1024,8 @@ fn filigree_racer_does_not_jump_start_a_card_with_no_mana_cost() {
 }
 
 /// CR 113.2c + CR 118.9a: of two flashback instances, only the one with a
-/// payable cost casts the card, whichever was granted last.
+/// payable cost casts the card, whichever was granted last. As Foretold's cost can't
+/// replace it.
 #[test]
 fn the_fugitive_doctors_flashback_stays_payable_beside_liers() {
     let lier_grant = Keyword::Flashback(FlashbackCost::Mana(ManaCost::SelfManaCost));
@@ -972,8 +1035,9 @@ fn the_fugitive_doctors_flashback_stays_payable_beside_liers() {
             (P0, "Lier, Disciple of the Drowned", lier_zone),
             (P0, VISION, Zone::Graveyard),
             (P0, "Thraben Inspector", Zone::Hand),
+            (P0, "As Foretold", Zone::Battlefield),
         ]);
-        let [doctor, lier, vision, inspector] = ids[..] else {
+        let [doctor, lier, vision, inspector, _] = ids[..] else {
             unreachable!()
         };
         fund(&mut r, "W");
@@ -1022,7 +1086,7 @@ fn the_fugitive_doctors_flashback_stays_payable_beside_liers() {
 }
 
 /// CR 113.2c + CR 118.9a: of two escape instances, only the one with a payable
-/// cost casts the card, whichever was granted last.
+/// cost casts the card, whichever was granted last. As Foretold's cost can't replace it.
 #[test]
 fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
     let escapes =
@@ -1034,6 +1098,7 @@ fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
             (P0, ASMOR, Zone::Graveyard),
         ];
         cards.extend(["Ornithopter"; 5].map(|name| (P0, name, Zone::Graveyard)));
+        cards.push((P0, "As Foretold", Zone::Battlefield));
         let (mut r, ids) = board(&cards);
         assert_refused(&mut r, ids[2]);
         let first_grant;
