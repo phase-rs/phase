@@ -1077,6 +1077,7 @@
     "filterSummary_many": "{{count}} entrées",
     "filterSummary_other": "{{count}} entrées",
     "options": "Options du journal",
+    "inspectCard": "Examiner la carte",
     "show": "Afficher",
     "filtered": "Filtré",
     "times": "{{times}} fois",

@@ -1077,6 +1077,7 @@
     "filterSummary_many": "{{count}} voci",
     "filterSummary_other": "{{count}} voci",
     "options": "Opzioni del registro",
+    "inspectCard": "Esamina carta",
     "show": "Mostra",
     "filtered": "Filtrato",
     "times": "{{times}} volte",

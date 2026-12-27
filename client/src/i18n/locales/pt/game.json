@@ -1077,6 +1077,7 @@
     "filterSummary_many": "{{count}} entradas",
     "filterSummary_other": "{{count}} entradas",
     "options": "Opções do registro",
+    "inspectCard": "Inspecionar carta",
     "show": "Mostrar",
     "filtered": "Filtrado",
     "times": "{{times}} vezes",

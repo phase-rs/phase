@@ -1077,6 +1077,7 @@
     "filterSummary_many": "{{count}} wpisów",
     "filterSummary_other": "{{count}} wpisu",
     "options": "Opcje dziennika",
+    "inspectCard": "Obejrzyj kartę",
     "show": "Pokaż",
     "filtered": "Filtrowane",
     "times": "{{times}} razy",

@@ -1077,6 +1077,7 @@
     "filterSummary_many": "{{count}} Einträge",
     "filterSummary_other": "{{count}} Einträge",
     "options": "Protokolloptionen",
+    "inspectCard": "Karte ansehen",
     "show": "Anzeigen",
     "filtered": "Gefiltert",
     "times": "{{times}}-mal",

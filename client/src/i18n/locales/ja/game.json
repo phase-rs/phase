@@ -1133,6 +1133,7 @@
     "filterSummary_many": "{{count}}件",
     "filterSummary_other": "{{count}}件",
     "options": "ログのオプション",
+    "inspectCard": "カードを確認",
     "show": "表示",
     "filtered": "絞り込み中",
     "times": "{{times}}回",
