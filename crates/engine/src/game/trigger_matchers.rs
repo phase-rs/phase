@@ -18917,6 +18917,7 @@ mod tests {
             player,
             caused_by: cause,
             incarnation: None,
+            origin: None,
         }
     }
 
@@ -19011,6 +19012,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event,
@@ -19032,6 +19034,7 @@ mod tests {
             player: None,
             caused_by: Some(opp_source),
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event2,

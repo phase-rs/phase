@@ -17861,6 +17861,81 @@ fn extract_if_condition_first_time_tapped_pattern() {
     assert_eq!("untap it", cleaned);
 }
 
+/// CR 603.4 + CR 508.1f: Verity Circle and Rhoda, Geist Avenger. The
+/// intervening-if is hoisted to the trigger and the effect survives it.
+#[test]
+fn becomes_tapped_not_declared_as_attacker_triggers_parse() {
+    let not_declared = Some(TriggerCondition::Not {
+        condition: Box::new(TriggerCondition::TappedByAttackDeclaration),
+    });
+    let opponents_creature = Some(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::Opponent),
+    ));
+
+    let verity = parse_trigger_line(
+        "Whenever a creature an opponent controls becomes tapped, if it isn't being declared as an attacker, you may draw a card.",
+        "Verity Circle",
+    );
+    assert_eq!(verity.mode, TriggerMode::Taps);
+    assert_eq!(verity.valid_card, opponents_creature);
+    assert_eq!(verity.condition, not_declared);
+    let draw = verity.execute.as_deref().expect("effect survives");
+    assert!(draw.optional);
+    assert!(
+        matches!(*draw.effect, Effect::Draw { .. }),
+        "{:?}",
+        draw.effect
+    );
+
+    let rhoda = parse_trigger_line(
+        "Whenever a creature an opponent controls becomes tapped, if it isn't being declared as an attacker, put a +1/+1 counter on Rhoda.",
+        "Rhoda, Geist Avenger",
+    );
+    assert_eq!(rhoda.mode, TriggerMode::Taps);
+    assert_eq!(rhoda.valid_card, opponents_creature);
+    assert_eq!(rhoda.condition, not_declared);
+    let counter = rhoda.execute.as_deref().expect("effect survives");
+    assert!(
+        matches!(
+            *counter.effect,
+            Effect::PutCounter {
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "{:?}",
+        counter.effect
+    );
+}
+
+/// CR 508.1f: every "it" copula, in both polarities. A longer clause is left
+/// alone.
+#[test]
+fn extract_if_condition_declared_as_attacker_copulas() {
+    let declared = TriggerCondition::TappedByAttackDeclaration;
+    let not_declared = TriggerCondition::Not {
+        condition: Box::new(declared.clone()),
+    };
+    for (copula, expected) in [
+        ("it isn't", &not_declared),
+        ("it\u{2019}s not", &not_declared),
+        ("it is not", &not_declared),
+        ("it's", &declared),
+        ("it is", &declared),
+    ] {
+        let (cleaned, condition) = super::extract_if_condition(&format!(
+            "if {copula} being declared as an attacker, draw a card."
+        ));
+        assert_eq!(condition.as_ref(), Some(expected), "{copula}");
+        assert_eq!(cleaned, "draw a card", "{copula}");
+    }
+
+    let (_, condition) = super::extract_if_condition(
+        "if it isn't being declared as an attacker this turn, draw a card.",
+    );
+    assert_eq!(condition, None);
+}
+
 /// CR 603.2e + CR 701.26 + issue #5325: Captain America, Living Legend — the
 /// "during your turn" restriction on the "becomes tapped" trigger event (CR
 /// 603.2e), embedded ahead of the first-time intervening-if (CR 603.4), must

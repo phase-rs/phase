@@ -1150,7 +1150,6 @@ per-player target announcement.
 - Relic Axe
 - Repentant Vampire
 - Reptilian Recruiter
-- Rhoda, Geist Avenger
 - Richlau, Headmaster
 - Rilsa Rael, Kingpin
 - Ringwraiths
@@ -1261,7 +1260,6 @@ per-player target announcement.
 - Vantress Paladin
 - Venom's Hunger
 - Venom, Eddie Brock
-- Verity Circle
 - Vessel of the All-Consuming
 - Visage of Bolas
 - Vision, Synthezoid Avenger
