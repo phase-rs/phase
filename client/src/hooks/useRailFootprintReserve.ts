@@ -2,7 +2,7 @@ import { createContext, type RefObject, useLayoutEffect, useRef } from "react";
 import { onlyFadingPictures } from "../components/board/cornerFading.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_BADGE_OUTSET_PX } from "../components/board/tapGeometry.ts";
 import { SCROLLPORT } from "../components/board/useTiltClearance.ts";
-import { decorationScale, screenScale } from "../utils/screenScale.ts";
+import { screenScale } from "../utils/screenScale.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
@@ -32,8 +32,6 @@ const CREATURE_YIELD = "[data-rail-yield][data-debug-label='Creatures']";
 const measuredAreas = new WeakSet<HTMLElement>();
 const BUDGET_ATTRIBUTE = "data-rail-line-width";
 const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
-const SIDE_FAN = "[data-fan-reserve]:not([data-fan-down])";
-const RESERVE_INPUT = `${BUDGET_SELECTOR}, ${SIDE_FAN}`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
 export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
 
@@ -86,8 +84,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         }
       }
       let padding = "";
-      const line = row.querySelector(BUDGET_SELECTOR);
-      const budget = line?.getAttribute(BUDGET_ATTRIBUTE);
+      const budget = row.querySelector(BUDGET_SELECTOR)?.getAttribute(BUDGET_ATTRIBUTE);
       if (rail && budget) {
         const parts = rail.querySelectorAll(RAIL_PARTS);
         parts.forEach((part) => resized.observe(part));
@@ -98,19 +95,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         const reach = dockedReach(rail, box, decorated ? null : row.getBoundingClientRect(), parts);
         const inset = parseFloat(css.paddingRight) || 0;
         if (reach > inset && (decorated || budget === "pile" || Number(budget) / 2 + reach >= box.width / 2)) {
-          const edge = RAIL_CREATURE_EDGE_PX * scale;
-          let width = Math.ceil(reach - inset + edge);
-          if (decorated && line) {
-            let fan = 0;
-            for (const card of row.querySelectorAll<HTMLElement>(SIDE_FAN)) fan += Number(card.dataset.fanReserve);
-            if (fan > 0) {
-              // Trade only the distant dock's spare gutter for the fan's horizontal margin.
-              const level = dockedReach(rail, box, row.getBoundingClientRect(), parts);
-              const floor = level > inset ? Math.ceil(level - inset + edge) : 0;
-              width = Math.max(floor, width - fan * decorationScale(line));
-            }
-          }
-          if (width > 0) padding = `${width}px`;
+          padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * scale)}px`;
         }
       }
       if (row.style.paddingRight !== padding) row.style.paddingRight = padding;
@@ -121,9 +106,9 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       // The new face can paint this frame, before another animation callback.
       if (records.some((record) => record.type === "attributes" ||
         [...record.addedNodes, ...record.removedNodes].some((node) =>
-          node instanceof Element && (node.matches(RESERVE_INPUT) || node.querySelector(RESERVE_INPUT))))) reserve();
+          node instanceof Element && (node.matches(BUDGET_SELECTOR) || node.querySelector(BUDGET_SELECTOR))))) reserve();
     });
-    arrived.observe(row, { childList: true, subtree: true, attributeFilter: [BUDGET_ATTRIBUTE, "data-fan-reserve", "data-fan-down"] });
+    arrived.observe(row, { childList: true, subtree: true, attributes: true, attributeFilter: [BUDGET_ATTRIBUTE] });
     reserve();
     schedule();
     return () => {
