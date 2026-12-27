@@ -670,12 +670,12 @@ export const PermanentCard = memo(function PermanentCard({
   const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
   const cue = usePhasingCues((cues) => cues.get(objectId));
   const preparedTilt = useGameStore((s) => preparedPhasingTilt(s.lastCommittedSeq, s.gameSessionGeneration, objectId));
-  const canSweep = tapVisible && !reduceMotion && attackPace > 0;
-  const phaseCue = canSweep && cue && cue.generation === sessionGeneration && cue.rewind === rewindCount
+  const canAnimateTapOrPhase = tapVisible && !reduceMotion && effectPace > 0;
+  const phaseCue = canAnimateTapOrPhase && cue && cue.generation === sessionGeneration && cue.rewind === rewindCount
     && cue.incarnation === (incarnation ?? 0) && isPhasedOut === (cue.direction === "out") ? cue : undefined;
   // Only the painted angle waits. Slot size, untap state and hit affordances
   // still use the live object. Release into the existing tap-edge animation.
-  const holdPhaseTilt = canSweep && !tapped && !isPhasedOut && (preparedTilt || phaseCue?.holdTilt === true);
+  const holdPhaseTilt = canAnimateTapOrPhase && !tapped && !isPhasedOut && (preparedTilt || phaseCue?.holdTilt === true);
   const restingRotate = tapped || holdPhaseTilt ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
@@ -708,7 +708,7 @@ export const PermanentCard = memo(function PermanentCard({
   const [completedTapTurn, setCompletedTapTurn] = useState<number | null>(null);
   const [expiredTapFlash, setExpiredTapFlash] = useState<number | null>(null);
   const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
-  const tapEdgeEligible = !reduceMotion && effectPace > 0 && tapVisible && previousTap?.visible === true
+  const tapEdgeEligible = canAnimateTapOrPhase && previousTap?.visible === true
     && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
     && previousTap.rewindCount === rewindCount;
 
@@ -857,7 +857,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const tapFlashActive = !holdPhaseTilt && tapEdge?.tapped === tapped && tapVisible && !reduceMotion && effectPace > 0;
+  const tapFlashActive = !holdPhaseTilt && canAnimateTapOrPhase && tapEdge?.tapped === tapped;
   const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
   const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
   // Keep the last declarative target while the imperative edge owns rotation.

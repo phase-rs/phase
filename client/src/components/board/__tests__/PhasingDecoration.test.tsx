@@ -27,8 +27,11 @@ describe("PhasingDecoration", () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it("uses only the clipped tint during phase-out, then leaves the main tint", () => {
-    const { container, rerender } = render(<PhasingDecoration phasedOut cue={{ ...cue, direction: "out", startedAt: 0 }} />);
+  it("keeps phase-out untinted while waiting, clips the tint during the sweep, then leaves the main tint", () => {
+    const waiting = { ...cue, direction: "out" } as const;
+    const { container, rerender } = render(<PhasingDecoration phasedOut cue={waiting} />);
+    expect(container.firstChild).toBeNull();
+    rerender(<PhasingDecoration phasedOut cue={{ ...waiting, startedAt: 0 }} />);
     expect(container.querySelector("[data-phasing-sweep='out'] [data-phasing-tint]")).not.toBeNull();
     expect(container.querySelector("[data-phased-out]")).toBeNull();
     rerender(<PhasingDecoration phasedOut />);

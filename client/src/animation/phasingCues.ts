@@ -53,7 +53,8 @@ export function preparedPhasingTilt(seq: number, generation: number, id: ObjectI
 }
 
 function canPlay(): boolean {
-  return usePreferencesStore.getState().animationSpeedMultiplier > 0
+  const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
+  return animationSpeedMultiplier > 0 && pacingMultipliers.effects > 0
     && !(typeof document !== "undefined" && document.hidden) && !skipsDrawMotion();
 }
 
@@ -106,19 +107,12 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
   const now = performance.now();
   const banner = useUiStore.getState().showTurnBanner || (bannerGeneration === generation && now < bannerFadeUntil);
   const cues = new Map<ObjectId, PhasingCue>();
-  let hasWaiting = false;
-  let hasRunning = false;
   for (const [id, target] of targets) {
-    const wait = banner && target.direction === "in";
-    hasWaiting ||= wait;
-    hasRunning ||= !wait;
-    cues.set(id, { ...target, seq, generation, rewind, durationMs, startedAt: wait ? null : now });
+    cues.set(id, { ...target, seq, generation, rewind, durationMs, startedAt: banner ? null : now });
   }
 
-  let sweepTimer: ReturnType<typeof setTimeout> | undefined;
-  let delayedTimer: ReturnType<typeof setTimeout> | undefined;
-  let fadeTimer: ReturnType<typeof setTimeout> | undefined;
-  let unsubscribe: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let unsubscribeBanner: (() => void) | undefined;
   function remove(matches: (id: ObjectId, cue: PhasingCue) => boolean): void {
     usePhasingCues.setState((current) => {
       let next: Map<ObjectId, PhasingCue> | undefined;
@@ -139,57 +133,50 @@ function start({ seq, generation, targets }: PhaseBatch, rewind: number): void {
         || (object.phase_status?.status === "PhasedOut") !== (cue.direction === "out");
     });
   });
-  const finish = trackFlight(seq, () => {
-    clearTimeout(sweepTimer);
-    clearTimeout(delayedTimer);
-    clearTimeout(fadeTimer);
-    unsubscribe?.();
+  function stop(): void {
+    clearTimeout(timer);
+    unsubscribeBanner?.();
     unsubscribeBoard();
     remove(() => true);
-  });
-  function complete(): void {
-    unsubscribeBoard();
-    finish();
   }
-  if (hasRunning) {
-    sweepTimer = setTimeout(() => {
-      remove((_, cue) => cue.startedAt !== null);
-      if (!hasWaiting) complete();
+  const finish = trackFlight(seq, stop);
+  function scheduleSweepEnd(): void {
+    timer = setTimeout(() => {
+      stop();
+      finish();
     }, durationMs);
   }
+  if (!banner) scheduleSweepEnd();
   usePhasingCues.setState((current) => {
     const next = new Map(current);
     for (const [id, cue] of cues) next.set(id, cue);
     return next;
   }, true);
-  if (hasWaiting) {
-    const beginAfterBanner = () => {
-      if (useUiStore.getState().showTurnBanner) return;
-      const remainingFade = bannerFadeUntil - performance.now();
-      if (remainingFade > 0 && bannerGeneration === generation) {
-        fadeTimer = setTimeout(beginAfterBanner, remainingFade);
-        return;
+  if (!banner) return;
+
+  function beginAfterBanner(): void {
+    if (useUiStore.getState().showTurnBanner) return;
+    const startedAt = performance.now();
+    const remainingFade = bannerFadeUntil - startedAt;
+    if (remainingFade > 0 && bannerGeneration === generation) {
+      timer = setTimeout(beginAfterBanner, remainingFade);
+      return;
+    }
+    unsubscribeBanner?.();
+    scheduleSweepEnd();
+    usePhasingCues.setState((current) => {
+      let next: Map<ObjectId, PhasingCue> | undefined;
+      for (const [id, cue] of cues) {
+        if (current.get(id) !== cue) continue;
+        (next ??= new Map(current)).set(id, { ...cue, startedAt });
       }
-      unsubscribe?.();
-      const startTime = performance.now();
-      usePhasingCues.setState((current) => {
-        let next: Map<ObjectId, PhasingCue> | undefined;
-        for (const [id, cue] of cues) {
-          if (cue.startedAt !== null || current.get(id) !== cue) continue;
-          (next ??= new Map(current)).set(id, { ...cue, startedAt: startTime });
-        }
-        return next ?? current;
-      }, true);
-      delayedTimer = setTimeout(() => {
-        remove((_, cue) => cue.startedAt === null);
-        complete();
-      }, durationMs);
-    };
-    unsubscribe = useUiStore.subscribe((state, previous) => {
-      if (state.showTurnBanner === previous.showTurnBanner) return;
-      clearTimeout(fadeTimer);
-      beginAfterBanner();
-    });
-    beginAfterBanner();
+      return next ?? current;
+    }, true);
   }
+  unsubscribeBanner = useUiStore.subscribe((state, previous) => {
+    if (state.showTurnBanner === previous.showTurnBanner) return;
+    clearTimeout(timer);
+    beginAfterBanner();
+  });
+  beginAfterBanner();
 }

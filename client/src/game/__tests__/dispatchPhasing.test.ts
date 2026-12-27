@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent } from "../../adapter/types.ts";
+import { nextSnapshotSeq, type EngineAdapter, type GameEvent, type LocalMutationResult } from "../../adapter/types.ts";
 import { director } from "../../animation/director.ts";
 import { usePhasingCues } from "../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../animation/presentationTail.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { bindLocalGame, claimLocalInstallation, submitLocalMutation, useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory.ts";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory.ts";
 import { dispatchActionWithOutcome, processRemoteUpdate } from "../dispatch.ts";
@@ -73,6 +73,45 @@ describe("phasing at the dispatch publication boundary", () => {
     const outcome = await dispatchActionWithOutcome({ type: "PassPriority" }, 0);
     expect(outcome).toEqual(withheld ? { status: "superseded", cause: "state-withheld" } : { status: "applied" });
     expect(usePhasingCues.getState().has(7)).toBe(!withheld);
+  });
+
+  it.each(["canceled", "stale"])("decorates a typed local action after a %s transport slot", async (disposition) => {
+    const initial = board();
+    const before = mockLocalPosition(initial.state);
+    const after = { ...before, position: `${before.position}:next` };
+    const next = { ...board(true), localPosition: after };
+    const stale: LocalMutationResult = { kind: "notApplied", disposition: "stale", before };
+    const applied: LocalMutationResult = {
+      kind: "completed", before, after,
+      outcome: { status: "applied", result: { events: [PHASE_OUT] } },
+      pair: { kind: "read", snapshot: next },
+    };
+    const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>(async (_, admission) => {
+      admission.posted();
+      admission.settled(applied);
+      return applied;
+    }).mockImplementationOnce(async (_, admission) => {
+      admission.posted();
+      if (disposition === "canceled") {
+        admission.failed(false);
+        throw new Error("canceled before application");
+      }
+      admission.settled(stale);
+      return stale;
+    });
+    const adapter = buildEngineAdapterMock(initial.state, { mutateLocal });
+    claimLocalInstallation(adapter);
+    useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [] });
+    useGameStore.getState().commitEngineSnapshot({ ...initial, localPosition: before });
+    const binding = bindLocalGame(adapter, before)!;
+    const action = { type: "PassPriority" } as const;
+    const prior = submitLocalMutation(binding, { kind: "action", action, actor: 0 });
+    if (disposition === "canceled") await expect(prior).rejects.toThrow("canceled before application");
+    else await expect(prior).resolves.toEqual(stale);
+
+    await expect(dispatchActionWithOutcome(action, 0)).resolves.toEqual({ status: "applied" });
+    expect(useGameStore.getState().gameState).toBe(next.state);
+    expect(usePhasingCues.getState().get(7)).toMatchObject({ direction: "out", seq: next.seq });
   });
 
   it("leaves the main look when a new revision overtakes an animated update and refuses its commit", async () => {

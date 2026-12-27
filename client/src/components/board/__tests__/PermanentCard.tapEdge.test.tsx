@@ -187,7 +187,7 @@ afterEach(() => {
 });
 
 describe("PermanentCard tap edges", () => {
-  it("publishes the untapped card immediately but turns it only after the phase-in line passes", async () => {
+  it.each([1, 0])("holds the untapped card for the phase-in line only if effects pacing stays on (%s)", async (effects) => {
     vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const phased = gameObjectFactory.land().onBattlefield().withId(7).tapped()
       .params({ incarnation: 1, phase_status: { status: "PhasedOut", cause: "Directly" } }).build();
@@ -212,17 +212,21 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.card.animate).toMatchObject({ rotate: 90, opacity: 0.7 });
     expect(card?.querySelector("[data-phasing-sweep]")).toBeNull();
 
+    if (effects === 0) {
+      act(() => usePreferencesStore.getState().setPacingMultiplier("effects", 0));
+      expect(drawn.card.animate).toMatchObject({ rotate: 0, opacity: 1 });
+    }
     act(() => {
       useUiStore.setState({ showTurnBanner: false });
       vi.advanceTimersByTime(TURN_BANNER_FADE_MS);
     });
-    expect(card?.querySelector("[data-phasing-sweep='in']")).not.toBeNull();
-    expect(drawn.card.animate).toMatchObject({ rotate: 90, opacity: 1 });
+    expect(Boolean(card?.querySelector("[data-phasing-sweep='in']"))).toBe(effects > 0);
+    expect(drawn.card.animate).toMatchObject({ rotate: effects > 0 ? 90 : 0, opacity: 1 });
     expect(drawn.turns).toHaveLength(0);
 
     act(() => { vi.advanceTimersByTime(PHASING_SWEEP_MS); });
     expect(card?.querySelector("[data-phasing-sweep]")).toBeNull();
-    expect(drawn.turns.at(-1)?.rotate).toEqual([null, -5, 0]);
+    expect(drawn.turns.at(-1)?.rotate).toEqual(effects > 0 ? [null, -5, 0] : undefined);
   });
 
   it("paints a line inside each drawn permanent, including the attachment peek but not the other attachment", async () => {

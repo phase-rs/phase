@@ -26,5 +26,7 @@ export function PhasingDecoration({ phasedOut, cue }: { phasedOut: boolean; cue?
   if (cue && cue.startedAt !== null) {
     return <PhasingSweep key={cue.seq} direction={cue.direction} durationMs={cue.durationMs} startedAt={cue.startedAt} />;
   }
-  return phasedOut || cue?.startedAt === null ? <div aria-hidden data-phased-out="true" className={TINT} /> : null;
+  // A queued sweep keeps the tint on the side it is about to leave.
+  const tinted = cue ? cue.direction === "in" : phasedOut;
+  return tinted ? <div aria-hidden data-phased-out="true" className={TINT} /> : null;
 }

@@ -1146,7 +1146,7 @@ async function runAction(
       const completed = localResult;
       publication = watchLocalMutationPublication(binding, completed, typedOwnerRetained, (exact) => {
         const delivered = binding.delivered.get(completed);
-        if (exact && !skipOwnPhasing && !applied.stale && !applied.delivery && delivered?.batch.count === 1) {
+        if (exact && !skipOwnPhasing && !applied.stale && !applied.delivery && delivered?.batch.receipts.at(-1) === completed) {
           settlePhasing = preparePhasingCues(delivered.snapshot, applied.events);
         }
         decide(exact ? { status: "applied" } : { status: "superseded", cause: "stale-commit" });
