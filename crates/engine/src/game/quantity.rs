@@ -5,6 +5,7 @@
 //! to support "for each [X]" patterns on Draw, DealDamage, GainLife, LoseLife, Mill.
 
 use crate::game::object_reads::Reader;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::game::arithmetic::{
@@ -44,8 +45,9 @@ use crate::types::card_type::{noncreature_subtype_set, CoreType, SubtypeSet};
 use crate::types::counter::{positive_counter_types, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord, GameState,
-    LinkedExileSnapshot, TargetSelectionConstraint, TriggerSourceContext,
+    BattlefieldDepartureSourceContext, CastOccurrence, DamageKind, DamageRecord,
+    DiscardLedgerBinding, GameState, LinkedExileSnapshot, TargetSelectionConstraint,
+    TriggerSourceContext,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{ManaColor, ManaCost};
@@ -6258,7 +6260,28 @@ fn resolve_ref_exact(
             aggregate,
         } => {
             let mut buckets: HashMap<String, HashSet<ObjectId>> = HashMap::new();
+            // CR 701.9c: a card discarded into a hidden zone unrevealed has
+            // undefined characteristics, so it shares no quality.
+            let discard_receipt = state
+                .settled_discards_this_way
+                .as_deref()
+                .filter(|receipt| {
+                    receipt.ledger_binding == DiscardLedgerBinding::Current
+                        && crate::game::filter::filter_contains_last_zone_changed(filter)
+                });
             for id in object_count_matching_ids(state, filter, &filter_ctx, source_id) {
+                let undefined = discard_receipt.is_some_and(|receipt| {
+                    state.last_zone_changed_ids.contains(&id)
+                        && !receipt.discards.iter().any(|discard| {
+                            discard
+                                .public_departure
+                                .as_deref()
+                                .is_some_and(|departure| departure.object_id == id)
+                        })
+                });
+                if undefined {
+                    continue;
+                }
                 let Some(obj) = state.objects.get(&id) else {
                     continue;
                 };
@@ -10161,6 +10184,41 @@ where
     )
 }
 
+/// CR 208.2a + CR 604.3: a characteristic-defining ability works in every zone, but the
+/// layer system does not write to hidden zones. Returns a card in hand with its defined
+/// power and toughness applied; any other object is returned as it is.
+pub(crate) fn hand_card_with_defined_pt<'a>(
+    state: &GameState,
+    obj: &'a GameObject,
+) -> Cow<'a, GameObject> {
+    let mut view = Cow::Borrowed(obj);
+    if obj.zone != Zone::Hand {
+        return view;
+    }
+    for definition in crate::game::functioning_abilities::active_static_definitions(state, obj)
+        .filter(|definition| definition.characteristic_defining)
+    {
+        for modification in &definition.modifications {
+            match modification {
+                ContinuousModification::SetDynamicPower { value } => {
+                    let power = resolve_quantity(state, value, obj.controller, obj.id);
+                    let card = view.to_mut();
+                    card.set_power(Some(power));
+                    card.set_layer_base_power(Some(power));
+                }
+                ContinuousModification::SetDynamicToughness { value } => {
+                    let toughness = resolve_quantity(state, value, obj.controller, obj.id);
+                    let card = view.to_mut();
+                    card.set_toughness(Some(toughness));
+                    card.set_layer_base_toughness(Some(toughness));
+                }
+                _ => {}
+            }
+        }
+    }
+    view
+}
+
 fn resolve_object_pt<F, G>(
     state: &GameState,
     scope: ObjectScope,
@@ -10375,6 +10433,17 @@ where
                         },
                     )
                     .or_else(|| lki_extract(&snapshot.lki))
+                } else if snapshot.resolution_read_zone == Some(Zone::Hand)
+                    && snapshot.is_current(state)
+                {
+                    // CR 608.2h + CR 208.2a: a revealed card still in hand is
+                    // read live, its characteristic-defining P/T included.
+                    state
+                        .objects
+                        .get(&snapshot.object_id)
+                        .filter(|obj| obj.zone == Zone::Hand)
+                        .and_then(|obj| obj_extract(hand_card_with_defined_pt(state, obj).as_ref()))
+                        .or_else(|| lki_extract(&snapshot.lki))
                 } else {
                     lki_extract(&snapshot.lki)
                 }

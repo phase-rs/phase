@@ -2428,7 +2428,8 @@ fn for_each_outside_card_face(
             match &choice.source {
                 // CR 400.11b: an opened pack's cards remain selectable.
                 OutsideGameChoiceSource::BoosterPack { card, .. }
-                | OutsideGameChoiceSource::Companion { card } => read(card),
+                | OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => read(card),
                 // Selecting a sideboard choice takes the pool entry, read
                 // above; a face-up exiled card is an object.
                 OutsideGameChoiceSource::Sideboard { .. }
@@ -7399,13 +7400,7 @@ fn pause_for_resolution_division(
         )
         .map(|_| ());
     }
-    let player = ability
-        .target_chooser
-        .as_ref()
-        .and_then(|chooser| {
-            crate::game::targeting::resolve_effect_player_ref(state, ability, chooser)
-        })
-        .unwrap_or(ability.controller);
+    let player = crate::game::targeting::target_choosing_player(state, ability);
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;

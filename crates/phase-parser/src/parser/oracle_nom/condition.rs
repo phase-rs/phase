@@ -4676,19 +4676,53 @@ fn build_superlative_comparison(
     StaticCondition::QuantityComparison {
         lhs: QuantityExpr::Ref { qty: lhs_qty },
         comparator,
-        rhs: QuantityExpr::Ref {
-            qty: QuantityRef::PropertyAggregate(
-                PropertyAggregate::new(
-                    aggregate,
-                    property,
-                    CardTypeSetSource::Objects {
-                        filter: aggregate_filter,
-                    },
-                )
-                .expect("object property aggregate is valid"),
-            ),
-        },
+        rhs: population_extreme(aggregate, property, aggregate_filter),
     }
+}
+
+/// CR 608.2c + CR 208.1: the greatest or least `property` among the objects matching `filter`.
+fn population_extreme(
+    aggregate: AggregateFunction,
+    property: ObjectProperty,
+    filter: TargetFilter,
+) -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::PropertyAggregate(
+            PropertyAggregate::new(aggregate, property, CardTypeSetSource::Objects { filter })
+                .expect("object property aggregate is valid"),
+        ),
+    }
+}
+
+/// "no other <type> has greater|less <property>", as the comparison of the referent's own
+/// property with the group's extreme.
+///
+/// CR 608.2c + CR 109.2 + CR 208.1: the group is every such permanent on the battlefield,
+/// the referent included. That makes ties pass: the referent's value is at least the maximum
+/// (at most the minimum) exactly when no other member's value is greater (less).
+pub(crate) fn parse_no_other_has_stat(
+    input: &str,
+) -> OracleResult<'_, (ObjectProperty, Comparator, QuantityExpr)> {
+    let (rest, _) = tag("no other ").parse(input)?;
+    let (filter, remainder) = parse_type_phrase_folding(rest);
+    if !filter.names_enumerable_population() {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = preceded(opt(tag(" ")), tag("has ")).parse(remainder)?;
+    let (rest, (aggregate, comparator)) = alt((
+        value((AggregateFunction::Max, Comparator::GE), tag("greater ")),
+        value((AggregateFunction::Min, Comparator::LE), tag("less ")),
+    ))
+    .parse(rest)?;
+    let (rest, property) = parse_property_keyword(rest)?;
+    Ok((
+        rest,
+        (
+            property,
+            comparator,
+            population_extreme(aggregate, property, filter),
+        ),
+    ))
 }
 
 /// CR 608.2c: Spell-target gate "[least|greatest] <property> among <filter>"
@@ -4743,16 +4777,7 @@ pub(crate) fn parse_spell_target_has_superlative(
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref { qty: lhs_qty },
             comparator,
-            rhs: QuantityExpr::Ref {
-                qty: QuantityRef::PropertyAggregate(
-                    PropertyAggregate::new(
-                        aggregate,
-                        property,
-                        CardTypeSetSource::Objects { filter },
-                    )
-                    .expect("object property aggregate is valid"),
-                ),
-            },
+            rhs: population_extreme(aggregate, property, filter),
         },
     ))
 }
@@ -4851,20 +4876,9 @@ fn parse_you_have_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
         ));
     }
 
-    // "you have exactly N life" → LifeTotal EQ N
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(rest) {
-        let (rest, n) = parse_number(rest)?;
-        let (rest, _) = tag(" life").parse(rest)?;
-        return Ok((
-            rest,
-            make_quantity_comparison(
-                QuantityRef::LifeTotal {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                n,
-            ),
-        ));
+    // "you have exactly N life" (Near-Death Experience)
+    if let Ok(parsed) = parse_exact_life(rest, PlayerScope::Controller) {
+        return Ok(parsed);
     }
 
     // CR 119: "you have at least N life more than your starting life total"
@@ -5693,6 +5707,11 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         }
     }
 
+    // "target player has exactly N life" (Hidetsugu's Second Rite)
+    if let Ok(parsed) = parse_exact_life(rest, player.clone()) {
+        return Some(parsed);
+    }
+
     // CR 119 + CR 603.4: "N or less life" / "N or more life" → scalar
     // comparison against the scoped player's life total. Ezio Auditore da
     // Firenze canonical for the LE arm.
@@ -5704,6 +5723,17 @@ fn parse_life_predicate(rest: &str, player: PlayerScope) -> Option<(&str, Static
         ));
     }
     None
+}
+
+/// CR 119 + CR 603.4 + CR 608.2c: "exactly N life", the life total of `player`: "if you have
+/// exactly 1 life" (Near-Death Experience), "if target player has exactly 10 life"
+/// (Hidetsugu's Second Rite).
+fn parse_exact_life(input: &str, player: PlayerScope) -> OracleResult<'_, StaticCondition> {
+    let (rest, n) = delimited(tag("exactly "), parse_number, tag(" life")).parse(input)?;
+    Ok((
+        rest,
+        make_quantity_comparison(QuantityRef::LifeTotal { player }, Comparator::EQ, n),
+    ))
 }
 
 /// CR 102.2 / CR 102.3 + CR 608.2c: Parse a relationship-qualified predicate
@@ -13688,23 +13718,7 @@ pub fn parse_you_put_into_hand_this_way_condition(
             },
         ));
     }
-    let (rest, _) = alt((
-        value((), tag("at least one ")),
-        value((), tag("one or more ")),
-        value(
-            (),
-            nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
-        ),
-    ))
-    .parse(rest)?;
-    let (filter, after_filter) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
-    }
-    let (rest, _) = tag("into your hand this way").parse(after_filter.trim_start())?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "into your hand this way")?;
     Ok((
         rest,
         AbilityCondition::ZoneChangedThisWay {
@@ -13770,6 +13784,32 @@ pub fn parse_you_put_counters_on_type_this_way_condition(
 /// filter; the bounce publishes the moved cards into `state.last_zone_changed_ids`.
 pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (rest, _) = tag("returned ").parse(input)?;
+    parse_cards_moved_this_way(rest, "to your hand this way")
+}
+
+/// CR 400.7 + CR 608.2c: "you return a nonland card to your hand this way"
+/// (Vengeful Rebirth).
+pub fn parse_you_return_to_hand_this_way_condition(
+    input: &str,
+) -> OracleResult<'_, AbilityCondition> {
+    let (rest, _) = tag("you return ").parse(input)?;
+    let (rest, filter) = parse_cards_moved_this_way(rest, "to your hand this way")?;
+    Ok((
+        rest,
+        AbilityCondition::ZoneChangedThisWay {
+            filter,
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        },
+    ))
+}
+
+/// CR 608.2c: "[quantifier] [type] <destination>", where `destination` ends the
+/// clause ("into your hand this way").
+fn parse_cards_moved_this_way<'a>(
+    input: &'a str,
+    destination: &'static str,
+) -> OracleResult<'a, TargetFilter> {
     let (rest, _) = alt((
         value((), tag("at least one ")),
         value((), tag("one or more ")),
@@ -13778,7 +13818,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::combinator::peek(alt((tag("a "), tag("an "), tag("another ")))),
         ),
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (filter, after_filter) = parse_type_phrase_folding(rest);
     if matches!(filter, TargetFilter::Any) {
         return Err(nom::Err::Error(nom::error::Error::new(
@@ -13786,7 +13826,7 @@ pub fn parse_returned_to_hand_this_way_clause(input: &str) -> OracleResult<'_, T
             nom::error::ErrorKind::Fail,
         )));
     }
-    let (rest, _) = tag("to your hand this way").parse(after_filter.trim_start())?;
+    let (rest, _) = tag(destination).parse(after_filter.trim_start())?;
     Ok((rest, filter))
 }
 
@@ -13820,7 +13860,7 @@ pub fn parse_you_control_or_returned_this_way_condition(
                 },
                 AbilityCondition::ZoneChangedThisWay {
                     filter: returned_filter,
-                    destination: None,
+                    destination: Some(Zone::Hand),
                     arrival_controller: None,
                 },
             ],
@@ -14196,6 +14236,64 @@ mod tests {
         "controlled by that player",
         "the chosen player controls",
     ];
+
+    /// "no other <type> has greater|less <stat>" over both directions and both stats.
+    #[test]
+    fn no_other_has_stat_covers_direction_and_stat() {
+        for (text, aggregate, comparator, property) in [
+            (
+                "no other creature has greater power",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has less power",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Power,
+            ),
+            (
+                "no other creature has greater toughness",
+                AggregateFunction::Max,
+                Comparator::GE,
+                ObjectProperty::Toughness,
+            ),
+            (
+                "no other creature has less toughness",
+                AggregateFunction::Min,
+                Comparator::LE,
+                ObjectProperty::Toughness,
+            ),
+        ] {
+            let (rest, parsed) = parse_no_other_has_stat(text).expect(text);
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                parsed,
+                (
+                    property,
+                    comparator,
+                    population_extreme(
+                        aggregate,
+                        property,
+                        TargetFilter::Typed(TypedFilter::creature())
+                    )
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// An empty type and a non-stat property are not this grammar; trailing words are left
+    /// for the caller's `all_consuming` to reject.
+    #[test]
+    fn no_other_has_stat_declines_what_it_cannot_read() {
+        assert!(parse_no_other_has_stat("no other has greater power").is_err());
+        assert!(parse_no_other_has_stat("no other creature has flying").is_err());
+        let (rest, _) =
+            parse_no_other_has_stat("no other creature has greater power than it").expect("head");
+        assert_eq!(rest, " than it");
+    }
 
     /// CR 508.6: the factored pair-attack grammar accepts the "that player"
     /// subject with both "didn't"/"did not" spellings (plus the curly
@@ -15838,6 +15936,48 @@ mod tests {
             }
             other => panic!("expected QuantityComparison, got {other:?}"),
         }
+    }
+
+    /// CR 119: "exactly N life" compares for equality, beside the "N or less" and
+    /// "N or more" tails. Hidetsugu's Second Rite prints the "target player" subject.
+    #[test]
+    fn target_player_life_predicate_reads_exact_and_threshold_totals() {
+        for (text, comparator) in [
+            ("if target player has exactly 10 life", Comparator::EQ),
+            ("if target player has 10 or less life", Comparator::LE),
+            ("if target player has 10 or more life", Comparator::GE),
+        ] {
+            assert_eq!(
+                parse_condition(text),
+                Ok((
+                    "",
+                    make_quantity_comparison(
+                        QuantityRef::LifeTotal {
+                            player: PlayerScope::Target,
+                        },
+                        comparator,
+                        10,
+                    )
+                )),
+                "{text}"
+            );
+        }
+        // Near-Death Experience reads the same words for its controller.
+        assert_eq!(
+            parse_condition("if you have exactly 1 life"),
+            Ok((
+                "",
+                make_quantity_comparison(
+                    QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                    Comparator::EQ,
+                    1,
+                )
+            ))
+        );
+        assert!(parse_condition("if target player has exactly 10 or less life").is_err());
+        assert!(parse_condition("if target player has 10 life").is_err());
     }
 
     /// CR 119 + CR 603.4: sibling for the GE arm of the life-predicate
@@ -28916,6 +29056,30 @@ mod tests {
         ] {
             assert!(parse_inner_condition(text).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn parse_you_return_to_hand_this_way_condition_binds_the_hand() {
+        let (rest, condition) = parse_you_return_to_hand_this_way_condition(
+            "you return a nonland card to your hand this way",
+        )
+        .unwrap();
+        assert!(rest.is_empty());
+        let AbilityCondition::ZoneChangedThisWay {
+            filter: TargetFilter::Typed(filter),
+            destination: Some(Zone::Hand),
+            arrival_controller: None,
+        } = condition
+        else {
+            panic!("unexpected condition: {condition:?}");
+        };
+        assert!(filter
+            .type_filters
+            .contains(&TypeFilter::Non(Box::new(TypeFilter::Land))));
+        assert!(parse_you_return_to_hand_this_way_condition(
+            "you return four or more nontoken permanents you control this way"
+        )
+        .is_err());
     }
 
     /// CR 701.23a + CR 608.2c: only the controller's own "you search your library this way" is

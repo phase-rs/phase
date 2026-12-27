@@ -996,6 +996,28 @@ fn parse_target_not_named_suffix(filter: TargetFilter, rest: &str) -> (TargetFil
     (restricted, after)
 }
 
+/// CR 115.1 + CR 303.4b: "target Aura attached to a creature" (Devout Harpist,
+/// Seedling Charm) describes the target by the object it is on, so the host is
+/// part of the target's own filter. "Attached to it" and "attached to that
+/// creature" name one particular object and stay in the remainder for the
+/// effect layer.
+fn parse_target_attachment_host_suffix<'a>(
+    mut filter: TargetFilter,
+    rest: &'a str,
+    ctx: &ParseContext,
+) -> (TargetFilter, &'a str) {
+    let lower = rest.to_lowercase();
+    if let TargetFilter::Typed(typed) = &mut filter {
+        if let Some((prop, after)) = nom_on_lower(rest, &lower, |input| {
+            preceded(space1, |i| parse_descriptive_attachment_tail(i, ctx)).parse(input)
+        }) {
+            typed.properties.push(prop);
+            return (filter, after);
+        }
+    }
+    (filter, rest)
+}
+
 /// CR 115.2 + CR 205.4c: Keep the declared graveyard scope and exclude the
 /// compound card class. A basic land has both the Land type and the Basic supertype.
 /// The noun phrase is read by the shared strict type-phrase reader
@@ -1865,6 +1887,7 @@ fn parse_target_with_referent<'a>(
             fold_cross_zone_target_leg(filter, rest_after_type_phrase, ctx, referent);
         let type_phrase_end = lower.len() - rest_after_type_phrase.len();
         let (filter, rest) = parse_target_not_named_suffix(filter, rest_after_type_phrase);
+        let (filter, rest) = parse_target_attachment_host_suffix(filter, rest, ctx);
         let (filter, rest) = fold_graveyard_target_card_class_exclusion(filter, rest);
         // CR 109.2b: a "spell" reference targets a spell on the stack. An
         // object-headed coordinated list whose later leg is a player
@@ -5155,10 +5178,7 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Ok((rest, prop)) = parse_same_name_suffix(&lower[pos..]) {
-        properties.push(prop);
-        pos = lower.len() - rest.len();
-    }
+    pos = fold_same_name_suffix(&lower, pos, &mut properties);
 
     if controller.is_none()
         && !properties
@@ -5431,6 +5451,19 @@ fn parse_type_phrase_folding_unbound<'a>(
         &mut controller,
         provenance_time,
     );
+
+    // CR 201.2 + CR 400.1: the same-name suffix may also follow the zone phrase
+    // ("land on the battlefield with the same name as the exiled card").
+    if !properties.iter().any(|prop| {
+        matches!(
+            prop,
+            FilterProp::SameName
+                | FilterProp::SameNameAsParentTarget
+                | FilterProp::SameNameAsExiledBySource
+        )
+    }) {
+        pos = fold_same_name_suffix(&lower, pos, &mut properties);
+    }
 
     // Check "of the chosen type" / "of that type" suffix (Cavern of Souls,
     // Metallic Mimic; Selfless Safewright). CR 205.3m + CR 608.2c: "of that
@@ -10585,6 +10618,9 @@ fn parse_keyword_suffix(text: &str) -> Option<(KeywordSuffix, usize)> {
 ///     Pulse, the Echoing cycle, Bile Blight, Homing Lightning, Detention Sphere.
 ///     Without it the secondary mass effect drops the name constraint and
 ///     degrades into an unconditional board wipe.
+///   * "the exiled card" / "a card exiled with ~" / "a card exiled with this
+///     <type>" → the names of the source's linked exile
+///     (`FilterProp::SameNameAsExiledBySource`, CR 607.1 + CR 607.2a + CR 201.2a).
 pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp> {
     let (rest, _) = (multispace0, tag("with the same name as ")).parse(input)?;
     alt((
@@ -10597,8 +10633,40 @@ pub(crate) fn parse_same_name_suffix(input: &str) -> OracleResult<'_, FilterProp
             FilterProp::SameNameAsParentTarget,
             (tag("that "), parse_same_name_referent_noun),
         ),
+        value(
+            FilterProp::SameNameAsExiledBySource,
+            terminated(
+                alt((
+                    value((), tag("the exiled card")),
+                    value(
+                        (),
+                        (
+                            tag("a card exiled with "),
+                            alt((
+                                value((), tag("~")),
+                                value((), (tag("this "), parse_same_name_referent_noun)),
+                            )),
+                        ),
+                    ),
+                )),
+                // "the exiled cards" is a different, plural referent.
+                not(satisfy(|c: char| c.is_alphanumeric())),
+            ),
+        ),
     ))
     .parse(rest)
+}
+
+/// CR 201.2: consume a same-name suffix at `lower[pos..]` into `properties`,
+/// returning the position after it (`pos` unchanged when there is none).
+fn fold_same_name_suffix(lower: &str, pos: usize, properties: &mut Vec<FilterProp>) -> usize {
+    match parse_same_name_suffix(&lower[pos..]) {
+        Ok((rest, prop)) => {
+            properties.push(prop);
+            lower.len() - rest.len()
+        }
+        Err(_) => pos,
+    }
 }
 
 /// CR 205: The permanent-type noun naming the "same name" referent ("that
@@ -11876,6 +11944,27 @@ pub(crate) fn is_player_axis_filter(filter: &TargetFilter) -> bool {
     }
 }
 
+/// CR 303.4b + CR 701.3a: "attached to a <kind>" names the kind of object an
+/// attachment is on. Shared by the relative clause ("that's attached to a
+/// permanent", Aura Graft) and the bare target qualifier ("target Aura
+/// attached to a creature", Devout Harpist).
+fn parse_descriptive_attachment_tail<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, FilterProp> {
+    let (host, _) = tag("attached to ").parse(input)?;
+    let (filter, rest) =
+        parse_descriptive_attachment_host(host, ctx).ok_or_else(|| oracle_err(input))?;
+    Ok((
+        rest,
+        FilterProp::AttachedTo {
+            to: AttachmentReferent::Host {
+                filter: Box::new(filter),
+            },
+        },
+    ))
+}
+
 /// CR 303.4b + CR 701.3a: an indefinite type phrase describes a class of
 /// attached-to objects. Contextual and player referents use their own grammar.
 fn parse_descriptive_attachment_host<'a>(
@@ -11941,22 +12030,12 @@ pub(crate) fn parse_that_clause_suffix<'a>(
 
     // CR 303.4b + CR 701.3a: "that's attached to a creature" tests the
     // object the attachment is on, independently of the attachment's type.
-    if let Some(((filter, rest), negated)) =
+    if let Some((rest, prop, negated)) =
         parse_relative_clause_intro(trimmed).and_then(|(after_intro, _, negated)| {
-            let (after_relation, _) = tag::<_, _, OracleError<'_>>("attached to ")
-                .parse(after_intro)
-                .ok()?;
-            Some((
-                parse_descriptive_attachment_host(after_relation, ctx)?,
-                negated,
-            ))
+            let (rest, prop) = parse_descriptive_attachment_tail(after_intro, ctx).ok()?;
+            Some((rest, prop, negated))
         })
     {
-        let prop = FilterProp::AttachedTo {
-            to: AttachmentReferent::Host {
-                filter: Box::new(filter),
-            },
-        };
         let prop = if negated {
             FilterProp::Not {
                 prop: Box::new(prop),
@@ -15029,6 +15108,91 @@ mod tests {
         }));
     }
 
+    #[test]
+    fn target_aura_attached_to_a_kind_keeps_its_host() {
+        let creature = TypedFilter::creature();
+        let own_creature = TypedFilter::creature().controller(ControllerRef::You);
+        let land = TypedFilter::land();
+        for (name, core_type, text, host) in [
+            (
+                "Devout Harpist",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature.",
+                &creature,
+            ),
+            (
+                "Miracle Worker",
+                "Creature",
+                "{T}: Destroy target Aura attached to a creature you control.",
+                &own_creature,
+            ),
+            (
+                "Savaen Elves",
+                "Creature",
+                "{G}{G}, {T}: Destroy target Aura attached to a land.",
+                &land,
+            ),
+            (
+                "Piety Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Destroy target Aura attached to a creature.\n\
+                 • Target Soldier creature gets +2/+2 until end of turn.\n\
+                 • Creatures you control gain vigilance until end of turn.",
+                &creature,
+            ),
+            (
+                "Seedling Charm",
+                "Instant",
+                "Choose one —\n\
+                 • Return target Aura attached to a creature to its owner's hand.\n\
+                 • Regenerate target green creature.\n\
+                 • Target creature gains trample until end of turn.",
+                &creature,
+            ),
+            (
+                "Pyramids",
+                "Artifact",
+                "{2}: Choose one —\n\
+                 • Destroy target Aura attached to a land.\n\
+                 • The next time target land would be destroyed this turn, \
+                 remove all damage marked on it instead.",
+                &land,
+            ),
+        ] {
+            let parsed = super::super::oracle::parse_oracle_text(
+                text,
+                name,
+                &[],
+                &[core_type.to_owned()],
+                &[],
+            );
+            let first = &parsed.abilities[0];
+            let ability = first.mode_abilities.first().unwrap_or(first);
+            let (Effect::Destroy { target, .. } | Effect::Bounce { target, .. }) =
+                ability.effect.as_ref()
+            else {
+                panic!(
+                    "{name}: expected the printed verb, got {:?}",
+                    ability.effect
+                );
+            };
+            assert_eq!(
+                target,
+                &TargetFilter::Typed(
+                    TypedFilter::default()
+                        .subtype("Aura".to_string())
+                        .properties(vec![FilterProp::AttachedTo {
+                            to: AttachmentReferent::Host {
+                                filter: Box::new(TargetFilter::Typed(host.clone()))
+                            },
+                        }])
+                ),
+                "{name}"
+            );
+        }
+    }
+
     const CHAIN_STATES: [ChainPriorPublishers; 3] = [
         ChainPriorPublishers::Absent,
         ChainPriorPublishers::NonExileOnly,
@@ -16375,6 +16539,55 @@ mod tests {
         // Period still ends the name.
         let (name, _) = named_of("a creature named Storm Crow.");
         assert_eq!(name, "Storm Crow");
+    }
+
+    /// CR 607.2a: both printed forms of the linked-exile referent; the plural
+    /// "the exiled cards" is a different referent.
+    #[test]
+    fn same_name_suffix_reads_linked_exile_referent() {
+        for referent in [
+            "the exiled card",
+            "a card exiled with ~",
+            "a card exiled with this creature",
+        ] {
+            let text = format!("with the same name as {referent}");
+            assert_eq!(
+                parse_same_name_suffix(&text).ok(),
+                Some(("", FilterProp::SameNameAsExiledBySource)),
+                "{text}"
+            );
+        }
+        assert!(parse_same_name_suffix("with the same name as the exiled cards").is_err());
+    }
+
+    /// CR 201.2 + CR 400.1: the same-name suffix is read after a zone phrase too.
+    #[test]
+    fn same_name_suffix_follows_a_zone_phrase() {
+        for (referent, expected) in [
+            ("the exiled card", FilterProp::SameNameAsExiledBySource),
+            ("that card", FilterProp::SameNameAsParentTarget),
+            ("~", FilterProp::SameName),
+        ] {
+            let text = format!("land on the battlefield with the same name as {referent}");
+            let (filter, rest) = parse_type_phrase_folding(&text);
+            assert_eq!(rest, "", "{text}");
+            let TargetFilter::Typed(typed) = filter else {
+                panic!("{text}: expected a typed filter, got {filter:?}");
+            };
+            assert_eq!(typed.type_filters, vec![TypeFilter::Land], "{text}");
+            assert!(
+                typed.properties.contains(&FilterProp::InZone {
+                    zone: Zone::Battlefield
+                }),
+                "{text}: {:?}",
+                typed.properties
+            );
+            assert!(
+                typed.properties.contains(&expected),
+                "{text}: {:?}",
+                typed.properties
+            );
+        }
     }
 
     /// CR 201.2 + CR 400.1: A locative "in <zone>" / "on the battlefield" count

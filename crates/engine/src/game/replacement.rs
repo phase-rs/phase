@@ -3063,6 +3063,110 @@ pub(super) fn entry_payment(
     }
 }
 
+/// CR 614.12: estimate another hand land's entry on the current board.
+/// Assume this board persists to the next land drop. Other sources, ordering
+/// dependencies and changes of face make the estimate unavailable.
+pub(crate) fn self_entry_tap_outlook(
+    state: &GameState,
+    land: ObjectId,
+    actor: PlayerId,
+) -> Option<EtbTapState> {
+    let obj = state.objects.get(&land)?;
+    if obj.face_down
+        || obj.is_copy
+        || obj.layer1_copy_effect.is_some()
+        || obj.base_name_origin.is_some()
+        || obj.copied_from_zone.is_some()
+        || obj
+            .back_face
+            .as_ref()
+            .is_some_and(|b| b.layout_kind == Some(crate::types::card::LayoutKind::Modal))
+    {
+        return None;
+    }
+    let self_moved = |d: &ReplacementDefinition| {
+        d.event == ReplacementEvent::Moved && matches!(d.valid_card, Some(TargetFilter::SelfRef))
+    };
+    let taps = |a: &AbilityDefinition| {
+        a.sub_ability.is_none()
+            && a.condition.is_none()
+            && matches!(
+                enter_tapped_commute_class(&a.effect),
+                Some(CommuteClass::EnterTapped)
+            )
+    };
+    // CR 614.12: applicability can change by the next entry. Inspect even
+    // inactive definitions before consulting the current event.
+    let defs = obj.base_replacement_definitions.as_slice();
+    if has_entry_copy(defs)
+        || defs.iter().any(|d| {
+            self_moved(d)
+                && (!matches!(
+                    d.condition,
+                    None | Some(
+                        ReplacementCondition::IfControlsMatching { .. }
+                            | ReplacementCondition::UnlessControlsSubtype { .. }
+                            | ReplacementCondition::UnlessControlsOtherLeq { .. }
+                            | ReplacementCondition::UnlessControlsCountMatching { .. }
+                            | ReplacementCondition::UnlessControlsMatching { .. }
+                            | ReplacementCondition::UnlessMultipleOpponents
+                    )
+                ) || matches!(d.mode, ReplacementMode::MayCost { .. }))
+        })
+    {
+        return None;
+    }
+    if defs.iter().any(|d| as_enters_choice_type(d).is_some())
+        && defs.iter().any(|d| {
+            self_moved(d) && d.condition.is_some() && d.execute.as_deref().is_some_and(taps)
+        })
+    {
+        return None;
+    }
+    let event = ProposedEvent::zone_change(land, Zone::Hand, Zone::Battlefield, None);
+    // CR 110.5b: permanents enter untapped by default.
+    let mut result = EtbTapState::Untapped;
+    for rid in find_applicable_replacements(state, &event, replacement_registry()) {
+        let def = replacement_definition_for_id(state, rid)?;
+        if rid.source != land || !self_moved(def) {
+            return None;
+        }
+        if as_enters_choice_type(def).is_some() {
+            continue;
+        }
+        match (&def.mode, def.execute.as_deref()) {
+            (ReplacementMode::Mandatory, Some(a)) if taps(a) => result = EtbTapState::Tapped,
+            (ReplacementMode::Mandatory, Some(a))
+                if a.sub_ability.is_none() && a.condition.is_none() =>
+            {
+                let Effect::RevealFromHand {
+                    filter,
+                    on_decline: Some(decline),
+                } = &*a.effect
+                else {
+                    return None;
+                };
+                if !taps(decline) {
+                    return None;
+                }
+                let ability = super::ability_utils::build_resolved_from_def(a, land, actor);
+                if super::effects::reveal_from_hand::eligible_cards(state, &ability, filter)
+                    .is_empty()
+                {
+                    result = EtbTapState::Tapped;
+                }
+            }
+            (
+                ReplacementMode::Mandatory
+                | ReplacementMode::Optional { .. }
+                | ReplacementMode::MayCost { .. },
+                _,
+            ) => return None,
+        }
+    }
+    Some(result)
+}
+
 pub(crate) fn pending_replacement_cost_payer(
     state: &GameState,
     pending: &PendingReplacement,
@@ -7135,6 +7239,28 @@ fn lose_life_applier(
 }
 
 // --- 7. AddCounter ---
+
+/// Who puts the counters of a placement, and the object or player receiving them.
+/// CR 122.5: moving a counter puts it onto a second object, so the add stage of
+/// a move is a placement on that object by the mover.
+fn counter_placement_parties(
+    event: &ProposedEvent,
+) -> Option<(PlayerId, Option<ObjectId>, Option<PlayerId>)> {
+    match event {
+        ProposedEvent::AddCounter { placement, .. } => Some((
+            placement.actor(),
+            placement.object_id(),
+            placement.player_id(),
+        )),
+        ProposedEvent::MoveCounter {
+            actor,
+            destination_id,
+            stage: CounterMoveStage::Add,
+            ..
+        } => Some((*actor, Some(*destination_id), None)),
+        _ => None,
+    }
+}
 
 fn add_counter_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(
@@ -12509,7 +12635,13 @@ fn entry_effects_deferred_to_entrant(def: &ReplacementDefinition, event: &Propos
 pub(crate) fn copy_entrant_has_own_entry_copy(
     values: &crate::types::ability::CopiableValues,
 ) -> bool {
-    values.replacement_definitions.iter().any(|def| {
+    has_entry_copy(&values.replacement_definitions)
+}
+
+/// CR 707.5: copy effects change the entrant itself. Inspect the definitions
+/// even when there is currently no legal object to copy.
+pub(crate) fn has_entry_copy(definitions: &[ReplacementDefinition]) -> bool {
+    definitions.iter().any(|def| {
         def.event == ReplacementEvent::Moved
             && def.destination_zone == Some(Zone::Battlefield)
             && def.execute.as_deref().is_some_and(ability_becomes_copy)
@@ -12602,6 +12734,15 @@ fn replacement_valid_card_matches(
                 state, event, filter, ctx,
             )
         };
+    }
+    // CR 614.1a: a counter replacement can name a player among its recipients
+    // ("on a creature or planeswalker you control or on yourself", Lae'zel).
+    if let ProposedEvent::AddCounter { placement, .. } = event {
+        if let Some(player) = placement.player_id() {
+            return super::filter::player_matches_target_filter_in_context(
+                state, filter, player, ctx,
+            );
+        }
     }
     // CR 109.2 + CR 110.1: a counter replacement whose `valid_card` describes
     // the object by a card type or subtype without naming a zone — "a creature
@@ -13938,12 +14079,12 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    // CR 614.12: off-battlefield entering/discarded objects only apply their
-    // own self-replacement effects.
-    if is_entering
-        && !in_scanned_zone
-        && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef)
-    {
+    // CR 614.12: an effect of the entering object itself applies to its entry only if it
+    // affects only that object, "as opposed to a general subset of permanents that includes
+    // it", even when the ability functions in the zone the object is leaving (Dearly Departed
+    // returned from the graveyard as a Human). Off-battlefield discarded objects likewise
+    // only apply their own self-replacement effects.
+    if is_entering && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef) {
         return false;
     }
     if is_being_discarded
@@ -14257,12 +14398,11 @@ fn object_replacement_candidate_applies_on_entry_board(
     if !draw_scope_matches_event_stage(repl_def, event) {
         return false;
     }
-    if let ProposedEvent::AddCounter { placement, .. } = event {
+    if let Some((actor, object_id, player_id)) = counter_placement_parties(event) {
         // CR 109.2 + CR 110.1 (issue #8795): a counter replacement that carries
         // no `valid_card` describes its object as a permanent — "on a permanent
-        // or player" (Vorinclex, Halving Season, Innkeeper's Talent), "a
-        // permanent you control" (Doc Samson), "a permanent your team controls"
-        // (Pir), "on ~" (Mowu); MEASURED over `card-data.json`, every corpus
+        // or player" (Vorinclex, Halving Season, Innkeeper's Talent);
+        // MEASURED over `card-data.json`, every corpus
         // `AddCounter` replacement without a `valid_card` that names an object
         // reads so (Solemnity's "Players can't get counters" names none). Like the
         // typed-`valid_card` gate in `replacement_valid_card_matches`, it does
@@ -14271,8 +14411,7 @@ fn object_replacement_candidate_applies_on_entry_board(
         // six (or one under the counter's controller's). A placement on a
         // player has no object and is untouched.
         if repl_def.valid_card.is_none()
-            && placement
-                .object_id()
+            && object_id
                 .and_then(|id| state.objects.get(&id))
                 .is_some_and(|affected| affected.zone != Zone::Battlefield)
         {
@@ -14281,24 +14420,23 @@ fn object_replacement_candidate_applies_on_entry_board(
         // CR 614.1a: `valid_player` is a *relative* scope; the subject axis selects
         // whom it is relative to. Actor-scoped replacements (Vorinclex/Halving
         // Season — "If you/an opponent would put …") compare against
-        // `CounterPlacement::actor` (who puts the counters), per the official
+        // the actor (who puts the counters), per the official
         // Vorinclex ruling. Recipient-scoped replacements (the default) compare
         // against the affected player / affected permanent's controller.
         use crate::types::ability::CounterReplacementSubject;
-        if placement.player_id().is_some() {
+        if let Some(player_id) = player_id {
             // CR 614.1a: player-counter replacements require an explicit player scope.
             let Some(valid_player) = &repl_def.valid_player else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
-                CounterReplacementSubject::Recipient => placement
-                    .player_id()
-                    .expect("CounterPlacement::player_id is Some for player counter events"),
+                CounterReplacementSubject::Actor => actor,
+                CounterReplacementSubject::Recipient => player_id,
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
@@ -14326,11 +14464,11 @@ fn object_replacement_candidate_applies_on_entry_board(
             ) {
                 return false;
             }
-            let Some(object_id) = placement.object_id() else {
+            let Some(object_id) = object_id else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
+                CounterReplacementSubject::Actor => actor,
                 CounterReplacementSubject::Recipient => {
                     match state.objects.get(&object_id).map(|o| o.controller) {
                         Some(c) => c,
@@ -14339,8 +14477,9 @@ fn object_replacement_candidate_applies_on_entry_board(
                 }
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
@@ -46818,5 +46957,159 @@ mod departed_token_park_tests {
             pending_candidates_are_current(runner.state(), &pending),
             "the substitute park reads current"
         );
+    }
+}
+
+#[cfg(test)]
+mod land_development {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::proposed_event::EntryOwnershipActor;
+    #[test]
+    fn outlook_matches_populated_candidates() {
+        let db = crate::test_support::shared_card_db();
+        for (name, board, opponent, witness, seats, expected, tapped) in [
+            (
+                "Clifftop Retreat",
+                vec![],
+                Some("Mountain"),
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Clifftop Retreat",
+                vec!["Radiant Summit"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Castle Vantress", vec!["Island"], None, None, 4, 0, false),
+            ("Castle Vantress", vec![], None, None, 4, 1, true),
+            (
+                "Seachrome Coast",
+                vec!["Forest"; 2],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            (
+                "Razorverge Thicket",
+                vec!["Forest"; 3],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Radiant Summit"],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Forest"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Sea of Clouds", vec![], None, None, 2, 1, true),
+            ("Spire Garden", vec![], None, None, 3, 0, false),
+            ("Undergrowth Stadium", vec![], None, None, 4, 0, false),
+            ("Thriving Bluff", vec![], None, None, 4, 2, true),
+            ("Thriving Grove", vec![], None, None, 4, 2, true),
+            ("Thran Portal", vec!["Island"; 2], None, None, 4, 1, false),
+            ("Thran Portal", vec!["Island"; 3], None, None, 4, 2, true),
+            ("Forest", vec![], Some("Root Maze"), None, 4, 1, true),
+            ("Blood Crypt", vec![], None, None, 4, 1, true),
+            (
+                "Foreboding Ruins",
+                vec![],
+                None,
+                Some("Blood Crypt"),
+                4,
+                1,
+                false,
+            ),
+            (
+                "Port Town",
+                vec![],
+                None,
+                Some("Prairie Stream"),
+                4,
+                1,
+                false,
+            ),
+            ("Unclaimed Territory", vec![], None, None, 4, 1, false),
+            ("Forest", vec![], None, None, 4, 0, false),
+            ("Port Town", vec![], None, Some("Blood Crypt"), 4, 1, true),
+        ] {
+            let mut s = GameScenario::new_n_player(seats, 42);
+            s.at_phase(crate::types::phase::Phase::PreCombatMain)
+                .with_life(P0, 40);
+            for card in board {
+                s.add_real_card(P0, card, Zone::Battlefield, db);
+            }
+            if let Some(card) = opponent {
+                s.add_real_card(P1, card, Zone::Battlefield, db);
+            }
+            let id = s.add_real_card(P0, name, Zone::Hand, db);
+            let _other = witness.map(|card| s.add_real_card(P0, card, Zone::Hand, db));
+            let r = s.build();
+            let mut event = ProposedEvent::zone_change(id, Zone::Hand, Zone::Battlefield, None);
+            let bare = find_applicable_replacements(r.state(), &event, replacement_registry());
+            if let ProposedEvent::ZoneChange {
+                controller_override,
+                performed_by,
+                ownership_actor,
+                ..
+            } = &mut event
+            {
+                *controller_override = Some(P0);
+                *performed_by = Some(P0);
+                *ownership_actor = EntryOwnershipActor::Player(P0);
+            }
+            let full = find_applicable_replacements(r.state(), &event, replacement_registry());
+
+            assert_eq!(bare, full);
+            assert_eq!(full.len(), expected);
+            let forecast = super::self_entry_tap_outlook(r.state(), id, P0);
+            let expect = if matches!(name, "Thran Portal" | "Blood Crypt")
+                || opponent == Some("Root Maze")
+            {
+                None
+            } else if tapped {
+                Some(EtbTapState::Tapped)
+            } else {
+                Some(EtbTapState::Untapped)
+            };
+            assert_eq!(forecast, expect, "{name}");
+        }
+    }
+
+    #[test]
+    fn modal_faces_have_no_outlook() {
+        let db = crate::test_support::shared_card_db();
+        for name in ["Tangled Florahedron", "Branchloft Pathway"] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+            let id = scenario.add_real_card(P0, name, Zone::Hand, db);
+            let runner = scenario.build();
+            assert!(runner.state().objects[&id].back_face.is_some());
+            assert_eq!(self_entry_tap_outlook(runner.state(), id, P0), None);
+        }
     }
 }
