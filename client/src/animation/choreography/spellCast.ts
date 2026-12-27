@@ -4,6 +4,7 @@ import {
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { arrivalArtAim } from "../arrivalArt.ts";
+import { presentZoneChanged } from "./zoneChanged.ts";
 import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardLanding.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
@@ -137,9 +138,12 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
+    const refused = pileArrival ? () => {
+      const { gameState, presentedEvents } = useGameStore.getState();
+      if (!context.presentationLifetime?.aborted && accepts(gameState, presentedEvents)) presentZoneChanged(effect, context);
+    } : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
-      // A pile's arriving representative appears as quietly as its covered siblings.
-      if (pileArrival && surface.dataset.groupedIds?.trim().includes(" ")) return;
+      if (refused && (surface.dataset.groupedIds?.trim().includes(" ") || surface.closest("[data-battlefield-drawer]"))) return refused();
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
@@ -163,7 +167,7 @@ export const presentBoardFlight = (
           ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
         launch(() => viewportCardPose(surface), artAim);
       }
-    }, releaseVeil);
+    }, releaseVeil, refused);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or
     // drops at the 160 ms landing timeout): no flight is shown yet, so the

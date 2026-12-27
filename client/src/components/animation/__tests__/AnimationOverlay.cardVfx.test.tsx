@@ -728,6 +728,68 @@ describe("commit-owned cast and arrival", () => {
     }
   });
 
+  describe.each(["classic", "webgl"] as const)("refused pile arrivals (%s)", (style) => {
+    it.each([
+      ["a fifth Forest from the library", "Library", "covered"],
+      ["five returning Persistent Petitioners", "Graveyard", "representative"],
+      ["a fifth Forest in a collapsed row", "Library", "summary"],
+      ["a fifth Forest in an open battlefield drawer", "Library", "drawer"],
+      ["a fifth Forest with no surface before timeout", "Library", "late"],
+    ] as const)("shows main's burst once per card only at a timely joined pile for %s", (_, from, kind) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      usePreferencesStore.setState({ cardAnimationStyle: style });
+      const { container } = render(<div />);
+      const source = mountAnchor(container, `data-${from.toLowerCase()}-pile`, 0, 10, 20);
+      const ids = [7, 8, 9, 10, 11];
+      const forest = from === "Library";
+      const arriving = forest ? ids.slice(4) : ids;
+      const card = forest ? gameObjectFactory.named("Forest").land() : gameObjectFactory.named("Persistent Petitioners").creature(1, 3);
+      const before = ids.map(id => card.withId(id).params({
+        zone: arriving.includes(id) ? from : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+      }).build());
+      const after = before.map((obj): GameObject => arriving.includes(obj.id)
+        ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
+      const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter(id => !arriving.includes(id)) });
+      const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+      const events = arriving.map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
+        object_id, from, to: "Battlefield", record: { entered_incarnation: 2 },
+      } }));
+      useGameStore.setState({ gameState: pre });
+      for (const id of arriving) currentSnapshot.set(id, source.getBoundingClientRect());
+      useAnimationStore.getState().setAnimationNewState(post);
+      useAnimationStore.getState().enqueueSteps(normalizeEvents(events, {
+        preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+      }), 1);
+      renderOverlay();
+      commitPresentedState(events);
+      if (kind === "late") act(() => { vi.advanceTimersByTime(161); });
+      const pile = kind === "summary" || kind === "drawer"
+        ? document.createElement("button") : mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
+      if (kind === "summary" || kind === "drawer") {
+        container.dataset.zoneSummary = "lands";
+        Object.defineProperty(pile, "offsetWidth", { value: 40 });
+        pile.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
+        container.append(pile);
+      }
+      pile.dataset.groupedIds = ids.join(" ");
+      const claim = (tile: HTMLElement) => takeCardLanding(arriving[0], 2, useGameStore.getState().gameSessionGeneration, 1, tile);
+      if (kind === "representative") act(() => claim(pile));
+      if (kind === "drawer") {
+        const drawer = document.createElement("div");
+        drawer.dataset.battlefieldDrawer = "right";
+        container.append(drawer);
+        const tile = mountAnchor(drawer, "data-permanent-card", arriving[0], 500, 200);
+        act(() => claim(tile));
+      }
+      act(() => { vi.advanceTimersByTime(161); });
+      act(() => claim(pile));
+      expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
+      expect(castArcs()).toEqual([]);
+      expect(layer.present).not.toHaveBeenCalled();
+    });
+  });
+
   it("shifts a late commit's counter clock for both flights and its Classic fallback", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     layer.supported = true;

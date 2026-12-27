@@ -23,6 +23,7 @@ const landings = new Map<ObjectId, Landing>();
 export function rememberCardLanding(
   id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
   arrive: (surface: HTMLElement) => void, onDropped?: () => void,
+  onUnclaimed?: () => void,
 ): boolean {
   const prior = landings.get(id);
   if (prior && (prior.generation > generation || (prior.generation === generation && prior.seq > seq))) return false;
@@ -42,7 +43,10 @@ export function rememberCardLanding(
     if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
       // A grouped or offscreen seat may never mount this object.
-      timeout = setTimeout(cancel, 160);
+      timeout = setTimeout(() => {
+        cancel();
+        onUnclaimed?.();
+      }, 160);
     }
   });
   landings.set(id, landing);

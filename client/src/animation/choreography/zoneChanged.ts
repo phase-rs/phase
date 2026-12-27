@@ -1,3 +1,4 @@
+import { battlefieldSummary, permanentSurface } from "../../components/animation/cardVfx/cardAnchors.ts";
 import type { MillCard } from "../../components/animation/MillRevealAnimation.tsx";
 import { hexToRgb } from "../../components/animation/particleEffects.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -41,7 +42,10 @@ export const presentZoneChanged: Choreography = (effect, context) => {
 
   const { object_id, from: fromZone, to: toZone } = event.data;
   if (toZone === "Battlefield") {
-    const pos = classic.objectPosition(object_id);
+    // A refused landing belongs to the committed pile, not the departure snapshot or a drawer copy.
+    const pile = effect.pileArrival && (battlefieldSummary(object_id) ?? permanentSurface(object_id));
+    if (effect.pileArrival && !pile) return;
+    const pos = pile ? classic.center(pile.getBoundingClientRect()) : classic.objectPosition(object_id);
     if (pos) {
       const gameState = useGameStore.getState().gameState;
       const colors = gameState?.objects[object_id]?.color ?? [];
