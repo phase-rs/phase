@@ -15,9 +15,9 @@ import { buildLegalActionsResult, gameStateFactory } from "../../../test/factori
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CommandDock } from "../CommandDock.tsx";
 
-const images = vi.hoisted(() => ({ src: "/commander.png" as string | null }));
+const images = vi.hoisted(() => ({ src: "/commander.png" as string | null, isLoading: false }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
-  useCardImage: () => ({ src: images.src, isLoading: false }),
+  useCardImage: () => images,
 }));
 vi.mock("../../../hooks/useEngineCardData.ts", () => ({
   useLocalizedCardName: (name: string) => name,
@@ -37,13 +37,17 @@ function stage(...moves: [GameObject, Zone][]) {
     data: { object_id: id, from, to: "Command", record: { entered_incarnation: 2 } },
   }));
   setGameStoreForTest({ gameState: state.withObjects(...away).build(), lastCommittedSeq: 0, presentedEvents: null });
-  render(<div data-testid="dock-port"><CommandDock playerId={0} isMirrored={false} /></div>);
+  const dock = () => <div data-testid="dock-port"><CommandDock playerId={0} isMirrored={false} /></div>;
+  const { rerender } = render(dock());
   for (const event of events) rememberCommanderReturn(event, post, 1, false);
-  return () => act(() => {
-    useGameStore.getState().commitEngineSnapshot({ state: post, seq: 1, legalResult: buildLegalActionsResult() }, {
-      presentedEvents: events,
+  return () => {
+    act(() => {
+      useGameStore.getState().commitEngineSnapshot({ state: post, seq: 1, legalResult: buildLegalActionsResult() }, {
+        presentedEvents: events,
+      });
     });
-  });
+    return () => rerender(dock());
+  };
 }
 
 function art(name: string): HTMLElement {
@@ -91,6 +95,7 @@ beforeEach(() => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 80, 112));
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, vfxQuality: "full", commandZoneDisplay: "inline" });
   images.src = "/commander.png";
+  images.isLoading = false;
 });
 
 afterEach(() => {
@@ -199,6 +204,25 @@ describe("a commander returning to its tile", () => {
     expect(tax).toHaveAttribute("data-commander-return-glow", "still");
     await advance(350);
     expect(tax).not.toHaveAttribute("data-commander-return-glow");
+  });
+
+  it.each([800, 1_001])("keeps the skeleton visible and shares the decode deadline with a %i ms lookup", async (ms) => {
+    images.isLoading = true;
+    images.src = null;
+    const commander = COMMANDER.build();
+    const refresh = stage([commander, "Library"])();
+    const picture = screen.getByRole("button").querySelector<HTMLElement>("[data-commander-return-art]")!;
+    await advance(ms);
+    expect(picture.firstElementChild).toBeVisible();
+    expect(picture.dataset.commanderPhase).toBe(ms < 1_000 ? "waiting" : undefined);
+
+    images.isLoading = false;
+    images.src = "/commander.png";
+    refresh();
+    supplyImage(commander.name);
+    await advance(40);
+    expect(art(commander.name)).toBeVisible();
+    expect(hasLine(picture)).toBe(ms < 1_000);
   });
 
   it("shows the name immediately and lights only the tax without a picture", async () => {

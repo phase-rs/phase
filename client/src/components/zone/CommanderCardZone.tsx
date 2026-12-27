@@ -456,7 +456,7 @@ function CommanderCard({
             name tile stood in for BOTH — made the multi-second
             `scryfall-data.json` fetch look like permanently broken commander
             art, which is how it got reported. */}
-        <div className="relative h-full w-full" data-commander-return-art="">
+        <div className="relative h-full w-full" data-commander-return-art={isLoading ? "loading" : ""}>
           {isLoading ? (
             <div className="h-full w-full animate-pulse bg-gray-700" />
           ) : src ? (

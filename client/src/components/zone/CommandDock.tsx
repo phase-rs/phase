@@ -337,7 +337,7 @@ function CompactCommandDock({
         aria-expanded={open}
       >
         <span key={firstCard?.id} className="relative block h-full w-full overflow-hidden rounded-lg" data-commander-return-place="">
-          <span className="relative flex h-full w-full items-center justify-center" data-commander-return-art="">
+          <span className="relative flex h-full w-full items-center justify-center" data-commander-return-art={firstCard && isLoading ? "loading" : ""}>
             {firstCard && isLoading ? (
               <span className="h-full w-full animate-pulse rounded-lg bg-gray-700" />
             ) : firstCard && src ? (

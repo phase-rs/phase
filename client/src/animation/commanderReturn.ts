@@ -56,7 +56,8 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
   const art = surface.querySelector<HTMLElement>("[data-commander-return-art]");
   if (!art || !visibleSlotBand(art, art.getBoundingClientRect()).width) return;
   const tax = surface.querySelector<HTMLElement>("[data-commander-return-tax]");
-  const taxOnly = reduced || skipsDrawMotion() || vfxQuality === "minimal" || !art.querySelector("img");
+  const taxOnly = reduced || skipsDrawMotion() || vfxQuality === "minimal"
+    || (art.dataset.commanderReturnArt !== "loading" && !art.querySelector("img"));
   const glow = tax ?? surface.querySelector<HTMLElement>("[data-commander-return-place]");
   if (!glow || (taxOnly && !tax)) return;
 
@@ -90,6 +91,7 @@ function playReturn(surface: HTMLElement, post: GameState, seq: number, reduced:
     start: (ready) => start(ready && decoded === true),
     ready: () => {
       if (stopped || !art.isConnected) return true;
+      if (art.dataset.commanderReturnArt === "loading") return false;
       const current = art.querySelector("img");
       if (!current || (current.complete && !current.naturalWidth)) {
         decoded = false;
