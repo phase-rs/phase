@@ -1,5 +1,4 @@
 import { useRef, type ReactNode, type RefObject } from "react";
-import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
@@ -8,32 +7,32 @@ import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 
 interface MoreBadgesProps {
   count: number;
+  label: string;
   testId: "bar-more-badges" | "tab-more-badges";
   badgeCap?: number;
   tabRef?: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }
 
-export function MoreBadges({ count, testId, badgeCap, tabRef, children }: MoreBadgesProps) {
-  const { t } = useTranslation("game");
+export function MoreBadges({ count, label, testId, badgeCap, tabRef, children }: MoreBadgesProps) {
   const pickerBeforeClick = useRef<PlayerId | null>(null);
-  const title = t("playerBar.detailsTitle");
 
   return (
     <PopoverMenu
-      ariaLabel={title}
+      ariaLabel={label}
       variant="dialog"
       menuWidthPx={248}
       ownsActivationKeys
       matchTriggerScale
       fadeOnClose
       dismissWhenClipped={tabRef}
+      returnFocus={tabRef ? () => tabRef.current?.focus({ preventScroll: true }) : undefined}
       renderTrigger={({ ref, open, toggle }) => (
         <button
           ref={ref}
           type="button"
           data-testid={testId}
-          aria-label={`${title} +${count}`}
+          aria-label={`${label} +${count}`}
           aria-expanded={open}
           onClick={(event) => { event.stopPropagation(); toggle(event); }}
           onKeyDown={keepActivationKeysLocal}

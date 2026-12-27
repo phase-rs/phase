@@ -567,7 +567,7 @@ export function PlayerBar({
             {trailing}
           </div>
           {hiddenBadges > 0 && (
-            <MoreBadges count={hiddenBadges} testId="bar-more-badges" badgeCap={badgeCap}>
+            <MoreBadges count={hiddenBadges} label={t("playerBar.detailsTitle")} testId="bar-more-badges" badgeCap={badgeCap}>
               {trailing}
             </MoreBadges>
           )}

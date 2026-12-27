@@ -972,12 +972,10 @@ function OpponentTab({
   );
 
   const sizeClass = isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass;
-  const hasBadgeRow = phoneBadges && (badges.length > 0 || companionBadge !== null);
   const tab = (
     <button
       ref={tabRef}
       type="button"
-      data-phone-badge-tab={hasBadgeRow ? "" : undefined}
       onClick={onTabClick}
       disabled={isEliminated}
       aria-label={ariaLabel}
@@ -1172,6 +1170,7 @@ function OpponentTabBadges({
   auraCount: number;
   muted: boolean;
 }) {
+  const { t } = useTranslation("game");
   const rowRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
@@ -1195,7 +1194,7 @@ function OpponentTabBadges({
     <div
       ref={rowRef}
       data-hud-tab-badges=""
-      className={`pointer-events-none absolute top-full left-px z-[1] mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      className={`pointer-events-none absolute top-full left-px z-[2] mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
       style={{
         "--tab-badge-size": `${TAB_BADGE_PX}px`,
         "--tab-more-size": `${TAB_MORE_PX}px`,
@@ -1208,7 +1207,7 @@ function OpponentTabBadges({
         <span data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
       ))}
       {hidden > 0 && (
-        <MoreBadges count={hidden} testId="tab-more-badges" tabRef={tabRef}>
+        <MoreBadges count={hidden} label={t("badges.moreTitle")} testId="tab-more-badges" tabRef={tabRef}>
           {badges.slice(visible).map((badge) => (
             <span className="contents" data-hud-badge="" key={badge.key}>{badge}</span>
           ))}

@@ -3333,7 +3333,6 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
 [data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
 
 /* Only the badge faces take taps below the tab, not the rail or the slots. */
-[data-phone-badge-tab]::before { bottom: 0; }
 [data-hud-tab-badges] > [data-hud-badge] {
   display: flex;
   flex: 0 0 var(--tab-badge-size);

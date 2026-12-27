@@ -9,6 +9,7 @@ import { openSave, sceneState } from "./phoneLayoutState";
 // opponent.
 
 type BoardState = Record<string, unknown> & {
+  format_config: { format: string };
   players: Record<string, unknown>[];
   objects: Record<string, Record<string, unknown>>;
   battlefield: number[];
@@ -20,12 +21,14 @@ function opponentIds(seats: number): number[] {
 
 function bareState(seats: number): BoardState {
   const state = sceneState("board", seats) as unknown as BoardState;
+  if (seats > 6) state.format_config.format = "CommanderDraft";
   state.monarch = null;
   return state;
 }
 
 function crowdedState(seats: number): BoardState {
   const state = sceneState("board", seats) as unknown as BoardState;
+  if (seats > 6) state.format_config.format = "CommanderDraft";
   const opponents = opponentIds(seats);
   // An Island is the base for an Aura that carries no statistics.
   const template = Object.values(state.objects).find((object) => object.name === "Island")!;
@@ -84,41 +87,6 @@ async function nearest(page: Page, anchor: Locator, selector: string): Promise<L
   return matches.nth(best);
 }
 
-/** Scroll a scrollable ancestor until the tab's box is out of its clip and the viewport. */
-async function scrollTabOutOfView(tab: Locator): Promise<boolean> {
-  return tab.evaluate((element) => {
-    const gone = () => {
-      const box = element.getBoundingClientRect();
-      if (box.right <= 0 || box.left >= window.innerWidth || box.bottom <= 0 || box.top >= window.innerHeight) return true;
-      for (let ancestor = element.parentElement; ancestor; ancestor = ancestor.parentElement) {
-        const style = getComputedStyle(ancestor);
-        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-        const clip = ancestor.getBoundingClientRect();
-        if (box.right <= clip.left || box.left >= clip.right || box.bottom <= clip.top || box.top >= clip.bottom) return true;
-      }
-      return false;
-    };
-    const ancestors: Element[] = [];
-    for (let node = element.parentElement; node; node = node.parentElement) ancestors.push(node);
-    if (document.scrollingElement) ancestors.push(document.scrollingElement);
-    for (const ancestor of ancestors) {
-      if (ancestor.scrollWidth <= ancestor.clientWidth + 1 && ancestor.scrollHeight <= ancestor.clientHeight + 1) continue;
-      const targets: [number, number][] = [
-        [ancestor.scrollWidth, ancestor.scrollTop],
-        [0, ancestor.scrollTop],
-        [ancestor.scrollLeft, ancestor.scrollHeight],
-        [ancestor.scrollLeft, 0],
-      ];
-      for (const [left, top] of targets) {
-        ancestor.scrollLeft = left;
-        ancestor.scrollTop = top;
-        if (gone()) return true;
-      }
-    }
-    return false;
-  });
-}
-
 for (const { width, height, seats } of [
   { width: 390, height: 844, seats: 4 },
   { width: 320, height: 568, seats: 8 },
@@ -158,6 +126,7 @@ for (const { width, height, seats } of [
       expect(moreText).toMatch(/^\+\d+$/);
       const hidden = Number(moreText.slice(1));
       expect(hidden).toBeGreaterThan(0);
+      await expect(more).toHaveAccessibleName(`More badges +${hidden}`);
 
       await more.click();
       const list = page.locator("[data-more-badges]:visible");
@@ -174,8 +143,13 @@ for (const { width, height, seats } of [
 
       await more.click();
       await expect(list).toHaveCount(1);
-      expect(await scrollTabOutOfView(tab), "premise: the tab scrolls out of view").toBe(true);
-      await expect(page.locator("[data-more-badges]:visible"), "scrolling the tab away closes the list").toHaveCount(0);
+      await page.evaluate((seat) => {
+        const button = document.querySelector(`[data-opponent-strip] button[data-player-hud="${seat}"]`)!;
+        button.parentElement!.style.transform = "translateY(-200vh)";
+      }, await tab.getAttribute("data-player-hud"));
+      await expect(tab).not.toBeInViewport();
+      await expect(list, "moving the tab out of view closes the list").toHaveCount(0);
+      await expect(tab).toBeFocused();
     });
   });
 }
