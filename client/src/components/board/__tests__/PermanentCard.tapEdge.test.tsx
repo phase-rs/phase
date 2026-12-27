@@ -38,6 +38,7 @@ vi.mock("framer-motion", async (importOriginal) => {
   const actual = await importOriginal<typeof Motion>();
   // vi.mock runs before static React bindings have initialized.
   const React = await import("react");
+  const observeBanner = vi.fn();
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
     const element = React.useRef<HTMLDivElement>(null);
     React.useLayoutEffect(() => {
@@ -62,7 +63,10 @@ vi.mock("framer-motion", async (importOriginal) => {
     const spec = { animate: props.animate, transition: props.transition } as MotionSpec;
     if (props["data-permanent-card"] === 7) drawn.card = spec;
     if (props["data-tap-flash"] !== undefined) drawn.flash = spec;
-    return <actual.motion.div {...props as Motion.HTMLMotionProps<"div">} ref={element}
+    // Observe the banner on Motion's manual frame clock. Otherwise opacity
+    // runs on happy-dom's separate Web Animations clock.
+    return <actual.motion.div onUpdate={props["role"] === "status" ? observeBanner : undefined}
+      {...props as Motion.HTMLMotionProps<"div">} ref={element}
       data-test-rotate={props["data-permanent-card"] === undefined ? undefined : JSON.stringify(spec.animate?.rotate)} />;
   });
   return {
@@ -215,7 +219,6 @@ describe("PermanentCard tap edges", () => {
   });
 
   it("starts the phase-out sweep when the banner root fades, before it unmounts", async () => {
-    vi.spyOn(performance, "now").mockImplementation(() => Date.now());
     const island = useGameStore.getState().gameState!.objects[7];
     const { container } = render(<PermanentCard objectId={7} />);
     const opacity = drawn.card.animate?.opacity;

@@ -14,7 +14,10 @@ const cue: PhasingCue = {
 let style: HTMLStyleElement;
 beforeEach(() => {
   style = document.createElement("style");
-  style.textContent = readFileSync("src/components/board/phasingDecoration.css", "utf8");
+  // happy-dom drops color-mix() in background. Preserve the declaration's
+  // value on the same selector without invoking its shorthand parser.
+  style.textContent = readFileSync("src/components/board/phasingDecoration.css", "utf8")
+    .replaceAll(/^(\s*)background\s*:/gm, "$1--test-background:");
   document.head.append(style);
 });
 afterEach(() => {
@@ -22,7 +25,7 @@ afterEach(() => {
   style.remove();
 });
 
-// jsdom does not compute pseudo-element styles. Check the declarations whose
+// happy-dom does not compute pseudo-element styles. Check the declarations whose
 // selectors match this element's pseudo-element instead.
 function pseudoProperty(element: Element, pseudo: "::before" | "::after", property: string) {
   return Array.from(style.sheet!.cssRules).reduce((value, rule) => {
@@ -71,7 +74,8 @@ describe("PhasingDecoration", () => {
     const copiedDecoration = picture.firstElementChild!.firstElementChild!;
     expect(getComputedStyle(copiedDecoration).animationName).not.toBe("permanent-phasing-sweep");
     expect(pseudoProperty(copiedDecoration, "::before", "content")).toBe('""');
-    expect(pseudoProperty(copiedDecoration, "::before", "background")).toContain("var(--color-sky-500)");
+    expect(pseudoProperty(copiedDecoration, "::before", "--test-background"))
+      .toBe("color-mix(in oklab, var(--color-sky-500) 25%, transparent)");
     expect(pseudoProperty(copiedDecoration, "::before", "clip-path")).toBe("");
     expect(pseudoProperty(copiedDecoration, "::after", "content")).toBe("");
   });
