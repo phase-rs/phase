@@ -43,11 +43,11 @@ test("delegated payment keeps the guest and price in visual sentence order", asy
   await loadPayment(page, "Delegated", false, false);
   const dialog = page.getByRole("dialog").filter({ has: page.locator('[aria-current="step"]') });
   await expect(dialog).toBeVisible({ timeout: 60_000 });
-  const question = ["Have", guest, "pay", "{2}", "?"];
+  const question = ["Have", guest, "pay", "{2}", "to draw a card?"];
   for (const [label, expected] of [
     [dialog.getByRole("heading", { level: 2 }), question],
     [dialog.locator('[aria-current="step"]'), question],
-    [dialog.getByRole("button").filter({ hasText: "pay" }), question.slice(0, -1)],
+    [dialog.getByRole("button").filter({ hasText: "pay" }), [...question.slice(0, -1), "to draw a card"]],
     [dialog.getByRole("button").filter({ hasText: "decline" }), ["Have", guest, "decline"]],
   ] as const) {
     await expect(label).toContainText(guest);
@@ -70,15 +70,15 @@ test("delegated payment keeps the guest and price in visual sentence order", asy
         } else continue;
         const rects = Array.from(range.getClientRects()).filter(r => r.width > 0);
         if (!rects.length) throw new Error(`No visible range for ${text}`);
-        parts.push({ text, left: Math.min(...rects.map(r => r.left)), right: Math.max(...rects.map(r => r.right)),
-          top: Math.min(...rects.map(r => r.top)), bottom: Math.max(...rects.map(r => r.bottom)) });
+        const [first, last] = [rects[0], rects[rects.length - 1]];
+        parts.push({ text, left: first.left, top: first.top, right: last.right, bottom: last.bottom });
       }
       return parts;
     });
     expect(parts.map(part => part.text)).toEqual(expected);
-    expect(Math.max(...parts.map(p => p.top))).toBeLessThan(Math.min(...parts.map(p => p.bottom)));
+    // Each part starts to the right of the one before it, or on a later line.
     for (const [i, part] of parts.slice(1).entries()) {
-      expect(parts[i].right, part.text).toBeLessThanOrEqual(part.left + 0.5);
+      expect(parts[i].right <= part.left + 0.5 || parts[i].bottom <= part.top + 0.5, part.text).toBe(true);
     }
   }
 });
@@ -94,7 +94,7 @@ for (const [i, [name, shown]] of longest.entries()) for (const narrow of [false,
   const decline = dialog.getByRole("button").filter({ hasText: "decline" });
   for (const [label, end] of [
     [dialog.getByRole("heading", { level: 2 }), "?"], [dialog.locator('[aria-current="step"]'), "?"],
-    [pay, "pay "], [decline, " decline"],
+    [pay, " to draw a card"], [decline, " decline"],
   ] as const) {
     await label.scrollIntoViewIfNeeded();
     await expect(label.locator("bdi")).toHaveText(shown);
@@ -120,34 +120,46 @@ for (const [i, [name, shown]] of longest.entries()) for (const narrow of [false,
   expect(a!.x + a!.width <= b!.x || a!.y + a!.height <= b!.y).toBe(true);
 });
 
-for (const name of ["Vault", "TitheLocal"]) for (const narrow of [false, true]) for (const accept of [false, true]) {
+for (const name of ["Dawn", "Vault", "TitheLocal"]) for (const narrow of [false, true]) for (const accept of [false, true]) {
   test(`resolution payment ${name} narrow=${narrow} pay=${accept}`, async ({ page }) => {
     test.setTimeout(100_000);
     const vault = name === "Vault";
-    const de = !vault && narrow;
+    const dawn = name === "Dawn";
+    const de = name === "TitheLocal" && narrow;
     const before = await loadPayment(page, name, narrow, de);
     const amount = vault ? "4" : "2";
     const dialog = page.getByRole("dialog").filter({ has: page.locator('[aria-current="step"]') });
     await expect(dialog).toBeVisible({ timeout: 60_000 });
     const heading = dialog.getByRole("heading", { level: 2 });
-    await expect(heading).toHaveText(de ? /bezahlen\?/ : /Pay .*\?/);
-    for (const node of [heading, dialog.locator('[aria-current="step"]')]) {
-      await expect(node.getByRole("img", { name: amount })).toHaveCount(1);
+    const pay = dawn ? "Pay 2 to draw a card" : vault ? "Pay 4 to untap Mana Vault" : de ? "2 bezahlen" : "Pay 2";
+    // A loaded AI game names the opponent after a random planeswalker.
+    const decline = dawn || vault ? "Don't pay" : de
+      ? /^\S.* einen Schatzspielstein erzeugen lassen$/ : /^Let \S.* create a Treasure token$/;
+    const step = dialog.locator('[aria-current="step"]');
+    for (const node of [heading, step]) {
+      await expect(node.getByRole("img", { name: amount, exact: true })).toHaveCount(1);
+      expect(await node.evaluate(el => {
+        const copy = el.cloneNode(true) as Element;
+        copy.querySelectorAll("img").forEach(img => img.replaceWith(img.alt));
+        return copy.textContent?.trim();
+      })).toBe(pay + "?");
     }
-    await expect(dialog.locator("p").filter({ hasText: vault ? "untap Mana Vault" : "Whenever an opponent draws a card" })).toHaveCount(1);
-    const yes = dialog.getByRole("button", { name: de ? /^2 bezahlen$/ : /^Pay [24]$/ });
-    const no = dialog.getByRole("button", { name: de ? "Nicht bezahlen" : "Don't pay" });
-    for (const node of [heading, yes, no]) {
+    const body = dawn ? "Whenever you gain life" : vault ? "untap Mana Vault" : "Whenever an opponent draws a card";
+    await expect(dialog.locator("p").filter({ hasText: body })).toHaveCount(1);
+    const yes = dialog.getByRole("button", { name: pay, exact: true });
+    const no = dialog.getByRole("button", { name: decline, exact: true });
+    for (const node of [heading, step, yes, no]) {
       await expect(node).toBeVisible();
       await expect(node).not.toBeFocused();
       expect(await node.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     }
-    if (!vault) {
-      const remember = dialog.getByRole("checkbox").first();
-      await remember.check();
-      await expect(dialog.getByRole("button", { name: de ? "Immer annehmen" : "Always accept" })).toBeVisible();
-      await remember.uncheck();
-    }
+    const remember = dialog.getByRole("checkbox").first();
+    await remember.check();
+    await expect(dialog.getByRole("button", { name: de ? "Immer annehmen" : "Always accept" })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: de ? "Immer ablehnen" : "Always decline" })).toBeVisible();
+    await remember.uncheck();
+    await expect(yes).toBeVisible();
+    await expect(no).toBeVisible();
     await (accept ? yes : no).click();
     await expect(dialog).toHaveCount(0);
     const download = page.waitForEvent("download");
@@ -156,13 +168,23 @@ for (const name of ["Vault", "TitheLocal"]) for (const narrow of [false, true]) 
     const { state }: TrustedGameStateEnvelope = JSON.parse(strFromU8(save));
     expect(state.phase).toBe(before.state.phase);
     const field = state.battlefield.map(id => state.objects[id]);
-    expect(field.filter(o => o.name === "Plains" && o.tapped)).toHaveLength(accept ? Number(amount) : 0);
-    if (vault) expect(field.find(o => o.name === "Mana Vault")?.tapped).toBe(!accept);
-    else {
+    const lands = before.state.battlefield.filter(id => ["Plains", "Island"].includes(before.state.objects[id].name));
+    const spent = lands.filter(id => before.state.objects[id].tapped);
+    expect(spent.map(id => before.state.objects[id].name)).toEqual(dawn ? ["Plains", "Plains"] : vault ? [] : ["Island"]);
+    expect(lands.length - spent.length).toBe(Number(amount));
+    expect(lands.filter(id => state.objects[id].tapped)).toEqual(accept ? lands : spent);
+    if (vault) {
+      const id = before.state.battlefield.find(id => before.state.objects[id].name === "Mana Vault")!;
+      expect(before.state.objects[id].tapped).toBe(true);
+      expect(state.objects[id].tapped).toBe(!accept);
+    } else if (dawn) {
+      const [next] = before.state.players[0].library;
+      expect(state.players[0].hand).toEqual(accept ? [...before.state.players[0].hand, next] : before.state.players[0].hand);
+      expect(state.players[0].library).toEqual(before.state.players[0].library.slice(accept ? 1 : 0));
+    } else {
       expect(field.filter(o => o.name === "Treasure").map(o => o.controller)).toEqual(accept ? [] : [1]);
-      expect(field.find(o => o.name === "Island")?.tapped).toBe(true);
     }
-    for (const o of field.filter(o => o.name === "Mana Vault" || o.name === "Treasure")) {
+    for (const o of field.filter(o => ["Dawn of Hope", "Mana Vault", "Treasure"].includes(o.name))) {
       await expect(page.locator(`[data-battlefield-row] [data-object-id="${o.id}"]`)).toBeVisible();
     }
   });

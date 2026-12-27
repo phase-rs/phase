@@ -21385,7 +21385,7 @@ fn trigger_unless_intervening_controls_creature() {
 /// instruction. Splitskin Doll, verbatim Oracle text (Scryfall).
 ///
 /// The ", then " branch of `unless_binds_to_later_instruction` is covered by
-/// printed cards in `oracle_effect/tests.rs`: `cyclone_paid_continuation_fails_closed`
+/// printed cards in `oracle_effect/tests.rs`: `cyclone_payment_gates_damage_per_wind_counter`
 /// and `phantasmal_sphere_unless_binds_to_the_sacrifice`.
 #[test]
 fn trigger_unless_bound_to_later_instruction_is_not_hoisted() {
@@ -53896,6 +53896,59 @@ fn intervening_kicker_etb_payment_grammar() {
         );
     }
     assert!(parse_additional_cost_intervening_if("if he was kicked,", false).is_err());
+
+    // "that spell" names the cast spell, on any trigger source.
+    for (clause, same_as) in [
+        ("if that spell was kicked,", "if it was kicked,"),
+        ("if that spell was kicked twice,", "if it was kicked twice,"),
+        ("if that spell was bargained,", "if it was bargained,"),
+    ] {
+        assert_eq!(
+            parse_additional_cost_intervening_if(clause, false).unwrap(),
+            parse_additional_cost_intervening_if(same_as, false).unwrap(),
+            "{clause}"
+        );
+    }
+    // CR 702.33f: the linked kicker wording is about the object's own kicker.
+    assert!(parse_additional_cost_intervening_if(
+        "if that spell was kicked with its {2}{U} kicker,",
+        false
+    )
+    .is_err());
+}
+
+#[test]
+fn kicked_cast_spell_clause_is_a_trigger_condition() {
+    for (name, text) in [
+        (
+            "Hallar, the Firefletcher",
+            "Whenever you cast a spell, if that spell was kicked, put a +1/+1 counter on Hallar, then Hallar deals damage equal to the number of +1/+1 counters on it to each opponent.",
+        ),
+        (
+            "Bloodstone Goblin",
+            "Whenever you cast a spell, if that spell was kicked, this creature gets +1/+1 and gains menace until end of turn.",
+        ),
+    ] {
+        let trigger = parse_trigger_line(text, name);
+        assert_eq!(
+            trigger.condition,
+            Some(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Kicker,
+                origin: None,
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            }),
+            "{name}"
+        );
+        let mut link = trigger.execute.as_deref();
+        assert!(link.is_some(), "{name}: trigger body");
+        while let Some(ability) = link {
+            assert_eq!(ability.condition, None, "{name}");
+            link = ability.sub_ability.as_deref();
+        }
+    }
 }
 
 #[test]
@@ -55118,5 +55171,154 @@ fn condition_names_source_reads_source_leaves_only() {
         TriggerCondition::LostLife,
     ] {
         assert!(!condition_names_source(&leaf), "{leaf:?}");
+    }
+}
+
+/// The root and the move of a trigger whose controller picks one of its event's
+/// objects, or `None` for any other body.
+fn event_batch_pick(def: &TriggerDefinition) -> Option<(Zone, &AbilityDefinition)> {
+    let root = def.execute.as_deref()?;
+    match root.effect.as_ref() {
+        Effect::ChooseFromZone {
+            count: 1,
+            zone,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            up_to: false,
+            selection: CardSelectionMode::Chosen,
+            ..
+        } => Some((*zone, root.sub_ability.as_deref().expect("the move"))),
+        _ => None,
+    }
+}
+
+/// CR 608.2c + CR 608.2d: each axis of "[you may] exile/return/put one of
+/// them/those [noun]" is accepted, and every other count or selection is not.
+#[test]
+fn event_batch_pick_head_reads_one_chosen_member() {
+    for may in ["", "you may "] {
+        for verb in ["exile", "return", "put"] {
+            for group in ["them", "those", "those cards", "those creatures"] {
+                for tail in ["", ".", " from your graveyard. if you do, draw a card."] {
+                    let text = format!("{may}{verb} one of {group}{tail}");
+                    assert!(event_batch_pick_head(&text).is_ok(), "{text}");
+                }
+            }
+        }
+    }
+    for text in [
+        "exile two of them",
+        "exile up to one of them",
+        "exile any number of them",
+        "exile one of them at random",
+        "return one of those cards at random to your hand",
+        "exile that creature",
+        "you may sacrifice one of them",
+        "look at that many cards from the top of your library. you may put one of them into your hand.",
+        "that creature loses all abilities until end of turn",
+        "that creature doesn't untap during its controller's next untap step",
+        "destroy both creatures",
+    ] {
+        assert!(event_batch_pick_head(text).is_err(), "{text}");
+    }
+}
+
+/// CR 603.2c + CR 608.2d: the printed cards of the class. The choice is the root
+/// and keeps the "may"; the move reads the pick; printed riders follow the move.
+#[test]
+fn batched_trigger_moving_one_of_them_is_a_resolution_pick() {
+    for (name, text, zone, optional, riders) in [
+        (
+            "Godsend",
+            "Whenever equipped creature blocks or becomes blocked by one or more creatures, you may exile one of those creatures.",
+            Zone::Battlefield,
+            true,
+            false,
+        ),
+        (
+            "Colossal Grave-Reaver",
+            "Whenever one or more creature cards are put into your graveyard from your library, put one of them onto the battlefield.",
+            Zone::Graveyard,
+            false,
+            false,
+        ),
+        (
+            "Rinoa, Angel Wing",
+            "Whenever one or more attacking creatures you control die, you may return one of them to the battlefield tapped under its owner's control with a flying counter on it. Do this only once each turn.",
+            Zone::Graveyard,
+            true,
+            false,
+        ),
+        (
+            "Kaito, Dancing Shadow",
+            "Whenever one or more creatures you control deal combat damage to a player, you may return one of them to its owner's hand. If you do, you may activate loyalty abilities of Kaito twice this turn rather than only once.",
+            Zone::Battlefield,
+            true,
+            true,
+        ),
+        (
+            "Conspiracy Theorist",
+            "Whenever you discard one or more nonland cards, you may exile one of them from your graveyard. If you do, you may cast it this turn.",
+            Zone::Graveyard,
+            true,
+            true,
+        ),
+    ] {
+        let def = parse_trigger_line(text, name);
+        let root = def.execute.as_deref().expect("a body");
+        let (pool, moved) =
+            event_batch_pick(&def).unwrap_or_else(|| panic!("{name}: {:?}", root.effect));
+        assert_eq!(pool, zone, "{name}");
+        assert_eq!((def.optional, root.optional), (optional, optional), "{name}");
+        assert!(!moved.optional, "{name}: one offer only");
+        match moved.effect.as_ref() {
+            Effect::ChangeZone { origin, target, .. } => {
+                assert_eq!(*origin, Some(zone), "{name}");
+                assert_eq!(*target, TargetFilter::ParentTarget, "{name}");
+            }
+            Effect::Bounce { target, .. } => {
+                assert_eq!(*target, TargetFilter::ParentTarget, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(moved.sub_ability.is_some(), riders, "{name}");
+        if let Some(rider) = moved.sub_ability.as_deref() {
+            assert!(
+                rider
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::is_optional_effect_performed),
+                "{name}: the rider keeps its \"If you do\""
+            );
+        }
+    }
+}
+
+/// Bodies that name another group, another action or a single object keep their
+/// own parse. Zurgo and Ojutai's is a known misparse that this only leaves alone.
+#[test]
+fn other_group_and_singular_trigger_bodies_are_not_event_batch_picks() {
+    for (name, text) in [
+        (
+            "Zurgo and Ojutai",
+            "Whenever one or more Dragons you control deal combat damage to a player or battle, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may return one of those Dragons to its owner's hand.",
+        ),
+        (
+            "Descendants' Fury",
+            "Whenever one or more creatures you control deal combat damage to a player, you may sacrifice one of them. If you do, reveal cards from the top of your library until you reveal a creature card that shares a creature type with the sacrificed creature. Put that card onto the battlefield and the rest on the bottom of your library in a random order.",
+        ),
+        (
+            "Choco, Seeker of Paradise",
+            "Whenever one or more Birds you control attack, look at that many cards from the top of your library. You may put one of them into your hand. Then put any number of land cards from among them onto the battlefield tapped and the rest into your graveyard.",
+        ),
+        (
+            "Barrow-Blade",
+            "Whenever equipped creature blocks or becomes blocked by a creature, that creature loses all abilities until end of turn.",
+        ),
+    ] {
+        let defs = parse_trigger_lines(text, name);
+        assert!(!defs.is_empty() && defs.iter().all(|def| def.execute.is_some()));
+        for def in &defs {
+            assert!(event_batch_pick(def).is_none(), "{name}");
+        }
     }
 }

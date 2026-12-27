@@ -300,6 +300,13 @@ pub(crate) fn process_one_tap(
     }
 }
 
+/// CR 122.1d: A stun counter replaces untapping with removing one counter.
+pub(crate) fn has_stun_counter(object: &crate::game::game_object::GameObject) -> bool {
+    object
+        .counters(Reader::Rule)
+        .contains_key(&CounterType::Stun)
+}
+
 /// CR 122.1d + CR 701.26b: Apply an allowed untap transition to one permanent.
 /// Shared by effect-driven untaps (`process_one_untap`) and the cost untap
 /// action (`restrictions::untap_permanent_for_cost`) so stun-counter
@@ -312,13 +319,11 @@ pub(crate) fn apply_untap_transition(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let has_stun = state
+    let object = state
         .objects
         .get(&object_id)
-        .ok_or(EffectError::ObjectNotFound(object_id))?
-        .counters(Reader::Rule)
-        .contains_key(&CounterType::Stun);
-    if has_stun {
+        .ok_or(EffectError::ObjectNotFound(object_id))?;
+    if has_stun_counter(object) {
         if !super::counters::counter_removal_blocked(state, object_id, &CounterType::Stun) {
             super::counters::apply_counter_removal(state, object_id, CounterType::Stun, 1, events);
         }

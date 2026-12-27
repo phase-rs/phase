@@ -820,9 +820,21 @@ pub(crate) enum CountedBy {
     /// without bound has no count.
     #[default]
     Threshold,
-    /// The counting replay, by performing the period: the seats that left the game in each
-    /// repetition it performed, the one that ended the count included.
-    Replay { departures: Vec<PredictedDeparture> },
+    /// The counting replay, by performing the period. Boxed because the offer rides inline in
+    /// `GameState`, whose stack budget `types/game_state_size.rs` bounds.
+    Replay(Box<Replayed>),
+}
+
+/// CR 732.2a: what the counting replay recorded of the repetitions it counted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Replayed {
+    /// The seats that left the game in each repetition it performed, the one that ended the count
+    /// included.
+    departures: Vec<PredictedDeparture>,
+    /// The holder's library after each repetition counted, from the first, while the
+    /// count recorded every one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    libraries: Vec<u32>,
 }
 
 impl CountedBy {
@@ -927,7 +939,20 @@ impl ConfirmedPeriod {
     pub(crate) fn replayed_departures(&self) -> Option<&[PredictedDeparture]> {
         match &self.counted_by {
             CountedBy::Threshold => None,
-            CountedBy::Replay { departures } => Some(departures),
+            CountedBy::Replay(replayed) => Some(&replayed.departures),
+        }
+    }
+
+    /// CR 121.4 + CR 732.2a: the cards its holder's library held after repetition `repetition` (1
+    /// is the offer's first) of the counting replay's count from the offer frame; `None` for a
+    /// period the replay did not count or a repetition its record does not reach.
+    pub(crate) fn replayed_library(&self, repetition: u32) -> Option<u32> {
+        match &self.counted_by {
+            CountedBy::Threshold => None,
+            CountedBy::Replay(replayed) => repetition
+                .checked_sub(1)
+                .and_then(|i| replayed.libraries.get(i as usize))
+                .copied(),
         }
     }
 }
@@ -5237,13 +5262,13 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
     // count the offer states.
     if let Some(points) = ended_points {
-        let mut count = Count::default();
+        let mut count = Count::new(0, None);
         count.note(seats(&s_n), &s_n1, &second, 0);
         let ending = counted_ending(holder, &s_n, &events[..second_from], &second)
             .map(|kind| (kind, holder));
         let stated = stated_as(None);
         let pair = Box::new([s_n, s_n1]);
-        let (suggested, repetitions) = (count.survived(holder), count.repetitions);
+        let (suggested, repetitions) = (count.survived(holder), count.repetitions());
         let parts = counted_offer(
             [&pair[0], &pair[1]],
             points,
@@ -5259,6 +5284,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             reach: span.reach,
             standing_depth: end.standing_depth,
             departures: count.departures,
+            libraries: count.libraries,
             pair,
             records: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -5479,14 +5505,14 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         )?;
         let pair = Box::new([prior.clone(), current.clone()]);
         // CR 401.2: the hidden cards each repetition moves are charged to the holder.
-        let mut count = Count {
-            charge: Some(Charge {
+        let mut count = Count::new(
+            0,
+            Some(Charge {
                 seat: holder,
                 charged: 0,
                 rate: (0, 0),
             }),
-            ..Count::default()
-        };
+        );
         let charge = |before: &GameState, after: &GameState| {
             departure_charge(&library_ids(before), after, holder)
         };
@@ -5511,16 +5537,18 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 starts: crate::game::period_batch::Starts::Dropped,
             };
             let mut on = replay.clone();
-            let counted = crate::game::period_batch::perform(
+            let mut counted = crate::game::period_batch::perform(
                 &mut on,
                 &repetition,
-                count.repetitions,
-                crate::game::period_batch::Until::Count(limit.saturating_sub(count.repetitions)),
+                count.repetitions(),
+                crate::game::period_batch::Until::Count(limit.saturating_sub(count.repetitions())),
                 None,
             );
-            count.repetitions += counted.repetitions;
-            count.departures.extend(counted.departures);
-            (last, last_events) = (counted.last, counted.last_events);
+            (last, last_events) = (
+                counted.last.clone(),
+                std::mem::take(&mut counted.last_events),
+            );
+            count.extend(counted);
             performed_on = Some(on);
             // CR 603.3d + CR 732.2a: the counting run's own selections are points too.
             let confirmed = end.announced.borrow().len();
@@ -5541,7 +5569,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 performed_on.as_ref().unwrap_or(&replay),
                 None,
                 &last,
-                count.repetitions,
+                count.repetitions(),
             ),
             others: Vec::new(),
             winner: matches!(last, CycleEnd::HolderWon(_)).then_some(holder),
@@ -5564,7 +5592,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 &[],
                 &declared,
             )?;
-            let (record, stop, repetitions) = performances.perform(
+            let (record, stop, repetitions, libraries) = performances.perform(
                 Some(&template),
                 crate::game::period_batch::Until::Count(limit),
             );
@@ -5591,10 +5619,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 stop,
                 others: Vec::new(),
                 winner: record.ending.map(|(_, winner)| winner),
-                offer: Some((parts, record)),
+                offer: Some((parts, record, libraries)),
             })
         });
-        if let Some((parts, record)) = kept.offer {
+        if let Some((parts, record, libraries)) = kept.offer {
             let walked_until =
                 performances.walked_until(frame, &kept.declared, &choices, record.reach);
             return Ok(Counted {
@@ -5605,6 +5633,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 reach: span.reach,
                 standing_depth: end.standing_depth,
                 departures: record.departures.clone(),
+                libraries,
                 pair,
                 records: vec![record],
                 #[cfg(any(test, feature = "test-support"))]
@@ -5617,7 +5646,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             [&s_n, &s_n1],
             points,
             count.survived(holder),
-            count.repetitions,
+            count.repetitions(),
             counted_ending(holder, &s_n, &last_events, &last).map(|kind| (kind, holder)),
             holder,
         );
@@ -5628,6 +5657,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             reach: span.reach,
             standing_depth: end.standing_depth,
             departures: count.departures,
+            libraries: count.libraries,
             pair,
             records: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
@@ -6020,6 +6050,7 @@ struct Counted {
     reach: PeriodReach,
     standing_depth: usize,
     departures: Vec<PredictedDeparture>,
+    libraries: Vec<u32>,
     pair: Box<[GameState; 2]>,
     records: Vec<PerformedReach>,
     #[cfg(any(test, feature = "test-support"))]
@@ -6041,6 +6072,7 @@ impl Counted {
             reach,
             standing_depth,
             departures,
+            libraries,
             pair,
             records,
             #[cfg(any(test, feature = "test-support"))]
@@ -6055,7 +6087,10 @@ impl Counted {
                 reach,
                 choices,
                 standing_depth,
-                counted_by: CountedBy::Replay { departures },
+                counted_by: CountedBy::Replay(Box::new(Replayed {
+                    departures,
+                    libraries,
+                })),
                 performance,
                 performed: records,
                 recorded: None,
@@ -7381,11 +7416,22 @@ pub(crate) fn seats(state: &GameState) -> BTreeSet<PlayerId> {
 }
 
 /// CR 732.2a: the repetitions the reducer performed, with the seats that left the game in each.
-#[derive(Default)]
 pub(crate) struct Count {
-    pub(crate) repetitions: u32,
+    repetitions: u32,
+    start: u32,
     pub(crate) departures: Vec<PredictedDeparture>,
     pub(crate) charge: Option<Charge>,
+    /// The charged seat's library after each repetition from `start + 1`, while the
+    /// count states every one.
+    libraries: Vec<u32>,
+}
+
+/// What the charged seat's library holds after the repetitions a count advances by.
+pub(crate) enum Library<'a> {
+    /// The one repetition performed to this frame.
+    After(&'a GameState),
+    /// Repetitions applied or counted in closed form by this certified law.
+    Law(&'a crate::analysis::repetition_delta::CertifiedDelta),
 }
 
 /// CR 401.2: the life the counted repetitions' hidden firings are assumed to cost `seat`:
@@ -7438,6 +7484,70 @@ pub(crate) fn departure_charge(library: &[ObjectId], after: &GameState, seat: Pl
 }
 
 impl Count {
+    pub(crate) fn new(start: u32, charge: Option<Charge>) -> Self {
+        Self {
+            repetitions: start,
+            start,
+            departures: Vec::new(),
+            charge,
+            libraries: Vec::new(),
+        }
+    }
+
+    pub(crate) fn repetitions(&self) -> u32 {
+        self.repetitions
+    }
+
+    /// The seats that left in each counted repetition, and the library record.
+    pub(crate) fn into_record(self) -> (Vec<PredictedDeparture>, Vec<u32>) {
+        (self.departures, self.libraries)
+    }
+
+    /// Whether the record holds one entry per repetition counted since `start`; only then does it
+    /// take more, so `libraries[i]` is always repetition `start + 1 + i`.
+    fn records_every_repetition(&self) -> bool {
+        self.libraries.len() == (self.repetitions - self.start) as usize
+    }
+
+    /// CR 732.2a: counts `k` more repetitions, recording the charged seat's library after each.
+    pub(crate) fn advance(&mut self, k: u32, after: Library<'_>) {
+        let recorded = self
+            .charge
+            .filter(|_| self.records_every_repetition())
+            .map(|charge| charge.seat);
+        self.repetitions += k;
+        let Some(seat) = recorded else { return };
+        match after {
+            Library::After(state) => self
+                .libraries
+                .push(u32::try_from(state.library_of(seat).len()).unwrap_or(u32::MAX)),
+            // A law that states no library rate ends the record.
+            Library::Law(law) => {
+                let (Some((first, rise)), Some(&before)) =
+                    (law.library_rate(seat), self.libraries.last())
+                else {
+                    return;
+                };
+                let mut cards = i64::from(before);
+                for j in 0..i64::from(k) {
+                    cards += first + j * rise;
+                    self.libraries
+                        .push(u32::try_from(cards.max(0)).unwrap_or(u32::MAX));
+                }
+            }
+        }
+    }
+
+    /// Counts `performance`, performed from this count's repetitions, with the entries its own
+    /// count recorded.
+    pub(crate) fn extend(&mut self, performance: crate::game::period_batch::Performance) {
+        if self.records_every_repetition() {
+            self.libraries.extend(performance.libraries);
+        }
+        self.repetitions += performance.repetitions;
+        self.departures.extend(performance.departures);
+    }
+
     /// Notes one replayed repetition from a frame holding `before` to `after` that ended as
     /// `ended`, its hidden firings charging `charge`: counted when it was performed; whether
     /// another may follow.
@@ -7451,7 +7561,7 @@ impl Count {
         if !ended.performed() {
             return false;
         }
-        self.repetitions += 1;
+        self.advance(1, Library::After(after));
         let mut left: BTreeSet<PlayerId> = before.difference(&seats(after)).copied().collect();
         // CR 704.5a + CR 732.2a: the seat whose life the assumed firings take to 0 leaves here.
         let charged_out = self.charge.as_mut().is_some_and(|counted| {
@@ -8203,17 +8313,18 @@ fn perform_declared_to(
             .map(|(measured, declared)| Reanswered::against(declared, measured)),
         ..FrameEnd::of(start, holder, reach, standing_depth)
     });
-    let (mut replay, at, mut departures, charged) = match from {
+    let (mut replay, at, mut departures, mut libraries, charged) = match from {
         Some(from) => {
             *run.0.related.borrow_mut() = from.related.clone();
             (
                 from.start.state.clone(),
                 from.start.index,
                 from.departures.clone(),
+                from.libraries.clone(),
                 from.start.charged.unwrap_or(0),
             )
         }
-        None => (start.clone(), 0, Vec::new(), 0),
+        None => (start.clone(), 0, Vec::new(), Vec::new(), 0),
     };
     let prior = departures.len();
     let repetition = Repetition {
@@ -8227,6 +8338,9 @@ fn perform_declared_to(
     };
     let performed = crate::game::period_batch::perform(&mut replay, &repetition, at, until, None);
     departures.extend(performed.departures);
+    if libraries.len() == at as usize {
+        libraries.extend(performed.libraries);
+    }
     let repetitions = at + performed.repetitions;
     let ending = matches!(performed.last, CycleEnd::HolderWon(_)).then(|| {
         (
@@ -8237,6 +8351,7 @@ fn perform_declared_to(
     let from = performed.started.map(|s| ResumePoint {
         related: run.related_prefix(s.orders),
         departures: departures[..prior + s.departed].to_vec(),
+        libraries: libraries.iter().take(s.index as usize).copied().collect(),
         start: s,
     });
     let record = PerformedReach {
@@ -8252,6 +8367,7 @@ fn perform_declared_to(
         last: performed.last,
         repetitions,
         from,
+        libraries,
     }
 }
 
@@ -8531,6 +8647,8 @@ struct ResumePoint {
     related: Vec<Vec<OrderKey>>,
     /// CR 800.4a: the departures counted before that repetition.
     departures: Vec<PredictedDeparture>,
+    /// The charged seat's library after each repetition before that one.
+    libraries: Vec<u32>,
 }
 
 /// A declared performance: its record, the replay it ended on, how its last repetition ended, the
@@ -8543,6 +8661,7 @@ struct DeclaredRun {
     last: CycleEnd,
     repetitions: u32,
     from: Option<ResumePoint>,
+    libraries: Vec<u32>,
 }
 
 /// The slot and schedule `declared` pins at `point` for the prompt `prompted` names at `frame`.
@@ -8834,6 +8953,7 @@ struct Performed {
     stop: Option<DefenderStop>,
     repetitions: u32,
     from: Option<ResumePoint>,
+    libraries: Vec<u32>,
 }
 
 /// The declarations performed from one offer frame, each kept with its record and defender stop:
@@ -8911,7 +9031,7 @@ impl<'a> Performances<'a> {
         &mut self,
         declared: Option<&DecisionTemplate>,
         until: crate::game::period_batch::Until,
-    ) -> (PerformedReach, Option<DefenderStop>, u32) {
+    ) -> (PerformedReach, Option<DefenderStop>, u32, Vec<u32>) {
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_declared_performance_request();
         let pins = declared.map(|template| &template.decisions);
@@ -8920,7 +9040,12 @@ impl<'a> Performances<'a> {
             .iter()
             .find(|done| done.pins.as_ref() == pins && done.until == until)
         {
-            return (done.record.clone(), done.stop.clone(), done.repetitions);
+            return (
+                done.record.clone(),
+                done.stop.clone(),
+                done.repetitions,
+                done.libraries.clone(),
+            );
         }
         // CR 732.2a: a declaration answering an earlier one alike up to that one's last start
         // performs the same repetitions there, so it performs only what follows.
@@ -9002,30 +9127,38 @@ impl<'a> Performances<'a> {
             stop: stop.clone(),
             repetitions: run.repetitions,
             from: run.from,
+            libraries: run.libraries.clone(),
         });
-        (run.record, stop, run.repetitions)
+        (run.record, stop, run.repetitions, run.libraries)
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static RESUMED_CHECKS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The resumed performances checked, and those of them whose library record holds entries.
+    static RESUMED_CHECKS: std::cell::Cell<Option<(u32, u32)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// While held, every declared performance resumed from an earlier one's start on this thread is
 /// performed again from the frame and must reach the same record, ending, repetitions and position.
 #[cfg(any(test, feature = "test-support"))]
-pub struct ResumedRunsChecked(Option<u32>);
+pub struct ResumedRunsChecked(Option<(u32, u32)>);
 
 #[cfg(any(test, feature = "test-support"))]
 impl ResumedRunsChecked {
     pub fn enter() -> Self {
-        Self(RESUMED_CHECKS.with(|checks| checks.replace(Some(0))))
+        Self(RESUMED_CHECKS.with(|checks| checks.replace(Some((0, 0)))))
     }
 
     /// The resumed performances checked since `enter`.
     pub fn checked(&self) -> u32 {
-        RESUMED_CHECKS.with(|checks| checks.get().unwrap_or(0))
+        RESUMED_CHECKS.with(|checks| checks.get().map_or(0, |(checked, _)| checked))
+    }
+
+    /// The checked ones whose library record holds entries.
+    pub fn recorded(&self) -> u32 {
+        RESUMED_CHECKS.with(|checks| checks.get().map_or(0, |(_, recorded)| recorded))
     }
 }
 
@@ -9045,7 +9178,8 @@ fn check_resumed(resumed: &DeclaredRun, whole: impl FnOnce() -> DeclaredRun) {
     assert!(
         resumed.record == whole.record
             && resumed.last == whole.last
-            && resumed.repetitions == whole.repetitions,
+            && resumed.repetitions == whole.repetitions
+            && resumed.libraries == whole.libraries,
         "a resumed performance reaches what its run from the frame reaches"
     );
     assert_eq!(resumed.frame.waiting_for, whole.frame.waiting_for);
@@ -9055,7 +9189,14 @@ fn check_resumed(resumed: &DeclaredRun, whole: impl FnOnce() -> DeclaredRun) {
         crate::analysis::repetition_delta::repetition_states_equal(&resumed.frame, &whole.frame),
         "a resumed performance ends at the position its run from the frame ends at"
     );
-    RESUMED_CHECKS.with(|checks| checks.set(checks.get().map(|n| n + 1)));
+    let recorded = u32::from(!resumed.libraries.is_empty());
+    RESUMED_CHECKS.with(|checks| {
+        checks.set(
+            checks
+                .get()
+                .map(|(checked, records)| (checked + 1, records + recorded)),
+        )
+    });
 }
 
 /// CR 732.2a: performs the offer's own declaration and its suggestion — of two witnesses, the one
@@ -9079,7 +9220,7 @@ fn perform_published(
     };
     let mut all = Vec::new();
     let mut perform = |declared: Option<&DecisionTemplate>| {
-        let (record, stop, _) = performances.perform(
+        let (record, stop, _, _) = performances.perform(
             declared,
             crate::game::period_batch::Until::PastDepartures(n),
         );
