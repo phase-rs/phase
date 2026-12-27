@@ -467,15 +467,18 @@ const stopMotion: Array<[string, () => void]> = [
     for (const listener of [...motionListeners]) listener({ matches: true });
   }],
 ];
-const interruptions: Array<[string, () => void]> = [
+const stale: Array<[string, () => void]> = [
   ["a takeback", () => useGameStore.setState({ rewindCount: useGameStore.getState().rewindCount + 1 })],
-  ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
   ["a new game", () => useGameStore.setState({ gameSessionGeneration: useGameStore.getState().gameSessionGeneration + 1 })],
   ["the Equipment leaving", () => useGameStore.setState({ gameState: table() })],
   ["the Equipment coming off", () => useGameStore.setState({ gameState: loose() })],
   ["its host leaving", () => useGameStore.setState({
     gameState: table(card(BEARS, "Grizzly Bears", { zone: "Graveyard" }), card(CARD, SPLITTER)),
   })],
+];
+const interruptions: Array<[string, () => void]> = [
+  ["a pending undo", () => useGameStore.setState({ pendingUndoId: 1 })],
+  ["a display change", () => usePreferencesStore.setState({ battlefieldCardDisplay: "full_card" })],
   ...stopMotion,
 ];
 
@@ -1084,7 +1087,7 @@ describe("AttachLayer", () => {
     expect(box(BEARS)).toBe("6/4");
   });
 
-  it.each(interruptions)("ends at once on %s", async (_name, interrupt) => {
+  it.each([...stale, ...interruptions])("ends at once on %s", async (_name, interrupt) => {
     await equip();
     expect(drawn()).toHaveLength(1);
 
@@ -1333,6 +1336,34 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual([label]);
   });
 
+  it("shows both gains once when a second attachment folds while the first flies", async () => {
+    const strength = card(CARD, STRENGTH, on(BEARS));
+    const equipment = card(SECOND, SPLITTER);
+    await board(table(card(CARD, STRENGTH, { zone: "Stack" }), equipment));
+    stackEntry();
+    const first = table(strength, equipment);
+    const resolves = [...RESOLVES, reading(BEARS, 1, 2)];
+    expect(stepReadings(attachSteps(first, resolves))).toEqual([]);
+    commit(first, resolves);
+    await loadImages();
+    await pass(100);
+    expect(drawn()).toHaveLength(1);
+    expect(numbers()).toEqual([]);
+
+    const second = table(strength, card(SECOND, SPLITTER, on(BEARS)));
+    const equips = [attached(BEARS, SECOND), reading(BEARS, 2, 0, first.objects[BEARS])];
+    expect(stepReadings(attachSteps(second, equips))).toEqual([]);
+    commit(second, equips);
+    expect(tile(SECOND)).toBeNull();
+    expect(box(BEARS)).toBe("5/4");
+    expect(numbers()).toEqual(["+1/+2", "+2/+0"]);
+    const labels = document.querySelectorAll<HTMLElement>("[data-pt-float]");
+    expect(labels[0].style.top).not.toBe(labels[1].style.top);
+    await pass(900);
+    expectAtRest();
+    expect(numbers()).toEqual(["+1/+2", "+2/+0"]);
+  });
+
   it("pays the old host at lift-off and the new host at landing on a plain re-equip", async () => {
     await board(equipped(GIANT));
     const oldHostReading: GameEvent = { type: "PowerToughnessChanged", data: {
@@ -1431,7 +1462,19 @@ describe("AttachLayer", () => {
     expect(numbers()).toEqual([]);
   });
 
-  it.each(interruptions)("releases held P/T without a stale cue after %s", async (_name, interrupt) => {
+  it.each(interruptions)("settles the gain once when interrupted by %s", async (_name, interrupt) => {
+    await board(loose());
+    commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
+    await loadImages();
+    await pass(100);
+    act(interrupt);
+    expect(box(BEARS)).toBe("4/2");
+    expect(numbers()).toEqual(["+2/+0"]);
+    act(() => useUiStore.getState().setMobileHandOpen(true));
+    expect(numbers()).toEqual(["+2/+0"]);
+  });
+
+  it.each(stale)("releases held P/T without a stale cue after %s", async (_name, interrupt) => {
     await board(loose());
     commit(equipped(), [attached(BEARS), reading(BEARS, 2, 0)]);
     await loadImages();

@@ -321,9 +321,12 @@ export function AttachLayer() {
         && !seatIsCovered(seat)
         && (move.departureSeat === undefined || move.departureSeat === seat || !seatIsCovered(move.departureSeat));
     };
-    const releaseAll = (timely = false) => {
-      numbers.abort();
-      numbers = new AbortController();
+    const releaseAll = (timely = true) => {
+      // Stopping a flight doesn't invalidate numbers already on screen.
+      if (!timely) {
+        numbers.abort();
+        numbers = new AbortController();
+      }
       for (const move of moves.values()) release(move, timely);
       for (const payoff of payoffs.values()) pay(payoff, timely);
     };
@@ -623,8 +626,11 @@ export function AttachLayer() {
     const unsubscribeGame = useGameStore.subscribe((next, previous) => {
       const covered = tilesCoveredBefore(next);
       if (next.gameSessionGeneration !== previous.gameSessionGeneration
-        || next.rewindCount !== previous.rewindCount
-        || (next.pendingUndoId !== previous.pendingUndoId && next.pendingUndoId !== null)) {
+        || next.rewindCount !== previous.rewindCount) {
+        releaseAll(false);
+        return;
+      }
+      if (next.pendingUndoId !== previous.pendingUndoId && next.pendingUndoId !== null) {
         releaseAll();
         return;
       }
@@ -641,9 +647,10 @@ export function AttachLayer() {
           const object = after?.objects[move.id];
           const reattached = attachment?.id === move.id;
           if (reattached) interrupted = true;
-          if (!after || !object || reattached || !isAttachedTo(after, viewing, move.id, move.host.id)
-            || (object.incarnation ?? 0) !== move.incarnation || faceKey(object) !== move.face
+          if (!after || !object || !isAttachedTo(after, viewing, move.id, move.host.id)
+            || (object.incarnation ?? 0) !== move.incarnation
             || (after.objects[move.host.id].incarnation ?? 0) !== move.host.incarnation) release(move, false);
+          else if (reattached || faceKey(object) !== move.face) release(move);
         }
         // Marked damage changes the display, not the attachment's P/T gain.
         for (const payoff of payoffs.values()) {
@@ -667,7 +674,8 @@ export function AttachLayer() {
       // to pay at commit, without holding the old numbers or starting a flight.
       if (planned === true) {
         for (const [hostId, events] of byHost) {
-          pay(payoffs.get(hostId), false);
+          // Settle the previous flight before reusing its host slot.
+          pay(payoffs.get(hostId));
           payoffs.set(hostId, { id: hostId, effects: events.map((event) => ({ event, duration: PT_GLOW_STEP_MS })), pace: pace ?? 1 });
         }
       }
@@ -702,12 +710,11 @@ export function AttachLayer() {
     };
     const unsubscribePreferences = usePreferencesStore.subscribe((next, previous) => {
       // The move was made for the other kind of tile.
-      if (next.vfxQuality === "minimal" && previous.vfxQuality !== "minimal") releaseAll(true);
-      else if (next.battlefieldCardDisplay !== previous.battlefieldCardDisplay) releaseAll();
+      if (next.battlefieldCardDisplay !== previous.battlefieldCardDisplay) releaseAll();
       else stopIfStill();
     });
     const unsubscribeUi = useUiStore.subscribe((next, previous) => {
-      if (next.mobileHandOpen && !previous.mobileHandOpen) releaseAll(true);
+      if (next.mobileHandOpen && !previous.mobileHandOpen) releaseAll();
     });
     const unsubscribeMotion = subscribeDrawMotion(stopIfStill);
     document.addEventListener("visibilitychange", stopIfStill);
@@ -718,7 +725,7 @@ export function AttachLayer() {
       unsubscribeUi();
       unsubscribeMotion();
       document.removeEventListener("visibilitychange", stopIfStill);
-      releaseAll();
+      releaseAll(false);
     };
   }, []);
 
