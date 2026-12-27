@@ -8326,6 +8326,7 @@ mod tests {
                 scope: PreventionScope::CombatDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             shield_source,
@@ -10350,6 +10351,92 @@ mod tests {
         assert!(
             nested_dealt < e_aggregate,
             "the nested leg folds AHEAD of E's aggregate in the one batch"
+        );
+    }
+
+    #[test]
+    fn f1_t4_oneshot_reflector_publishes_once_but_reflects_each_portion() {
+        let mut state = setup();
+        let attacker = create_creature(&mut state, P0, "Attacker", 5, 6);
+        let blocker = create_creature(&mut state, P1, "Reflector", 0, 6);
+        // No printed one-shot uses Comeuppance's per-source rider. Keep that
+        // fixture's rider and target, but use a synthetic one-shot shield.
+        install_comeuppance_reflector(&mut state, blocker);
+        let rid = ReplacementId {
+            source: blocker,
+            index: 0,
+        };
+        let shield = state
+            .objects
+            .get_mut(&blocker)
+            .unwrap()
+            .replacement_definitions
+            .get_mut_by_rid(rid)
+            .unwrap();
+        shield.shield_kind = ShieldKind::PreventionOneShot;
+        shield.consume_on_apply = true;
+        assert!(replacement::shield_rider_reflects_per_event(&state, rid));
+
+        let assignments = [2, 3].map(|amount| {
+            (
+                attacker,
+                DamageAssignment {
+                    target: DamageTarget::Object(blocker),
+                    amount,
+                },
+            )
+        });
+        let CombatDamageBatch::Complete(events) =
+            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
+        else {
+            panic!("the single shield must not ask for a choice");
+        };
+
+        let reports: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamagePrevented {
+                    target,
+                    amount,
+                    hits,
+                    is_combat,
+                    ..
+                } => Some((target.clone(), *amount, hits.get(), *is_combat.get())),
+                _ => None,
+            })
+            .collect();
+        let hits = im::vector![PreventedHit {
+            source_id: attacker,
+            amount: 5,
+            kind: Some(DamageKind::Combat),
+            ended: Some(2),
+        }];
+        assert_eq!(
+            reports,
+            vec![(TargetRef::Object(blocker), 5, &hits, Some(true))],
+            "a per-event rider still owes one aggregate prevention report"
+        );
+
+        let mut reflected: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::DamageDealt {
+                    source_id,
+                    target,
+                    amount,
+                    is_combat,
+                    ..
+                } => Some((*source_id, target.clone(), *amount, *is_combat)),
+                _ => None,
+            })
+            .collect();
+        reflected.sort_unstable_by_key(|hit| hit.2);
+        assert_eq!(
+            reflected,
+            vec![
+                (blocker, TargetRef::Object(attacker), 2, false),
+                (blocker, TargetRef::Object(attacker), 3, false),
+            ]
         );
     }
 

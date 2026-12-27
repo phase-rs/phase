@@ -1861,6 +1861,7 @@ fn format_segments_inner(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             let mut segments = vec![
                 card_seg(state, *attachment_id),
@@ -3957,6 +3958,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3974,6 +3976,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: -3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3993,6 +3996,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4085,6 +4089,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let entries = resolve_log_entries(
             &[GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -5,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -4107,6 +4112,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4118,6 +4124,7 @@ mod tests {
                     subject: None,
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4320,12 +4327,14 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 3,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -3,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4365,6 +4374,7 @@ mod tests {
             ),
             (
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 1,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -6102,6 +6112,7 @@ mod counter_count_log_tests {
         let pair = |amount: i32| {
             [
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -amount,
                     new_total: crate::types::events::LifeTotalReading::default(),

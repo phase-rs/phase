@@ -174,6 +174,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "renders whether a scratch board is leased; dropped by Clone, never position",
     ),
     (
+        "ExileWindowMemo",
+        PositionRead::Unread,
+        "renders a constant; a performance memo checked against the board that asks",
+    ),
+    (
         "DisplayOnly",
         PositionRead::Opaque,
         "renders a constant; its contents are display data",
@@ -990,6 +995,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
+        // A memo of X ranges, checked against the board that asks; not position.
+        exile_window_memo: _,
         // A memo of the attack prompt's target support, recomputed from the position.
         cached_attack_target_support: _,
         active_simultaneous_entrants,
@@ -6897,6 +6904,7 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
+                position: _,
                 player_id,
                 amount,
                 new_total,
@@ -7244,7 +7252,13 @@ impl AdvanceOperands for GameEvent {
             Self::Unattached {
                 attachment_id,
                 old_target,
+                old_target_incarnation,
             } => {
+                if let (TargetRef::Object(id), Some(incarnation)) =
+                    (&*old_target, old_target_incarnation)
+                {
+                    f(Operand::Incarnation(*id, incarnation));
+                }
                 attachment_id.operands(f);
                 old_target.operands(f);
             }
@@ -15867,6 +15881,7 @@ mod tests {
         };
         let life = |total| {
             vec![GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: LifeTotalReading(Some(ReportedLife {

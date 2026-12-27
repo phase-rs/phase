@@ -291,6 +291,22 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
         },
         handle_rule_mod,
     );
+    // CR 704.5a / CR 704.5b: RuleModExemption { action: ZeroLife } and
+    // { action: EmptyLibraryDraw } — affected players skip that one loss.
+    // Runtime enforcement is in sba.rs::player_survives_zero_life() and
+    // sba.rs::collect_draw_from_empty_losers().
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        },
+        handle_rule_mod,
+    );
+    registry.insert(
+        StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        },
+        handle_rule_mod,
+    );
     // CR 702.179e: Card-specific rule modification allowing speed to exceed 4.
     registry.insert(StaticMode::SpeedCanIncreaseBeyondFour, handle_rule_mod);
     // CR 609.4b: "You may spend mana as though it were mana of any color."
@@ -3399,28 +3415,33 @@ mod tests {
         GameState::new_two_player(42)
     }
 
-    /// CR 704.5j / CR 704.5i: the static registry must register both concrete
-    /// `RuleModExemption` actions under the shared rule-modification handler,
-    /// each reporting its preserved legacy display name.
+    /// CR 704.5j / CR 704.5i / CR 704.5a / CR 704.5b: the static registry must
+    /// register every concrete `RuleModExemption` action under the shared
+    /// rule-modification handler, each reporting its display name.
     #[test]
-    fn rule_mod_exemption_registry_registers_both_actions() {
+    fn rule_mod_exemption_registry_registers_every_action() {
         let registry = build_static_registry();
         let state = setup();
-        for (action, legacy_name) in [
+        for (action, name) in [
             (RuleModExemptionAction::LegendRule, "LegendRuleDoesntApply"),
             (
                 RuleModExemptionAction::ZeroLoyalty,
                 "ZeroLoyaltyGraveyardExemption",
             ),
+            (RuleModExemptionAction::ZeroLife, "ZeroLifeLossExemption"),
+            (
+                RuleModExemptionAction::EmptyLibraryDraw,
+                "EmptyLibraryDrawLossExemption",
+            ),
         ] {
             let mode = StaticMode::RuleModExemption { action };
             let handler = registry
                 .get(&mode)
-                .unwrap_or_else(|| panic!("missing registry entry for {legacy_name}"));
+                .unwrap_or_else(|| panic!("missing registry entry for {name}"));
             assert_eq!(
                 handler(&state, &mode, ObjectId(1)),
                 vec![StaticEffect::RuleModification {
-                    mode: legacy_name.to_string(),
+                    mode: name.to_string(),
                 }]
             );
         }

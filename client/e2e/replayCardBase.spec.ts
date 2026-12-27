@@ -64,7 +64,7 @@ const sizes = (page: Page) => page.evaluate(() => {
 });
 
 for (const display of ["full_card", "art_crop"] as const) {
-  test(`replay at 3840x2160 keeps main's land and support card sizes: ${display}`, async ({ page }) => {
+  test(`replay at 3840x2160 keeps main's land and support card sizes: ${display}`, { tag: "@smoke" }, async ({ page }) => {
     await page.setViewportSize({ width: 1920, height: 1080 });
     await openReplay(page, display);
     const base = await sizes(page);
