@@ -22,11 +22,7 @@ const ANSWERED_EXIT_MS = 1000;
 
 /** `children` are the engine's prompts; `viewers` are the dialogs the player
  *  opens, which stay in use while an answered prompt is out of reach. */
-export function DialogHost({ children, viewers, onBoardBlockedChange }: {
-  children: ReactNode;
-  viewers?: ReactNode;
-  onBoardBlockedChange?: (blocked: boolean) => void;
-}) {
+export function DialogHost({ children, viewers }: { children: ReactNode; viewers?: ReactNode }) {
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
   // Only treat a `WaitingFor` as a host-anchored dialog when the local
@@ -131,10 +127,6 @@ export function DialogHost({ children, viewers, onBoardBlockedChange }: {
   // Click-through is achieved with `pointer-events: none` (below), NOT by
   // un-anchoring, so board taps still reach the battlefield.
   const anchored = dialogVisible;
-  const blocksBoard = anchored && !clickThrough && !peeked;
-  useLayoutEffect(() => {
-    onBoardBlockedChange?.(blocksBoard);
-  }, [blocksBoard, onBoardBlockedChange]);
   // Any mana-payment panel is bottom-anchored and can overlap the very lands /
   // creatures the player must tap to pay (manual mana, convoke, improvise). Unlike
   // the translucent full-screen target overlays, it benefits from the peek/slide
@@ -187,7 +179,7 @@ export function DialogHost({ children, viewers, onBoardBlockedChange }: {
         className={anchored ? `fixed inset-0 ${GAME_Z_LAYER.dialogHost}` : ""}
         style={
           anchored
-            ? { pointerEvents: blocksBoard ? undefined : "none" }
+            ? { pointerEvents: clickThrough || peeked ? "none" : undefined }
             : undefined
         }
         animate={peekable && peeked ? slideTransform : undefined}

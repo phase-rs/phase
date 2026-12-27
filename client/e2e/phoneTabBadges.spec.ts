@@ -105,6 +105,23 @@ async function badgeListName(tab: Locator): Promise<string> {
   return `More badges for ${await tab.locator("[data-opponent-tab-name]").textContent()}`;
 }
 
+async function expectAboveAtOverlap(upper: Locator, lower: Locator) {
+  await expect(upper).toBeVisible();
+  await expect(lower).toBeVisible();
+  const [a, b] = await Promise.all([upper.boundingBox(), lower.boundingBox()]);
+  const left = Math.max(a!.x, b!.x);
+  const right = Math.min(a!.x + a!.width, b!.x + b!.width);
+  const top = Math.max(a!.y, b!.y);
+  const bottom = Math.min(a!.y + a!.height, b!.y + b!.height);
+  expect(right, "the panels overlap horizontally").toBeGreaterThan(left);
+  expect(bottom, "the panels overlap vertically").toBeGreaterThan(top);
+  const point = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  await expect.poll(() => upper.evaluate((element, { x, y }) => {
+    return element.contains(document.elementFromPoint(x, y));
+  }, point), "the upper surface owns the tap at the overlap").toBe(true);
+  return point;
+}
+
 async function expectInside(inner: Locator, outer: Locator, measureText = false) {
   await expect(inner).toBeVisible();
   const box = await inner.evaluate((element, measureText) => {
@@ -151,7 +168,7 @@ function pilePrompt(state: BoardState): WaitingFor {
 test.describe("short landscape phone", () => {
   test.use({ viewport: { width: 640, height: 320 }, hasTouch: true, isMobile: true });
 
-  test("one touch restores a peeked prompt through the leftmost badge list", async ({ page }) => {
+  test("an arriving prompt takes taps where it overlaps the open badge list", async ({ page }) => {
     const state = crowdedState(4, 9);
     await page.emulateMedia({ reducedMotion: "reduce" });
     const { deliver } = await openOnlineFixture(page, state, {
@@ -159,31 +176,16 @@ test.describe("short landscape phone", () => {
     });
     const tab = page.locator("[data-opponent-strip] button[data-player-hud]").first();
     const row = tab.locator("..").getByTestId("tab-more-badges");
+    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+    await tapRow(page, row);
+    await expect(list).toBeVisible();
 
     deliver({ ...state, waiting_for: pilePrompt(state) }, []);
     const prompt = page.getByRole("dialog", { name: /^Separate into Two Piles/ });
-    await prompt.getByRole("button", { name: "Move dialog out of the way" }).tap();
-    const restore = page.getByRole("button", { name: "Restore dialog" });
-    await expect(restore).toBeVisible();
-    await expect(row).toBeEnabled();
-    await tapRow(page, row);
-    const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-    await expect(list).toBeVisible();
-
-    const button = (await restore.boundingBox())!;
-    const panel = (await list.boundingBox())!;
-    const x = button.x + button.width / 2;
-    const y = button.y + button.height / 2;
-    expect(x).toBeGreaterThan(panel.x);
-    expect(x).toBeLessThan(panel.x + panel.width);
-    expect(y).toBeGreaterThan(panel.y);
-    expect(y).toBeLessThan(panel.y + panel.height);
+    const card = prompt.getByRole("button", { name: / — pile B$/ }).first();
+    const { x, y } = await expectAboveAtOverlap(card, list);
     await page.touchscreen.tap(x, y);
-
-    await expect(restore).toHaveCount(0);
-    await expect(prompt).toBeInViewport();
-    await expect(row).toBeDisabled();
-    await expect(list).toHaveCount(0);
+    await expect(prompt.getByRole("button", { name: / — pile A$/ })).toBeVisible();
   });
 });
 
@@ -307,131 +309,6 @@ for (const { width, height, seats } of [
       await expect(list).toBeVisible();
     });
 
-    test("an awaited remote seat closes the badge list and dungeon map", async ({ page }) => {
-      const state = dungeonState(seats);
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      const { sockets } = await openOnlineFixture(page, state, {
-        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
-      });
-      const tab = await onScreenTab(page);
-      const row = tab.locator("..").getByTestId("tab-more-badges");
-      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-      const dungeonName = /^Venturing in Tomb of Annihilation, /;
-      const map = page.getByRole("dialog", { name: dungeonName });
-
-      await expect(row).toBeEnabled();
-      await tapRow(page, row);
-      await list.getByRole("button", { name: dungeonName }).tap();
-      await expect(map).toBeVisible();
-      await expect(list).toBeVisible();
-
-      const full_key = { game_code: "GAME01", generation: 1 };
-      sockets[0].send(JSON.stringify({
-        type: "AwaitedSeats",
-        data: { full_key, seats: [{ player: 2, grace_seconds: 60 }] },
-      }));
-      const overlay = page.getByRole("heading", { name: "Opponent Disconnected" });
-      await expect(overlay).toBeVisible();
-      await expect(row).toBeDisabled();
-      await expect(row).toHaveAttribute("aria-expanded", "false");
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-
-      sockets[0].send(JSON.stringify({ type: "AwaitedSeats", data: { full_key, seats: [] } }));
-      await expect(overlay).toHaveCount(0);
-      await expect(row).toBeEnabled();
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-    });
-
-    test("a blocking prompt dismisses the badge list and dungeon map, unlike targeting", async ({ page }) => {
-      const state = dungeonState(seats);
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      const { deliver } = await openOnlineFixture(page, state, {
-        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
-      });
-      const tab = await onScreenTab(page);
-      const row = tab.locator("..").getByTestId("tab-more-badges");
-      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-      const dungeonName = /^Venturing in Tomb of Annihilation, /;
-      const dungeonButton = list.getByRole("button", { name: dungeonName });
-      const map = page.getByRole("dialog", { name: dungeonName });
-
-      deliver({ ...state, waiting_for: sceneState("target", seats).waiting_for }, []);
-      await expect(page.getByRole("dialog", { name: /target/i })).toBeVisible();
-      await expect(row).toBeEnabled();
-      await tapRow(page, row);
-      await dungeonButton.tap();
-      await expect(map).toBeVisible();
-      await expect(list).toBeVisible();
-      await dungeonButton.focus();
-      await expect(dungeonButton).toBeFocused();
-
-      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
-      await expect(page.getByRole("dialog", { name: /^Separate into Two Piles/ })).toBeVisible();
-      await expect(row).toBeDisabled();
-      await expect(row).toHaveAttribute("aria-expanded", "false");
-      await expect(list).toHaveCount(0);
-      await expect(map).toHaveCount(0);
-      await expect(tab).not.toBeFocused();
-      await expect(row).not.toBeFocused();
-    });
-
-    test("peeking a blocking prompt enables badges; restoring it closes the list", async ({ page }) => {
-      const state = dungeonState(seats);
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      const { deliver } = await openOnlineFixture(page, state, {
-        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
-      });
-      const tab = await onScreenTab(page);
-      const row = tab.locator("..").getByTestId("tab-more-badges");
-      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
-
-      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
-      const prompt = page.getByRole("dialog", { name: /^Separate into Two Piles/ });
-      await expect(row).toBeDisabled();
-      await prompt.getByRole("button", { name: "Move dialog out of the way" }).tap();
-      const restore = page.getByRole("button", { name: "Restore dialog" });
-      await expect(restore).toBeVisible();
-      await expect(row).toBeEnabled();
-      await tapRow(page, row);
-      await expect(list).toBeVisible();
-
-      // Keyboard activation leaves the list open until the prompt itself blocks
-      // the board again; tapping Restore would also trigger outside-press close.
-      await restore.press("Enter");
-      await expect(restore).toHaveCount(0);
-      await expect(row).toBeDisabled();
-      await expect(row).toHaveAttribute("aria-expanded", "false");
-      await expect(list).toHaveCount(0);
-    });
-
-    test("a blocking prompt removes a badge list already fading out", async ({ page }) => {
-      const state = dungeonState(seats);
-      await page.emulateMedia({ reducedMotion: "no-preference" });
-      const { deliver } = await openOnlineFixture(page, state, {
-        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
-      });
-      // Keep the live exit fade well beyond the WebSocket round trip on slow runners.
-      await page.addStyleTag({ content: `
-        html:root { --menu-exit-ms: 60000; }
-        html:root [data-popover-menu][data-state="closing"] { animation-duration: 60s; }
-      ` });
-      const tab = await onScreenTab(page);
-      const row = tab.locator("..").getByTestId("tab-more-badges");
-      // The closing copy is aria-hidden; query the DOM, not the accessibility tree.
-      const list = page.locator("[data-popover-menu]");
-      await tapRow(page, row);
-      await expect(list).toHaveAttribute("data-state", "open");
-      await page.keyboard.press("Escape");
-      await expect(list).toHaveAttribute("data-state", "closing");
-
-      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
-      await expect(page.getByRole("dialog", { name: /^Separate into Two Piles/ })).toBeVisible();
-      await expect(row).toBeDisabled();
-      await expect(list).toHaveCount(0);
-    });
-
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {
       const boardTop = async () => (await page.getByTestId("player-area-1").boundingBox())!.y;
 
@@ -516,8 +393,7 @@ for (const { width, height, seats } of [
       await expect(dialog).toBeVisible();
       await page.keyboard.press("Enter");
       const picker = page.getByRole("dialog").filter({ hasText: "Enchantments on Player" });
-      await expect(picker).toBeVisible();
-      await expect(dialog).toHaveCount(0);
+      await expectAboveAtOverlap(picker, dialog);
       await picker.getByRole("button", { name: "Close", exact: true }).click();
       await expect(picker).toHaveCount(0);
 

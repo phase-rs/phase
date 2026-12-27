@@ -1,9 +1,7 @@
 import {
   type CSSProperties,
   type RefObject,
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -189,7 +187,6 @@ import { CipherEncodeChoiceModalContent } from "../components/modal/CipherEncode
 import { ContestOverlay } from "../components/contest/ContestOverlay.tsx";
 import { useContestStore } from "../stores/contestStore.ts";
 import { DialogHost, isClickThroughWaitingFor } from "../components/modal/DialogHost.tsx";
-import { BoardBlockingOverlayContext } from "../components/modal/dialogPeekContext.ts";
 import { PermanentTypeSlotModal } from "../components/modal/PermanentTypeSlotModal.tsx";
 import { StackDisplay } from "../components/stack/StackDisplay.tsx";
 import { TargetingOverlay } from "../components/targeting/TargetingOverlay.tsx";
@@ -224,7 +221,7 @@ import { PausedBanner } from "../components/chrome/PausedBanner.tsx";
 import { P2PHostAdapter, type P2PAdapterEvent } from "../adapter/p2p-adapter.ts";
 import { WebSocketAdapter } from "../adapter/ws-adapter.ts";
 import type { WsAdapterEvent } from "../adapter/ws-adapter.ts";
-import { isWaitingForHandled, MANA_PAYMENT_WAITING_FOR_TYPES } from "../game/waitingForRegistry.ts";
+import { MANA_PAYMENT_WAITING_FOR_TYPES } from "../game/waitingForRegistry.ts";
 import { sayPhraseHostClockMs } from "../game/sayPhraseClock.ts";
 import { useGameDispatch } from "../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../hooks/useInspectHoverProps.ts";
@@ -1127,18 +1124,6 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   return Math.floor(cap * 100) / 100;
 }
 
-// The opening-hand and results panels are mutually exclusive. Report their
-// local peek/review state so a collapsed panel doesn't block the badge row.
-const PagePromptBlocksBoardContext = createContext<((blocked: boolean) => void) | null>(null);
-
-function useReportPagePromptBlock(blocked: boolean) {
-  const report = useContext(PagePromptBlocksBoardContext);
-  useLayoutEffect(() => {
-    report?.(blocked);
-    return () => report?.(false);
-  }, [blocked, report]);
-}
-
 function GamePageContent({
   gameId,
   mode,
@@ -1182,8 +1167,6 @@ function GamePageContent({
   // hand row and every rail, instead of inside the battlefield row (which
   // stacks above the hand). A callback ref re-renders once when it mounts.
   const [tableWashHost, setTableWashHost] = useState<HTMLDivElement | null>(null);
-  const [dialogHostBlocksBoard, setDialogHostBlocksBoard] = useState(false);
-  const [pagePromptBlocksBoard, setPagePromptBlocksBoard] = useState(false);
 
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
@@ -1314,7 +1297,6 @@ function GamePageContent({
   const dismissedSandboxToolsNudge = usePreferencesStore((s) => s.dismissedSandboxToolsNudge);
   const dismissedReportCardNudge = usePreferencesStore((s) => s.dismissedReportCardNudge);
   const cardReportDialogOpen = useUiStore((s) => s.cardReportDialogOpen);
-  const debugLibraryOpen = useUiStore((s) => !!s.debugLibraryViewer);
   const multiplayerBoardLayout = usePreferencesStore((s) => s.multiplayerBoardLayout);
   const setMultiplayerBoardLayout = usePreferencesStore((s) => s.setMultiplayerBoardLayout);
   const multiplayerSplitLayoutNudgeDismissed = usePreferencesStore(
@@ -2010,35 +1992,6 @@ function GamePageContent({
     },
     [],
   );
-  const showOpponentDisconnected = opponentDisconnected && !pauseReason;
-  const showDisconnectChoice =
-    (isP2PHost || (mode === "draft-match" && adapter instanceof P2PHostAdapter)) && disconnectChoice !== null;
-  const showTakeback = pendingTakeback !== null &&
-    (pendingTakeback.requester === playerId || pendingTakeback.voters.includes(playerId));
-  const showCompanionReveal = waitingFor?.type === "CompanionReveal" && waitingFor.data.player === playerId;
-  const showMulligan = waitingFor?.type === "MulliganDecision" && !startingContestActive;
-  const mulliganEntry = showMulligan
-    ? waitingFor.data.pending.find((entry) => entry.player === playerId)
-    : undefined;
-  const showMulliganWait = showMulligan && !mulliganEntry;
-  const openingHandBottom = waitingFor?.type === "OpeningHandBottomCards"
-    ? waitingFor.data.pending.find((entry) => entry.player === playerId)
-    : undefined;
-  const sideboardPool = waitingFor?.type === "BetweenGamesSideboard" && waitingFor.data.player === playerId
-    ? deckPools?.find((pool) => pool.player === playerId)
-    : undefined;
-  const showPlayDraw = waitingFor?.type === "BetweenGamesChoosePlayDraw" && canActForWaitingState;
-  const showStartingPlayer = waitingFor?.type === "ChooseStartingPlayer" && !startingContestActive;
-  const unhandledWaitingFor = gameState?.waiting_for;
-  const boardBlockingOverlay =
-    dialogHostBlocksBoard || pagePromptBlocksBoard || showOpponentDisconnected || showDisconnectChoice ||
-    lobbyProgress !== null || showCardDataMissing || !!bracketViolationError ||
-    helpSheetOpen || cardReportDialogOpen || debugLibraryOpen || preferencesOpen !== null ||
-    viewingZone !== null || waitingFor?.type === "PhysicalContest" || showMulliganWait ||
-    sideboardPool !== undefined || showPlayDraw || showStartingPlayer ||
-    showTakeback || (isOnlineMode && showConcedeDialog) ||
-    (!!unhandledWaitingFor && canActForWaitingState && !isWaitingForHandled(unhandledWaitingFor));
-
   const showFlowHelpNudge =
     !dismissedFlowHelpNudge &&
     !helpSheetOpen &&
@@ -2319,21 +2272,19 @@ function GamePageContent({
           data-flex-zone="battlefield"
           data-tap-through
         >
-          <BoardBlockingOverlayContext.Provider value={boardBlockingOverlay}>
-            <BoardInputGatedContext.Provider value={isReconnecting}>
-              <GameBoard
-                effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-                oppHud={oppHud}
-                playerHud={slimBar ? undefined : playerHud}
-                commandUnderPilesFor={opponentDockPlayerId}
-                commandReserve={commandReserve}
-                commandInRail={slimBar && !isSpectatorMode}
-                onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-                onViewZone={handleViewZone}
-                tableWashHost={tableWashHost}
-              />
-            </BoardInputGatedContext.Provider>
-          </BoardBlockingOverlayContext.Provider>
+          <BoardInputGatedContext.Provider value={isReconnecting}>
+            <GameBoard
+              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+              oppHud={oppHud}
+              playerHud={slimBar ? undefined : playerHud}
+              commandUnderPilesFor={opponentDockPlayerId}
+              commandReserve={commandReserve}
+              commandInRail={slimBar && !isSpectatorMode}
+              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+              onViewZone={handleViewZone}
+              tableWashHost={tableWashHost}
+            />
+          </BoardInputGatedContext.Provider>
         </div>
 
         {/* Row 3: Player hand + zones. The hand is top-anchored in this row, so
@@ -2646,7 +2597,6 @@ function GamePageContent({
       {/* Share the viewport stacking order with arrow portals while keeping
           the board's paint containment and the overlay subtree mounted. */}
       {createPortal(
-        <PagePromptBlocksBoardContext.Provider value={setPagePromptBlocksBoard}>
         <div ref={overlayRootRef} className="game-no-select text-white" style={gamePageStyle}>
           <HelpSheet />
           <CardReportDialog returnFocusRef={gameMenuTriggerRef} />
@@ -2669,7 +2619,7 @@ function GamePageContent({
             of the game screen. P2P games use `DisconnectChoiceDialog` +
             `PausedBanner` instead (see adapter §4).
           */}
-          {showOpponentDisconnected && (
+          {opponentDisconnected && !pauseReason && (
             <div className="fixed inset-0 z-50 flex items-center justify-center">
               <div className="absolute inset-0 bg-black/60" />
               <div className="relative z-10 w-full max-w-sm rounded-[12px] border border-yellow-400/30 bg-[#0b1020] p-6 text-center shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
@@ -2691,7 +2641,7 @@ function GamePageContent({
           />
 
           {/* P2P host-only disconnect decision modal. */}
-          {showDisconnectChoice && (
+          {(isP2PHost || (mode === "draft-match" && adapter instanceof P2PHostAdapter)) && disconnectChoice !== null && (
             <DisconnectChoiceDialog
               isOpen
               playerLabel={getOpponentDisplayName(disconnectChoice.playerId)}
@@ -2858,7 +2808,6 @@ function GamePageContent({
           <ContestOverlay />
 
           <DialogHost
-            onBoardBlockedChange={setDialogHostBlocksBoard}
             viewers={
               <>
                 {/* Ability choice picker (planeswalkers, multi-ability permanents) */}
@@ -3024,40 +2973,56 @@ function GamePageContent({
             />
           )}
 
-          {showCompanionReveal && (
-            <CompanionRevealPrompt
-              eligibleCompanions={waitingFor.data.eligible_companions}
-              onChoose={handleDeclareCompanion}
-            />
-          )}
+          {waitingFor?.type === "CompanionReveal" &&
+            waitingFor.data.player === playerId && (
+              <CompanionRevealPrompt
+                eligibleCompanions={waitingFor.data.eligible_companions}
+                onChoose={handleDeclareCompanion}
+              />
+            )}
 
           {/* CR 103.5: Simultaneous mulligan — render this player's modal iff
               they are in the pending set. Each player decides independently.
               Held back until the CR 103.1 starting-player contest finishes so the
               dice aren't hidden behind this modal. */}
-          {showMulligan && mulliganEntry && (
-            // CR 103.5b: bottoming is a per-entry sub-phase of MulliganDecision.
-            mulliganEntry.phase.type === "BottomCards" ? (
-              <MulliganBottomCardsPrompt
-                playerId={mulliganEntry.player}
-                count={mulliganEntry.phase.count}
-                openingHandBottom={false}
-                excludedCardId={mulliganEntry.phase.then.type === "UseSerumPowder"
-                  ? mulliganEntry.phase.then.object_id
-                  : undefined}
-                onChoose={handleBottomCards}
-              />
-            ) : (
-              <MulliganDecisionPrompt
-                playerId={mulliganEntry.player}
-                mulliganCount={mulliganEntry.mulligan_count}
-                freeFirstMulligan={waitingFor.data.free_first_mulligan}
-                onChoose={handleMulliganChoice}
-              />
-            )
-          )}
+          {waitingFor?.type === "MulliganDecision" &&
+            !startingContestActive &&
+            (() => {
+              const entry = waitingFor.data.pending.find(
+                (e) => e.player === playerId,
+              );
+              if (!entry) return null;
+              // CR 103.5b: bottoming is folded into the MulliganDecision variant as
+              // a per-entry BottomCards sub-phase resolved at this player's own
+              // declare point.
+              if (entry.phase.type === "BottomCards") {
+                return (
+                  <MulliganBottomCardsPrompt
+                    playerId={entry.player}
+                    count={entry.phase.count}
+                    openingHandBottom={false}
+                    excludedCardId={
+                      entry.phase.then.type === "UseSerumPowder"
+                        ? entry.phase.then.object_id
+                        : undefined
+                    }
+                    onChoose={handleBottomCards}
+                  />
+                );
+              }
+              return (
+                <MulliganDecisionPrompt
+                  playerId={entry.player}
+                  mulliganCount={entry.mulligan_count}
+                  freeFirstMulligan={waitingFor.data.free_first_mulligan}
+                  onChoose={handleMulliganChoice}
+                />
+              );
+            })()}
 
-          {showMulliganWait && (
+          {waitingFor?.type === "MulliganDecision" &&
+            !startingContestActive &&
+            !waitingFor.data.pending.some((e) => e.player === playerId) && (
               <div className="fixed inset-0 z-50 flex items-center justify-center">
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(31,41,55,0.55),rgba(2,6,23,0.92)_58%,rgba(2,6,23,0.98))]" />
                 <div className="relative text-center">
@@ -3068,27 +3033,41 @@ function GamePageContent({
               </div>
             )}
 
-          {openingHandBottom && (
-            <MulliganBottomCardsPrompt
-              playerId={openingHandBottom.player}
-              count={openingHandBottom.count}
-              openingHandBottom
-              onChoose={handleBottomCards}
-            />
-          )}
+          {waitingFor?.type === "OpeningHandBottomCards" &&
+            (() => {
+              const entry = waitingFor.data.pending.find(
+                (e) => e.player === playerId,
+              );
+              if (!entry) return null;
+              return (
+                <MulliganBottomCardsPrompt
+                  playerId={entry.player}
+                  count={entry.count}
+                  openingHandBottom
+                  onChoose={handleBottomCards}
+                />
+              );
+            })()}
 
-          {waitingFor?.type === "BetweenGamesSideboard" && sideboardPool && (
-            <BetweenGamesSideboardModal
-              pool={sideboardPool}
-              gameNumber={waitingFor.data.game_number}
-              score={waitingFor.data.score}
-              minMainDeckSize={waitingFor.data.min_main_deck_size}
-              maxSideboardSize={waitingFor.data.max_sideboard_size}
-              onSubmit={handleSubmitSideboard}
-            />
-          )}
+          {waitingFor?.type === "BetweenGamesSideboard" &&
+            waitingFor.data.player === playerId &&
+            (() => {
+              const pool = deckPools?.find((p) => p.player === playerId);
+              if (!pool) return null;
+              return (
+                <BetweenGamesSideboardModal
+                  pool={pool}
+                  gameNumber={waitingFor.data.game_number}
+                  score={waitingFor.data.score}
+                  minMainDeckSize={waitingFor.data.min_main_deck_size}
+                  maxSideboardSize={waitingFor.data.max_sideboard_size}
+                  onSubmit={handleSubmitSideboard}
+                />
+              );
+            })()}
 
-          {showPlayDraw && (
+          {waitingFor?.type === "BetweenGamesChoosePlayDraw" &&
+            canActForWaitingState && (
               <ChoiceModal
                 title={t("gamePage.playDraw.title", { gameNumber: waitingFor.data.game_number })}
                 subtitle={t("gamePage.playDraw.matchScore", {
@@ -3113,7 +3092,9 @@ function GamePageContent({
 
           {/* CR 103.1: the chooser names the seat that takes the first turn, once
               the starting-player contest has finished. */}
-          {showStartingPlayer && canActForWaitingState && (
+          {waitingFor?.type === "ChooseStartingPlayer" &&
+            !startingContestActive &&
+            canActForWaitingState && (
               <ChoiceModal
                 title={t("gamePage.startingPlayer.title")}
                 options={waitingFor.data.candidates.map((seat) =>
@@ -3136,7 +3117,9 @@ function GamePageContent({
               />
             )}
 
-          {showStartingPlayer && !canActForWaitingState && (
+          {waitingFor?.type === "ChooseStartingPlayer" &&
+            !startingContestActive &&
+            !canActForWaitingState && (
               <div className="fixed inset-0 z-50 flex items-center justify-center">
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(31,41,55,0.55),rgba(2,6,23,0.92)_58%,rgba(2,6,23,0.98))]" />
                 <div className="relative text-center">
@@ -3151,7 +3134,8 @@ function GamePageContent({
 
           {/* Multiplayer UX overlays */}
           <TakebackRequestDialog
-            isOpen={showTakeback}
+            isOpen={pendingTakeback !== null
+              && (pendingTakeback.requester === playerId || pendingTakeback.voters.includes(playerId))}
             requesterName={pendingTakeback?.requesterName ?? ""}
             isOwnRequest={pendingTakeback?.requester === playerId}
             onApprove={() => handleRespondTakeback(true)}
@@ -3220,8 +3204,7 @@ function GamePageContent({
             onExit={handleUnhandledExit}
             exitLabel={isOnlineMode ? t("gamePage.actions.concedeGame") : t("gamePage.actions.returnToMenuLower")}
           />
-        </div>
-        </PagePromptBlocksBoardContext.Provider>,
+        </div>,
         document.body,
       )}
       </div>
@@ -3301,7 +3284,6 @@ function MulliganPanel({
   // mulligan modal out of the way to see the table — identical collapse
   // muscle-memory to engine dialogs, via the shared slide math + tab components.
   const { peeked, togglePeek, setPeeked, isNarrow, slideTransform } = useModalPeek();
-  useReportPagePromptBlock(!peeked);
   const titleId = useId();
 
   return (
@@ -4030,7 +4012,6 @@ export function GameOverScreen({
   // there is nothing to review until a final view is installed.
   const finalBoardAvailable = gameState?.waiting_for.type === "GameOver";
   const showingBoard = reviewingBoard && finalBoardAvailable;
-  useReportPagePromptBlock(presented && !showingBoard);
   // The game menu's dropdown opens under the board's paint containment, below
   // this screen's portal, so the review banner steps aside while it is open.
   const gameMenuOpen = useUiStore((s) => s.gameMenuOpen);
