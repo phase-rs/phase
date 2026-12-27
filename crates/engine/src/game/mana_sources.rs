@@ -3397,8 +3397,9 @@ pub(super) fn usable_mana_coverage(
 }
 
 /// Whether tapping each of `player`'s mana sources once is all the mana they can make for
-/// `spell`: each does no more than tap for a fixed amount, and no trigger waits for a condition
-/// (Barbflare Gremlin).
+/// `spell`. Each has one ability, which taps for a fixed amount of one type (Caged Sun adds {G}
+/// only where Tropical Island makes {G}), and no trigger waits for a condition (Barbflare
+/// Gremlin).
 pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: ObjectId) -> bool {
     let spell_meta = super::casting::build_spell_meta(state, player, spell);
     let context = spell_meta.as_ref().map(PaymentContext::Spell);
@@ -3409,20 +3410,33 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
                 && crate::types::triggers::trigger_mode_observes_mana_event(&trigger.mode)
         })
     };
+    let mut sources = std::collections::HashSet::new();
     super::casting::spell_tap_payment_mode(state, player, spell).is_none()
         && !state.battlefield.iter().any(|id| waits(&state.objects[id]))
         && super::casting::witness_mana_ability_candidates(state, player)
             .iter()
-            .filter(|(id, ..)| *id != spell && !state.objects[id].tapped)
+            .filter(|(id, _, ability)| {
+                *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+            })
             .all(|(id, index, ability)| {
-                let context = context.as_ref();
-                matches!(ability.cost, Some(AbilityCost::Tap))
+                let one_type = |produced: &ManaProduction| {
+                    adds_fixed_amount(produced)
+                        && mana_options_from_production(state, player, *id, produced).len() == 1
+                };
+                sources.insert(*id)
+                    && matches!(ability.cost, Some(AbilityCost::Tap))
                     && ability.sub_ability.is_none()
                     && ability.activation_restrictions.is_empty()
-                    && matches!(&*ability.effect, Effect::Mana { produced, .. } if adds_fixed_amount(produced))
+                    && matches!(&*ability.effect, Effect::Mana { produced, .. } if one_type(produced))
                     && state.objects[id].zone == Zone::Battlefield
-                    && mana_ability_usable_for_payment(state, player, *id, *index, ability, context)
-                    && !auto_tap_may_underuse_mana_ability(state, player, *id, *index, ability, context)
+                    && mana_ability_usable_for_payment(
+                        state,
+                        player,
+                        *id,
+                        *index,
+                        ability,
+                        context.as_ref(),
+                    )
             })
 }
 

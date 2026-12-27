@@ -11,11 +11,12 @@ use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
 use engine::types::game_state::ManaChoice;
 use engine::types::game_state::{ShardChoice, ShardOptions, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaSourcePenalty, ManaType};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSourcePenalty, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
@@ -135,6 +136,20 @@ impl Board {
             .map(|(_, tap)| tap);
         let tap = tap.expect("the land can be tapped");
         self.runner.act(tap).expect("the tap is legal");
+    }
+
+    /// Activates the first mana ability that isn't a land's, for `mana`.
+    fn make_mana_by_hand(&mut self, mana: ManaType) {
+        let mut answer = |matches: &dyn Fn(&GameAction) -> bool| {
+            let mut answers = legal_actions(self.runner.state()).into_iter();
+            let answer = answers.find(|answer| matches(answer));
+            self.answer(answer.expect("the answer is offered"));
+        };
+        answer(&|answer| matches!(answer, GameAction::ActivateAbility { .. }));
+        let color = ManaChoice::SingleColor(mana);
+        answer(
+            &|answer| matches!(answer, GameAction::ChooseManaColor { choice, .. } if *choice == color),
+        );
     }
 
     /// Casts the offered spell with automatic payment up to the prompt for its
@@ -686,7 +701,7 @@ fn a_source_that_deals_damage_does_not_take_the_announced_life() {
         assert_eq!(dismember.mana_spent(), 3);
         assert_eq!(dismember.runner.life(P0), life - 4);
     }
-    // The same where Lotus Petal has to make the {B}: the two Forests pay the rest.
+    // The same where Lotus Petal has to be sacrificed for the {B}: 2 life are left.
     let sources = [
         "Trinisphere",
         "Ancient Tomb",
@@ -694,7 +709,16 @@ fn a_source_that_deals_damage_does_not_take_the_announced_life() {
         "Forest",
         "Lotus Petal",
     ];
-    assert_eq!(board("Dismember", &sources, 4).least_life(), Some(2));
+    let mut dismember = board("Dismember", &sources, 4);
+    dismember.cast_to_prompt(&[LifeOnly, ManaOrLife]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayMana],
+    });
+    dismember.tap_for_mana("Forest");
+    dismember.tap_for_mana("Forest");
+    dismember.make_mana_by_hand(ManaType::Black);
+    dismember.answer(GameAction::PassPriority);
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 2));
 }
 
 #[test]
@@ -735,17 +759,8 @@ fn the_player_taps_by_hand_where_auto_tap_wastes_mana() {
     shot.answer(GameAction::SubmitPhyrexianChoices {
         choices: vec![PayMana],
     });
-    let mut answer = |matches: fn(&GameAction) -> bool| {
-        let mut answers = legal_actions(shot.runner.state()).into_iter();
-        let answer = answers.find(&matches);
-        shot.answer(answer.expect("the answer is offered"));
-    };
-    answer(|answer| matches!(answer, GameAction::ActivateAbility { .. }));
-    answer(|answer| {
-        let red = ManaChoice::SingleColor(ManaType::Red);
-        matches!(answer, GameAction::ChooseManaColor { choice, .. } if *choice == red)
-    });
-    answer(|answer| matches!(answer, GameAction::PassPriority));
+    shot.make_mana_by_hand(ManaType::Red);
+    shot.answer(GameAction::PassPriority);
     assert_eq!((shot.mana_spent(), shot.runner.life(P0)), (3, 20));
 }
 
@@ -787,7 +802,25 @@ fn mana_that_triggers_add_counts_beside_trinisphere() {
     // that land produced." One Forest makes two mana, and Trinisphere asks for three.
     let sources = ["Trinisphere", "Mana Flare", "Forest", "Forest"];
     assert!(board("Gut Shot", &sources[..3], 20).offer().is_none());
-    assert_eq!(board("Gut Shot", &sources, 20).least_life(), Some(18));
+    assert_eq!(board("Gut Shot", &sources, 20).least_life(), Some(2));
+    // Skirk Prospector ("Sacrifice a Goblin: Add {R}.") makes the third mana, also while tapped.
+    let sources = [&sources[..3], &["Skirk Prospector"]].concat();
+    let mut shot = board("Gut Shot", &sources, 20);
+    for (_, card) in shot.runner.state_mut().objects.iter_mut() {
+        card.tapped = card.name == "Skirk Prospector";
+    }
+    assert!(shot.offer().is_some());
+    // Caged Sun: "Whenever a land's ability causes you to add one or more mana of the chosen
+    // color, add one additional mana of that color." Tropical Island makes {G}{G}, not {U}{U}.
+    let sources = ["Trinisphere", "Caged Sun", "Tropical Island", "Swamp"];
+    let mut dismember = board("Dismember", &sources, 20);
+    for (_, card) in dismember.runner.state_mut().objects.iter_mut() {
+        if card.name == "Caged Sun" {
+            let green = ChosenAttribute::Color(ManaColor::Green);
+            card.chosen_attributes.push(green);
+        }
+    }
+    assert!(dismember.offer().is_some());
 }
 
 #[test]
