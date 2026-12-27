@@ -385,13 +385,15 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const flightStepMs = pileArrivalSlot ? EVENT_DURATIONS.ZoneChanged * pace : owningStepMs;
   // The board shows a permanent that enters face down (manifest, cloak) as its
   // back, so its flight shows no face on the way there either.
-  const entersFaceDown = routed.route.to === "Battlefield" && endObject?.face_down === true;
+  // An ordinary exile return plays before commit, while its face is still private.
+  const hideFaces = to === "Battlefield" && (endObject?.face_down === true
+    || (event.type === "ZoneChanged" && from === "Exile" && !boardMode && before?.face_down === true));
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
   // CR 733.1: a cancelled face-down cast keeps its back on the arrival too. The
   // card can be face up again where it returns (a morph cast from hand), and the
   // flight must not turn it over on the way.
-  const endFace = entersFaceDown
+  const endFace = hideFaces
     || (boardMode && routed.route.to === "Library")
     || (boardMode && endObject?.face_down === true)
     || (cancelling && before?.face_down === true)
@@ -404,10 +406,10 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     ? (before?.face_down === true || endObject?.face_down === true)
       ? null
       : visibleAnimationImageSnapshot(before)
-    : entersFaceDown
+    : hideFaces
       || (drawEvent && !endFace)
       || ((quiet || boardMode) && before?.zone !== from)
-      || (boardMode && (endObject?.face_down === true || before?.face_down === true))
+      || (boardMode && (before?.face_down === true || endObject?.face_down === true))
       ? null
       : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
   const libraryPile = event.type === "ZoneChanged"

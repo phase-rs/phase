@@ -1550,6 +1550,7 @@ export function normalizeEvents(
   }
 
   const drawPace = options?.skipDrawMotion ? 0 : pacingMultipliers.effects;
+  const pileArrivals: NonNullable<StepEffect["pileArrival"]>[] = [];
   for (const step of steps) {
     for (const effect of step.effects) {
       if (isCardDrawMove(effect.event) && drawCueMoves.has(effect.event)) effect.drawSound = true;
@@ -1563,7 +1564,6 @@ export function normalizeEvents(
         )
       : undefined;
     const quiet = classifyQuietRemovals(stepEvents, departurePairs);
-    const pileArrivals: NonNullable<StepEffect["pileArrival"]>[] = [];
     for (const effect of step.effects) {
       if (isDrawEffect(effect)) {
         const slot = slots?.get(effect.event);
@@ -1576,7 +1576,9 @@ export function normalizeEvents(
         && movedOnce?.get(effect.event.data.object_id)) {
         const pose = pileDeparturePose(effect.event, before, after);
         if (pose) {
-          effect.pileArrival = { from: pose, index: pileArrivals.length, size: 0 };
+          effect.pileArrival = {
+            from: pose, width: window.innerWidth, height: window.innerHeight, index: pileArrivals.length, size: 0,
+          };
           pileArrivals.push(effect.pileArrival);
           effect.boardFlightPacing = options?.skipBoardMotion ? 0 : pacingMultipliers.effects;
           effect.duration = 0;
@@ -1593,9 +1595,9 @@ export function normalizeEvents(
       effect.quietRemovalPacing = pacing;
       effect.duration = Math.round((length + removal.staggerMs) * pacing);
     }
-    for (const slot of pileArrivals) slot.size = pileArrivals.length;
     step.duration = stepDuration(step.effects);
   }
+  for (const slot of pileArrivals) slot.size = pileArrivals.length;
   // Last: it reads when each step starts.
   shareShieldTime(steps);
 

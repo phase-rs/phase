@@ -87,8 +87,8 @@ export interface StepEffect {
   quietRemovalPacing?: number;
   /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
   boardFlightPacing?: number;
-  /** The on-screen pile at admission, and this arrival's slot across pile routes. */
-  pileArrival?: { from: CardPose; index: number; size: number };
+  /** Pile pose and viewport at admission, and this arrival's slot across the update. */
+  pileArrival?: { from: CardPose; width: number; height: number; index: number; size: number };
   /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
   targetsIllegalPacing?: number;
   /** Presentation-only pace of an activated permanent's copy to the stack. */

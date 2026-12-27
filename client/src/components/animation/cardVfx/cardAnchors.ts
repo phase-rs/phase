@@ -475,6 +475,7 @@ export function pileDeparturePose(
   pre: GameState | null | undefined, post: GameState,
 ): CardPose | null {
   if (to !== "Battlefield" || (from !== "Graveyard" && from !== "Exile" && from !== "Library")) return null;
+  if (from === "Exile" && pre?.objects[object_id]?.face_down) return null;
   const entrant = post.objects[object_id];
   if (entrant?.zone !== to || entrant.attached_to != null
     || record?.entered_incarnation == null || entrant.incarnation !== record.entered_incarnation) return null;

@@ -82,9 +82,9 @@ export const presentBoardFlight = (
   };
   const point = !cancelling && !pileArrival && !measured && !held && !release && route.from !== "Stack"
     ? context.classic.snapshotRect(objectId) : undefined;
-  const from = cancelling
+  let from = cancelling
     ? held ?? stackCardPose(objectId)
-    : pileArrival?.from ?? held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
+    : held ?? release?.pose ?? (route.from === "Stack" ? stackCardPose(objectId) : measured)
       ?? (point ? { x: point.left + point.width / 2, y: point.top + point.height / 2, w: point.width, h: point.height, angleDeg: 0 } : null);
   // The flight owns the release pose from here until it settles: veil the
   // object at once, before its zone commit starts the hand card's exit fade,
@@ -121,11 +121,7 @@ export const presentBoardFlight = (
     let spawning = true;
     let declined = false;
     context.classic.spawnCastArc(startFace, mode, spec.pace, {
-      objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime,
-      // The commit can move the pile or remove its last card.
-      from: pileArrival && event.type === "ZoneChanged" && post
-        ? pileDeparturePose(event, state.gameState, post) ?? from : from,
-      aim, startBack, endBack, endFace,
+      objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
       flight: spec,
       artAim,
       timing,
@@ -151,6 +147,11 @@ export const presentBoardFlight = (
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
         releaseVeil?.();
         return;
+      }
+      // The commit can move the pile or remove its last card.
+      if (!still && pileArrival && event.type === "ZoneChanged" && post) {
+        from = pileDeparturePose(event, state.gameState, post)
+          ?? (pileArrival.width === window.innerWidth && pileArrival.height === window.innerHeight ? pileArrival.from : null);
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);
