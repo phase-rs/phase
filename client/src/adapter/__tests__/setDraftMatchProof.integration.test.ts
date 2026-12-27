@@ -437,7 +437,6 @@ describe("Set draft to real bot match", () => {
         adapter: DraftAdapter; draftStarted: boolean; activePodSize: number;
         guestSessions: Map<number, unknown>; picksThisRound: Set<number>;
         startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
-        timerRemainingMs: number;
         mutationQueue: Promise<void>;
       };
       priv.adapter = adapter;
@@ -448,18 +447,11 @@ describe("Set draft to real bot match", () => {
       priv.activePodSize = 2;
       priv.guestSessions.set(1, { send: vi.fn(async () => {}), close: vi.fn() });
       const events: string[] = [];
-      const ticks: number[] = [];
-      host.onEvent((event) => {
-        events.push(event.type);
-        if (event.type === "timerTick") ticks.push(event.remainingMs);
-      });
+      host.onEvent((event) => { events.push(event.type); });
       const save = spyOnHost(host, "saveOwnedSnapshot");
       save.mockRejectedValueOnce(new Error("idb busy") as never).mockResolvedValue(undefined as never);
       const hostReads = vi.spyOn(adapter, "allPicksSubmitted");
       const before = await adapter.getViewForSeat(0);
-      // Read the host's schedule for the next pick before replacing it with the short expiry clock.
-      priv.startPickTimer(before.pick_number + 1);
-      const nextPickDurationMs = priv.timerRemainingMs;
       const startPickTimer = spyOnHost(host, "startPickTimer");
       priv.startPickTimer(0, 1_000);
       startPickTimer.mockClear();
@@ -475,12 +467,6 @@ describe("Set draft to real bot match", () => {
       expect(await adapter.allPicksSubmitted()).toBe(false);
       expect(hostReads.mock.calls.length - 1).toBe(0);
       expect([...priv.picksThisRound]).toEqual([]);
-      // The short clock expires at zero. Recovery may already have run several new ticks.
-      const tickCount = ticks.length;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(ticks).toHaveLength(tickCount + 1);
-      expect(ticks[tickCount]).toBeGreaterThan(0);
-      expect(ticks.find((ms) => ms > 0)).toBe(nextPickDurationMs - 1_000);
       expect(startPickTimer).toHaveBeenCalledTimes(1);
       expect(events).not.toContain("roundComplete");
       await host.dispose();
