@@ -104,6 +104,8 @@ type RailSample = {
   ghostVisible: boolean;
   lines: string[][];
   choosing: boolean;
+  rotation: number;
+  tapFlash: boolean;
 };
 type RailSampleWindow = { __supportSample: Promise<RailSample[]> };
 type SupportSample = { card: string; ghost: string; signal: string };
@@ -155,10 +157,14 @@ async function sampleClearRail(page: Page, arrival?: SupportSample) {
         if (!line) { line = { center, ids: [] }; lines.push(line); }
         line.ids.push(face.getAttribute("data-permanent-card")!);
       }
+      const transform = card?.hasAttribute("data-tap-angle") ? getComputedStyle(card).transform : "none";
+      const turn = transform === "none" ? null : new DOMMatrixReadOnly(transform);
       return {
         covered, arrivalVisible: !!(arrival && document.querySelector(arrival.signal) && card && visibleBox(card)),
         ghostVisible: !!(ghost && visibleBox(ghost)),
         choosing: !!(prompt && visibleBox(prompt)), lines: lines.map(({ ids }) => ids),
+        rotation: turn ? Math.atan2(turn.b, turn.a) * 180 / Math.PI : 0,
+        tapFlash: !!card?.querySelector("[data-tap-flash]"),
       };
     };
     if (!arrival) return sample();
@@ -286,6 +292,23 @@ test("a large collapsed support stack leaves a usable line and opens its attachm
   expect(await usableShare()).toBeGreaterThan(0.5);
 });
 
+test("a selected 32-Aura support stack does not push the column into the dock", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const ids = await openRailAttachmentBoard(page, 1085, 32);
+  const host = page.locator(`${support} [data-permanent-card='1085']`);
+  const docked = page.locator(`${rows}[data-rail-padded="dock"]`).filter({ has: host });
+  const peeks = host.locator(":scope > [data-attach-peek]");
+  await expect(docked).toBeVisible();
+  await expect(peeks).toHaveCount(1);
+  await host.click();
+  await expect(peeks).toHaveCount(ids.length);
+  await expect.poll(() => peeks.last().locator("[data-permanent-card]").evaluate((last) => {
+    const column = last.closest("[data-flex-zone='support-col']")!;
+    const row = column.closest("[data-debug-label='Middle Row']")!;
+    return Math.max(column.getBoundingClientRect().right, last.getBoundingClientRect().right) - row.getBoundingClientRect().right;
+  })).toBeLessThanOrEqual(1);
+});
+
 function expectSupportFrames(frames: RailSample[], choosing: boolean) {
   expect(frames.length).toBeGreaterThan(1);
   expect(frames.flatMap(({ covered }, frame) => covered.map((overlap) => ({ frame, ...overlap })))).toEqual([]);
@@ -295,9 +318,10 @@ function expectSupportFrames(frames: RailSample[], choosing: boolean) {
 for (const choice of [false, true]) {
   test(`a live support arrival and tap stay clear of the rail ${choice ? "with" : "without"} a choice open`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 768 });
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     let state = crowdedBoard(20, 2, 6);
     if (choice) state = withSupportTargetChoice(state);
-    const { actions, deliver } = await openRailBoard(page, state, { collapseSupport: "off" });
+    const { actions, deliver } = await openRailBoard(page, state, { collapseSupport: "off", tapRotation: "mtga" });
     if (choice) await expect(page.locator("[data-targeting-prompt]")).toBeVisible();
     const cards = page.locator(`${support} [data-permanent-card]`);
     await expect(cards).toHaveCount(6);
@@ -320,9 +344,14 @@ for (const choice of [false, true]) {
     expect(arrivalLine).toBeDefined();
     expect(lines.some((line) => line !== arrivalLine && line.includes("1080"))).toBe(true);
     await sampleClearRail(page, { card, ghost, signal: `${card}[data-tap-angle]` });
-    deliver({ ...state, objects: { ...state.objects, [id]: { ...state.objects[id], tapped: true } } }, []);
+    deliver({ ...state, objects: { ...state.objects, [id]: { ...state.objects[id], tapped: true } } }, [
+      { type: "PermanentTapped", data: { object_id: id } },
+    ]);
     const tapped = await page.evaluate(() => (window as unknown as RailSampleWindow).__supportSample);
     expectSupportFrames(tapped, choice);
+    expect(tapped.some(({ tapFlash, rotation }) => tapFlash && rotation > 0.25 && rotation < 7.75)).toBe(true);
+    expect(Math.max(...tapped.map(({ rotation }) => rotation))).toBeGreaterThan(8.1);
+    expect(tapped.at(-1)!.rotation).toBeCloseTo(8, 1);
     if (choice) {
       await page.locator("[data-permanent-card='1150']").click();
       await expect.poll(() => actions.map(({ action }) => action)).toContainEqual({
