@@ -1012,7 +1012,6 @@ per-player target announcement.
 - Holistic Wisdom
 - Hotheaded Giant
 - Hour of Revelation
-- Howlpack Piper
 - Hulkling, Burgeoning Bruiser
 - Human Torch, Johnny Storm
 - Hurkyl's Final Meditation
@@ -4243,7 +4242,6 @@ are outside the detector's class.
 - Iron Monger, Sadistic Tycoon
 - Jarvis, Earth's Mightiest Butler
 - Kargan Dragonlord
-- Kaya, Intangible Slayer
 - Lavabrink Venturer
 - Leonardo da Vinci
 - Lush Growth
