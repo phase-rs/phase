@@ -728,7 +728,10 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Animate { target, .. }
         | Effect::DoublePT { target, .. }
         | Effect::DoublePTAll { target, .. }
-        | Effect::Regenerate { target, .. }
+        | Effect::Regenerate {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::RemoveAllDamage { target, .. }
         // Harmful effects
         | Effect::Destroy { target, .. }
@@ -1921,6 +1924,7 @@ pub(crate) fn static_mode_polarity(mode: &StaticMode) -> EffectPolarity {
         // Harmful: restricts the enchanted permanent
         StaticMode::CantAttack
         | StaticMode::CantBlock
+        | StaticMode::BlockRestriction { .. }
         | StaticMode::CantUntap
         | StaticMode::MustAttack
         | StaticMode::MustBlock
@@ -1930,6 +1934,7 @@ pub(crate) fn static_mode_polarity(mode: &StaticMode) -> EffectPolarity {
         // Beneficial: enhances the enchanted permanent
         StaticMode::CantBeBlocked
         | StaticMode::CantBeBlockedExceptBy { .. }
+        | StaticMode::CantBeBlockedBy { .. }
         | StaticMode::CantBeTargeted { .. }
         | StaticMode::CantBeCountered
         | StaticMode::CantBeCopied
@@ -3095,6 +3100,7 @@ mod suspect_scope_tests {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         };
         assert!(
             extract_target_filter(&prevent(EffectScope::Single)).is_some(),
@@ -6215,6 +6221,30 @@ mod pump_polarity_tests {
             effect_polarity(&pump(doubled.clone(), doubled)),
             EffectPolarity::Beneficial
         );
+    }
+
+    /// "Can't block this creature" harms the creature it is put on (Spin Engine's
+    /// target), and Sabertooth Alley Cat's attacker-side form helps its carrier.
+    #[test]
+    fn source_block_restrictions_read_by_who_carries_them() {
+        for (name, oracle, expected) in [
+            (
+                "Spin Engine",
+                "{R}: Target creature can't block this creature this turn.",
+                EffectPolarity::Harmful,
+            ),
+            (
+                "Sabertooth Alley Cat",
+                "This creature attacks each combat if able.\n{1}{R}: Creatures without defender can't block this creature this turn.",
+                EffectPolarity::Beneficial,
+            ),
+        ] {
+            let parsed = parse_oracle_text(oracle, name, &[], &["Creature".to_string()], &[]);
+            let [ability] = parsed.abilities.as_slice() else {
+                panic!("{name}: expected one ability, got {:?}", parsed.abilities);
+            };
+            assert_eq!(effect_polarity(&ability.effect), expected, "{name}");
+        }
     }
 
     /// Production-parser reach guard: Slice from the Shadows' real Oracle text

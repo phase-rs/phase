@@ -2274,6 +2274,7 @@ fn legacy_static_condition(x: &StaticCondition) -> bool {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceInZone { .. }
@@ -2450,7 +2451,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
@@ -3353,7 +3354,7 @@ fn legacy_effect(x: &Effect) -> bool {
         // ---- Single `TargetFilter` target (only tag-bearing field) ----
         Effect::PairWith { target }
         | Effect::Destroy { target, .. }
-        | Effect::Regenerate { target }
+        | Effect::Regenerate { target, .. }
         | Effect::RemoveAllDamage { target }
         | Effect::Counter { target, .. }
         | Effect::CounterAll { target }
@@ -6824,6 +6825,7 @@ fn rw_effect(
             prevention_duration: _,
             amount: _,
             scope: _,
+            lifetime: _,
         } => {
             let mut p = RwProfile::empty();
             if let Some(q) = amount_dynamic {
@@ -6858,8 +6860,22 @@ fn rw_effect(
         | Effect::GrantNextSpellAbility { .. }
         | Effect::CreateEmblem { .. }
         | Effect::CreateDamageReplacement { .. }
-        | Effect::Regenerate { .. }
+        | Effect::Regenerate {
+            scope: crate::types::ability::EffectScope::Single,
+            ..
+        }
         | Effect::GrantCastingPermission { .. } => (RwProfile::empty(), None),
+        // CR 608.2h: a mass regeneration reads its population when it resolves,
+        // and the filter can test counters and P/T.
+        Effect::Regenerate {
+            target,
+            scope: crate::types::ability::EffectScope::All,
+        } => {
+            let mut p = board_value_aggregate_read(target, StateKind::ObjectCounters);
+            p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+            p.merge(filter_threshold_quantity_reads(target));
+            (p, None)
+        }
 
         // ---- Choice wrappers (union descent, §2) ----
         Effect::ChooseOneOf {
@@ -7613,7 +7629,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
         | QuantityRef::CrewHistoryCount { relation: _ }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
         | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
@@ -8300,6 +8316,7 @@ fn rw_static_condition(x: &StaticCondition) -> RwProfile {
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceInZone { .. }
