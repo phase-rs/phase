@@ -4862,6 +4862,7 @@ pub(super) fn match_unattach(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             *attachment_id == source_id
                 && valid_card_matches(trigger, state, *attachment_id, source_context)
@@ -9562,6 +9563,7 @@ mod tests {
         let event = GameEvent::Unattached {
             attachment_id: equipment,
             old_target: TargetRef::Object(creature),
+            old_target_incarnation: None,
         };
 
         assert!(match_unattach(
@@ -9603,6 +9605,7 @@ mod tests {
         let event = GameEvent::Unattached {
             attachment_id: equipment,
             old_target: TargetRef::Object(land),
+            old_target_incarnation: None,
         };
 
         assert!(!match_unattach(

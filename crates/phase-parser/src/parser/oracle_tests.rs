@@ -8038,13 +8038,46 @@ fn labeled_additional_cost_on_other_spells_is_not_consumed_silently() {
     );
 }
 
-/// CR 702.169b: "Solved" is a keyword ability whose label gives the text after
-/// it rules meaning, so a cost behind it is not read as an ungated cost.
+/// CR 702.169a + CR 702.169b: "Solved" is a keyword ability whose label gives
+/// the text after it rules meaning, so a cost behind it is not read as an
+/// ungated cost. Text behind the label that is neither an activated nor a
+/// triggered ability is a static ability, which applies only as long as the
+/// Case is solved (CR 113.3d + CR 113.6d: a statement of what its own object
+/// costs to cast is a static ability too, and it functions on the stack).
+/// Neither the static nor the replacement parser
+/// reads this one, so the line is reported as a static-structure gap: it is
+/// not dropped, not read without its gate, and not handed to the effect parser.
+///
+/// No printed card has this line: no printed "Solved — " line is an additional
+/// cost. The nearest printed cards are Case of the Gateway Express, whose
+/// "Solved — Creatures you control get +1/+0." the static parser reads, and
+/// Mardu Outrider, whose whole rules text is the same sentence with no label:
+/// "As an additional cost to cast this spell, discard a card."
 #[test]
 fn solved_labeled_additional_cost_line_is_not_an_ungated_cost() {
-    assert_labeled_line_is_not_an_additional_cost(
-        "Solved — As an additional cost to cast this spell, discard a card.",
+    let line = "Solved — As an additional cost to cast this spell, discard a card.";
+    let r = parse(line, "Test Creature", &[], &["Creature"], &[]);
+    assert_eq!(r.additional_cost, None);
+    // REACH-GUARD: the line is not dropped. It is one gap that carries the
+    // whole line, classified as an unread static ability.
+    assert_eq!(r.abilities.len(), 1, "got abilities: {:?}", r.abilities);
+    assert!(
+        matches!(
+            &*r.abilities[0].effect,
+            Effect::Unimplemented { name, description }
+                if name == "static_structure" && description.as_deref() == Some(line)
+        ),
+        "the line is reported as an unread static ability, got abilities: {:?}",
+        r.abilities
     );
+    // Nothing ungated is emitted from it.
+    assert!(r.statics.is_empty(), "got statics: {:?}", r.statics);
+    assert!(
+        r.replacements.is_empty(),
+        "got replacements: {:?}",
+        r.replacements
+    );
+    assert!(r.triggers.is_empty(), "got triggers: {:?}", r.triggers);
 }
 
 /// CR 719.3a: "To solve — [Condition]" is the Case's solve condition, so the
@@ -26468,6 +26501,272 @@ fn spell_counter_tap_plus_doesnt_untap() {
     );
 }
 
+/// The nodes of an ability's chain: the head, then every `sub_ability`.
+fn chain_nodes(ability: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(ability), |def| def.sub_ability.as_deref()).collect()
+}
+
+/// CR 115.1a + CR 608.2c: Stunning Shot's second instruction announces its own target,
+/// and "it" in the continuation names that creature, not the first instruction's.
+///
+/// Reverting the head's own recipient words in `parse_effect_chain_ir_body` exports
+/// `SetTapState { target: ParentTarget }`.
+#[test]
+fn later_compound_head_keeps_its_announced_target() {
+    let r = parse(
+        "Put two +1/+1 counters on up to one target creature you control. Tap up to one target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+        "Stunning Shot",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    assert_eq!(r.abilities.len(), 1, "one spell ability: {r:?}");
+    assert!(!has_unimplemented(&r.abilities[0]), "{r:?}");
+    let chain = chain_nodes(&r.abilities[0]);
+    assert_eq!(chain.len(), 3, "counters, tap, stun: {chain:?}");
+    let up_to_one = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
+
+    assert!(
+        matches!(
+            chain[0].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::Typed(filter),
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::You)
+        ),
+        "got {:?}",
+        chain[0].effect
+    );
+    assert_eq!(chain[0].multi_target, up_to_one);
+
+    assert!(
+        matches!(
+            chain[1].effect.as_ref(),
+            Effect::SetTapState {
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+                target: TargetFilter::Typed(filter),
+            } if filter.type_filters == [TypeFilter::Creature]
+                && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "the tap keeps the target it announces, got {:?}",
+        chain[1].effect
+    );
+    assert_eq!(chain[1].multi_target, up_to_one);
+
+    assert!(
+        matches!(
+            chain[2].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Stun,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "got {:?}",
+        chain[2].effect
+    );
+}
+
+/// CR 608.2c: a later instruction whose head IS the pronoun announces no target, so it
+/// reads the earlier instruction's: the permanent just gained (Geyadrone Dihada, Mark of
+/// Mutiny) or the creature that can't block (Jet's Brainwashing).
+#[test]
+fn later_compound_pronoun_head_still_reads_the_parent() {
+    let gains_control = |effect: &Effect| matches!(effect, Effect::GainControl { .. });
+
+    let r = parse(
+        "Protection from permanents with corruption counters on them\n[+1]: Each opponent loses 2 life and you gain 2 life. Put a corruption counter on up to one other target creature or planeswalker.\n[\u{2212}3]: Gain control of target creature or planeswalker until end of turn. Untap it and put a corruption counter on it. It gains haste until end of turn.\n[\u{2212}7]: Gain control of each permanent with a corruption counter on it.",
+        "Geyadrone Dihada",
+        &[],
+        &["Planeswalker"],
+        &["Dihada"],
+    );
+    let gain = r
+        .abilities
+        .iter()
+        .find(|def| gains_control(def.effect.as_ref()))
+        .expect("the -3 gains control");
+    assert!(
+        matches!(gain.effect.target_filter(), Some(TargetFilter::Or { .. })),
+        "reach guard: the gain announces a creature or planeswalker, got {:?}",
+        gain.effect
+    );
+    assert!(
+        chain_nodes(gain)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::SetTapState {
+                state: TapStateChange::Untap,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"untap it\" names the permanent gained, got {gain:?}"
+    );
+
+    let r = parse(
+        "Gain control of target creature until end of turn. Put a +1/+1 counter on it and untap it. That creature gains haste until end of turn. (It can attack and {T} this turn.)",
+        "Mark of Mutiny",
+        &[],
+        &["Sorcery"],
+        &[],
+    );
+    let gain = &r.abilities[0];
+    assert!(
+        gains_control(gain.effect.as_ref())
+            && matches!(gain.effect.target_filter(), Some(TargetFilter::Typed(_))),
+        "reach guard: the gain announces a creature, got {:?}",
+        gain.effect
+    );
+    assert!(
+        chain_nodes(gain)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"on it\" names the creature gained, got {gain:?}"
+    );
+
+    let r = parse_oracle_text(
+        "Kicker {3} (You may pay an additional {3} as you cast this spell.)\nTarget creature can't block this turn. If this spell was kicked, gain control of that creature until end of turn, untap it, and it gains haste until end of turn.\nCreate a Clue token. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")",
+        "Jet's Brainwashing",
+        &["Kicker".to_string()],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let cant_block = &r.abilities[0];
+    assert!(
+        matches!(
+            cant_block.effect.target_filter(),
+            Some(TargetFilter::Typed(_))
+        ),
+        "reach guard: the first instruction announces a creature, got {:?}",
+        cant_block.effect
+    );
+    assert!(
+        chain_nodes(cant_block)[1..].iter().any(|def| matches!(
+            def.effect.as_ref(),
+            Effect::GainControl {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )),
+        "\"that creature\" is the one that can't block, got {cant_block:?}"
+    );
+}
+
+/// CR 608.2c: a later instruction that sets up a delayed trigger records empty head words,
+/// which announce no target, so "that creature" in its body is the one the earlier
+/// instruction chose (Jaya, Fiery Negotiator).
+///
+/// Taking the recorded head words in `parse_effect_chain_ir_body` whether or not they
+/// announce a target exports `DealDamage { target: TriggeringSource }`.
+#[test]
+fn later_delayed_trigger_body_still_reads_the_parent() {
+    let r = parse(
+        "[+1]: Create a 1/1 red Monk creature token with prowess.\n[\u{2212}1]: Exile the top two cards of your library. Choose one of them. You may play that card this turn.\n[\u{2212}2]: Choose target creature an opponent controls. Whenever you attack this turn, Jaya deals damage equal to the number of attacking creatures to that creature.\n[\u{2212}8]: You get an emblem with \"Whenever you cast a red instant or sorcery spell, copy it twice. You may choose new targets for the copies.\"",
+        "Jaya, Fiery Negotiator",
+        &[],
+        &["Planeswalker"],
+        &["Jaya"],
+    );
+    let (choose, body) = r
+        .abilities
+        .iter()
+        .find_map(|def| {
+            chain_nodes(def)
+                .into_iter()
+                .find_map(|node| match node.effect.as_ref() {
+                    Effect::CreateDelayedTrigger { effect, .. } => Some((def, effect)),
+                    _ => None,
+                })
+        })
+        .expect("the \u{2212}2 sets up a delayed trigger");
+    assert!(
+        matches!(
+            choose.effect.target_filter(),
+            Some(TargetFilter::Typed(filter))
+                if filter.type_filters == [TypeFilter::Creature]
+                    && filter.controller == Some(ControllerRef::Opponent)
+        ),
+        "reach guard: the first instruction announces a creature, got {:?}",
+        choose.effect
+    );
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::DealDamage {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ),
+        "\"to that creature\" is the chosen one, got {:?}",
+        body.effect
+    );
+}
+
+/// CR 601.2c + CR 702.33g + CR 702.174m: not a claim that this reading is right. The engine
+/// announces a paid-only target even when the cost was not paid, so a typed head would ask
+/// an unpaid cast for a creature. Mind Spiral is the only printed card with this sentence.
+/// The kicked one is made up; the nearest printed card is Ana Battlemage ("When this
+/// creature enters, if it was kicked with its {1}{B} kicker, tap target untapped creature
+/// and that creature deals damage equal to its power to its controller."), where the gate is
+/// the trigger's own. Delete this test when the engine asks a paid cast alone.
+#[test]
+fn later_compound_head_gated_on_a_paid_cost_is_unchanged() {
+    for (text, name, keyword) in [
+        (
+            "Gift a tapped Fish (You may promise an opponent a gift as you cast this spell. If you do, they create a tapped 1/1 blue Fish creature token before its other effects.)\nTarget player draws three cards. If the gift was promised, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)",
+            "Mind Spiral",
+            "Gift",
+        ),
+        (
+            "Kicker {2}\nDraw three cards. If this spell was kicked, tap target creature an opponent controls and put a stun counter on it.",
+            "Made-Up Kicked Tap",
+            "Kicker",
+        ),
+    ] {
+        let r = parse_oracle_text(
+            text,
+            name,
+            &[keyword.to_string()],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let tap = chain_nodes(&r.abilities[0])
+            .into_iter()
+            .find(|def| matches!(def.effect.as_ref(), Effect::SetTapState { .. }))
+            .unwrap_or_else(|| panic!("{name} taps: {r:?}"));
+        assert!(
+            matches!(
+                tap.condition,
+                Some(AbilityCondition::AdditionalCostPaid { .. })
+            ),
+            "{name}: got {:?}",
+            tap.condition
+        );
+        assert!(
+            matches!(
+                tap.effect.as_ref(),
+                Effect::SetTapState {
+                    target: TargetFilter::ParentTarget,
+                    state: TapStateChange::Tap,
+                    ..
+                }
+            ),
+            "{name}: got {:?}",
+            tap.effect
+        );
+    }
+}
+
 #[test]
 fn spell_code_of_constraint_addendum_tap_and_cant_untap() {
     let r = parse(
@@ -31292,6 +31591,261 @@ fn a_solved_line_is_not_read_as_an_always_on_static() {
     let without_label = printed.replace("Solved — ", "");
     assert_ne!(without_label, printed);
     assert!(has_unconditional_static(&without_label));
+}
+
+const CASE_OF_THE_GATEWAY_EXPRESS: &str = "When this Case enters, choose target creature you don't control. Each creature you control deals 1 damage to that creature.\nTo solve — Three or more creatures attacked this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — Creatures you control get +1/+0.";
+const CASE_OF_THE_GORGONS_KISS: &str = "When this Case enters, destroy up to one target creature that was dealt damage this turn.\nTo solve — Three or more creature cards were put into graveyards from anywhere this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — This Case is a 4/4 Gorgon creature with deathtouch and lifelink in addition to its other types.";
+const CASE_OF_THE_LOCKED_HOTHOUSE: &str = "You may play an additional land on each of your turns.\nTo solve — You control seven or more lands. (If unsolved, solve at the beginning of your end step.)\nSolved — You may look at the top card of your library any time, and you may play lands and cast creature and enchantment spells from the top of your library.";
+const CASE_OF_THE_LOST_WITNESS: &str = "When this Case enters, conjure four cards named Fblthp, the Lost into your library, then shuffle. Draw a card.\nTo solve — You control a legendary Homunculus.\nSolved — You may look at the top card of your library any time and you may play lands and cast spells from the top of your library.";
+const CASE_OF_THE_PILFERED_PROOF: &str = "Whenever a Detective you control enters or is turned face up, put a +1/+1 counter on it.\nTo solve — You control three or more Detectives. (If unsolved, solve at the beginning of your end step.)\nSolved — If one or more tokens would be created under your control, those tokens plus a Clue token are created instead. (It's an artifact with \"{2}, Sacrifice this token: Draw a card.\")";
+
+/// A Case face as production parses it: MTGJSON's keyword names, lowercased
+/// (`database::synthesis::build_oracle_face_inner`).
+fn parse_case(text: &str, name: &str, keyword_names: &[&str]) -> ParsedAbilities {
+    let keyword_names: Vec<String> = keyword_names.iter().map(|k| k.to_string()).collect();
+    parse_oracle_text(
+        text,
+        name,
+        &keyword_names,
+        &["Enchantment".to_string()],
+        &["Case".to_string()],
+    )
+}
+
+/// The static abilities of a parse as (mode, affected, modifications), in order.
+fn static_texts(
+    parsed: &ParsedAbilities,
+) -> Vec<(
+    StaticMode,
+    Option<TargetFilter>,
+    Vec<ContinuousModification>,
+)> {
+    parsed
+        .statics
+        .iter()
+        .map(|s| (s.mode.clone(), s.affected.clone(), s.modifications.clone()))
+        .collect()
+}
+
+/// CR 702.169b: for a static ability, "Solved — [Ability text]" means "As long
+/// as this Case is solved, [ability text]." So a Solved static line reads as
+/// the same line without its label, gated on the solved designation, and the
+/// Case's other abilities stay ungated (ruling: "Cases don't lose their other
+/// abilities when they become solved").
+#[test]
+fn a_solved_static_line_is_the_unlabelled_static_gated_on_solved() {
+    use crate::types::card_type::CoreType;
+
+    struct Row {
+        name: &'static str,
+        keyword_names: &'static [&'static str],
+        printed: &'static str,
+        /// What the card's text says the gated ability is.
+        is_the_printed_ability: fn(&StaticDefinition) -> bool,
+    }
+
+    let rows = [
+        Row {
+            name: "Case of the Gateway Express",
+            keyword_names: &["solved"],
+            printed: CASE_OF_THE_GATEWAY_EXPRESS,
+            is_the_printed_ability: |s| {
+                s.mode == StaticMode::Continuous
+                    && s.modifications
+                        .contains(&ContinuousModification::AddPower { value: 1 })
+            },
+        },
+        Row {
+            name: "Case of the Gorgon's Kiss",
+            keyword_names: &["solved"],
+            printed: CASE_OF_THE_GORGONS_KISS,
+            is_the_printed_ability: |s| {
+                s.mode == StaticMode::Continuous
+                    && s.affected == Some(TargetFilter::SelfRef)
+                    && [
+                        ContinuousModification::SetPower { value: 4 },
+                        ContinuousModification::SetToughness { value: 4 },
+                        ContinuousModification::AddType {
+                            core_type: CoreType::Creature,
+                        },
+                        ContinuousModification::AddSubtype {
+                            subtype: "Gorgon".to_string(),
+                        },
+                        ContinuousModification::AddKeyword {
+                            keyword: Keyword::Deathtouch,
+                        },
+                        ContinuousModification::AddKeyword {
+                            keyword: Keyword::Lifelink,
+                        },
+                    ]
+                    .iter()
+                    .all(|expected| s.modifications.contains(expected))
+            },
+        },
+        Row {
+            name: "Case of the Locked Hothouse",
+            keyword_names: &["solved"],
+            printed: CASE_OF_THE_LOCKED_HOTHOUSE,
+            is_the_printed_ability: |s| matches!(s.mode, StaticMode::MayLookAtTopOfLibrary { .. }),
+        },
+        Row {
+            name: "Case of the Lost Witness",
+            keyword_names: &["conjure", "solved"],
+            printed: CASE_OF_THE_LOST_WITNESS,
+            is_the_printed_ability: |s| matches!(s.mode, StaticMode::MayLookAtTopOfLibrary { .. }),
+        },
+    ];
+
+    for Row {
+        name,
+        keyword_names,
+        printed,
+        is_the_printed_ability,
+    } in rows
+    {
+        let unlabelled = printed.replace("Solved — ", "");
+        assert_ne!(unlabelled, printed, "{name}: the label must be removed");
+        // The Solved line is each card's last line.
+        let (rest_of_card, _solved_line) = printed
+            .rsplit_once('\n')
+            .expect("a Case prints more than one line");
+        let with_label = parse_case(printed, name, keyword_names);
+        let without_label = parse_case(&unlabelled, name, keyword_names);
+        let without_line = parse_case(rest_of_card, name, keyword_names);
+
+        let gated: Vec<&StaticDefinition> = with_label
+            .statics
+            .iter()
+            .filter(|s| s.condition == Some(StaticCondition::SourceIsSolved))
+            .collect();
+        // REACH-GUARD: the Solved line is read as a static ability, the one the
+        // card prints, and that static carries the CR 702.169b gate.
+        assert!(
+            gated.iter().any(|s| is_the_printed_ability(s)),
+            "{name}: the Solved line must read as its printed static ability, gated: {:?}",
+            with_label.statics
+        );
+        // Every static the Solved line adds is gated, and nothing else is
+        // (ruling: "Cases don't lose their other abilities when they become
+        // solved"): the ungated statics are exactly the card's other lines'.
+        assert!(
+            without_line.statics.iter().all(|s| s.condition.is_none()),
+            "{name}: {:?}",
+            without_line.statics
+        );
+        assert_eq!(
+            with_label.statics.len() - gated.len(),
+            without_line.statics.len(),
+            "{name}: {:?}",
+            with_label.statics
+        );
+        // "[ability text]" is unchanged: the same abilities, in the same order,
+        // as the line without its label, which reads them with no condition.
+        assert_eq!(
+            static_texts(&with_label),
+            static_texts(&without_label),
+            "{name}"
+        );
+        assert!(
+            without_label.statics.iter().all(|s| s.condition.is_none()),
+            "{name}: the unlabelled line is an always-on static: {:?}",
+            without_label.statics
+        );
+        // A static ability is never read as a one-shot instruction, and the
+        // line is not left as a gap.
+        assert_eq!(
+            with_label.abilities.len(),
+            without_line.abilities.len(),
+            "{name}: {:?}",
+            with_label.abilities
+        );
+        assert!(
+            !with_label.abilities.iter().any(has_unimplemented),
+            "{name}: {:?}",
+            with_label.abilities
+        );
+    }
+}
+
+/// CR 604.2 + CR 702.169b: Case of the Pilfered Proof's Solved ability is a
+/// static ability whose continuous effect is a replacement effect. It is the
+/// unlabelled replacement, gated on the solved designation.
+#[test]
+fn a_solved_replacement_line_is_the_unlabelled_replacement_gated_on_solved() {
+    use crate::types::ability::ReplacementCondition;
+
+    let name = "Case of the Pilfered Proof";
+    let unlabelled = CASE_OF_THE_PILFERED_PROOF.replace("Solved — ", "");
+    assert_ne!(unlabelled, CASE_OF_THE_PILFERED_PROOF);
+    let with_label = parse_case(CASE_OF_THE_PILFERED_PROOF, name, &["solved"]);
+    let without_label = parse_case(&unlabelled, name, &["solved"]);
+
+    let [gated] = with_label.replacements.as_slice() else {
+        panic!("expected one replacement: {:?}", with_label.replacements);
+    };
+    let [plain] = without_label.replacements.as_slice() else {
+        panic!("expected one replacement: {:?}", without_label.replacements);
+    };
+    // REACH-GUARD: it is the "those tokens plus a Clue token" replacement.
+    assert!(gated.additional_token_spec.is_some(), "{gated:?}");
+    assert_eq!(gated.event, plain.event);
+    assert_eq!(gated.token_owner_scope, plain.token_owner_scope);
+    assert_eq!(plain.condition, None);
+    assert_eq!(
+        gated.condition,
+        Some(ReplacementCondition::OnlyIfStatic {
+            condition: Box::new(StaticCondition::SourceIsSolved),
+        })
+    );
+    assert!(with_label.statics.is_empty(), "{:?}", with_label.statics);
+    assert!(
+        with_label.abilities.is_empty(),
+        "{:?}",
+        with_label.abilities
+    );
+}
+
+/// CR 702.169c + CR 702.169d: the static branch claims neither of the other two
+/// kinds. A triggered Solved line is still read as its trigger, and an
+/// activated one still carries "Activate only if this Case is solved."
+#[test]
+fn solved_triggered_and_activated_lines_are_not_read_as_statics() {
+    let lab = parse_case(
+        "Instant and sorcery spells you cast cost {1} less to cast.\nTo solve — You've cast four or more instant and sorcery spells this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — Whenever you cast an instant or sorcery spell, draw a card.",
+        "Case of the Ransacked Lab",
+        &["solved"],
+    );
+    // REACH-GUARD: the Solved line is read, as a trigger.
+    assert!(
+        lab.triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::SpellCast),
+        "{:?}",
+        lab.triggers
+    );
+    assert!(lab.abilities.is_empty(), "{:?}", lab.abilities);
+    // Its first line is an ordinary static; nothing on the card is a gated static.
+    assert_eq!(lab.statics.len(), 1, "{:?}", lab.statics);
+    assert_eq!(lab.statics[0].condition, None);
+
+    let skeleton = parse_case(
+        "When this Case enters, create a 2/1 black Skeleton creature token and suspect it. (It has menace and can't block.)\nTo solve — You control no suspected Skeletons. (If unsolved, solve at the beginning of your end step.)\nSolved — {1}{B}, Sacrifice this Case: Search your library for a card, put it into your hand, then shuffle. Activate only as a sorcery.",
+        "Case of the Stashed Skeleton",
+        &["solved", "suspect"],
+    );
+    let activated = skeleton
+        .abilities
+        .iter()
+        .find(|a| a.kind == AbilityKind::Activated)
+        .expect("the Solved line is an activated ability");
+    assert_eq!(
+        activated.activation_restrictions,
+        vec![
+            ActivationRestriction::IsSolved,
+            ActivationRestriction::AsSorcery
+        ]
+    );
+    assert!(skeleton.statics.is_empty(), "{:?}", skeleton.statics);
 }
 
 /// Regression: defensive coverage for `try_parse_equip`'s word-boundary
@@ -39489,11 +40043,6 @@ fn covetous_elegy_is_deferred_to_the_keeper_recognizer() {
 // --- RevealUntil pile-disposition / rest-shuffle regressions (PR #8929) ---
 // Every card text below is the printed Oracle text from MTGJSON AtomicCards.
 
-/// Effects of `def`'s `sub_ability` chain, head first.
-fn reveal_chain_defs(def: &AbilityDefinition) -> Vec<&AbilityDefinition> {
-    std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).collect()
-}
-
 fn reveal_until_rest_order(defs: &[&AbilityDefinition]) -> crate::types::ability::DigRestOrder {
     defs.iter()
         .find_map(|d| match &*d.effect {
@@ -39519,7 +40068,7 @@ fn aspiring_champion_keeps_demon_rider_after_rest_shuffle() {
         .execute
         .as_deref()
         .expect("trigger must have an execute chain");
-    let defs = reveal_chain_defs(execute);
+    let defs = chain_nodes(execute);
     let effects: Vec<&Effect> = defs.iter().map(|d| &*d.effect).collect();
     assert!(
         matches!(
@@ -39560,7 +40109,7 @@ fn selvalas_stampede_keeps_free_vote_put_after_rest_shuffle() {
         &["Sorcery"],
         &[],
     );
-    let defs = reveal_chain_defs(&result.abilities[0]);
+    let defs = chain_nodes(&result.abilities[0]);
     let shuffle_idx = defs
         .iter()
         .position(|d| {
@@ -39606,7 +40155,7 @@ fn dance_pathetic_marionette_keeps_battlefield_move_across_unparsed_choice() {
         .execute
         .as_deref()
         .expect("trigger must have an execute chain");
-    let defs = reveal_chain_defs(execute);
+    let defs = chain_nodes(execute);
     let effects: Vec<&Effect> = defs.iter().map(|d| &*d.effect).collect();
     assert!(
         matches!(effects[0], Effect::RevealUntil { .. }),
@@ -39652,7 +40201,7 @@ fn reveal_until_third_person_rest_shuffle_binds_revealing_player() {
         ),
     ] {
         let result = parse(text, name, &[], &["Instant"], &[]);
-        let defs = reveal_chain_defs(&result.abilities[0]);
+        let defs = chain_nodes(&result.abilities[0]);
         assert!(
             !def_chain_has_unimplemented(&result.abilities[0]),
             "{name} must parse fully, got {defs:?}"
@@ -39699,7 +40248,7 @@ fn reveal_until_rest_clause_after_intervening_instruction_keeps_printed_order() 
         .as_deref()
         .expect("trigger must have an execute chain");
     assert_eq!(
-        reveal_until_rest_order(&reveal_chain_defs(execute)),
+        reveal_until_rest_order(&chain_nodes(execute)),
         DigRestOrder::Random
     );
 
@@ -39711,7 +40260,7 @@ fn reveal_until_rest_clause_after_intervening_instruction_keeps_printed_order() 
         &[],
     );
     assert_eq!(
-        reveal_until_rest_order(&reveal_chain_defs(&fathom_trawl.abilities[0])),
+        reveal_until_rest_order(&chain_nodes(&fathom_trawl.abilities[0])),
         DigRestOrder::PlayerChoice
     );
 }
@@ -39732,7 +40281,7 @@ fn draw_replacement_player_slots_keep_player_referent() {
         .execute
         .as_deref()
         .expect("replacement must have an execute chain");
-    for def in reveal_chain_defs(execute) {
+    for def in chain_nodes(execute) {
         match &*def.effect {
             Effect::Draw { target, .. } | Effect::Mill { target, .. } => assert_ne!(
                 target,
@@ -39757,7 +40306,7 @@ fn divergent_transformations_retains_unparsed_quantity_marker_without_shuffle() 
         &["Instant"],
         &[],
     );
-    let defs = reveal_chain_defs(&dt.abilities[0]);
+    let defs = chain_nodes(&dt.abilities[0]);
     assert!(
         defs.iter().any(|d| matches!(
             &*d.effect,
@@ -39794,7 +40343,7 @@ fn third_person_rest_shuffle_without_library_rest_pile_stays_an_explicit_gap() {
         ),
     ] {
         let parsed = parse(oracle, name, &[], &[types], &[]);
-        let defs = reveal_chain_defs(&parsed.abilities[0]);
+        let defs = chain_nodes(&parsed.abilities[0]);
         assert!(
             defs.iter().any(|d| matches!(
                 &*d.effect,
@@ -39996,7 +40545,7 @@ fn owner_subject_shuffle_them_into_their_libraries_moves_the_objects() {
         &["Sorcery"],
         &[],
     );
-    let defs = reveal_chain_defs(&parsed.abilities[0]);
+    let defs = chain_nodes(&parsed.abilities[0]);
     assert!(
         defs.iter().any(|d| matches!(
             &*d.effect,
