@@ -21,6 +21,7 @@ import { rememberReleaseFromElement } from "../../../animation/releaseOrigin.ts"
 import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { GAME_Z } from "../../../constants/ui.ts";
 import { useStillPendingCast } from "../../../hooks/useStillPendingCast.ts";
+import * as printings from "../../../services/scryfall.ts";
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -627,6 +628,59 @@ describe("commit-owned cast and arrival", () => {
     expect(offer).toMatchObject({ route: { from: "Stack", to: zone, ownerId: 1 } });
     expect(offer?.kind === "flight" && offer.board?.aim()).toMatchObject({ x: 270, y: 228 });
     expect(castArcs()).toEqual([]);
+  });
+
+  it.each(["classic", "webgl"] as const)("aims a committed graveyard arrival at its own art (%s)", (style) => {
+    layer.supported = true;
+    usePreferencesStore.setState({ cardAnimationStyle: style });
+    const oracle = "68954295-54e3-4303-a6bc-fc4547a4e3a3";
+    const normal = "https://cards.scryfall.io/normal/front/a/b/ab.jpg";
+    const art = "https://cards.scryfall.io/art_crop/front/a/b/ab.jpg";
+    const warm = vi.spyOn(printings, "warmCardPrintingMetadata").mockReturnValue(undefined);
+    const resident = vi.spyOn(printings, "residentNormalPrinting").mockReturnValue({
+      id: "ab", set: "m15", set_name: "Magic 2015", collector_number: "1", released_at: "2014-07-18",
+      frame: "2015", full_art: false, frame_effects: [], border_color: "black", faces: [{ normal, art_crop: art }],
+    });
+    const arrival = { type: "ZoneChanged", data: {
+      object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const printed = elves.params({ printed_ref: { oracle_id: oracle, face_name: "Llanowar Elves" } });
+    const { container } = render(<div />);
+    const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
+    pile.dataset.groupedIds = String(X);
+    seed(arrival, printed.inGraveyard().params({ incarnation: 1 }).build(), printed.onBattlefield().params({ incarnation: 2 }).build());
+    renderOverlay();
+    expect(castArcs()).toEqual([]);
+    expect(layer.present).not.toHaveBeenCalled();
+
+    const tile = landingSurface();
+    tile.dataset.permanentCard = String(X);
+    const crop = document.createElement("img");
+    crop.dataset.permanentArt = "";
+    crop.src = art;
+    crop.getBoundingClientRect = () => new DOMRect(335, 199, 53, 43);
+    const front = document.createElement("img");
+    front.src = normal;
+    for (const img of [front, crop]) {
+      Object.defineProperties(img, { complete: { value: true }, naturalWidth: { value: 110 }, naturalHeight: { value: 62 } });
+    }
+    tile.append(crop);
+    container.append(tile);
+    try {
+      commitPresentedState([arrival]);
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
+      const spec = layer.present.mock.calls[0]?.[0];
+      const board = style === "classic" ? castArcs()[0]?.board : spec?.kind === "flight" ? spec.board : undefined;
+      expect(board?.from).toMatchObject({ x: 30, y: 48 });
+      expect(board?.aim()).toMatchObject({ x: 361.5, y: 224 });
+      expect(board?.artAim?.(front)).toMatchObject({
+        pose: { x: 361.5, y: 220.5, w: 53, h: 43 },
+        imageAspect: 110 / 62,
+      });
+    } finally {
+      warm.mockRestore();
+      resident.mockRestore();
+    }
   });
 
   it("shifts a late commit's counter clock for both flights and its Classic fallback", () => {

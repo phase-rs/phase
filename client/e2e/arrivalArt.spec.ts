@@ -10,20 +10,48 @@ const json = (file: string): Json => JSON.parse(readFileSync(new URL(`../../fixt
 const envelope = json("state_update.json").data as { state: Json };
 const native = envelope.state;
 const player = (native.players as Json[])[0]!;
-const plainsLine = readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/p.jsonl", import.meta.url), "utf8")
-  .split("\n").find((line) => line.startsWith('{"key":"plains",'));
-if (!plainsLine) throw new Error("Missing engine Plains fixture");
-const { card: plains } = JSON.parse(plainsLine) as { card: Json & { scryfall_oracle_id: string } };
-const oracle = plains.scryfall_oracle_id;
-const id = "09ac862f-0a51-44dd-b86f-9412b8218b13";
-const cardUrl = (size: string) => `https://cards.scryfall.io/${size}/front/0/9/${id}.jpg`;
-const faces = [{ small: cardUrl("small"), normal: cardUrl("normal"), art_crop: cardUrl("art_crop") }];
-const catalog = { oracle_id: oracle, name: "Plains", layout: "normal", face_names: ["plains"],
-  mana_cost: "", cmc: 0, type_line: "Basic Land — Plains", colors: [], color_identity: ["W"], keywords: [], faces };
-const printings = { [oracle]: [{ id, set: "mdd", set_name: "Fixture", collector_number: "292", released_at: "2027-04-09",
-  frame: "2015", full_art: false, border_color: "black", frame_effects: [], faces }] };
+type PrintedCard = Json & {
+  name: string;
+  scryfall_oracle_id: string;
+  metadata: { source_printing_ids: string[] };
+  card_type: { supertypes: string[]; core_types: string[]; subtypes: string[] };
+  color_identity: string[];
+  mana_cost: { shards?: string[] };
+  power: { value: number } | null;
+  toughness: { value: number } | null;
+};
+function printed(key: string) {
+  const line = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+    .split("\n").find((row) => row.startsWith(`{"key":${JSON.stringify(key)},`));
+  if (!line) throw new Error(`Missing engine fixture: ${key}`);
+  const { card } = JSON.parse(line) as { card: PrintedCard };
+  return card;
+}
+function assets(card: PrintedCard) {
+  const oracle = card.scryfall_oracle_id;
+  const key = card.name.toLowerCase();
+  const id = key === "plains" ? "09ac862f-0a51-44dd-b86f-9412b8218b13" : card.metadata.source_printing_ids[0]!;
+  const url = (size: string) => `https://cards.scryfall.io/${size}/front/${id[0]}/${id[1]}/${id}.jpg`;
+  const face = { small: url("small"), normal: url("normal"), art_crop: url("art_crop") };
+  const faces = [face];
+  const { supertypes, core_types, subtypes } = card.card_type;
+  const typeLine = [[...supertypes, ...core_types].join(" "), subtypes.join(" ")].filter(Boolean).join(" — ");
+  const catalog = { oracle_id: oracle, name: card.name, layout: "normal", face_names: [key],
+    mana_cost: "", cmc: 0, type_line: typeLine,
+    colors: [], color_identity: card.color_identity.map((color) => color[0]), keywords: [], faces };
+  const printing = { id, set: "mdd", set_name: "Fixture", collector_number: "292", released_at: "2027-04-09",
+    frame: "2015", full_art: false, border_color: "black", frame_effects: [], faces };
+  return { key, card, oracle, catalog, printing, face };
+}
+const plains = assets(printed("plains"));
+const elves = assets(printed("llanowar elves"));
+const pacifism = assets(printed("pacifism"));
+const livingDeath = assets(printed("living death"));
+const replenish = assets(printed("replenish"));
 const width = printingsFixtureWidth(JSON.parse(readFileSync(new URL("../../data-files.json", import.meta.url), "utf8")));
 const HAND = 10;
+const ARRIVAL = 11;
+const HOST = 12;
 const FRAME_MS = 16;
 const ART_WIDTH = 410;
 const ART_HEIGHT = 299;
@@ -35,37 +63,65 @@ const LANDMARKS = [
   { name: "bottom right", x: 0.77, y: 0.74, rgb: [0x60, 0xa8, 0xe0] },
 ];
 
-function state() {
-  const printed = { oracle_id: oracle, face_name: plains.name };
-  const land = {
-    ...json("game_object.json"), id: HAND, card_id: HAND, owner: 0, controller: 0, zone: "Hand",
-    name: plains.name, base_name: plains.name, timestamp: 1, entered_battlefield_turn: null,
-    card_types: plains.card_type, base_card_types: plains.card_type, power: null, toughness: null,
-    base_power: null, base_toughness: null, mana_cost: plains.mana_cost, base_mana_cost: plains.mana_cost,
-    color: [], base_color: [], keywords: plains.keywords, base_keywords: plains.keywords,
-    abilities: plains.abilities, base_abilities: plains.abilities, printed_ref: printed, base_printed_ref: printed,
+const scenarios = {
+  hand: { hand: plains, arrival: plains, cards: [plains], mana: [] },
+  "Living Death": { hand: livingDeath, arrival: elves, cards: [livingDeath, elves], mana: ["Black", "Black", "Black", "Black", "Black"] },
+  Replenish: { hand: replenish, arrival: pacifism, cards: [replenish, elves, pacifism], mana: ["White", "White", "White", "White"] },
+};
+type Scenario = keyof typeof scenarios;
+
+function state(scenario: Scenario) {
+  const template = json("game_object.json");
+  const object = (card: PrintedCard, id: number, zone: string) => {
+    const ref = { oracle_id: card.scryfall_oracle_id, face_name: card.name };
+    const color = [...new Set(card.mana_cost.shards ?? [])];
+    const power = card.power?.value ?? null, toughness = card.toughness?.value ?? null;
+    return {
+      ...template, id, card_id: id, owner: 0, controller: 0, zone,
+      name: card.name, base_name: card.name, timestamp: id, entered_battlefield_turn: zone === "Battlefield" ? 1 : null,
+      card_types: card.card_type, base_card_types: card.card_type, power, toughness, base_power: power, base_toughness: toughness,
+      mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+      color, base_color: color, keywords: card.keywords, base_keywords: card.keywords,
+      abilities: card.abilities, base_abilities: card.abilities, printed_ref: ref, base_printed_ref: ref,
+      trigger_definitions: card.triggers, base_trigger_definitions: card.triggers,
+      static_definitions: card.static_abilities, base_static_definitions: card.static_abilities,
+      replacement_definitions: card.replacements, base_replacement_definitions: card.replacements,
+    };
   };
+  const fixture = scenarios[scenario];
+  const hand = object(fixture.hand.card, HAND, "Hand");
+  const graveyard = scenario === "hand" ? null : object(fixture.arrival.card, ARRIVAL, "Graveyard");
+  const host = scenario === "Replenish" ? object(elves.card, HOST, "Battlefield") : null;
+  const mana = fixture.mana.map((color, i) => ({ color, source_id: 0, pip_id: i + 1, snow: false, restrictions: [] }));
   return {
     ...native, ability_onset_record: "Recorded", rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
     format_config: { ...(native.format_config as Json), min_players: 2, max_players: 2 },
-    players: [0, 1].map((seat) => ({ ...player, id: seat, hand: seat === 0 ? [HAND] : [], library: [], graveyard: [] })),
-    seat_order: [0, 1], objects: { [HAND]: land }, battlefield: [], stack: [], exile: [], command_zone: [],
-    next_object_id: 20, next_timestamp: 2, priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
+    players: [0, 1].map((seat) => ({
+      ...player, id: seat, hand: seat === 0 ? [HAND] : [], library: [],
+      graveyard: seat === 0 && graveyard ? [ARRIVAL] : [], mana_pool: { mana: seat === 0 ? mana : [] },
+    })),
+    seat_order: [0, 1], objects: { [HAND]: hand, ...(graveyard && { [ARRIVAL]: graveyard }), ...(host && { [HOST]: host }) },
+    battlefield: host ? [HOST] : [], stack: [], exile: [], command_zone: [], next_pip_id: mana.length + 1,
+    next_object_id: 20, next_timestamp: 20, priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
     waiting_for: { type: "Priority", data: { player: 0 } },
   };
 }
 
 type Backend = "classic" | "webgl";
-async function load(page: Page, backend: Backend) {
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { plains } }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: { plains: catalog, [oracle]: catalog } }));
+async function load(page: Page, backend: Backend, scenario: Scenario = "hand") {
+  const { cards, hand: printedHand, arrival } = scenarios[scenario];
+  const printings = Object.fromEntries(cards.map(({ oracle, printing }) => [oracle, [printing]]));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: Object.fromEntries(cards.map(({ key, card }) => [key, card])) }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({
+    json: Object.fromEntries(cards.flatMap(({ key, oracle, catalog }) => [[key, catalog], [oracle, catalog]])),
+  }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   let servedPrintings = false;
   await page.route(/\/scryfall-printings(?:-shard-[0-9a-f]+)?\.json$/, async (route) => {
     const file = new URL(route.request().url()).pathname.split("/").pop()!;
     const body = (printingsFixtureBody(printings, file, width) ?? {}) as Json;
     await route.fulfill({ json: body });
-    servedPrintings ||= Object.hasOwn(body, oracle);
+    servedPrintings ||= Object.hasOwn(body, arrival.oracle);
   });
   await page.route("**/scryfall-printings-singletons.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) =>
@@ -96,7 +152,7 @@ async function load(page: Page, backend: Backend) {
   }, backend);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(state()));
+  await page.getByRole("textbox").fill(JSON.stringify(state(scenario)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const board = page.getByTestId("player-area-0");
   const loadError = page.locator('div:has(> h2):has(textarea) > [role="alert"]');
@@ -109,7 +165,7 @@ async function load(page: Page, backend: Backend) {
   await expect(hand).toBeVisible();
   await expect.poll(() => hand.evaluate((card, { small, normal }) => Array.from(card.querySelectorAll("img"))
     .some((img) => img.complete && img.naturalWidth > 0 && (img.currentSrc === small || img.currentSrc === normal)),
-  faces[0]!), { message: "the live hand must use the fixture face" }).toBe(true);
+  printedHand.face), { message: "the live hand must use the fixture face" }).toBe(true);
   await expect.poll(() => servedPrintings, { message: "the fixture printing metadata must be requested" }).toBe(true);
   await page.evaluate(async ({ face, backend }) => {
     const preload = (src: string, cors = false) => {
@@ -122,7 +178,7 @@ async function load(page: Page, backend: Backend) {
     if (backend === "webgl") images.push(preload(face.normal, true));
     (window as ProbeWindow).arrivalImages = images;
     await Promise.all(images.map((image) => image.decode()));
-  }, { face: faces[0]!, backend });
+  }, { face: arrival.face, backend });
   if (backend === "webgl") await expect(page.locator("[data-card-vfx-state=ready]")).toBeAttached({ timeout: 25_000 });
   return hand;
 }
@@ -137,8 +193,8 @@ type ProbeWindow = Window & {
 };
 
 /** Read the actual draw mesh or clipped DOM box after each stepped frame. */
-async function observe(page: Page, backend: Backend) {
-  await page.evaluate(({ backend, hand }) => {
+async function observe(page: Page, backend: Backend, objectId = HAND) {
+  await page.evaluate(({ backend, objectId }) => {
     type Mesh = { position: { x: number; y: number }; scale: { x: number; y: number };
       material: { uniforms: { uFrontCenter: { value: { y: number } } } } };
     type Controller = { canvas?: HTMLCanvasElement; scene?: { flights: Map<number, { card: Mesh }> } };
@@ -179,7 +235,7 @@ async function observe(page: Page, backend: Backend) {
       }
     };
     observedWindow.arrivalProbe = () => {
-      const tile = document.querySelector(`[data-permanent-card="${hand}"]`);
+      const tile = document.querySelector(`[data-permanent-card="${objectId}"]`);
       if (!tile) return { released: false };
       if (getComputedStyle(tile).visibility === "visible") return { released: true };
       const artNode = tile.querySelector("img[data-permanent-art]");
@@ -187,7 +243,7 @@ async function observe(page: Page, backend: Backend) {
       const art = artNode.getBoundingClientRect();
       if (!art.width || !art.height) return { released: false };
       const target = { x: art.x, y: art.y, w: art.width, h: art.height };
-      const mesh = flights?.flights.get(hand)?.card;
+      const mesh = flights?.flights.get(objectId)?.card;
       if (mesh && canvas) {
         const origin = canvas.getBoundingClientRect();
         const w = mesh.scale.x, h = mesh.scale.y;
@@ -211,7 +267,7 @@ async function observe(page: Page, backend: Backend) {
       }
       return { released: false };
     };
-  }, { backend, hand: HAND });
+  }, { backend, objectId });
 }
 
 function alignsWithArt({ flight, art }: Sample) {
@@ -307,4 +363,44 @@ for (const backend of ["classic", "webgl"] as const) {
     expect(captured.png, "screenshot of the last veiled flight frame").toBeDefined();
     await expectArtPixels(page, captured.png!, last.art);
   });
+
+  for (const scenario of ["Living Death", "Replenish"] as const) {
+    const attachment = scenario === "Replenish";
+    test(`${backend}: ${scenario} lands ${attachment ? "Pacifism without cropping" : "Llanowar Elves with a cropped flight frame"}`, async ({ page }) => {
+      await page.clock.install();
+      const hand = await load(page, backend, scenario);
+      await page.addStyleTag({ content: "[data-card-preview]{display:none!important}" });
+      const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+      await expect(async () => {
+        if (!await resolve.isVisible()) {
+          const { x, y } = await visibleHandCardPoint(hand);
+          await page.mouse.dblclick(x, y);
+          await page.mouse.move(2, 12);
+        }
+        await expect(resolve).toBeEnabled({ timeout: 2_000 });
+      }).toPass({ timeout: 15_000 });
+      await observe(page, backend, ARRIVAL);
+      await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
+      await page.evaluate(() => (window as ProbeWindow).stepArrivalAnimations!(0));
+      await resolve.click({ force: true });
+
+      let sawFlight = false;
+      let sawCrop = false;
+      await expect.poll(async () => {
+        await page.evaluate((ms) => (window as ProbeWindow).stepArrivalAnimations!(ms), FRAME_MS);
+        await page.clock.runFor(FRAME_MS);
+        const { sample, released } = await page.evaluate(() => (window as ProbeWindow).arrivalProbe!());
+        sawFlight ||= !!sample;
+        sawCrop ||= sample?.cropped === true;
+        return released;
+      }, { intervals: [20], message: "the flight must release its landing tile" }).toBe(true);
+      expect(sawFlight, "the selected renderer must paint a flight before release").toBe(true);
+      expect(sawCrop).toBe(!attachment);
+      const tile = page.locator(`[data-permanent-card="${ARRIVAL}"]`);
+      await expect(tile.locator("img[data-permanent-art]")).toBeVisible();
+      if (attachment) {
+        await expect(page.locator(`[data-permanent-card="${HOST}"] [data-attach-peek] [data-permanent-card="${ARRIVAL}"]`)).toBeVisible();
+      }
+    });
+  }
 }

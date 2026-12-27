@@ -172,8 +172,6 @@ export interface CardFlightSpec {
   /** CR 733.1: the flight returns an undone cast to its origin zone. It is
    *  cut when the hand surface changes, unlike other flights to the hand. */
   returnsCancelledCast?: true;
-  /** Past the shared pile cap, use the ordinary zone presentation. */
-  pileArrivalOverflow?: true;
   /** The face the viewer may see before the event, from the engine's
    *  per-viewer visibility; `null` shows the card back. */
   startFace: AnimationImageSnapshot | null;
@@ -314,17 +312,33 @@ function batchKey(event: AnimationEvent): string | null {
 }
 
 /** Where `event` falls in its step's batch of flights (see `batchKey`). */
-function batchIndex(event: AnimationEvent, stepEvents: readonly AnimationEvent[], pilePost?: GameState | null) {
+function batchIndex(event: AnimationEvent, stepEvents: readonly AnimationEvent[]) {
   const key = batchKey(event);
   if (key === null) return { index: 0, size: 1 };
   let index = 0;
   let size = 0;
   for (const other of stepEvents) {
-    if (!(pilePost ? isPileArrival(other, pilePost) : batchKey(other) === key)) continue;
+    if (batchKey(other) !== key) continue;
     if (other === event) index = size;
     size++;
   }
   return { index, size };
+}
+
+const pileBatches = new WeakMap<readonly AnimationEvent[], { post: GameState; slots: Map<AnimationEvent, number> }>();
+
+/** The first twelve stamped arrivals share board slots across all pile routes. */
+export function pileArrivalSlot(event: AnimationEvent, stepEvents: readonly AnimationEvent[], post: GameState) {
+  let batch = pileBatches.get(stepEvents);
+  if (batch?.post !== post) {
+    const slots = new Map<AnimationEvent, number>();
+    for (const other of stepEvents) {
+      if (isPileArrival(other, post)) slots.set(other, slots.size);
+    }
+    pileBatches.set(stepEvents, batch = { post, slots });
+  }
+  const index = batch.slots.get(event) ?? 0;
+  return index < PILE_ARRIVAL_BATCH_MAX ? { index, size: batch.slots.size || 1 } : null;
 }
 
 /** Non-draw batches compress their stagger into the step's first half. */
@@ -372,25 +386,25 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   if (!routed) return null;
   const drawEvent = context.draw !== undefined && isCardDrawMove(event);
   const drawTiming = drawEvent ? context.draw?.timing : undefined;
-  const { from, to } = routed.route;
-  const pileArrival = event.type === "ZoneChanged" && to === "Battlefield"
-    && isPileArrivalOrigin(from) && event.data.record?.entered_incarnation != null;
-  if (pileArrival && !isPileArrival(event, post)) return null;
-  const boardBatch = drawTiming ? null : batchIndex(event, stepEvents, pileArrival ? post : undefined);
-  const pileArrivalOverflow = pileArrival && (boardBatch?.index ?? 0) >= PILE_ARRIVAL_BATCH_MAX;
-  const batch = pileArrivalOverflow ? batchIndex(event, stepEvents) : boardBatch;
-  const { objectId } = routed;
+  const { route, objectId } = routed;
+  const { to } = route;
+  const stampedPileArrival = event.type === "ZoneChanged" && to === "Battlefield"
+    && isPileArrivalOrigin(route.from) && event.data.record?.entered_incarnation != null;
+  if (stampedPileArrival && (!post || !isPileArrival(event, post))) return null;
+  const pileSlot = stampedPileArrival && post ? pileArrivalSlot(event, stepEvents, post) : null;
+  const batch = drawTiming ? null : pileSlot ?? batchIndex(event, stepEvents);
   const cancelling = event.type === "SpellCastCancelled";
-  const boardMode = !pileArrivalOverflow && isBoardFlightEvent(event, post) ? boardFlightMode(routed.route) : null;
+  const boardMode = (!stampedPileArrival || pileSlot) && isBoardFlightEvent(event, post) ? boardFlightMode(route) : null;
   const overCap = (drawTiming?.slotIndex ?? batch?.index ?? 0) >= FLIGHT_BATCH_MAX;
   const arrivalOnly = overCap && boardMode === "resolve-permanent" && event.type === "ZoneChanged";
   if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
   const before = pre?.objects[objectId];
-  const hiddenPileSource = pileArrival && (before?.display_visible_to_viewer !== true || before.face_down === true
-    || (before.zone !== "Battlefield" && before.zone !== from));
+  // A single resolution can move the card through a pile that never painted.
+  const oldZone = before?.zone;
+  const from = pileSlot && oldZone && (oldZone === "Battlefield" || isPileArrivalOrigin(oldZone)) ? oldZone : route.from;
   // Board arrivals have no step wait, but their post-commit flights still stagger.
-  const flightStepMs = pileArrival && !pileArrivalOverflow ? EVENT_DURATIONS.ZoneChanged * pace : owningStepMs;
+  const flightStepMs = pileSlot ? EVENT_DURATIONS.ZoneChanged * pace : owningStepMs;
   // The board shows a permanent that enters face down (manifest, cloak) as its
   // back, so its flight shows no face on the way there either.
   const entersFaceDown = routed.route.to === "Battlefield" && endObject?.face_down === true;
@@ -400,7 +414,6 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   // card can be face up again where it returns (a morph cast from hand), and the
   // flight must not turn it over on the way.
   const endFace = entersFaceDown
-    || (pileArrivalOverflow && hiddenPileSource)
     || (boardMode && routed.route.to === "Library")
     || (boardMode && endObject?.face_down === true)
     || (cancelling && before?.face_down === true)
@@ -409,21 +422,20 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   // A token has no face before it exists; it comes out of its source already showing it.
   // CR 733.1: undoing the cast returns the spell to its origin zone. The departure
   // face comes from the viewer's pre-cancel state unless a face-down cast hides it.
-  const startFace = pileArrival
-    ? entersFaceDown || hiddenPileSource ? null : visibleAnimationImageSnapshot(before)
-    : cancelling
+  const startFace = cancelling
     ? (before?.face_down === true || endObject?.face_down === true)
       ? null
       : visibleAnimationImageSnapshot(before)
     : entersFaceDown
       || (drawEvent && !endFace)
-      || ((quiet || boardMode) && before?.zone !== routed.route.from)
+      || ((quiet || boardMode) && before?.zone !== from)
       || (boardMode && (before?.face_down === true || endObject?.face_down === true))
       ? null
       : routed.sourceId === objectId ? visibleAnimationImageSnapshot(before) : endFace;
   const libraryPile = event.type === "ZoneChanged"
-    ? event.data.record?.library_pile_seat ?? (drawEvent || to === "Library" || (pileArrival && from === "Library")
-      ? resolvePileSeat(pre, "library", routed.route.ownerId) : undefined)
+    ? (from === route.from ? event.data.record?.library_pile_seat : undefined)
+      ?? (drawEvent || to === "Library" || (pileSlot && from === "Library")
+        ? resolvePileSeat(pre, "library", route.ownerId) : undefined)
     : cancelling && to === "Library"
       ? resolvePileSeat(post ?? pre, "library", routed.route.ownerId)
       : post?.derived?.stack_library_pile_seats?.[objectId];
@@ -439,9 +451,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   return {
     kind: "flight",
     ...routed,
-    route: libraryPile === undefined ? routed.route : { ...routed.route, libraryPileSeat: libraryPile },
+    route: libraryPile === undefined && from === route.from ? route : { ...route, from, ...(libraryPile !== undefined && { libraryPileSeat: libraryPile }) },
     ...(cancelling && { returnsCancelledCast: true as const }),
-    ...(pileArrivalOverflow && { pileArrivalOverflow: true as const }),
     startFace,
     endFace,
     startBack,

@@ -1,5 +1,5 @@
 import {
-  battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
+  battlefieldSummary, boardFlightEndpoint, firstRendered, handLandingLayer, handReturnAwaitingDrawer, onScreen,
   opponentHandRow, permanentSurface, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
@@ -50,8 +50,8 @@ export const presentBoardFlight = (
   const cancelling = event.type === "SpellCastCancelled";
   const post = useAnimationStore.getState().animationNewState;
   const pileArrival = isPileArrival(event, post);
-  const fromOldPermanent = pileArrival && state.gameState?.objects[objectId]?.zone === "Battlefield";
-  const release = fromOldPermanent ? null : released;
+  const fromOldZone = pileArrival && event.type === "ZoneChanged" && route.from !== event.data.from;
+  const release = fromOldZone ? null : released;
   const battlefieldSurface = (id: number) => permanentSurface(id) ?? battlefieldSummary(id);
   const pending = event.type === "StackPushed";
   const incarnation = event.type === "ZoneChanged" ? event.data.record?.entered_incarnation
@@ -66,7 +66,7 @@ export const presentBoardFlight = (
     (holdElement !== null && drawnPendingCastHold(objectId) === null)
     || (held === null && stackEntryHidden(objectId))
   );
-  const source = cancelling ? null : fromOldPermanent ? battlefieldSurface(objectId) : sourceElement(route, objectId);
+  const source = cancelling ? null : pileArrival && route.from === "Battlefield" ? battlefieldSurface(objectId) : sourceElement(route, objectId);
   const measured = cancelling ? null : viewportCardPose(source);
   // A cast that starts in the drawer keeps its layer: the source card is gone
   // by the commit that launches the flight. A return instead resolves its
@@ -145,7 +145,8 @@ export const presentBoardFlight = (
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
     const attachment = post?.objects[objectId]?.attached_to;
     const fallbackSurface = pileArrival ? () => battlefieldSurface(objectId)
-      ?? (attachment?.type === "Object" ? battlefieldSurface(attachment.data) : null) : undefined;
+      ?? (attachment?.type === "Object" ? battlefieldSurface(attachment.data)
+        : attachment?.type === "Player" ? firstRendered(`[data-player-enchantments="${attachment.data}"]`) : null) : undefined;
     const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, committedAtMs) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
@@ -167,7 +168,8 @@ export const presentBoardFlight = (
         const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
           && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
         const usesFallback = pileArrival && surface.dataset.permanentCard !== String(objectId);
-        const artAim = !usesFallback && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
+        const sharedSurface = pileArrival && (usesFallback || attachment || surface.hasAttribute("data-grouped-ids"));
+        const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], context.presentationLifetime) : undefined;
         // Waiting for a surface and waiting for this card's turn run on the same clock.
         const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), committedAtMs + spec.delayMs) } : context.boardTiming;

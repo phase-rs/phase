@@ -775,7 +775,9 @@ describe("normalizeEvents", () => {
       const effects = normalizeEvents([stale, unstamped, entry], {
         postEventState: buildGameState({ objects: { 7: card } }),
       }).flatMap((step) => step.effects);
+      expect(effects.find((effect) => effect.event === stale)).toMatchObject({ duration: 400 });
       expect(effects.find((effect) => effect.event === stale)?.boardFlightPacing).toBeUndefined();
+      expect(effects.find((effect) => effect.event === unstamped)).toMatchObject({ duration: 400 });
       expect(effects.find((effect) => effect.event === unstamped)?.boardFlightPacing).toBeUndefined();
       expect(effects.find((effect) => effect.event === entry)).toMatchObject({ boardFlightPacing: 1, duration: 0 });
     },
