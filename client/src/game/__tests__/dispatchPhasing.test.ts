@@ -45,18 +45,28 @@ afterEach(() => {
 });
 
 describe("phasing at the dispatch publication boundary", () => {
-  it("publishes the remote board without a timed step and only then starts the line", async () => {
-    const play = vi.spyOn(director, "play").mockResolvedValue(undefined);
+  it("publishes the remote board after main's default phasing beat and only then starts the line", async () => {
+    const play = vi.spyOn(director, "play");
     const next = board(true);
     const atCommit = vi.fn();
     const unsubscribe = useGameStore.subscribe((state) => {
       if (state.lastCommittedSeq === next.seq) atCommit(usePhasingCues.getState().has(7));
     });
     try {
-      await processRemoteUpdate(next, [PHASE_OUT]);
+      const run = processRemoteUpdate(next, [PHASE_OUT]);
+      // Main's normalizer has no phasing rule: the report takes the default
+      // 200 ms effects beat, as any other unlisted event does.
+      expect(play).toHaveBeenCalledOnce();
+      expect(play.mock.calls[0][0].steps).toMatchObject([
+        { duration: 200, effects: [{ event: PHASE_OUT, duration: 200 }] },
+      ]);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(useGameStore.getState().gameState).not.toBe(next.state);
+      expect(usePhasingCues.getState().has(7)).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await run;
       expect(useGameStore.getState().gameState).toBe(next.state);
       expect(atCommit).toHaveBeenCalledWith(false);
-      expect(play).not.toHaveBeenCalled();
       expect(usePhasingCues.getState().get(7)?.direction).toBe("out");
     } finally {
       unsubscribe();
@@ -71,8 +81,10 @@ describe("phasing at the dispatch publication boundary", () => {
       getSnapshot: vi.fn().mockResolvedValue(next),
     });
     useGameStore.setState({ adapter, waitingFor: pre.waiting_for, gameMode: "ai", aiSeatIds: [] });
-    const outcome = await dispatchActionWithOutcome({ type: "PassPriority" }, 0);
-    expect(outcome).toEqual(withheld ? { status: "superseded", cause: "state-withheld" } : { status: "applied" });
+    const outcome = dispatchActionWithOutcome({ type: "PassPriority" }, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await outcome).toEqual(withheld ? { status: "superseded", cause: "state-withheld" } : { status: "applied" });
     expect(usePhasingCues.getState().has(7)).toBe(!withheld);
   });
 
@@ -147,6 +159,10 @@ describe("phasing at the dispatch publication boundary", () => {
     const next = board(true);
     const merged = processRemoteUpdate(next, [PHASE_OUT]);
     release();
+    // The first three queued updates still play the default phasing beat; the
+    // fourth holds the merged tail and commits without animating.
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(3 * 200);
     await Promise.all([first, ...queued, merged]);
     expect(useGameStore.getState().gameState).toBe(next.state);
     expect(usePhasingCues.getState().has(7)).toBe(false);

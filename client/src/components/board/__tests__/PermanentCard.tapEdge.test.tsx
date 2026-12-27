@@ -204,12 +204,14 @@ describe("PermanentCard tap edges", () => {
     act(() => useUiStore.setState({ showTurnBanner: true }));
 
     await act(async () => {
-      await processRemoteUpdate({
+      const run = processRemoteUpdate({
         state: post, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
       }, [
         { type: "PermanentPhasedIn", data: { object_id: 7 } },
         { type: "PermanentUntapped", data: { object_id: 7 } },
       ]);
+      await vi.advanceTimersByTimeAsync(200);
+      await run;
     });
     expect(drawn.turns).toEqual([{ element: card, rotate: [null, -5, 0] }]);
     expect(card?.querySelector("[data-tap-flash]")).not.toBeNull();
@@ -228,12 +230,14 @@ describe("PermanentCard tap edges", () => {
     await advanceMotionTime(350);
     expect(banner.style.opacity).toBe("1");
     await act(async () => {
-      await processRemoteUpdate({
+      const run = processRemoteUpdate({
         state: gameStateFactory.withObjects({
           ...island, phase_status: { status: "PhasedOut", cause: "Directly" },
         }).build(),
         legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
       }, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
+      await vi.advanceTimersByTimeAsync(200);
+      await run;
     });
     expect(opacity).toBe(1);
     expect(drawn.card.animate?.opacity).toBe(opacity);
@@ -267,9 +271,11 @@ describe("PermanentCard tap edges", () => {
     turnBannerPaint.setState(true, true);
     try {
       await act(async () => {
-        await processRemoteUpdate({
+        const run = processRemoteUpdate({
           state: merged, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
         }, [{ type: "PermanentPhasedIn", data: { object_id: 7 } }]);
+        await vi.advanceTimersByTimeAsync(200);
+        await run;
       });
 
       const pile = container.querySelector('[data-permanent-card="7"][data-grouped-ids="7 8 9 10 11"]')!;
@@ -293,12 +299,14 @@ describe("PermanentCard tap edges", () => {
     turnBannerPaint.setState(true, true);
     try {
       await act(async () => {
-        await processRemoteUpdate({
+        const run = processRemoteUpdate({
           state: { ...before, objects: { ...before.objects, 8: {
             ...before.objects[8], phase_status: { status: "PhasedOut", cause: "Directly" },
           } } },
           legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
         }, [{ type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
+        await vi.advanceTimersByTimeAsync(200);
+        await run;
       });
 
       const remounted = container.querySelector(selector)!;
@@ -325,9 +333,11 @@ describe("PermanentCard tap edges", () => {
       const post = gameStateFactory.withObjects(...objects.map((object): GameObject => ({
         ...object, phase_status: { status: "PhasedOut", cause: object.id === 7 ? "Directly" : "Indirectly" },
       }))).build();
-      await processRemoteUpdate({
+      const run = processRemoteUpdate({
         state: post, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
       }, objects.map(({ id }) => ({ type: "PermanentPhasedOut", data: { object_id: id, indirect: id !== 7 } })));
+      await vi.advanceTimersByTimeAsync(3 * 200);
+      await run;
     });
     const owners = Array.from(container.querySelectorAll("[data-phasing-sweep='out']"), (sweep) =>
       sweep.closest("[data-permanent-card]")?.getAttribute("data-permanent-card"));
