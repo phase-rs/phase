@@ -656,6 +656,21 @@ pub(crate) fn resolution_chosen_basic_land_type(
     }
 }
 
+/// CR 608.2h + CR 607.2d: the seating direction an effect created by THIS
+/// resolution must use — this resolution's labeled answer, which is recorded
+/// whether or not the source is still there to persist it, else the source's
+/// linked `ChosenAttribute::Direction`.
+pub(crate) fn resolution_chosen_direction(
+    state: &GameState,
+    source_id: crate::types::identifiers::ObjectId,
+) -> Option<SeatDirection> {
+    state
+        .named_label_this_resolution
+        .as_deref()
+        .and_then(SeatDirection::from_choice_label)
+        .or_else(|| state.objects.get(&source_id)?.chosen_direction())
+}
+
 /// CR 608.2d + CR 614.12a + CR 607.2d: whether an answered player choice is
 /// the holder's own instruction choice. A prompt bound to another object — an
 /// "As ~ enters, choose a player" replacement of a permanent entering while

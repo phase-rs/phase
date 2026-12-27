@@ -4899,6 +4899,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             condition: _,
             duration_subject,
             duration_event_source,
+            chosen_direction: _, // A seat direction; no advancing operand.
             end_permission,
             granting_object,
             source_name: _,

@@ -5919,6 +5919,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,

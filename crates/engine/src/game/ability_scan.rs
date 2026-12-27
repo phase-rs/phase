@@ -10328,6 +10328,7 @@ pub(crate) fn transient_effect_history(
         fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
+        chosen_direction: _,
         end_permission: _,
         granting_object: _,
         source_name: _,
