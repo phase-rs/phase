@@ -140,6 +140,14 @@ function dungeonState(seats: number): BoardState {
   return state;
 }
 
+function pilePrompt(state: BoardState): WaitingFor {
+  const [source_id, ...eligible] = state.battlefield.slice(0, 3);
+  return {
+    type: "SeparatePilesPartition",
+    data: { player: 0, eligible, remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id },
+  };
+}
+
 for (const { width, height, seats } of [
   { width: 390, height: 844, seats: 4 },
   { width: 320, height: 568, seats: 8 },
@@ -283,12 +291,7 @@ for (const { width, height, seats } of [
       await dungeonButton.focus();
       await expect(dungeonButton).toBeFocused();
 
-      const [source_id, ...eligible] = state.battlefield.slice(0, 3);
-      const waitingFor: WaitingFor = {
-        type: "SeparatePilesPartition",
-        data: { player: 0, eligible, remaining_subjects: [], completed: [], chooser: { kind: "Seat", player: 1 }, source_id },
-      };
-      deliver({ ...state, waiting_for: waitingFor }, []);
+      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
       await expect(page.getByRole("dialog", { name: /^Separate into Two Piles/ })).toBeVisible();
       await expect(row).toBeDisabled();
       await expect(row).toHaveAttribute("aria-expanded", "false");
@@ -296,6 +299,61 @@ for (const { width, height, seats } of [
       await expect(map).toHaveCount(0);
       await expect(tab).not.toBeFocused();
       await expect(row).not.toBeFocused();
+    });
+
+    test("peeking a blocking prompt enables badges; restoring it closes the list", async ({ page }) => {
+      const state = dungeonState(seats);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      const { deliver } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      const list = page.getByRole("dialog", { name: await badgeListName(tab), exact: true });
+
+      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
+      const prompt = page.getByRole("dialog", { name: /^Separate into Two Piles/ });
+      await expect(row).toBeDisabled();
+      await prompt.getByRole("button", { name: "Move dialog out of the way" }).tap();
+      const restore = page.getByRole("button", { name: "Restore dialog" });
+      await expect(restore).toBeVisible();
+      await expect(row).toBeEnabled();
+      await tapRow(page, row);
+      await expect(list).toBeVisible();
+
+      // Keyboard activation leaves the list open until the prompt itself blocks
+      // the board again; tapping Restore would also trigger outside-press close.
+      await restore.press("Enter");
+      await expect(restore).toHaveCount(0);
+      await expect(row).toBeDisabled();
+      await expect(row).toHaveAttribute("aria-expanded", "false");
+      await expect(list).toHaveCount(0);
+    });
+
+    test("a blocking prompt removes a badge list already fading out", async ({ page }) => {
+      const state = dungeonState(seats);
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      const { deliver } = await openOnlineFixture(page, state, {
+        database, playerCount: seats, preferences: { multiplayerBoardLayout: "focused" },
+      });
+      // Keep the live exit fade well beyond the WebSocket round trip on slow runners.
+      await page.addStyleTag({ content: `
+        html:root { --menu-exit-ms: 60000; }
+        html:root [data-popover-menu][data-state="closing"] { animation-duration: 60s; }
+      ` });
+      const tab = await onScreenTab(page);
+      const row = tab.locator("..").getByTestId("tab-more-badges");
+      // The closing copy is aria-hidden; query the DOM, not the accessibility tree.
+      const list = page.locator("[data-popover-menu]");
+      await tapRow(page, row);
+      await expect(list).toHaveAttribute("data-state", "open");
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveAttribute("data-state", "closing");
+
+      deliver({ ...state, waiting_for: pilePrompt(state) }, []);
+      await expect(page.getByRole("dialog", { name: /^Separate into Two Piles/ })).toBeVisible();
+      await expect(row).toBeDisabled();
+      await expect(list).toHaveCount(0);
     });
 
     test("the badge row hangs below the tab and opens all badges", async ({ page }) => {

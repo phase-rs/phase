@@ -1,12 +1,9 @@
 import { useContext, type ReactNode, type RefObject } from "react";
 
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
-import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
-import { isHostDialogPrompt } from "../../viewmodel/dialogPrompts.ts";
 import { BoardInputGatedContext } from "../board/BoardInteractionContext.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
+import { DialogHostBlocksBoardContext } from "../modal/dialogPeekContext.ts";
 import { BadgeDisplayContext } from "./HudBadges.tsx";
 
 const countClass = "flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200";
@@ -28,16 +25,9 @@ interface MoreBadgesProps {
 
 export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, children }: MoreBadgesProps) {
   const boardInputGated = useContext(BoardInputGatedContext);
-  const pickerPlayer = useUiStore((s) => tabRef ? s.enchantmentsDialogPlayer : null);
-  const pickerOpen = useGameStore((s) =>
-    pickerPlayer !== null && !!s.gameState?.derived?.auras_attached_to_player?.[String(pickerPlayer)]?.length,
-  );
-  const canActForWaitingState = useCanActForWaitingState();
-  const blockingPrompt = useGameStore((s) =>
-    !!tabRef && canActForWaitingState && s.waitingFor != null
-      && isHostDialogPrompt(s.waitingFor, s.gameState?.objects),
-  );
-  const dismissed = (!!tabRef && boardInputGated) || pickerOpen || blockingPrompt;
+  const dialogHostBlocksBoard = useContext(DialogHostBlocksBoardContext);
+  const blockedByDialog = !!tabRef && dialogHostBlocksBoard;
+  const dismissed = (!!tabRef && boardInputGated) || blockedByDialog;
 
   return (
     <PopoverMenu
@@ -46,7 +36,7 @@ export function MoreBadges({ count, label, testId, badgeCap, tabRef, faces, chil
       menuWidthPx={248}
       ownsActivationKeys
       matchTriggerScale
-      fadeOnClose={!blockingPrompt}
+      fadeOnClose={!blockedByDialog}
       dismissed={dismissed}
       dismissWhenClipped={tabRef}
       isInsidePress={tabRef ? isOwnedDungeonMap : undefined}

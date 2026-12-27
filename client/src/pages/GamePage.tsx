@@ -187,6 +187,7 @@ import { CipherEncodeChoiceModalContent } from "../components/modal/CipherEncode
 import { ContestOverlay } from "../components/contest/ContestOverlay.tsx";
 import { useContestStore } from "../stores/contestStore.ts";
 import { DialogHost, isClickThroughWaitingFor } from "../components/modal/DialogHost.tsx";
+import { DialogHostBlocksBoardContext } from "../components/modal/dialogPeekContext.ts";
 import { PermanentTypeSlotModal } from "../components/modal/PermanentTypeSlotModal.tsx";
 import { StackDisplay } from "../components/stack/StackDisplay.tsx";
 import { TargetingOverlay } from "../components/targeting/TargetingOverlay.tsx";
@@ -1167,6 +1168,7 @@ function GamePageContent({
   // hand row and every rail, instead of inside the battlefield row (which
   // stacks above the hand). A callback ref re-renders once when it mounts.
   const [tableWashHost, setTableWashHost] = useState<HTMLDivElement | null>(null);
+  const [dialogHostBlocksBoard, setDialogHostBlocksBoard] = useState(false);
 
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameOver = waitingFor?.type === "GameOver";
@@ -2272,19 +2274,21 @@ function GamePageContent({
           data-flex-zone="battlefield"
           data-tap-through
         >
-          <BoardInputGatedContext.Provider value={isReconnecting}>
-            <GameBoard
-              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-              oppHud={oppHud}
-              playerHud={slimBar ? undefined : playerHud}
-              commandUnderPilesFor={opponentDockPlayerId}
-              commandReserve={commandReserve}
-              commandInRail={slimBar && !isSpectatorMode}
-              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-              onViewZone={handleViewZone}
-              tableWashHost={tableWashHost}
-            />
-          </BoardInputGatedContext.Provider>
+          <DialogHostBlocksBoardContext.Provider value={dialogHostBlocksBoard}>
+            <BoardInputGatedContext.Provider value={isReconnecting}>
+              <GameBoard
+                effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+                oppHud={oppHud}
+                playerHud={slimBar ? undefined : playerHud}
+                commandUnderPilesFor={opponentDockPlayerId}
+                commandReserve={commandReserve}
+                commandInRail={slimBar && !isSpectatorMode}
+                onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+                onViewZone={handleViewZone}
+                tableWashHost={tableWashHost}
+              />
+            </BoardInputGatedContext.Provider>
+          </DialogHostBlocksBoardContext.Provider>
         </div>
 
         {/* Row 3: Player hand + zones. The hand is top-anchored in this row, so
@@ -2808,6 +2812,7 @@ function GamePageContent({
           <ContestOverlay />
 
           <DialogHost
+            onBoardBlockedChange={setDialogHostBlocksBoard}
             viewers={
               <>
                 {/* Ability choice picker (planeswalkers, multi-ability permanents) */}

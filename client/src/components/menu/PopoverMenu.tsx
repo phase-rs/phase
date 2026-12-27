@@ -235,14 +235,13 @@ export function PopoverMenu({
   }, [open, position]);
 
   useLayoutEffect(() => {
-    if (open) {
-      wasOpen.current = fadeOnClose;
+    if (open || !fadeOnClose) {
+      wasOpen.current = open && fadeOnClose;
       setClosing(false);
       return;
     }
     if (!wasOpen.current) return;
     wasOpen.current = false;
-    if (!fadeOnClose) return;
     // The fade-out is the stylesheet's (`--menu-exit-ms`, 150 in the app, unset in a test DOM): with none, or with reduced
     // motion, the menu leaves at once, in the same pass as before.
     const exitMs = Number.parseFloat(window.getComputedStyle(document.documentElement).getPropertyValue("--menu-exit-ms"));
