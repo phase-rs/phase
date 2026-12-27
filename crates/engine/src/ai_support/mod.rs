@@ -1994,9 +1994,9 @@ fn mana_loop_count(
     None
 }
 
-/// Whether the mana `proposer` holds at `window` can be spent only at `window`'s priority: no
-/// sorcery-speed play waits on the stack below it (CR 307.1 + CR 116.2a), and its pool empties
-/// as the step ends (CR 500.5), no unit of it kept and no effect keeping or changing it.
+/// Whether no sorcery-speed play waits on a stack below `window`'s priority (CR 307.1 +
+/// CR 116.2a) and `proposer`'s pool empties as the step ends (CR 500.5), no unit of it kept and
+/// no effect keeping or changing it.
 fn mana_ends_with_the_moment(window: &GameState, proposer: PlayerId) -> bool {
     let kept = (window.players.iter())
         .find(|player| player.id == proposer)

@@ -2101,8 +2101,8 @@ mod tests {
                 .map(|(action, _)| action)
                 .collect();
         assert_eq!(worker, vec![declare.clone()]);
-        // CR 704.5a: the three repetitions cost P0 3 of its 19 life, and leave it the 11 mana
-        // Darksteel Colossus costs.
+        // CR 120.3a: Burning-Tree Shaman's 1 damage a repetition costs P0 3 of its 19 life, and
+        // the three repetitions leave it enough mana for Darksteel Colossus's {11}.
         let mut after = state.clone();
         engine::game::engine::apply(&mut after, P0, declare).expect("the declare");
         while let WaitingFor::RespondToShortcut { player, .. } = after.waiting_for {
