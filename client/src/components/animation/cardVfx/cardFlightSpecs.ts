@@ -385,9 +385,10 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const flightStepMs = pileArrivalSlot ? EVENT_DURATIONS.ZoneChanged * pace : owningStepMs;
   // The board shows a permanent that enters face down (manifest, cloak) as its
   // back, so its flight shows no face on the way there either.
-  // An ordinary exile return plays before commit, while its face is still private.
+  // The ordinary flight can flip to its post-state face before commit, even over the exile pile.
   const hideFaces = to === "Battlefield" && (endObject?.face_down === true
-    || (event.type === "ZoneChanged" && from === "Exile" && !boardMode && before?.face_down === true));
+    || (event.type === "ZoneChanged" && from === "Exile" && !boardMode
+      && before?.face_down === true && before.display_visible_to_viewer !== true));
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
   // CR 733.1: a cancelled face-down cast keeps its back on the arrival too. The

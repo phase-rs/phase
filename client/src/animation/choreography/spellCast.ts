@@ -1,6 +1,6 @@
 import {
   battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
-  opponentHandRow, permanentSurface, pileDeparturePose, sourceElement,
+  opponentHandRow, permanentSurface, pileDeparturePose, shownOpponent, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -12,6 +12,7 @@ import { takeRelease } from "../releaseOrigin.ts";
 import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose, stackEntryHidden } from "../stackAnchor.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
+import { getPlayerZoneIds } from "../../viewmodel/gameStateView.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
 import type { BoardArcRequest, BoardLaunchPlacement, Choreography } from "../presenters/types.ts";
 
@@ -150,8 +151,12 @@ export const presentBoardFlight = (
       }
       // The commit can move the pile or remove its last card.
       if (!still && pileArrival && event.type === "ZoneChanged" && post) {
-        from = pileDeparturePose(event, state.gameState, post)
-          ?? (pileArrival.width === window.innerWidth && pileArrival.height === window.innerHeight ? pileArrival.from : null);
+        from = pileDeparturePose(event, state.gameState, post);
+        if (!from && pileArrival.width === window.innerWidth && pileArrival.height === window.innerHeight
+          && pileArrival.opponent === shownOpponent()) {
+          const zone = route.from === "Library" ? "library" : route.from === "Graveyard" ? "graveyard" : "exile";
+          if (!getPlayerZoneIds(post, zone, route.libraryPileSeat ?? route.ownerId).length) from = pileArrival.from;
+        }
       }
       if (still) flashCardArrival(surface, spec.pace, snapshotSeq, context.presentationLifetime);
       else if (spec.arrivalOnly || !from) playCardLanding(surface, objectId, spec.pace, snapshotSeq, context.presentationLifetime);

@@ -11,6 +11,7 @@ import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxS
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { batch, stepsOf } from "../../../test/preventedDamageBatches.ts";
@@ -1537,7 +1538,7 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
-  it.each([false, true])("keeps face-down exile ordinary without a name or picture before commit (visible: %s)", (visible) => {
+  it.each([false, true])("respects pre-commit visibility on the ordinary face-down exile route (visible: %s)", (visible) => {
     const pre = gameState({ ...boardObject(X, "Exile"), face_down: true, display_visible_to_viewer: visible });
     const post = gameState({ ...boardObject(X), incarnation: 2 });
     seed(pre, post);
@@ -1548,10 +1549,11 @@ describe("commit-owned spell landing", () => {
     const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
     expect(step.duration).toBe(400);
     const { calls, specs } = run(step.effects[0], "decline");
+    const face = visible ? { cardName: "Llanowar Elves" } : null;
     expect(specs).toMatchObject([{
-      kind: "flight", route: { from: "Exile", to: "Battlefield" }, startFace: null, endFace: null,
+      kind: "flight", route: { from: "Exile", to: "Battlefield" }, startFace: face, endFace: face,
     }]);
-    expect(JSON.stringify(specs)).not.toContain("Llanowar Elves");
+    if (!visible) expect(JSON.stringify(specs)).not.toContain("Llanowar Elves");
     expect(calls).toContain("reveal");
   });
 
@@ -1620,18 +1622,25 @@ describe("commit-owned spell landing", () => {
     expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
   });
 
-  it.each(["innerWidth", "innerHeight"] as const)("presses without flying from a vanished pile after %s changes", (dimension) => {
-    const pre = gameState(boardObject(X, "Exile"));
-    const post = gameState({ ...boardObject(X), incarnation: 2 });
+  it.each(["innerWidth", "innerHeight", "non-empty pile", "opponent switch"] as const)("presses without flying from a vanished pile (%s)", (reason) => {
+    const { focusedOpponent, setFocusedOpponent } = useUiStore.getState();
+    setFocusedOpponent(1);
+    onTestFinished(() => { setFocusedOpponent(focusedOpponent); vi.unstubAllGlobals(); });
+    const table = gameStateFactory.withPlayers(0, 1, 2);
+    const remaining = reason === "non-empty pile" ? [{ ...boardObject(Y, "Exile"), owner: 1 }] : [];
+    const exile = remaining.map(({ id }) => id);
+    const pre = table.withObjects({ ...boardObject(X, "Exile"), owner: 1 }, ...remaining).build({ exile: [X, ...exile] });
+    const post = table.withObjects({ ...boardObject(X), owner: 1, incarnation: 2 }, ...remaining).build({ exile });
     seed(pre, post);
     const pile = releasedElement();
-    pile.dataset.exilePile = "0";
+    pile.dataset.exilePile = "1";
     const event = { type: "ZoneChanged", data: {
       object_id: X, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
     const [step] = normalizeEvents([event], { preEventState: pre, postEventState: post });
-    vi.stubGlobal(dimension, window[dimension] + 100);
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+    expect(step.effects[0].pileArrival).toBeDefined();
+    if (reason === "innerWidth" || reason === "innerHeight") vi.stubGlobal(reason, window[reason] + 100);
+    if (reason === "opponent switch") setFocusedOpponent(2);
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     presentEffect(step.effects[0], {
       stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
@@ -1771,6 +1780,8 @@ describe("commit-owned spell landing", () => {
   });
 
   it("shares the twelve-flight budget and stagger across returns split by CounterAdded", () => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const cards = Array.from({ length: 13 }, (_, i) => boardObject(i + 40, "Graveyard"));
     const pre = gameState(...cards);
     const post = gameState(...cards.map((card): GameObject => ({ ...card, zone: "Battlefield", incarnation: 2 })));
@@ -1787,6 +1798,32 @@ describe("commit-owned spell landing", () => {
     })));
     expect(returns[12].duration).toBe(400);
     expect(run(returns[12], "accept").specs).toMatchObject([{ kind: "flight", objectId: cards[12].id }]);
+
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    const beats = steps.filter(({ effects }) => effects.some(({ pileArrival }) => pileArrival)).slice(0, 2);
+    expect(beats).toHaveLength(2);
+    for (const [i, step] of beats.entries()) {
+      expect(step.effects).toContain(returns[i]);
+      presentEffect(returns[i], {
+        stepEffects: step.effects, owningStepMs: step.duration, snapshotSeq: 5, pace: 1,
+        vfxQuality: "full", reduceMotion: false,
+        classic: { ...recordingClassic([]), spawnCastArc },
+        cardVfx: createCardVfxPresenter(() => null),
+      });
+      vi.advanceTimersByTime(100);
+    }
+    const committedAt = performance.now();
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    for (const { id } of cards.slice(0, 2)) {
+      const surface = releasedElement();
+      surface.dataset.permanentCard = String(id);
+      takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    }
+    const launches = spawnCastArc.mock.calls.map(([, , , board]) => board.timing?.leaveAtMs);
+    expect(launches[0]).toBe(committedAt);
+    expect(launches[1]).toBeGreaterThan(committedAt);
   });
 
   it("shares twelve board flights across all three piles and keeps the ordinary overflow route cap", () => {

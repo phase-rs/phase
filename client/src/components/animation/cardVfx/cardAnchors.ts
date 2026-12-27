@@ -28,7 +28,7 @@ import { organizeCards } from "../../modal/cardChoice/gridSelection.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { CARD_SCROLLPORTS, hasUnclippedAnchor, hasVisibleCardAnchor, type PresentingBounds, scrollportClip, visibleCardFraction, visibleRect } from "../../../utils/visibleRect.ts";
 import { playerStruckSelectors } from "../../../utils/objectAnchorSelector.ts";
-import { resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
+import { getBoardOpponentIds, resolveFocusedOpponent, resolvePileSeat } from "../../../viewmodel/gameStateView.ts";
 import { pendingCastForSeat, stillPendingCastId } from "../../../viewmodel/pendingCast.ts";
 import type { CardFlightRoute, FlightDestination } from "./cardFlightSpecs.ts";
 
@@ -467,6 +467,11 @@ export function onScreen(el: HTMLElement): boolean {
 export function viewportCardPose(el: HTMLElement | null): CardPose | null {
   const pose = el && measureCardSurface(el, viewportOrigin, { kind: "onScreen" })?.pose;
   return pose && pose.w > 0 && pose.h > 0 ? pose : null;
+}
+
+export function shownOpponent(): PlayerId | null {
+  const opponents = getBoardOpponentIds(useGameStore.getState().gameState, getPerspectivePlayerId());
+  return resolveFocusedOpponent(useUiStore.getState().focusedOpponent, opponents);
 }
 
 /** Pile arrivals depart from the pile itself, never a fan card or an exile ghost. */
