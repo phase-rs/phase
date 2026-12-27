@@ -35,15 +35,20 @@ const BUDGET_SELECTOR = `[${BUDGET_ATTRIBUTE}]`;
 /** One fixed margin per edge: the largest resting badge or peek, including its ring. */
 export const RAIL_CREATURE_EDGE_PX = Math.max(PERMANENT_BADGE_OUTSET_PX, attachmentPeekPx(0), 2 * EXILE_GHOST_OFFSET_PX + 2);
 
-/** Count the resting ghost, never the hover expansion or the fitted card bounds. */
-export function hasCreatureGhost(groups: Pick<GroupedPermanent, "ids">[], links: DerivedViews["linked_exile_ids"]): boolean {
-  return !!links && groups.some(({ ids }) => ids.some((id) => links[id]?.length));
+/** End-aligned neighbours share the deepest margin any one host can open. */
+export function maxCreatureGhosts(groups: Pick<GroupedPermanent, "ids">[], links: DerivedViews["linked_exile_ids"]): number {
+  if (!links) return 0;
+  let count = 0;
+  for (const { ids } of groups) {
+    for (const id of ids) count = Math.max(count, links[id]?.length ?? 0);
+  }
+  return count;
 }
 
 /** Reach into the default desktop pane at the creature lane, including controls lifted by a hint. */
-function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>, hasGhost: boolean): number {
+function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: NodeListOf<Element>, marginBelow: number): number {
   const laneTop = Math.round(lane.top);
-  const laneBottom = Math.round(lane.bottom + (hasGhost ? EXILE_GHOST_OFFSET_PX : 0));
+  const laneBottom = Math.round(lane.bottom + marginBelow);
   const column = rail.querySelector("[data-corner-controls]");
   let reach = 0;
   for (const part of parts) {
@@ -61,7 +66,7 @@ function dockedReach(rail: HTMLElement, pane: DOMRect, lane: DOMRect, parts: Nod
   return reach;
 }
 
-export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, hasGhost = false): void {
+export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number, ghostCount = 0): void {
   useLayoutEffect(() => {
     const area = areaRef.current;
     const pane = area?.parentElement;
@@ -97,10 +102,11 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
         parts.forEach((part) => resized.observe(part));
         const box = pane.getBoundingClientRect();
         const css = getComputedStyle(area);
-        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts, hasGhost);
+        const scale = screenScale();
+        const reach = dockedReach(rail, box, row.getBoundingClientRect(), parts, ghostCount * EXILE_GHOST_OFFSET_PX * scale);
         const inset = parseFloat(css.paddingRight) || 0;
         if (reach > inset && (budget === "always" || Number(budget) / 2 + reach >= box.width / 2)) {
-          padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * screenScale())}px`;
+          padding = `${Math.ceil(reach - inset + RAIL_CREATURE_EDGE_PX * scale)}px`;
         }
       }
       if (row.style.paddingRight !== padding) row.style.paddingRight = padding;
@@ -124,7 +130,7 @@ export function useDockedRailReserve(areaRef: RefObject<HTMLElement | null>, ena
       row.style.paddingRight = "";
       delete row.dataset.railPadded;
     };
-  }, [areaRef, enabled, seat, hasGhost]);
+  }, [areaRef, enabled, seat, ghostCount]);
 }
 
 /**

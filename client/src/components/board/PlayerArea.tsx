@@ -34,7 +34,7 @@ import { groupCardScale } from "./groupRenderMode.ts";
 import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
-import { DockedRailReserveContext, hasCreatureGhost, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
+import { DockedRailReserveContext, maxCreatureGhosts, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -488,7 +488,7 @@ export function PlayerArea({
     DEFAULT_MIDDLE_ROW_ORDER.every((cell, i) => order[i] === cell && (cellAlign?.[cell] ?? DEFAULT_CELL_ALIGN[cell]) === DEFAULT_CELL_ALIGN[cell]);
   const creatures = creatureOverride ?? battlefieldView?.creatures ?? [];
   useDockedRailReserve(seatContentRef, usesDockedRailReserve, playerId,
-    usesDockedRailReserve && hasCreatureGhost(creatures, gameState?.derived?.linked_exile_ids));
+    usesDockedRailReserve ? maxCreatureGhosts(creatures, gameState?.derived?.linked_exile_ids) : 0);
   useRailFootprintReserve(seatContentRef, reservesRail, playerId, usesDockedRailReserve);
 
   if (!gameState) return null;

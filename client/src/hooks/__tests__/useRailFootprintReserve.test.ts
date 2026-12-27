@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { hasCreatureGhost, useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
+import { maxCreatureGhosts, useDockedRailReserve, useRailFootprintReserve } from "../useRailFootprintReserve.ts";
 
 function board() {
   const root = document.createElement("div");
@@ -77,21 +77,26 @@ describe("useDockedRailReserve", () => {
     expect(row.style.paddingRight).toBe("200px");
   });
 
-  it("extends the lane by one resting ghost only for a linked creature in this row", () => {
+  it("extends the lane by the largest single creature's ghost count at screen scale", () => {
+    vi.stubGlobal("innerWidth", 2880);
+    vi.stubGlobal("innerHeight", 1620);
     const { ref, row, rowBox } = board();
-    rowBox.mockReturnValue(new DOMRect(0, 231, 1000, 100));
     const groups = [{ ids: [1] }, { ids: [2, 3] }];
-    const initialProps: Record<string, number[]> = { 1: [], 4: [10] };
+    const initialProps: Record<string, number[]> = { 1: [], 4: [10, 11, 12] };
+    // At 1.5x one ghost reaches 30px and two reach 60px. The control starts 59px below.
+    rowBox.mockReturnValue(new DOMRect(0, 191, 1000, 100));
     const { rerender } = renderHook((links: Record<string, number[]>) =>
-      useDockedRailReserve(ref, true, 0, hasCreatureGhost(groups, links)), { initialProps });
+      useDockedRailReserve(ref, true, 0, maxCreatureGhosts(groups, links)), { initialProps });
     expect(row.style.paddingRight).toBe("");
-    rerender({ 3: [10] });
-    expect(row.style.paddingRight).toBe("200px");
+    rerender({ 1: [10], 3: [11] });
+    expect(row.style.paddingRight).toBe("");
+    rerender({ 1: [10], 3: [11, 12] });
+    expect(row.style.paddingRight).toBe("221px");
     rerender({ 3: [] });
     expect(row.style.paddingRight).toBe("");
-    rerender({ 3: [10, 11] });
-    expect(row.style.paddingRight).toBe("200px");
-    rowBox.mockReturnValue(new DOMRect(0, 230, 1000, 100));
+    rerender({ 1: [10, 11], 3: [12] });
+    expect(row.style.paddingRight).toBe("221px");
+    rowBox.mockReturnValue(new DOMRect(0, 190, 1000, 100));
     act(() => { vi.advanceTimersToNextFrame(); });
     expect(row.style.paddingRight).toBe("");
   });

@@ -79,10 +79,11 @@ export function staggeredBoard(copies: number, groups = 4): GameState {
   return railBoardFactory(staggeredCreatures(copies, groups)).build();
 }
 
-export function smallRailBoard(linked: boolean): GameState {
-  const exiled = bear.withId(firstExtraId).ownedBy(1).inExile().build();
-  const board = railBoardFactory(staggeredCreatures(1, 6), linked ? [exiled] : []);
-  return { ...(linked ? board.withTrackedExiles(1070, exiled.id) : board).build(), command_zone: [] };
+export function smallRailBoard(host: number, count: number): GameState {
+  const exiled = Array.from({ length: count }, (_, i) => bear.withId(firstExtraId + i).ownedBy(1).inExile().build());
+  const board = railBoardFactory(staggeredCreatures(1, 6), exiled);
+  const state = count ? board.withTrackedExiles(host, ...exiled.map((card) => card.id)).build() : board.build();
+  return { ...state, command_zone: [] };
 }
 
 export function withManyLinkedExiles(creatures: number, host: number, count: number): GameState {
