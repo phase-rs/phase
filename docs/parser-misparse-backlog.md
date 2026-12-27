@@ -883,7 +883,6 @@ per-player target announcement.
 - Delve too Deep
 - Demonfire
 - Demonic Covenant
-- Desperate Plea
 - Development
 - Diamond Knight
 - Dimir Strandcatcher
@@ -914,7 +913,6 @@ per-player target announcement.
 - Errand-Rider of Gondor
 - Ethrimik, Imagined Fiend
 - Ever-Watching Threshold
-- Exert Influence
 - Exile into Darkness
 - Extraordinary Journey
 - Faller's Faithful
@@ -951,9 +949,7 @@ per-player target announcement.
 - Gandalf, Friend of the Shire
 - Gargantuan Gorilla
 - Garruk's Warsteed
-- Getaway Glamer
 - Geyser Drake
-- Ghastly Demise
 - Gideon's Resolve
 - Glacial Dragonhunt
 - Glissa Sunseeker
@@ -1243,7 +1239,6 @@ per-player target announcement.
 - Thing Swing
 - Thirsting Axe
 - Titan Hunter
-- Titan's Presence
 - Tithe
 - Tomb of Urami
 - Torch the Witness
@@ -1261,7 +1256,6 @@ per-player target announcement.
 - Undercellar Sweep
 - Underdog Racer
 - Undersimplify
-- Unified Strike
 - Unnatural Summons
 - Unswerving Sloth
 - Unyaro
@@ -2401,7 +2395,6 @@ per-player target announcement.
 - Banishing Slash
 - Battle of Frost and Fire
 - Bebop & Rocksteady
-- Benefaction of Rhonas
 - Bill Potts
 - Blood Reckoning
 - Break the Ice
@@ -2462,7 +2455,6 @@ per-player target announcement.
 - Geralf, the Fleshwright
 - Ghostly Dancers
 - Giant Oyster
-- Gift of the Gargantuan
 - Gift of the Woods
 - Gitaxian Mindstinger
 - Glarb, Calamity's Augur
@@ -2484,7 +2476,6 @@ per-player target announcement.
 - Jin-Gitaxias, Progress Tyrant
 - Jodah's Avenger
 - Jukai Trainee
-- Kaalia, Zenith Seeker
 - Kami of Mourning
 - Kastral, the Windcrested
 - Katara's Reversal
@@ -2680,7 +2671,6 @@ per-player target announcement.
 - Goliath Daydreamer
 - Groffskithur
 - Gwenom, Remorseless
-- Harper Recruiter
 - Haunted Angel
 - Hazardroot Herbalist
 - Hellkite Courser
@@ -3987,7 +3977,6 @@ are outside the detector's class.
 - Reconstruct History
 - Redeem
 - Redirect
-- Relentless Pursuit
 - Rimehorn Aurochs
 - Risky Move
 - Sex Appeal
