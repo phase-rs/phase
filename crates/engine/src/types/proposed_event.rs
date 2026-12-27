@@ -599,6 +599,9 @@ impl CopyTokenSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiedDoubleFaces {
     pub hidden: Box<BackFaceData>,
+    /// CR 208.4b: power and toughness of `hidden` without a perpetual bonus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_perpetual_base_pt: Option<(i32, i32)>,
     pub up: CopiedFaceUp,
 }
 
@@ -3236,6 +3239,7 @@ mod tests {
         };
         let faces = CopiedDoubleFaces {
             hidden: Box::new(hidden),
+            hidden_perpetual_base_pt: None,
             up: CopiedFaceUp::TransformedBack,
         };
         spec.double_faced = Some(faces.clone());

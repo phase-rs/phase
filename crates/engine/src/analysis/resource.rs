@@ -3922,7 +3922,9 @@ fn cover_projection(state: &GameState) -> CoverProjection {
 /// next repeat differently from the one it extrapolates. The remaining assumption is a dormant
 /// intervening-if / static / replacement CONDITION reading a projected resource, which could
 /// arm mid-extrapolation; the shipped 2p drain detection depends on this behaviour and is
-/// regression-pinned. [`loop_states_cover_modulo_growth`] closes both surfaces by
+/// regression-pinned. The mandatory-loop draw and its offer guard it themselves
+/// (`MandatoryReading::awaited_crossings` in `game::period_confirm`); a forced win does not.
+/// [`loop_states_cover_modulo_growth`] closes both surfaces by
 /// construction rather than inheriting the assumption.
 ///
 /// The `compares_equal_modulo_resources` tick lives HERE and at no other site.
@@ -9629,6 +9631,13 @@ impl FunctioningComparator {
         };
         Some((side(&read.lhs), side(&read.rhs)))
     }
+
+    /// Whether `other` is the same condition, read for the same players, on any source.
+    pub(crate) fn same_condition(&self, other: &Self) -> bool {
+        self.controller == other.controller
+            && self.scoped == other.scoped
+            && self.read == other.read
+    }
 }
 
 /// `reads` bound to `source` and `controller`; a per-player read becomes one record for each
@@ -9672,9 +9681,29 @@ pub(crate) fn functioning_comparators(
     state: &GameState,
     triggers: crate::game::ability_scan::DefinitionPart,
 ) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(state, triggers, |_| true)
+}
+
+/// CR 603.2b + CR 500.2: the comparisons [`functioning_comparators`] reads that a loop inside one
+/// step can consult. An ability that triggers when a phase or step begins cannot trigger before
+/// that step ends.
+pub(crate) fn in_step_comparators(state: &GameState) -> Vec<FunctioningComparator> {
+    comparators_with_triggers(
+        state,
+        crate::game::ability_scan::DefinitionPart::Whole,
+        |def| def.mode != crate::types::triggers::TriggerMode::Phase,
+    )
+}
+
+/// [`functioning_comparators`], reading only the triggers `admits` keeps.
+fn comparators_with_triggers(
+    state: &GameState,
+    triggers: crate::game::ability_scan::DefinitionPart,
+    admits: impl Fn(&crate::types::ability::TriggerDefinition) -> bool,
+) -> Vec<FunctioningComparator> {
     use crate::game::ability_scan as scan;
     let mut records = Vec::new();
-    for (obj, def) in functioning_board_triggers(state) {
+    for (obj, def) in functioning_board_triggers(state).filter(|(_, def)| admits(def)) {
         let mut reads = Vec::new();
         scan::trigger_definition_comparators(def, triggers, &mut reads);
         records.extend(bound_comparators(state, obj.id, obj.controller, reads));
@@ -11127,6 +11156,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         source_incarnation: incarnation,
                         target_incarnation: None,
@@ -11844,6 +11874,7 @@ mod tests {
                         scope: PreventionScope::AllDamage,
                         damage_source_filter: None,
                         prevention_duration: None,
+                        lifetime: crate::types::ability::RedirectionLifetime::Continuous,
                     }
                 } else {
                     Effect::SetTapState {
@@ -12796,6 +12827,7 @@ mod tests {
             let doll = battlefield_creature(&mut state, 22, 1);
             state.objects.get_mut(&doll).unwrap().incarnation = 7;
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(3),
                 target_incarnation: None,
@@ -13146,6 +13178,7 @@ mod tests {
             panic!("recipient fixture must retain its damage carrier");
         };
         let second_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(20),
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -16501,6 +16534,7 @@ mod tests {
             unreachable!("the cover rig builds triggered entries");
         };
         *trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             source_incarnation: Some(3),
             target_incarnation: None,
@@ -18506,6 +18540,7 @@ mod tests {
         let grown = ObjectId(702);
         let incarnation = current.objects[&grown].incarnation;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: grown,
             source_incarnation: Some(incarnation),
             target_incarnation: None,
@@ -18587,6 +18622,7 @@ mod tests {
                     )),
                     condition: None,
                     trigger_event: Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: target,
                         source_incarnation: Some(stamp),
                         target_incarnation: None,
