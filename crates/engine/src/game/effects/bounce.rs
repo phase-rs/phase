@@ -1746,15 +1746,11 @@ mod tests {
             assert_eq!(joined(&head), expected, "{relation:?}");
         }
 
-        // CR 903.9c: a merged permanent is joined unless one of its cards, here the one
-        // underneath, is a commander in a game with a command zone.
-        for (command_zone, commander, joins) in [
-            (true, false, true),
-            (true, true, false),
-            (false, true, true),
-        ] {
+        // CR 903.9c: a merged permanent is joined as one object, also when one of its
+        // cards, here the one underneath, is a commander. Its delivery splits it.
+        for commander in [false, true] {
             let mut state = state.clone();
-            state.format_config.command_zone = command_zone;
+            state.format_config.command_zone = true;
             let underneath = create_object(
                 &mut state,
                 CardId(4),
@@ -1773,10 +1769,14 @@ mod tests {
                 .get_mut(&creature)
                 .expect("the merged permanent exists")
                 .merged_components = vec![creature, underneath];
+            let run = prepare_joined_return_run(&state, &rise()).expect("a joined run");
             assert_eq!(
-                prepare_joined_return_run(&state, &rise()).is_some(),
-                joins,
-                "command zone: {command_zone}, commander: {commander}"
+                run.requests
+                    .iter()
+                    .map(|request| request.object_id)
+                    .collect::<Vec<_>>(),
+                [card, creature],
+                "commander: {commander}"
             );
         }
 
