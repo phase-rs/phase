@@ -6142,10 +6142,12 @@ fn has_single_indicated_action_instruction(def: &AbilityDefinition) -> bool {
                 Some(TargetFilter::TriggeringSource)
             ))
     };
-    // CR 707.12 + CR 603.2h: casting a copy this chain put on the stack (Spellbinder's
-    // "copy the exiled card … you may cast the copy") is a cast, but the engine completes
-    // it through `cast_stack_spell_copy_during_resolution` → `casting_costs::commit_copy_cast`,
-    // which carries no indicated-action limit, so the guard fails closed.
+    // CR 707.12 + CR 603.2h: casting a copy this chain made is a cast, but the engine does
+    // not carry the indicated-action limit to every such cast: a copy that a chain put on the
+    // stack completes through `cast_stack_spell_copy_during_resolution` →
+    // `casting_costs::commit_copy_cast`, which has none. The guard fails closed for all of them,
+    // also for a copy made in exile (Spellbinder's "copy the exiled card … you may cast the
+    // copy").
     let chain_copies_a_spell = nodes.iter().any(|node| {
         matches!(
             &*node.effect,
@@ -8911,6 +8913,9 @@ pub fn static_condition_to_trigger_condition(sc: &StaticCondition) -> Option<Tri
         | StaticCondition::SourceIsBlocked
         | StaticCondition::SourceIsPaired
         | StaticCondition::SourceIsMonstrous
+        // CR 702.169b: the solved gate of a static ability. The triggered form
+        // (CR 702.169c) has its own rule and is not bridged from here.
+        | StaticCondition::SourceIsSolved
         // CR 110.5b + CR 611.2b: `IsTapped { scope }` is a duration-only
         // target-relative tap condition (Zygon Infiltrator's copy duration). It
         // is never produced as an intervening-if, so there is no
@@ -16035,6 +16040,36 @@ impl TriggerConditionAnaphors {
             return Some(DemonstrativeObjectPin::object(filter.clone()));
         }
 
+        // CR 608.2k: these events happen to one permanent, not always the
+        // source, which "that <permanent>" names.
+        let another_object =
+            |filter: &Option<TargetFilter>| !matches!(filter, None | Some(TargetFilter::SelfRef));
+        let names_event_permanent = match definition.mode {
+            // CR 708.8 + CR 122.1 + CR 106.12a: the permanent turned face up,
+            // given counters, or tapped for mana.
+            TriggerMode::TurnFaceUp | TriggerMode::CounterAdded | TriggerMode::TapsForMana => {
+                another_object(&definition.valid_card)
+            }
+            // CR 701.3d: the permanent it became unattached from.
+            TriggerMode::Unattach => definition
+                .valid_target
+                .as_ref()
+                .is_some_and(|host| !host.is_player_scope()),
+            // CR 120.1: with a player recipient the dealer is the only object.
+            // An absent recipient may be a dropped object, so it does not count.
+            TriggerMode::DamageDone => {
+                another_object(&definition.valid_source)
+                    && definition
+                        .valid_target
+                        .as_ref()
+                        .is_some_and(TargetFilter::is_player_scope)
+            }
+            _ => false,
+        };
+        if names_event_permanent {
+            return Some(Box::new(DemonstrativeObjectPin::EventPermanent));
+        }
+
         // CR 608.2k: a characteristic comparand can name the singular event
         // object. This pin is limited to the mana-value grammar so that the
         // object-target grammar still leaves cast-spell replacements alone.
@@ -16693,7 +16728,9 @@ fn parse_bare_becomes_blocked(input: &str) -> OracleResult<'_, ()> {
 /// because which references a given antecedent may capture is a property of the
 /// grammar, not of the antecedent alone.
 ///
-/// Only the damage-RECIPIENT provenance qualifies for a direct-object pin.
+/// Only the damage-RECIPIENT provenance qualifies for a filter-valued pin
+/// read off the condition text. `TriggerConditionAnaphors::demonstrative_pin`
+/// adds the event's permanent from the parsed definition.
 /// A mana-value comparand uses the typed pin on `TriggerConditionAnaphors`.
 /// A direct-object demonstrative names an
 /// object the condition acted UPON, which is exactly what the `"to <object>"`
@@ -18093,7 +18130,7 @@ fn subject_ends_with_card_noun(consumed: &str) -> bool {
 
 /// CR 109.2: add the `Card` type qualifier to every typed leaf of a subject
 /// filter whose printed phrase carried the word "card".
-fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
+pub(crate) fn with_card_qualifier(filter: TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(mut typed) => {
             if !typed.type_filters.contains(&TypeFilter::Card) {
@@ -18289,19 +18326,6 @@ fn parse_taps_for_mana_actor_line(
     let (subject_text, produced_filter) =
         split_taps_for_mana_for_clause(rest).ok_or_else(|| oracle_err(rest))?;
     Ok(("", (actor_controller, subject_text, produced_filter)))
-}
-
-/// CR 605.1b: Parse a passive "a land ... is tapped for mana" trigger subject.
-/// This is structurally distinct from the actor-led forms above because it
-/// constrains the mana source, not who performed the tap.
-fn parse_passive_taps_for_mana_line(i: &str) -> OracleResult<'_, String> {
-    let (rest, _) = opt(alt((tag("whenever "), tag("when ")))).parse(i)?;
-    let (rest, subject) = terminated(
-        take_until(" is tapped for mana"),
-        tag(" is tapped for mana"),
-    )
-    .parse(rest)?;
-    Ok((rest, subject.to_string()))
 }
 
 /// CR 608.2p + CR 106.12: Matches resolution of a source's mana ability,
@@ -24198,17 +24222,31 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         return Some((TriggerMode::Drawn, def));
     }
 
-    // CR 701.26: "you tap an untapped creature an opponent controls"
-    for prefix in [
-        "whenever you tap an untapped creature an opponent controls",
-        "when you tap an untapped creature an opponent controls",
-    ] {
-        if lower == prefix {
+    // CR 701.26a + CR 603.2c: "whenever you tap an untapped <permanent>" and the
+    // batched "... one or more untapped <permanents>". `true` is the batched form.
+    fn parse_you_tap_trigger_line(i: &str) -> OracleResult<'_, (bool, &str)> {
+        preceded(
+            pair(alt((tag("whenever "), tag("when "))), tag("you tap ")),
+            pair(
+                alt((
+                    value(true, tag("one or more untapped ")),
+                    value(false, tag("an untapped ")),
+                )),
+                rest,
+            ),
+        )
+        .parse(i)
+    }
+    if let Ok((_, (batched, subject_text))) = parse_you_tap_trigger_line(lower) {
+        let (filter, remainder) = super::oracle_target::parse_target(subject_text);
+        // Only an untapped permanent can be tapped, so "untapped" adds nothing to
+        // the filter, which is read after the tap.
+        if remainder.trim().is_empty() && !matches!(filter, TargetFilter::Any) {
             let mut def = make_base();
             def.mode = TriggerMode::Taps;
-            def.valid_card = Some(TargetFilter::Typed(
-                TypedFilter::creature().controller(ControllerRef::Opponent),
-            ));
+            def.valid_card = Some(filter);
+            def.valid_target = Some(TargetFilter::Controller);
+            def.batched = batched;
             return Some((TriggerMode::Taps, def));
         }
     }
@@ -24226,26 +24264,6 @@ fn try_parse_player_trigger(lower: &str) -> Option<(TriggerMode, TriggerDefiniti
         def.valid_target = Some(TargetFilter::Controller);
         def.mana_ability_produced = Some(ManaAbilityProducedFilter::SourceChosenColor);
         return Some((TriggerMode::ManaAbilityProduced, def));
-    }
-
-    if let Ok((_, subject_text)) = parse_passive_taps_for_mana_line(lower) {
-        let suffix = " with the same name as the exiled card";
-        if let Ok((_, subject)) =
-            terminated(take_until::<_, _, OracleError<'_>>(suffix), tag(suffix))
-                .parse(subject_text.as_str())
-        {
-            if all_consuming(tag::<_, _, OracleError<'_>>("a land"))
-                .parse(subject)
-                .is_ok()
-            {
-                let mut def = make_base();
-                def.mode = TriggerMode::TapsForMana;
-                def.valid_card = Some(TargetFilter::Typed(
-                    TypedFilter::land().properties(vec![FilterProp::SameNameAsExiledBySource]),
-                ));
-                return Some((TriggerMode::TapsForMana, def));
-            }
-        }
     }
 
     for prefix in ["whenever you tap ", "when you tap "] {

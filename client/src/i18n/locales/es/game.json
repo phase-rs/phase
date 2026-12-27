@@ -1646,6 +1646,8 @@
       "subtitleUpTo_other": "Selecciona hasta {{count}} cartas para poner {{destination}}",
       "subtitleManaValueUpTo_one": "Selecciona hasta {{count}} carta con un valor de maná total de {{value}} o menos para poner {{destination}}",
       "subtitleManaValueUpTo_other": "Selecciona hasta {{count}} cartas con un valor de maná total de {{value}} o menos para poner {{destination}}",
+      "subtitleMatchUpTo_one": "Elige hasta {{count}} carta, una por cada descripción indicada",
+      "subtitleMatchUpTo_other": "Elige hasta {{count}} cartas, una por cada descripción indicada",
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
@@ -1712,8 +1714,11 @@
     },
     "outsideGame": {
       "title": "Elegir del banquillo",
+      "titleRevealed": "Elegir entre cartas reveladas",
       "subtitleExact": "Elige {{count}}",
-      "subtitleUpTo": "Elige hasta {{count}}"
+      "subtitleUpTo": "Elige hasta {{count}}",
+      "subtitleDifferentNames": "Elige {{count}} con nombres diferentes",
+      "subtitleUpToDifferentNames": "Elige hasta {{count}} con nombres diferentes"
     },
     "chooseFromZone": {
       "title": "Elegir cartas",
@@ -2079,8 +2084,8 @@
     },
     "revealUntilBottom": {
       "title": "Pon el resto en el fondo",
-      "subtitle_one": "Pon {{count}} carta mostrada en el fondo de tu biblioteca",
-      "subtitle_other": "Pon {{count}} cartas mostradas en el fondo de tu biblioteca en cualquier orden",
+      "subtitle_one": "Pon {{count}} carta en el fondo de tu biblioteca",
+      "subtitle_other": "Pon {{count}} cartas en el fondo de tu biblioteca en cualquier orden",
       "hint": "Arrastra para reordenar · la posición 1 queda arriba de este montón"
     },
     "libraryArrangement": {
@@ -3037,6 +3042,7 @@
   "outsideGame": {
     "fromExile": "Desde el exilio",
     "fromCompanion": "Desde el compañero",
+    "fromBasicLandSupply": "De la reserva de tierras básicas",
     "fromSideboard": "Desde el banquillo",
     "fromBoosterPack": "De un sobre de {{setCode}}",
     "fromCubeBoosterPack": "De un sobre del cube"

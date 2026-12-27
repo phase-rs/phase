@@ -198,7 +198,8 @@
   word-break: normal;
   hyphens: manual;
 
-  &:disabled {
+  /* `data-corner-still`: switched off a moment ago, and still looking as it did (ActionButton). */
+  &:is(:disabled, [aria-disabled="true"]):not([data-corner-still]) {
     isolation: isolate;
     background-color: transparent;
     border-color: transparent;
