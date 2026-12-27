@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
+import type { GameEvent, GameState, LegalActionsResult, ObjectId, ReportedLife, Zone } from "../adapter/types";
 import type { AnimationStep, PositionSnapshot } from "../animation/types";
 
 /**
@@ -46,6 +46,8 @@ interface AnimationStoreState {
   isPlaying: boolean;
   positionRegistry: Map<number, DOMRect>;
   animationNewState: GameState | null;
+  /** Batch announcements used to reserve the layout that this snapshot will draw. */
+  animationNewEvents: readonly GameEvent[];
   animationLegalActionsByObject: LegalActionsResult["legalActionsByObject"];
   /** Draw replacements veil only hand surfaces, never a later zone's card. */
   drawVeils: ReadonlyMap<ObjectId, object>;
@@ -152,7 +154,7 @@ interface AnimationStoreActions {
   captureSnapshot: () => PositionSnapshot;
   registerPosition: (objectId: number, rect: DOMRect) => void;
   getPosition: (objectId: number) => DOMRect | undefined;
-  setAnimationNewState: (state: GameState | null, actions?: LegalActionsResult["legalActionsByObject"]) => void;
+  setAnimationNewState: (state: GameState | null, actions?: LegalActionsResult["legalActionsByObject"], events?: readonly GameEvent[]) => void;
   holdDrawVeil: (id: ObjectId) => () => void;
   /** Record an engine-reported life total whose hit has just landed on screen. */
   recordDisplayedLife: (
@@ -192,6 +194,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
   isPlaying: false,
   positionRegistry: new Map(),
   animationNewState: null,
+  animationNewEvents: [],
   animationLegalActionsByObject: undefined,
   drawVeils: new Map(),
   displayedLife: null,
@@ -245,6 +248,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
         activeGeneration: state.activeGeneration + 1,
         isPlaying: false,
         animationNewState: null,
+        animationNewEvents: [],
         animationLegalActionsByObject: undefined,
         veiledObjectIds: NO_VEILED_OBJECTS,
         pace: null,
@@ -280,7 +284,9 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
 
   getPosition: (objectId) => get().positionRegistry.get(objectId),
 
-  setAnimationNewState: (state, actions) => set({ animationNewState: state, animationLegalActionsByObject: actions }),
+  setAnimationNewState: (state, actions, events = []) => set({
+    animationNewState: state, animationNewEvents: events, animationLegalActionsByObject: actions,
+  }),
 
   holdDrawVeil: (id) => {
     const veil = {};
@@ -373,6 +379,7 @@ export const useAnimationStore = create<AnimationStore>()((set, get) => ({
     presentationCancellationGeneration: state.presentationCancellationGeneration + 1,
     isPlaying: false,
     animationNewState: null,
+    animationNewEvents: [],
     animationLegalActionsByObject: undefined,
     drawVeils: new Map(),
     displayedLife: null,

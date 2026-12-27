@@ -174,6 +174,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "renders whether a scratch board is leased; dropped by Clone, never position",
     ),
     (
+        "ExileWindowMemo",
+        PositionRead::Unread,
+        "renders a constant; a performance memo checked against the board that asks",
+    ),
+    (
         "DisplayOnly",
         PositionRead::Opaque,
         "renders a constant; its contents are display data",
@@ -592,6 +597,10 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         combat,
         // Rewind history, not board position (likewise omitted from `PartialEq for GameState`).
         block_declaration_backup: _,
+        // Staged attack shares are transient step state like the block backup:
+        // every submit strictly grows the staged set, so no loop can revisit
+        // a position with a different staged map.
+        staged_attack_declarations: _,
         waiting_for,
         game_end,
         next_resolve_all_consent_epoch,
@@ -895,6 +904,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         card_db,
         card_identity_rules,
         copied_card_data,
+        stored_face_cleanup_rules,
         booster_shelf,
         booster_pack_pool,
         log_player_names,
@@ -985,6 +995,10 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
+        // A memo of X ranges, checked against the board that asks; not position.
+        exile_window_memo: _,
+        // A memo of the attack prompt's target support, recomputed from the position.
+        cached_attack_target_support: _,
         active_simultaneous_entrants,
         active_departure_combat,
         next_extra_turn_id,
@@ -1100,7 +1114,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
         named_color_this_resolution, named_label_this_resolution, named_card_name_this_resolution,
         placed_sticker_this_resolution, noted_numbers_this_resolution, last_chosen_damage_source,
-        all_creature_types, all_card_names, card_identity_rules, copied_card_data, booster_shelf,
+        all_creature_types, all_card_names, card_identity_rules, copied_card_data, stored_face_cleanup_rules, booster_shelf,
         booster_pack_pool, log_player_names,
         last_created_token_ids, last_revealed_ids, revealed_publications,
         private_library_piles, unindexed_library_pile_reveals,
@@ -6885,6 +6899,7 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
+                position: _,
                 player_id,
                 amount,
                 new_total,
@@ -15852,6 +15867,7 @@ mod tests {
         };
         let life = |total| {
             vec![GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: LifeTotalReading(Some(ReportedLife {
