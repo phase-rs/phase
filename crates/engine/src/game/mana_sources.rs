@@ -9597,7 +9597,8 @@ mod tests {
             &BoundActivationCost::Costless
         ));
         // Nested `Composite[Composite[Tap]]` flattens the way the payment path
-        // does: every leaf is `{T}`.
+        // does: every leaf is `{T}`. No printed card parses this way; the row
+        // pins `count_leaf_components`'s flattening.
         assert!(undo_can_refund_activation_cost(&bound(composite(vec![
             composite(vec![AbilityCost::Tap])
         ]))));
@@ -9639,6 +9640,8 @@ mod tests {
                 "Ruins parsed",
                 parsed_with("{U/B}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
             ),
+            // No printed mana ability's cost parses to `ManaDynamic`; the row pins
+            // that a dynamic mana cost is refused like Cabal Coffers' fixed {2}.
             (
                 "dynamic mana, {T}",
                 bound(composite(vec![
@@ -9680,9 +9683,16 @@ mod tests {
                     matches!(c, AbilityCost::RemoveCounter { .. })
                 }),
             ),
-            // CR 107.6: {Q} untaps; undo cannot reverse an untap.
+            // CR 107.6: {Q} untaps; undo cannot reverse an untap. No printed mana
+            // ability costs {Q} alone; the nearest is Pili-Pala "{2}, {Q}: Add one
+            // mana of any color.", which the {2} refuses as well.
             ("{Q}", bound(AbilityCost::Untap)),
-            // CR 602.1a: `OneOf` stays opaque even when a branch is `{T}`.
+            // CR 602.1a: `OneOf` stays opaque even when a branch is `{T}`. No printed
+            // mana ability has a `OneOf` branch that is all {T}; the nearest is
+            // Thornvault Forager "{T}, Forage: Add two mana in any combination of
+            // colors. (To forage, exile three cards from your graveyard or
+            // sacrifice a Food.)", parsed `Composite[Tap, OneOf[..]]` and refused on
+            // its own leaves.
             (
                 "OneOf[Tap, Sacrifice]",
                 bound(AbilityCost::OneOf {
