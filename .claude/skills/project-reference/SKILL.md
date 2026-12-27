@@ -94,7 +94,7 @@ else
 fi
 ```
 
-Opening or updating a PR is not by itself a reason for full verification: CI runs the full workspace suite on every PR push. Locally, run the checks the change's own risk calls for (see [engine-implementer Step 5](../engine-implementer/SKILL.md#step-5--verify-the-committed-candidate)). After merging `main` into a branch, re-run only the tests that cover conflicted files or behaviour the merge changed, plus `cargo fmt` and clippy; a clean merge needs nothing more before the push.
+Opening or updating a PR is not by itself a reason for full verification: CI runs the full workspace suite on every PR push. Locally, run the checks the change's own risk calls for (see [engine-implementer Step 5](../engine-implementer/SKILL.md#step-5--verify-the-committed-candidate)). Merging `main` into a branch does not repeat checks that already passed on it: re-run only those that cover conflicted files or behaviour the merge changed, with `cargo fmt` and clippy on the affected crates. Checks deferred earlier still fall due after the merge ([pr-handoff step 3](../engine-implementer/pr-handoff.md)).
 
 After `tilt-wait.sh` returns non-zero, fetch details with `tilt logs <resource> --tail 50 --since 2m`. After direct cargo/pnpm failures, the output is already on stdout.
 
