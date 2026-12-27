@@ -1029,6 +1029,14 @@ fn expected_manifest() -> BTreeMap<String, OwnerSpec> {
         ),
         (
             "src/game/zone_pipeline.rs",
+            "IndividuallyNamedCards",
+            None,
+            "ids",
+            "HashSet",
+            Classification::DeserializeOnlyOrRuntime,
+        ),
+        (
+            "src/game/zone_pipeline.rs",
             "ZoneChangeCause",
             Some("Draw"),
             "seed_applied",
@@ -2329,6 +2337,7 @@ fn build_all_direct_numeric_maps_state() -> GameState {
                 targets: vec![ActivationTargetFact::Object {
                     id: ObjectId(2),
                     lki: Box::new(second_lki.clone()),
+                    zone: engine::types::zones::Zone::Battlefield,
                 }],
             }]),
         ),

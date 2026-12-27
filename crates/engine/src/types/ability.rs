@@ -1007,6 +1007,10 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             target,
             ..
         }
+        | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
         | Effect::DoublePTAll { target, .. } => Some(target),
         _ => None,
     }
@@ -1039,7 +1043,8 @@ pub struct CostPaidObjectSnapshot {
     pub incarnation: u64,
     /// CR 608.2h + CR 608.2k: The zone where a choose-or-reveal payment bound this
     /// object without moving it. A battlefield choice reads the bound
-    /// incarnation at resolution; a hand reveal uses the captured information.
+    /// incarnation at resolution; a hand reveal is read live while that card stays
+    /// in hand, otherwise from the captured information.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_read_zone: Option<crate::types::zones::Zone>,
     /// CR 608.2k: the declaration whose payment bound the object.
@@ -3045,6 +3050,31 @@ impl SpellContext {
         }
     }
 
+    /// CR 702.33e + CR 702.33g: whether a cost an "instead" instruction can
+    /// name was paid. Casualty, offspring, squad, replicate and conspire link
+    /// only to their own keyword's ability.
+    pub fn replacing_cost_paid(&self) -> bool {
+        self.additional_cost_paid
+            && (!self.kickers_paid.is_empty()
+                // A record with no per-instance payments can't be narrowed.
+                || self.additional_cost_payments.is_empty()
+                || self.additional_cost_payments.iter().any(|payment| {
+                    match payment.origin {
+                        AdditionalCostOrigin::Casualty
+                        | AdditionalCostOrigin::Offspring
+                        | AdditionalCostOrigin::Squad
+                        | AdditionalCostOrigin::Replicate
+                        | AdditionalCostOrigin::Conspire => false,
+                        AdditionalCostOrigin::Kicker
+                        | AdditionalCostOrigin::Bargain
+                        | AdditionalCostOrigin::Teamwork
+                        | AdditionalCostOrigin::Gift
+                        | AdditionalCostOrigin::Printed
+                        | AdditionalCostOrigin::Other => true,
+                    }
+                }))
+    }
+
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {
         if payment.count == 0 {
             return;
@@ -3432,7 +3462,8 @@ pub enum ParentTargetMissingReason {
     /// separate placement step. Thassa's Oracle now parses the placement
     /// into `Dig` itself.
     Dig,
-    /// CR 609.3: A `ChooseFromZone` had no cards to choose from. Consumers
+    /// CR 609.3: A `ChooseFromZone` had no cards to choose from, or a
+    /// single-card at-random `ChangeZone` zone pick had none. Consumers
     /// that name the missing choice through `ParentTarget` (e.g. a chained
     /// perpetual rider, `perpetual.rs`) must no-op instead of using the
     /// shared source fallback.

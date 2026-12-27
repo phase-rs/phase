@@ -4131,56 +4131,53 @@ fn settle_owed_boundary_after_departure(
     }
 }
 
-/// CR 704.3: the terminal half of [`reconcile_terminal_result`] — the player-loss SBA safety net
-/// and the game-over check, without the loop-shortcut evaluation.
-fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
-    // Safety net (fixes #962): If a player-loss SBA would eliminate a player,
-    // run SBAs now. CR 704.3 normally checks SBAs when a player would receive
-    // priority, but skipping them here can leave the engine waiting on a dead
-    // player for a non-priority choice.
-    //
-    // The predicate lives in `sba` so it shares the same CR 101.2 "can't lose"
-    // exception as the real player-loss SBA checks, and stays narrower than the
-    // full SBA loop to avoid unrelated mid-resolution SBA prompts.
-    //
-    // CR 704.3 + CR 104.3b: not while the game is inside a process no player
-    // receives priority during: a cast or activation (CR 601.2h; CR 602.2b), a
-    // special action (CR 116.2), a mana ability (CR 605.3b) or a triggered
-    // mana ability (CR 605.4a). Paying life down to 0 is a legal payment
-    // (CR 119.4), so the 0-life check waits until that process ends and a
-    // player would next receive priority. Until then that player is still in
-    // the game, so waiting on their choices is not the #962 softlock.
-    // CR 117.2e + CR 121.4: one further exclusion is
-    // a parked unless payment of draws: a draw from an empty library loses at the
-    // next priority, after the payment's later replacement prompts.
-    // CR 121.4 + CR 614.11 + CR 704.3: a turn-based draw-step draw from an
-    // empty library can still be replaced, and a replaced draw never happens
-    // (CR 614.6). An empty-library loss
-    // is checked only when a player would receive priority, after the draw
-    // step's draws and their replacement choices have settled. This includes
-    // draw-step statics such as Teferi's emblem, whose replacement choices may
-    // still let the drawing player avoid the loss (e.g. Abundance).
-    // CR 510.2 + CR 704.3: a parked combat damage batch is not a point where a
-    // player would receive priority; its state-based actions are checked once it
-    // completes.
-    // CR 117.2e + CR 704.4: during a live spell or ability's choice, preserve
-    // the #962 emergency only if a chooser will depart. The loss of another
-    // player must wait until the resolution finishes and priority can return.
-    // Sandbox and priority waits do not have this restriction.
-    // CR 514.1 + CR 514.2 + CR 514.3a + CR 104.4a: a cleanup discard and the expiry of
-    // "until end of turn" effects come before the state-based actions of the
-    // cleanup step, so while one is being chosen or delivered no player's loss is
-    // applied, the chooser's included: removing the chooser here could end the game
-    // before an Angel's Grace-style effect expires and turn a draw into a win.
-    // `settle_cleanup` checks losses once the discard is done. Conceding is its own
-    // path and is unaffected.
-    let choosing_players = if turns::cleanup_discard_in_progress(state) {
-        Some(Vec::new())
-    } else {
-        (state.resolving_stack_entry.is_some()
-            && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
-        .then(|| state.waiting_for.acting_players())
-    };
+/// CR 704.3 + CR 104.3b: whether a player's due loss waits because the game is
+/// inside a process during which no player receives priority. A player at 0 or
+/// less life (or who drew from an empty library, CR 121.4) loses "the next time
+/// a player would receive priority", so until the process ends that player is
+/// still in the game and makes every choice it asks of them.
+///
+/// The resolution of a spell or ability is such a process (CR 117.2e, CR 704.4):
+/// a player brought to 0 life by one repetition of Torment of Hailfire chooses
+/// again in the next (ruling, 2017-07-14: "State-based actions aren't checked in
+/// between repetitions of this process."). [`loss_waits_outside_resolution_choice`]
+/// names the others.
+fn player_loss_waits_for_priority(state: &GameState) -> bool {
+    resolution_waits_on_a_choice(state) || loss_waits_outside_resolution_choice(state)
+}
+
+/// CR 608.2d + CR 117.2e: whether a resolution's carrier is installed outside a
+/// `Priority` wait, as it is while a spell or ability asks a player for a choice.
+/// The carrier can outlive the resolution's instructions: a finished one may be
+/// kept through reflexive trigger placement (see
+/// [`run_spell_final_part_if_due_for_priority_boundary`]).
+fn resolution_waits_on_a_choice(state: &GameState) -> bool {
+    state.resolving_stack_entry.is_some()
+        && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+}
+
+/// CR 704.3: the processes other than a resolution's own choice during which a
+/// due loss waits:
+/// - a cast or activation (CR 601.2h; CR 602.2b), a special action (CR 116.2), a
+///   mana ability (CR 605.3b) or a triggered mana ability (CR 605.4a). Paying
+///   life down to 0 is a legal payment (CR 119.4);
+/// - a parked unless payment of draws (CR 121.4): the payment's later
+///   replacement prompts come first;
+/// - a parked combat damage batch (CR 510.2): its state-based actions are
+///   checked once it completes;
+/// - the draw step's turn-based draws (CR 121.4 + CR 614.11): a draw from an
+///   empty library can still be replaced, and a replaced draw never happens
+///   (CR 614.6). This includes draw-step statics such as Teferi's emblem, whose
+///   replacement choices may still let the drawing player avoid the loss (e.g.
+///   Abundance);
+/// - a cleanup discard (CR 514.1 + CR 514.2 + CR 514.3a + CR 104.4a): it and the
+///   expiry of "until end of turn" effects come before the cleanup step's
+///   state-based actions. Removing the chooser earlier could end the game before
+///   an Angel's Grace-style effect expires and turn a draw into a win.
+///   `settle_cleanup` checks losses once the discard is done.
+///
+/// Conceding is its own path and is unaffected.
+fn loss_waits_outside_resolution_choice(state: &GameState) -> bool {
     let draw_step_draw_pending = state.phase == crate::types::phase::Phase::Draw
         && (state.active_draw_sequence().is_some()
             || !state.pending_team_draw_step.is_empty()
@@ -4191,17 +4188,38 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                     crate::types::proposed_event::ProposedEvent::Draw { .. }
                 )
             }));
-    if sba::has_pending_player_loss_sba(state, choosing_players.as_deref())
-        && !state.withholds_priority()
-        && !engine_payment_choices::draw_payment_is_parked(state)
-        && !state.combat_damage_batch_parked()
-        && !draw_step_draw_pending
-    {
-        // CR 117.2e: the loss may cancel the current pause of a resolution
-        // that is still under way (its chooser left). This net applies the
-        // loss at the prompt (#962) rather than at the next priority
-        // (CR 104.3b); the resolution is then finished before any player
-        // receives priority. The departure collected its own triggers and claimed
+    turns::cleanup_discard_in_progress(state)
+        || state.withholds_priority()
+        || engine_payment_choices::draw_payment_is_parked(state)
+        || state.combat_damage_batch_parked()
+        || draw_step_draw_pending
+}
+
+/// CR 704.4: whether a resolution waits on a choice by a player whose loss is
+/// due. The engine removed that player at once until replay format
+/// `RESOLUTION_LOSS_TIMING_FORMAT_VERSION`; now they choose, and lose only if the
+/// loss still applies when state-based actions are next checked (CR 704.3).
+pub(super) fn resolution_waits_on_a_losing_chooser(state: &GameState) -> bool {
+    resolution_waits_on_a_choice(state)
+        && !loss_waits_outside_resolution_choice(state)
+        && sba::has_pending_player_loss_sba(state, Some(&state.waiting_for.acting_players()))
+}
+
+/// CR 704.3: the terminal half of [`reconcile_terminal_result`] — the player-loss SBA safety net
+/// and the game-over check, without the loop-shortcut evaluation.
+fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
+    // Safety net (fixes #962): outside the processes named by
+    // `player_loss_waits_for_priority`, a player whose loss is due is removed
+    // now, so the game never waits on them for a turn-based or otherwise
+    // unowned choice.
+    //
+    // The predicate lives in `sba` so it shares the same CR 101.2 "can't lose"
+    // exception as the real player-loss SBA checks, and stays narrower than the
+    // full SBA loop to avoid unrelated SBA prompts.
+    if sba::has_pending_player_loss_sba(state, None) && !player_loss_waits_for_priority(state) {
+        // CR 800.4a: the departure may cancel parked work that is still under way;
+        // that work is then finished before any player receives priority. The
+        // departure collected its own triggers and claimed
         // its events (CR 603.10a, CR 603.2c), so the settlement's scan from
         // `departure_start` takes only what happened after it.
         let departure_start = result.events.len();
@@ -4402,9 +4420,13 @@ fn mandatory_outcome(
         Some(kept) => kept,
         None => {
             let proof = std::cell::OnceCell::new();
-            let decision = decide_mandatory_span(state, span, &proof);
+            let awaited = std::cell::OnceCell::new();
+            let decision = decide_mandatory_span(state, span, &proof, &awaited);
             if let Some(&(outcomes, proof)) = proof.get() {
                 super::play_trace::note_order_proof(state, span.start, outcomes, proof);
+            }
+            if let Some(records) = awaited.into_inner() {
+                super::play_trace::note_awaited(state, records);
             }
             match decision {
                 MandatoryDecision::Won { winner, delta } => {
@@ -4459,7 +4481,8 @@ fn mandatory_outcome(
 
 /// CR 104.4b + CR 104.2a + CR 603.3b: what the mandatory span `span` decides: the engine's own
 /// outcome on its reading of the view no seat may look past, else what its holder's reading
-/// offers; `proof` keeps the every-option proof when one is asked.
+/// offers; `proof` keeps the every-option proof when one is asked, and `awaited` the window's
+/// records when the loop is on its way to a crossing.
 fn decide_mandatory_span(
     state: &GameState,
     span: super::play_trace::NamedSpan,
@@ -4467,6 +4490,7 @@ fn decide_mandatory_span(
         super::period_confirm::Outcomes,
         super::period_confirm::OptionProof,
     )>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
 ) -> MandatoryDecision {
     use super::period_confirm::{mandatory_reading, ReadOn};
     use super::play_trace::Witnessed;
@@ -4474,7 +4498,7 @@ fn decide_mandatory_span(
     let Some(game) = mandatory_reading(state, span, ReadOn::Game) else {
         return MandatoryDecision::Keep(Witnessed::Refused);
     };
-    if let Some(outcome) = referee_outcome(state, span, proof, &game) {
+    if let Some(outcome) = referee_outcome(state, span, proof, awaited, &game) {
         return outcome;
     }
     let continuing = game
@@ -4492,7 +4516,7 @@ fn decide_mandatory_span(
     };
     // CR 104.4b + CR 732.5: whether a player can stop the loop reads every player's outs on the
     // shared view.
-    reading.profile = game.profile;
+    reading.profile = game.profile.clone();
     // CR 704.5a + CR 732.2a: a loss period moves a player toward losing, so its holder may
     // shortcut it.
     if !has_no_loss_axis(&game.loss) {
@@ -4504,13 +4528,15 @@ fn decide_mandatory_span(
     let settle = |profile: &crate::types::game_state::LoopDecisionProfile,
                   mut period: super::period_confirm::ConfirmedPeriod| {
         if profile.is_offered() {
+            // CR 401.2: read on the shared view, so the count shows its holder no hidden card.
+            let approach = approach_of(state, &game, game.awaited_crossings(), awaited);
             let (signature, objects, stated_until) = reading.statement(state, span);
             period.stated_until = stated_until;
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
-                count: reading.offered.count(state, span, &reading.delta),
+                count: reading.offered.count(state, span, &reading.delta, approach),
                 signature: signature.map(Box::new),
                 objects,
             }
@@ -4537,6 +4563,19 @@ fn decide_mandatory_span(
     MandatoryDecision::Keep(verdict)
 }
 
+/// CR 104.4b: whether the loop `reading` read is still approaching one of `crossings`, keeping the
+/// window's records in `awaited`.
+fn approach_of(
+    state: &GameState,
+    reading: &super::period_confirm::MandatoryReading,
+    crossings: Vec<super::period_confirm::AwaitedCrossing>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
+) -> super::period_confirm::Approach {
+    let (records, approach) = super::play_trace::awaited(state, crossings, reading.resolved);
+    awaited.get_or_init(|| records);
+    approach
+}
+
 /// CR 104.4b + CR 104.2a + CR 732.4: what the engine itself decides of the mandatory span `span`
 /// on `reading`, its reading of the game: a forced win, a draw, or a refusal; `None` when the
 /// span is not the engine's to decide.
@@ -4547,8 +4586,10 @@ fn referee_outcome(
         super::period_confirm::Outcomes,
         super::period_confirm::OptionProof,
     )>,
+    awaited: &std::cell::OnceCell<im::Vector<super::play_trace::AwaitedRecord>>,
     reading: &super::period_confirm::MandatoryReading,
 ) -> Option<MandatoryDecision> {
+    use super::period_confirm::Approach;
     use super::play_trace::Witnessed;
     use crate::analysis::loop_check::CountedTake;
     // CR 401.2 + CR 732.2a: a reading that shows a card no player could look at read it blank, so
@@ -4591,13 +4632,29 @@ fn referee_outcome(
     if !continuing.is_forced() && !continuing.is_offered() {
         return Some(MandatoryDecision::Keep(Witnessed::Refused));
     }
-    if !continuing.is_forced() || !reading.profile.clone().with_option_proof(prove).is_forced() {
+    if !continuing.is_forced() {
         return None;
     }
-    Some(MandatoryDecision::Keep(
-        super::period_confirm::mandatory_period_holds(state, span)
-            .map_or(Witnessed::Refused, |_| Witnessed::Declared),
-    ))
+    let holds = std::cell::LazyCell::new(|| {
+        super::period_confirm::mandatory_period_holds(state, span).is_some()
+    });
+    // CR 104.4b + CR 603.4 + CR 603.8: a condition on its way to a crossing may end the loop, so it
+    // plays on until the condition switches or a whole cycle brings it no nearer. Only a period
+    // that holds pairs like frames, so only its distances are kept.
+    let crossings = reading.awaited_crossings();
+    if !crossings.is_empty()
+        && (!*holds || approach_of(state, reading, crossings, awaited) == Approach::Nearing)
+    {
+        return Some(MandatoryDecision::Keep(Witnessed::Refused));
+    }
+    if !reading.profile.clone().with_option_proof(prove).is_forced() {
+        return None;
+    }
+    Some(MandatoryDecision::Keep(if *holds {
+        Witnessed::Declared
+    } else {
+        Witnessed::Refused
+    }))
 }
 
 /// CR 603.3b: the every-option proof of a period read as `profile` under `certificate`, kept in
@@ -5937,7 +5994,10 @@ fn entry_announces(
     // function `resolve_chain_body`'s own branch is, so the mint and the gate cannot drift.
     // `Probe` is the right mode here: this caller has NOT run the probe (production's `Known`
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
-    // clone-bearing `CastFromZone` arm needs `optional ∧ ¬optional_for ∧ ¬repeat`.
+    // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
+    // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
+    // most one entry projection per distinct Aura card, stopping at the first card that can be
+    // chosen, and none when a card that isn't an Aura can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
@@ -7573,6 +7633,18 @@ fn activation_cost_still_open(state: &GameState, waiting_for: &WaitingFor) -> bo
             crate::types::casting_costs::ActivationCostLock::Open { .. }
         )
     })
+}
+
+/// CR 601.2d: whether the prompt asks to divide an effect among the targets of a spell that is
+/// being cast.
+pub(super) fn divides_among_cast_targets(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::DistributeAmong {
+            scope: DistributionScope::AnnouncedTargets,
+            ..
+        }
+    ) && state.pending_cast.is_some()
 }
 
 /// CR 601.2c + CR 601.2f: the controller of the activation whose cost lock
@@ -12990,7 +13062,8 @@ pub(super) fn settle_submitted_blocks(
     if !matches!(waiting_for, WaitingFor::Priority { .. }) {
         return Ok(waiting_for);
     }
-    let owed = Some(state.active_player);
+    let owed =
+        Some(engine_priority::PriorityActionSettlement::RestartsPassSequence(state.active_player));
     let settled = engine_priority::run_post_action_pipeline_after_ordinary_action(
         state,
         events,
@@ -14147,6 +14220,10 @@ fn store_legacy_auto_pass_request(
 /// CR 605.1b + CR 605.4a: a triggered mana ability resolves immediately, so a
 /// choice it asks for (Mana Flare's type) is part of producing mana too. Its
 /// prompt is an effect-resolution one; the parked continuation is what marks it.
+///
+/// This pass-turn predicate deliberately keeps its own shape; the shared carrier
+/// walk `engine_payment_choices::begun_mana_ability_root` lists where the two
+/// differ.
 fn mana_ability_activation_continues(state: &GameState) -> bool {
     state.waiting_for.is_mana_ability_continuation()
         || state.pending_triggered_mana_resume.is_some()
@@ -14424,7 +14501,7 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 /// revealing, so a looked-at card stays looked-at only "for as long as
 /// necessary to complete the parts of the effect that card is relevant to".
 /// The window survives while either holds:
-/// - the pending prompt is an `OptionalEffectChoice` or a `RevealChoice`
+/// - the prompt is a `DigBottomOrder`, `OptionalEffectChoice` or `RevealChoice`
 ///   (kept unconditionally, as before: these cover the dependent "you may
 ///   reveal that card" decision and a private look-at-hand); or
 /// - CR 608.2c: a parked ability continuation still holds an instruction that
@@ -14439,7 +14516,9 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 fn private_look_outlives_action_boundary(state: &GameState) -> bool {
     matches!(
         state.waiting_for,
-        WaitingFor::OptionalEffectChoice { .. } | WaitingFor::RevealChoice { .. }
+        WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::DigBottomOrder { .. }
     ) || state
         .resolution_stack
         .ability_continuations()
@@ -15549,14 +15628,31 @@ fn apply_action(
         return pass_installed_auto_pass_priority(state, acting, &mut events);
     }
 
-    apply_non_priority_pass_action(
+    // CR 117.3c + CR 605.3a: whether this action begins or continues a priority
+    // holder's own mana ability, read before the action mutates anything.
+    let priority_mana_activation = PriorityManaActivation::classify(state, &action, actor);
+    let stack_before = priority_mana_activation.map(|_| state.stack.clone());
+    let result = apply_non_priority_pass_action(
         state,
         actor,
         action,
         events,
         semantic_actor,
         action_boundary,
-    )
+        priority_mana_activation,
+    )?;
+    // CR 117.4 + CR 117.5: one decision for every route by which the mana
+    // ability finished, made once its settlement has run.
+    if result.disposition.is_applied() {
+        if let (Some(activation), Some(stack_before)) = (priority_mana_activation, &stack_before) {
+            priority::restart_pass_sequence_after_mana_ability(
+                state,
+                activation.activator,
+                stack_before,
+            );
+        }
+    }
+    Ok(result)
 }
 
 /// CR 502.3: completes the untap step after an untap-choice or untap-subset
@@ -15700,6 +15796,9 @@ pub(super) fn auto_advance_settling_deferral(
 
 /// CR 117.3c + CR 117.4 + CR 805.5a: a completed ordinary action by
 /// the member acting in the priority window starts a fresh pass sequence.
+/// A mana ability activated in one `ActivateAbility` is one of these (unchanged
+/// existing behavior); a priority holder's mana ability finished by any other
+/// route is settled through `PriorityActionSettlement::ManaAbility`.
 fn ordinary_priority_actor(
     action: &GameAction,
     pre_action_play_window: PreActionPlayWindow,
@@ -15751,6 +15850,44 @@ fn finished_declaration_recipient(
             .iter()
             .any(|event| matches!(event, GameEvent::CombatTaxPaid { .. })))
     .then_some(player)
+}
+
+/// CR 117.3c + CR 605.3a + CR 117.1d: the priority holder whose own mana
+/// ability (CR 605.1a) this action begins or continues. A mana ability may also
+/// be activated while casting a spell, paying a cost or resolving an ability;
+/// those belong to that cast, payment or resolution, not to a priority window.
+///
+/// Classified once per action, before the action mutates anything, with the
+/// same two-clause shape as `keeps_pass_turn_for_mana`: the action activates a
+/// mana ability in its submitter's priority window, or the live state continues
+/// a begun activation whose outermost root returns to a priority window. The
+/// continuation clause reads `engine_payment_choices::begun_mana_ability_root`
+/// (see its doc for the exact differences from `mana_ability_activation_continues`).
+#[derive(Clone, Copy, Debug)]
+struct PriorityManaActivation {
+    /// CR 117.3c: "that player" — who receives priority afterward.
+    activator: PlayerId,
+}
+
+impl PriorityManaActivation {
+    fn classify(state: &GameState, action: &GameAction, actor: PlayerId) -> Option<Self> {
+        if let WaitingFor::Priority { player } = state.waiting_for {
+            return crate::ai_support::activates_mana_ability(state, action).then(|| Self {
+                activator: resolve_team_priority_owner(state, player, actor, action),
+            });
+        }
+        engine_payment_choices::begun_mana_ability_root(state)
+            .filter(|root| matches!(root.resume, ManaAbilityResume::Priority))
+            .map(|root| Self {
+                activator: root.seat,
+            })
+    }
+
+    /// CR 117.3c: the activator, when the action left them holding priority.
+    fn returned_to_window(self, produced: &WaitingFor) -> Option<PlayerId> {
+        matches!(produced, WaitingFor::Priority { player } if *player == self.activator)
+            .then_some(self.activator)
+    }
 }
 
 /// CR 117.3c + CR 608.2g: the pre-action wait's play/priority classification,
@@ -15860,6 +15997,12 @@ pub(super) fn handle_choose_x(
         }
         trial.ability.set_chosen_x_recursive(value);
         trial.cost.concretize_x(value);
+        if trial.activation_ability_index.is_some() {
+            trial.activation_cost = trial
+                .activation_cost
+                .as_ref()
+                .map(|cost| casting_costs::bind_announced_x_activation_legs(cost, value));
+        }
         if trial.activation_ability_index.is_some()
             && trial.activation_cost.as_ref().is_some_and(|cost| {
                 !casting_costs::activation_cost_is_payable_after_x_choice(
@@ -15868,6 +16011,7 @@ pub(super) fn handle_choose_x(
                     trial.object_id,
                     cost,
                     &trial.ability,
+                    &casting_costs::activation_mana_at_x(pending, value),
                 )
             })
         {
@@ -15937,7 +16081,7 @@ pub(super) fn handle_choose_x(
         pending.activation_cost = pending
             .activation_cost
             .as_ref()
-            .map(|cost| casting_costs::bind_activation_tap_count(cost, value));
+            .map(|cost| casting_costs::bind_announced_x_activation_legs(cost, value));
     }
     let object_id = pending.object_id;
     events.push(GameEvent::XValueChosen {
@@ -16038,6 +16182,7 @@ fn apply_non_priority_pass_action(
     mut events: Vec<GameEvent>,
     semantic_actor: PlayerId,
     action_boundary: Option<&GameState>,
+    priority_mana_activation: Option<PriorityManaActivation>,
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
@@ -16079,8 +16224,11 @@ fn apply_non_priority_pass_action(
     // CR 709.3 / CR 712.11b: choosing which half or face to cast is a step of
     // that cast, made before it is put onto the stack and before any
     // `PendingCast` exists.
+    // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
+    // held by the state.
     let answers_a_cast_step = state.waiting_for.has_pending_cast()
-        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. });
+        || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || divides_among_cast_targets(state);
     // CR 805.5a: under shared team turns the Priority submitter may be any
     // living teammate, acting for themselves. Resolve the acting member once
     // here (the match below moves `action`, so per-arm resolution cannot borrow
@@ -17270,6 +17418,21 @@ fn apply_non_priority_pass_action(
                         paid_cost,
                         &mut events,
                     )?,
+                    // CR 401.4: Put the chosen cards on the top or bottom of the
+                    // payer's library, an activation cost (Penance class).
+                    PayCostKind::PutIntoLibrary { zone, position } => {
+                        engine_casting::handle_put_into_library_for_cost(
+                            state,
+                            *player,
+                            *zone,
+                            position.clone(),
+                            *pending_cast.clone(),
+                            *count,
+                            choices,
+                            &chosen,
+                            &mut events,
+                        )?
+                    }
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17436,7 +17599,8 @@ fn apply_non_priority_pass_action(
                     &chosen,
                     &mut events,
                 )?,
-                // ReturnToHand, Reveal, ExileFromZone, RemoveCounter, and Behold
+                // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
+                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17444,6 +17608,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::ReturnToHand
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17510,6 +17675,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
+                | PayCostKind::PutIntoLibrary { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }
@@ -18923,12 +19089,7 @@ fn apply_non_priority_pass_action(
             },
         ) if state.is_delve_selectable(*player, object_id)
             && state.pending_cast.as_ref().is_some_and(|pending| {
-                super::casting::spell_has_delve_payment_for(
-                    state,
-                    *player,
-                    pending.object_id,
-                    pending.casting_variant == CastingVariant::Fuse,
-                )
+                super::casting::pending_has_delve_payment(state, *player, pending)
             }) =>
         {
             let player = *player;
@@ -21378,13 +21539,24 @@ fn apply_non_priority_pass_action(
             .or_else(|| {
                 finished_declaration_recipient(pre_action_play_window, &events, &waiting_for)
             });
+            // CR 117.3c: the existing recipient chain first (unchanged, including the
+            // single-step mana-ability restart); otherwise a priority holder's mana
+            // ability names its activator without restarting the pass sequence here.
+            let settlement = match ordinary_action_actor {
+                Some(actor) => {
+                    Some(engine_priority::PriorityActionSettlement::RestartsPassSequence(actor))
+                }
+                None => priority_mana_activation
+                    .and_then(|activation| activation.returned_to_window(&waiting_for))
+                    .map(engine_priority::PriorityActionSettlement::ManaAbility),
+            };
             engine_priority::run_post_action_pipeline_after_ordinary_action(
                 state,
                 &mut events,
                 &waiting_for,
                 triggers_processed_inline,
                 skip_deferred_trigger_drain,
-                ordinary_action_actor,
+                settlement,
             )?
         };
         sync_waiting_for(state, &wf);
@@ -22956,23 +23128,7 @@ fn land_play_allowance_refusal(
             ));
         }
     }
-    let additional = super::static_abilities::additional_land_drops(state, player);
-    let effective_limit = state.max_lands_per_turn.saturating_add(additional);
-    // CR 805.4c: per-player land count under team turns (each teammate has
-    // their own allowance); the legacy single-counter `lands_played_this_turn`
-    // is correct outside team-based formats, where only the active player
-    // ever plays lands during their own turn.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        state
-            .players
-            .iter()
-            .find(|p| p.id == player)
-            .map(|p| p.lands_played_this_turn)
-            .unwrap_or(0)
-    } else {
-        state.lands_played_this_turn
-    };
-    if lands_played >= effective_limit {
+    if super::static_abilities::land_allowance_reached(state, player) {
         return Err(EngineError::ActionNotAllowed(
             "Already played maximum lands this turn".to_string(),
         ));
@@ -24020,7 +24176,7 @@ fn mana_unit_eligible_for_cost(
 
 const SPLIT_SECOND_ACTIVATION_REFUSAL: &str = "Split second prevents activating a non-mana ability";
 
-/// CR 602.5 + CR 702.61a: refuse a keyword activation of `source_id` that
+/// CR 602.5 + CR 702.61a + CR 702.26b: refuse a keyword activation of `source_id` that
 /// [`super::casting::non_mana_keyword_activation_block_reason`] prohibits.
 /// `keyword_rule` is the keyword's own rule number, quoted in the refusal.
 fn check_keyword_activation_allowed(
@@ -24044,6 +24200,11 @@ fn check_keyword_activation_allowed(
         Some(NonManaKeywordActivationBlock::CantActivateDuring) => {
             Err(EngineError::ActionNotAllowed(format!(
                 "Activated abilities of this permanent can't be activated at this time (CR 602.5 + {keyword_rule})"
+            )))
+        }
+        Some(NonManaKeywordActivationBlock::PhasedOut) => {
+            Err(EngineError::ActionNotAllowed(format!(
+                "Phased-out permanents cannot activate abilities (CR 702.26b + {keyword_rule})"
             )))
         }
     }
@@ -24149,21 +24310,40 @@ pub(super) fn refresh_equip_target_offer(state: &mut GameState) {
     }
 }
 
-/// CR 702.61a: a crew, saddle or station prompt can outlive the moment its
-/// activation was allowed, as in a save made while split second didn't stop crew
-/// yet. The announcement would refuse every creature, so the prompt lists none;
-/// nothing has been paid (CR 602.2b), so it can still be canceled. Equip has its
-/// own refresh, [`refresh_equip_target_offer`], and a ninjutsu-family activation
-/// has no prompt before it is announced.
+/// CR 702.61a + CR 702.26b: a crew, saddle or station prompt can outlive the
+/// moment its activation was allowed, as in a save made while split second or a
+/// phased-out permanent didn't stop crew yet. The announcement would refuse some or
+/// all of the creatures, so the prompt lists none; a shortened list might not reach
+/// the crew or saddle number. Nothing has been paid (CR 602.2b), so it can still be
+/// canceled. Equip has its own refresh, [`refresh_equip_target_offer`], and a
+/// ninjutsu-family activation has no prompt before it is announced.
 pub(super) fn withdraw_prohibited_tap_payment_offer(state: &mut GameState) {
-    let offers_creatures = matches!(
-        &state.waiting_for,
-        WaitingFor::CrewVehicle { eligible_creatures, .. }
-        | WaitingFor::SaddleMount { eligible_creatures, .. }
-        | WaitingFor::StationTarget { eligible_creatures, .. }
-            if !eligible_creatures.is_empty()
-    );
-    if !offers_creatures || !super::keywords::stack_has_split_second(state) {
+    let (source_id, creatures) = match &state.waiting_for {
+        WaitingFor::CrewVehicle {
+            vehicle_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::SaddleMount {
+            mount_id: source_id,
+            eligible_creatures,
+            ..
+        }
+        | WaitingFor::StationTarget {
+            spacecraft_id: source_id,
+            eligible_creatures,
+            ..
+        } if !eligible_creatures.is_empty() => (source_id, eligible_creatures),
+        _ => return,
+    };
+    let phased_out = |id: &ObjectId| {
+        let object = state.objects.get(id);
+        object.is_some_and(|object| object.is_phased_out_permanent())
+    };
+    if !super::keywords::stack_has_split_second(state)
+        && !phased_out(source_id)
+        && !creatures.iter().any(phased_out)
+    {
         return;
     }
     state.edit_waiting_for(|waiting_for| match waiting_for {
@@ -24231,8 +24411,8 @@ fn handle_equip_activation(
 /// cost right now?
 ///
 /// Composes the two halves the crew payment path enforces — the tappability rule
-/// in [`is_tappable_creature_for_cost`] (controlled, untapped, a creature, and
-/// not under a `CantTap` restriction) and the `CantCrew` static — into one
+/// in [`is_tappable_creature_for_cost`] (phased in, controlled, untapped, a creature,
+/// and not under a `CantTap` restriction) and the `CantCrew` static — into one
 /// named authority.
 ///
 /// `pub` so consumers outside this module (`phase-ai`'s
@@ -24245,9 +24425,17 @@ pub fn creature_can_pay_crew(state: &GameState, id: ObjectId, player: PlayerId) 
         && !super::static_abilities::object_has_cant_crew(state, id)
 }
 
-fn is_tappable_creature_for_cost(state: &GameState, id: ObjectId, player: PlayerId) -> bool {
+/// Whether `player` can tap this creature to pay for crew, saddle or station
+/// (CR 702.122a, CR 702.171a, CR 702.184a). CR 702.26b: a phased-out creature is
+/// treated as though it does not exist, so it can't pay.
+pub(crate) fn is_tappable_creature_for_cost(
+    state: &GameState,
+    id: ObjectId,
+    player: PlayerId,
+) -> bool {
     state.objects.get(&id).is_some_and(|o| {
-        o.controller == player
+        o.is_phased_in_permanent()
+            && o.controller == player
             && !o.tapped
             && o.card_types
                 .core_types
@@ -24443,7 +24631,8 @@ fn handle_crew_activation(
         .ok_or_else(|| EngineError::InvalidAction("Vehicle has no Crew keyword".to_string()))?;
 
     // CR 702.122a + CR 602.5 + CR 702.61a: Crew is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, vehicle_id, "CR 702.122a")?;
 
     // CR 602.5b: "Activate only once each turn" — reject a second crew activation
@@ -24577,7 +24766,8 @@ fn handle_crew_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for crewing".to_string(),
             ));
@@ -24674,7 +24864,8 @@ fn handle_station_activation(
     }
 
     // CR 702.184a + CR 602.5 + CR 702.61a: Station is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, spacecraft_id, "CR 702.184a")?;
 
     // CR 702.184a: "Activate only as a sorcery."
@@ -24740,19 +24931,7 @@ fn handle_station_announcement(
         ));
     }
 
-    let creature = state
-        .objects
-        .get(&creature_id)
-        .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-    if creature.zone != Zone::Battlefield
-        || creature.controller != player
-        || creature.tapped
-        || !creature
-            .card_types
-            .core_types
-            .contains(&crate::types::card_type::CoreType::Creature)
-        || crate::game::restrictions::object_cant_tap(state, creature_id)
-    {
+    if !is_tappable_creature_for_cost(state, creature_id, player) {
         return Err(EngineError::InvalidAction(
             "Creature is no longer eligible for Station".to_string(),
         ));
@@ -24833,7 +25012,8 @@ fn handle_saddle_activation(
         .ok_or_else(|| EngineError::InvalidAction("Object has no Saddle keyword".to_string()))?;
 
     // CR 702.171a + CR 602.5 + CR 702.61a: Saddle is a non-mana activated ability; reject
-    // it under split second or a `CantActivateDuring` static.
+    // it under split second, while the source is phased out (CR 702.26b), or under a
+    // `CantActivateDuring` static.
     check_keyword_activation_allowed(state, player, mount_id, "CR 702.171a")?;
 
     // CR 702.171a: "Activate only as a sorcery."
@@ -24926,7 +25106,8 @@ fn handle_saddle_announcement(
             .objects
             .get(&cid)
             .ok_or_else(|| EngineError::InvalidAction("Creature no longer exists".to_string()))?;
-        if obj.zone != Zone::Battlefield || obj.tapped {
+        // CR 702.26b: a phased-out creature can't pay.
+        if !obj.is_phased_in_permanent() || obj.tapped {
             return Err(EngineError::InvalidAction(
                 "Creature is no longer eligible for saddling".to_string(),
             ));
@@ -29928,10 +30109,11 @@ mod resolving_carrier_settle_tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
 
-    // CR 810.8a: the P1 chooser departs when P0 cannot draw, but an
-    // opposing P2 chooser can still complete their printed replacement.
+    // CR 704.3 + CR 704.4 + CR 810.8a: P0's failed draw costs the team the game, but
+    // only once Vision Skeins has resolved. Until then P0's teammate P1, or an
+    // opposing P2, completes their printed replacement.
     #[test]
-    fn team_chooser_departure_follows_effective_loss_membership() {
+    fn a_replacement_chooser_answers_before_a_team_loss() {
         use crate::game::scenario::{GameScenario, P0, P1};
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::format::FormatConfig;
@@ -30027,20 +30209,22 @@ mod resolving_carrier_settle_tests {
                     break;
                 }
             }
-            if chooser == p2 {
-                assert!(losses.is_empty(), "loss waits on the opposing chooser");
-                assert!(state.players.iter().all(|seat| !seat.is_eliminated));
-                assert!(
-                    matches!(state.waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == p2)
-                );
-                let answer = super::apply(state, p2, GameAction::ChooseReplacement { index: 0 })
-                    .expect("answer the opposing player's printed Dredge");
-                assert!(state.players[2].hand.contains(&imp));
-                losses.extend(answer.events.iter().filter_map(|event| match event {
-                    GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
-                    _ => None,
-                }));
-            }
+            assert!(losses.is_empty(), "loss waits on the chooser");
+            assert!(state.players.iter().all(|seat| !seat.is_eliminated));
+            assert!(
+                matches!(state.waiting_for, WaitingFor::ReplacementChoice { player, .. } if player == chooser)
+            );
+            let answer = super::apply(state, chooser, GameAction::ChooseReplacement { index: 0 })
+                .expect("answer the printed Dredge");
+            // P1's hand leaves the game with P1 (CR 800.4a), so read the move itself.
+            assert!(answer.events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, to: Zone::Hand, .. } if *object_id == imp
+            )));
+            losses.extend(answer.events.iter().filter_map(|event| match event {
+                GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
+                _ => None,
+            }));
             assert_eq!(losses, [P0, P1]);
             assert!(state.players[0].is_eliminated && state.players[1].is_eliminated);
             assert!(!state.players[2].is_eliminated && !state.players[3].is_eliminated);

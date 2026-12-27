@@ -174,6 +174,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "renders whether a scratch board is leased; dropped by Clone, never position",
     ),
     (
+        "ExileWindowMemo",
+        PositionRead::Unread,
+        "renders a constant; a performance memo checked against the board that asks",
+    ),
+    (
         "DisplayOnly",
         PositionRead::Opaque,
         "renders a constant; its contents are display data",
@@ -896,6 +901,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         all_card_names,
         card_face_registry,
         meld_pair_registry,
+        outside_game_back_faces,
         card_db,
         card_identity_rules,
         copied_card_data,
@@ -990,6 +996,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         settle_witness: _,
         // CR 614.12: a scratch allocation for one copy-owner delivery, dropped by `Clone`.
         pre_entry_board_cache: _,
+        // A memo of X ranges, checked against the board that asks; not position.
+        exile_window_memo: _,
         // A memo of the attack prompt's target support, recomputed from the position.
         cached_attack_target_support: _,
         active_simultaneous_entrants,
@@ -1171,7 +1179,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         batched_zone_change_trigger_fired, assassin_or_commander_dealt_combat_damage_this_turn,
         creature_types_dealt_combat_damage_this_turn, mana_spent_on_spells_this_turn,
         modal_modes_chosen_this_turn, modal_modes_chosen_this_game, revealed_cards,
-        public_revealed_cards, card_face_registry, meld_pair_registry, player_actions_this_way,
+        public_revealed_cards, card_face_registry, meld_pair_registry, outside_game_back_faces,
+        player_actions_this_way,
         settled_discards_this_way,
         last_effect_counts_by_player, city_blessing, enduring_story, stack_trigger_event_batches,
         stack_trigger_firings, lki_cache, lki_copiable_values, lki_by_incarnation,
@@ -3298,7 +3307,7 @@ impl AdvanceOperands for ActivationTargetFact {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
             Self::Player(_) => {}
-            Self::Object { id, lki } => {
+            Self::Object { id, lki, zone: _ } => {
                 id.operands(f);
                 lki_operands(lki, *id, f);
             }
@@ -6857,6 +6866,16 @@ impl AdvanceOperands for GameEvent {
                 object_id.operands(f);
                 partner_id.operands(f);
             }
+            Self::EffectResolved {
+                kind: _,
+                source_id,
+                subject,
+            } => {
+                source_id.operands(f);
+                if let Some(subject) = subject {
+                    subject.identity.operands(f);
+                }
+            }
             Self::SpellCopied {
                 card_id: _,
                 controller: _,
@@ -6892,6 +6911,7 @@ impl AdvanceOperands for GameEvent {
                 record.operands(f);
             }
             Self::LifeChanged {
+                position: _,
                 player_id,
                 amount,
                 new_total,
@@ -6934,11 +6954,6 @@ impl AdvanceOperands for GameEvent {
                 player_id: _,
                 source_id,
                 color: _,
-            }
-            | Self::EffectResolved {
-                kind: _,
-                source_id,
-                subject: _,
             }
             | Self::ContinuousEffectEnded {
                 group: _,
@@ -7237,7 +7252,13 @@ impl AdvanceOperands for GameEvent {
             Self::Unattached {
                 attachment_id,
                 old_target,
+                old_target_incarnation,
             } => {
+                if let (TargetRef::Object(id), Some(incarnation)) =
+                    (&*old_target, old_target_incarnation)
+                {
+                    f(Operand::Incarnation(*id, incarnation));
+                }
                 attachment_id.operands(f);
                 old_target.operands(f);
             }
@@ -15859,6 +15880,7 @@ mod tests {
         };
         let life = |total| {
             vec![GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -1,
                 new_total: LifeTotalReading(Some(ReportedLife {

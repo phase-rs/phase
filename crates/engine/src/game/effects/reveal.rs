@@ -37,7 +37,16 @@ pub fn resolve(
     // SelfRef short-circuit, chain target propagation in
     // `effects::mod.rs::resolve_ability_chain` would inherit the parent's
     // targets and reveal the wrong object).
-    let object_ids = crate::game::effects::resolved_effect_object_ids(state, ability, &target);
+    // CR 609.3: an earlier instruction produced no card for "that card" (an
+    // empty hand to choose from), so nothing is revealed rather than the
+    // source-object fallback.
+    let object_ids = if matches!(target, TargetFilter::ParentTarget)
+        && ability.parent_target_missing_reason.is_some()
+    {
+        Vec::new()
+    } else {
+        crate::game::effects::resolved_effect_object_ids(state, ability, &target)
+    };
 
     if !object_ids.is_empty() {
         let card_names: Vec<String> = object_ids
