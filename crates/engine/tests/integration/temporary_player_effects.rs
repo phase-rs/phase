@@ -14,7 +14,7 @@
 use engine::game::combat::{validate_attack_declaration, AttackTarget};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::static_abilities::static_kind_in_force;
+use engine::game::static_abilities::{player_has_protection_from_everything, static_kind_in_force};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
     ContinuousModification, ControllerRef, Effect, StaticCondition, StaticDefinition, TargetFilter,
@@ -22,7 +22,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
-use engine::types::format::FormatConfig;
+use engine::types::format::{ChallengeDeck, FormatConfig, WaveTermination};
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -1138,13 +1138,16 @@ enum HeroLeaves {
     Never,
     OnTheHeroesTurn,
     OnTheArchenemysTurn,
+    /// On the heroes' turn, which they follow with an extra turn.
+    BeforeAnExtraTurn,
 }
 
 /// CR 805.4 + CR 800.4m: the archenemy P0 against heroes P1 and P2. P2 is not
 /// the team's first member, and makes a Fear of Falling change ("until your
 /// next turn") and a Silver Surfer requirement on P1's creature ("until the end
 /// of your next turn"). The heroes' next turn is P2's next turn: the first
-/// ends as it begins, and so does the second once P2 has left.
+/// ends as it begins, and so does the second once P2 has left. An extra turn
+/// the heroes take is that next turn too (CR 805.8).
 fn a_heros_effects_end_with_the_heroes_next_turn(leaves: HeroLeaves) {
     let mut scenario = team_board(FormatConfig::archenemy(), 3);
     let victim = scenario
@@ -1160,6 +1163,14 @@ fn a_heros_effects_end_with_the_heroes_next_turn(leaves: HeroLeaves) {
         .from_oracle_text_with_keywords(&["flying"], SILVER_SURFER)
         .id();
     let forced = scenario.add_vanilla(P1, 2, 2);
+    let warp = spell(
+        &mut scenario,
+        P1,
+        "Time Warp",
+        false,
+        "{3}{U}{U}",
+        TIME_WARP,
+    );
     let mut runner = scenario.build();
 
     declaring_attackers(&mut runner, P1);
@@ -1196,16 +1207,26 @@ fn a_heros_effects_end_with_the_heroes_next_turn(leaves: HeroLeaves) {
         |runner: &GameRunner| validate_attack_declaration(runner.state(), &[], &[]).is_err();
     assert_eq!(shrunk(&runner), (Some(0), false));
     let concede = GameAction::Concede { player_id: P2 };
-    if leaves == HeroLeaves::OnTheHeroesTurn {
+    if matches!(
+        leaves,
+        HeroLeaves::OnTheHeroesTurn | HeroLeaves::BeforeAnExtraTurn
+    ) {
         runner.act(concede.clone()).unwrap();
     }
 
-    advance_until(&mut runner, |runner| {
-        in_main_of(runner, P0, Phase::PreCombatMain)
-    });
-    assert_eq!(shrunk(&runner), (Some(0), false));
-    if leaves == HeroLeaves::OnTheArchenemysTurn {
-        runner.act(concede).unwrap();
+    if leaves == HeroLeaves::BeforeAnExtraTurn {
+        pass_to(&mut runner, P1);
+        fund(&mut runner, P1);
+        runner.cast(warp).target_player(P1).resolve();
+        assert_eq!(shrunk(&runner), (Some(0), false));
+    } else {
+        advance_until(&mut runner, |runner| {
+            in_main_of(runner, P0, Phase::PreCombatMain)
+        });
+        assert_eq!(shrunk(&runner), (Some(0), false));
+        if leaves == HeroLeaves::OnTheArchenemysTurn {
+            runner.act(concede).unwrap();
+        }
     }
     assert_eq!(
         runner.state().players[2].is_eliminated,
@@ -1235,6 +1256,143 @@ fn a_hero_leaving_in_the_heroes_turn_keeps_effects_until_their_next_one() {
 }
 
 #[test]
+fn a_departed_heros_effects_end_with_the_heroes_extra_turn() {
+    a_heros_effects_end_with_the_heroes_next_turn(HeroLeaves::BeforeAnExtraTurn);
+}
+
+#[test]
 fn a_hero_leaving_in_the_archenemys_turn_loses_effects_with_the_heroes_turn() {
     a_heros_effects_end_with_the_heroes_next_turn(HeroLeaves::OnTheArchenemysTurn);
+}
+
+const EATER_OF_DAYS: &str =
+    "Flying, trample\nWhen this creature enters, you skip your next two turns.";
+
+fn power_and_flying(runner: &GameRunner, creature: ObjectId) -> (Option<i32>, bool) {
+    let creature = &runner.state().objects[&creature];
+    (
+        creature.power(Reader::Outside),
+        creature.has_keyword(&Keyword::Flying),
+    )
+}
+
+/// The archenemy P0 against heroes P1 and P2: `hero`'s Fear of Falling has
+/// attacked P0, so P0's Wind Drake is shrunk until `hero`'s next turn, and the
+/// heroes are in their postcombat main phase. `hand` adds one card.
+fn after_a_heros_fear_of_falling(
+    hero: PlayerId,
+    hand: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = team_board(FormatConfig::archenemy(), 3);
+    let victim = scenario
+        .add_creature(P0, "Wind Drake", 2, 2)
+        .from_oracle_text_with_keywords(&["flying"], "Flying")
+        .id();
+    let fear = scenario
+        .add_creature(hero, "Fear of Falling", 4, 4)
+        .from_oracle_text_with_keywords(&["flying"], FEAR_OF_FALLING)
+        .id();
+    let card = hand(&mut scenario);
+    let mut runner = scenario.build();
+    declaring_attackers(&mut runner, P1);
+    runner.declare_attackers(&[(fear, at(P0))]).unwrap();
+    advance_until(&mut runner, |runner| {
+        in_main_of(runner, P1, Phase::PostCombatMain)
+    });
+    assert_eq!(power_and_flying(&runner, victim), (Some(0), false));
+    (runner, victim, card)
+}
+
+/// Advance to the next precombat main phase of the archenemy or of the heroes,
+/// and return who is the active player there.
+fn next_precombat_main(runner: &mut GameRunner) -> PlayerId {
+    let turn = runner.state().turn_number;
+    advance_until(runner, |runner| {
+        runner.state().turn_number > turn
+            && [P0, P1, P2]
+                .iter()
+                .any(|&player| in_main_of(runner, player, Phase::PreCombatMain))
+    });
+    runner.state().active_player
+}
+
+/// CR 614.10a + CR 805.8 + CR 800.4m: a skipped team turn never begins, so a
+/// departed hero's effect waits for the heroes' next turn that does.
+fn a_departed_heros_effect_waits_out_skipped_turns(leaver: PlayerId, stayer: PlayerId) {
+    let (mut runner, victim, eater) = after_a_heros_fear_of_falling(leaver, |scenario| {
+        scenario
+            .add_creature_to_hand_from_oracle(stayer, "Eater of Days", 9, 8, EATER_OF_DAYS)
+            .as_artifact_creature()
+            .with_mana_cost(parse_mtgjson_mana_cost("{4}"))
+            .id()
+    });
+    runner
+        .act(GameAction::Concede { player_id: leaver })
+        .unwrap();
+    play(&mut runner, stayer, eater, None);
+
+    // The archenemy's turn, then one more in place of each skipped team turn.
+    for _ in 0..3 {
+        assert_eq!(next_precombat_main(&mut runner), P0);
+        assert_eq!(power_and_flying(&runner, victim), (Some(0), false));
+    }
+    assert_eq!(next_precombat_main(&mut runner), stayer);
+    assert_eq!(power_and_flying(&runner, victim), (Some(2), true));
+}
+
+#[test]
+fn a_departed_first_heros_effect_waits_out_skipped_turns() {
+    a_departed_heros_effect_waits_out_skipped_turns(P1, P2);
+}
+
+#[test]
+fn a_departed_second_heros_effect_waits_out_skipped_turns() {
+    a_departed_heros_effect_waits_out_skipped_turns(P2, P1);
+}
+
+const THE_ONE_RING: &str = "Indestructible\nWhen The One Ring enters, if you cast it, you gain protection from everything until your next turn.\nAt the beginning of your upkeep, you lose 1 life for each burden counter on The One Ring.\n{T}: Put a burden counter on The One Ring, then draw a card for each burden counter on The One Ring.";
+
+/// CR 102.1 + CR 611.2a: two Horde commanders are one side whose turns
+/// alternate between them, so Saruman's turn is not Sauron's next turn.
+#[test]
+fn a_horde_commanders_effect_lasts_through_the_other_commanders_turn() {
+    const SAURON: PlayerId = P0;
+    const SARUMAN: PlayerId = P1;
+    let mut ruleset = ChallengeDeck::LotrTwoTowersHorde.default_ruleset();
+    // No waves: only whose turn it is matters here.
+    ruleset.wave = WaveTermination::FixedCount(0);
+    let mut scenario = team_board(FormatConfig::horde(ruleset), 3);
+    let ring = scenario
+        .add_artifact_to_hand_from_oracle(SAURON, "The One Ring", THE_ONE_RING)
+        .with_mana_cost(parse_mtgjson_mana_cost("{4}"))
+        .id();
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().horde_seats, [SAURON, SARUMAN]);
+    // The survivor's turn, so that Sauron's turn begins as turns do.
+    {
+        let state = runner.state_mut();
+        state.active_player = P2;
+        state.priority_player = P2;
+        state.waiting_for = WaitingFor::Priority { player: P2 };
+    }
+    let protected =
+        |runner: &GameRunner| player_has_protection_from_everything(runner.state(), SAURON);
+    let next_main_of = |runner: &mut GameRunner, player: PlayerId| {
+        advance_until(runner, |runner| {
+            in_main_of(runner, player, Phase::PreCombatMain)
+        });
+    };
+
+    next_main_of(&mut runner, SAURON);
+    play(&mut runner, SAURON, ring, None);
+    assert!(protected(&runner));
+
+    next_main_of(&mut runner, P2);
+    next_main_of(&mut runner, SARUMAN);
+    assert!(protected(&runner));
+
+    next_main_of(&mut runner, P2);
+    assert!(protected(&runner));
+    next_main_of(&mut runner, SAURON);
+    assert!(!protected(&runner));
 }

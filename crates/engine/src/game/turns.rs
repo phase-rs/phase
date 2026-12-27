@@ -1968,51 +1968,65 @@ pub(crate) fn select_next_turn_after_completion(
 /// `turn_order_from` is
 /// the seat turn order continues from (CR 500.7: after extra turns, the turn
 /// they were added after), not necessarily the player who took the last turn.
-fn expire_departed_players_turn_durations(
+fn expire_passed_departed_players_turn_durations(
     state: &mut GameState,
     turn_order_from: PlayerId,
     next_active: PlayerId,
-    is_extra_turn: bool,
 ) {
+    let shared_team = |player| {
+        super::topology::side_takes_shared_turn(state, player)
+            .then(|| super::topology::team_id(state, player))
+    };
+    // The finishing team's members have had this turn, and the beginning
+    // team's wait for that turn to begin.
+    let waiting_teams = [shared_team(turn_order_from), shared_team(next_active)];
+    let seat_order = &state.seat_order;
+    let current_idx = seat_order
+        .iter()
+        .position(|&player| player == turn_order_from)
+        .unwrap_or(0);
+    let mut expiring = Vec::new();
+    for offset in 1..=seat_order.len() {
+        let idx = super::players::turn_order_index(
+            current_idx,
+            offset,
+            seat_order.len(),
+            state.turn_direction,
+        );
+        let candidate = seat_order[idx];
+        if !super::players::is_alive(state, candidate)
+            && !waiting_teams.contains(&Some(super::topology::team_id(state, candidate)))
+        {
+            expiring.push(candidate);
+        }
+        if candidate == next_active {
+            break;
+        }
+    }
+    for departed in expiring {
+        expire_departed_player_turn_durations(state, departed);
+    }
+}
+
+/// CR 614.10a + CR 805.8: a skipped turn never begins, so this runs only once
+/// `next_active`'s turn has passed both skip checks.
+fn expire_beginning_team_departed_turn_durations(state: &mut GameState, next_active: PlayerId) {
     // Departed members of the team whose turn is beginning. An individual side
-    // is `next_active` alone, who is in the game.
+    // is `next_active` alone, who has left only when a queued extra turn of theirs comes up.
     let mut expiring = super::topology::team_members_admitting(
         state,
         next_active,
         super::topology::SeatAdmission::IncludingDeparted,
     );
     expiring.retain(|&player| !super::players::is_alive(state, player));
-
-    if !is_extra_turn {
-        let finishing_team = super::topology::side_takes_shared_turn(state, turn_order_from)
-            .then(|| super::topology::team_id(state, turn_order_from));
-        let seat_order = &state.seat_order;
-        let current_idx = seat_order
-            .iter()
-            .position(|&player| player == turn_order_from)
-            .unwrap_or(0);
-        for offset in 1..=seat_order.len() {
-            let idx = super::players::turn_order_index(
-                current_idx,
-                offset,
-                seat_order.len(),
-                state.turn_direction,
-            );
-            let candidate = seat_order[idx];
-            if !super::players::is_alive(state, candidate)
-                && finishing_team != Some(super::topology::team_id(state, candidate))
-            {
-                expiring.push(candidate);
-            }
-            if candidate == next_active {
-                break;
-            }
-        }
-    }
     for departed in expiring {
-        state.attacked_defenders_last_turn.remove(&departed);
-        super::layers::prune_departed_player_turn_durations(state, departed);
+        expire_departed_player_turn_durations(state, departed);
     }
+}
+
+fn expire_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
+    state.attacked_defenders_last_turn.remove(&departed);
+    super::layers::prune_departed_player_turn_durations(state, departed);
 }
 
 /// CR 101.4 + CR 103.1 + CR 500.1 + CR 500.7 + CR 805.4: Display-only turn
@@ -2272,7 +2286,9 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let turn_order_from = state.extra_turn_sequence_anchor.unwrap_or(completed_player);
     let (next_active, extra_turn) = select_next_turn_after_completion(state, completed_player);
     let is_extra_turn = extra_turn.is_some();
-    expire_departed_players_turn_durations(state, turn_order_from, next_active, is_extra_turn);
+    if !is_extra_turn {
+        expire_passed_departed_players_turn_durations(state, turn_order_from, next_active);
+    }
     state.active_player = next_active;
 
     // CR 614.10: Simple turn-skip counter (effect-based, e.g., Meditate, Eater of
@@ -2329,6 +2345,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // a granted extra turn is now the turn in progress. A legacy entry saved
     // without an id names no minted turn and binds nothing.
     state.current_extra_turn = extra_turn.filter(|id| *id != ExtraTurnId::default());
+    expire_beginning_team_departed_turn_durations(state, state.active_player);
 
     // CR 500: Track per-player turn count for "your Nth turn of the game" conditions.
     state.players[state.active_player.0 as usize].turns_taken += 1;

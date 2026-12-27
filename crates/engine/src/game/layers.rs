@@ -1037,9 +1037,8 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
 pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: PlayerId) {
     // CR 805.4: on shared team turns the whole team takes the turn that begins,
     // so it is every member's "your next turn", not only `active_player`'s.
-    let turn_recipient = super::topology::normalize_shared_turn_recipient(state, active_player);
     let is_their_turn = |state: &GameState, player: PlayerId| {
-        super::topology::normalize_shared_turn_recipient(state, player) == turn_recipient
+        super::topology::is_turn_of(state, active_player, player)
     };
 
     // CR 514.2: "until the end of your next turn" effects are *armed* when the
@@ -1100,7 +1099,7 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// CR 800.4m: a departed player's "until your next turn" effects last until the
 /// turn they would have taken begins, and so does "until the end of your next
 /// turn", which has no turn to run through. Called as turn order passes that
-/// player's seat.
+/// player's seat or, on shared team turns, as their team's next turn begins.
 pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
     state.retire_and_journal_continuous_effects(|_, e| {
         matches!(
