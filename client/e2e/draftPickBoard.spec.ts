@@ -172,7 +172,7 @@ test("with larger text the picks summary cuts off no curve bucket or color count
   expect(cutOff).toEqual([]);
 });
 
-test("confirmed picks land on the Pool board and the summary counts them", async ({ page }) => {
+test("confirmed picks land on the Pool board and the summary counts them", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await startDraft(page);
   const pool = page.locator('[data-workspace-composition="pool-first"] > [data-zone="sideboard"]');

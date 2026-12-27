@@ -468,8 +468,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 
 /// Deployment shape of this `phase-server` instance. Selected once at startup
 /// from `--single-user`; never per-session, because a session cannot prove it
-/// is unobserved — `SpectatorJoin` admits any started game by code, with no
-/// `public` / password / `ai_seats` check. Deriving capability from the seat
+/// is unobserved — `SpectatorJoin` admits started games by code, subject to the
+/// recorded password requirement and spectator capacity. Deriving capability from the seat
 /// mix would therefore open sandbox on a *shared* server to any client that
 /// created an all-AI game.
 ///
@@ -477,7 +477,8 @@ pub fn is_acting(state: &GameState, player: PlayerId) -> bool {
 /// likewise a two-variant `Copy` enum selected from the same CLI flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostingMode {
-    /// A shared instance: other humans may join or spectate any session.
+    /// A shared instance: other humans may join or spectate sessions subject to
+    /// their admission rules.
     Shared,
     /// The desktop shell's sidecar. `SingleUser` asserts that no other client
     /// can reach this instance at all, and that assertion rests on the spawn
@@ -690,6 +691,8 @@ pub struct GameSession {
     /// Lobby metadata for games waiting for players. Set at creation, cleared when game fills.
     /// Stored here so it's available during shutdown flush without querying the LobbyManager.
     pub lobby_meta: Option<PersistedLobbyMeta>,
+    /// Retains the lobby's password requirement after the game starts.
+    password_protected: bool,
     /// True once the game has started (decks loaded, `start_game` called).
     /// A room can be full (`is_full()`) but not yet started — the host must
     /// send `SeatMutation::Start` to begin. Set by the existing auto-start
@@ -1453,6 +1456,19 @@ impl GameSession {
         self.advance_state_revision();
     }
 
+    pub fn is_password_protected(&self) -> bool {
+        self.password_protected
+            || self
+                .lobby_meta
+                .as_ref()
+                .is_some_and(|meta| meta.password.is_some())
+    }
+
+    /// Keep spectator admission closed for a game created without lobby metadata.
+    pub fn mark_password_protected(&mut self) {
+        self.password_protected = true;
+    }
+
     pub fn start_game(&mut self, db: &Arc<CardDatabase>) -> Result<(), StartGameError> {
         // A faulted game is never restarted in place: doing so would create a
         // new playable state behind the durable terminal fault record. This
@@ -1603,6 +1619,7 @@ impl GameSession {
         self.game_started = true;
         self.advance_state_revision();
         self.ai_session = Some(AiSession::arc_from_game(&self.state));
+        self.password_protected = self.is_password_protected();
         self.lobby_meta = None;
         Ok(())
     }
@@ -1706,6 +1723,7 @@ impl GameSession {
             ranked: self.ranked,
             booster_pack_pool: self.booster_pack_pool.clone(),
             lobby_meta: self.lobby_meta.clone(),
+            password_protected: self.password_protected,
             deck_pools,
         }
     }
@@ -1911,6 +1929,7 @@ impl GameSession {
             ai_configs,
             ai_session,
             lobby_meta: ps.lobby_meta,
+            password_protected: ps.password_protected,
             game_started: ps.game_started,
             start_when_full: ps.start_when_full,
             ranked: ps.ranked,
@@ -3196,6 +3215,7 @@ impl SessionManager {
             ai_configs: HashMap::new(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,
@@ -6470,6 +6490,7 @@ mod tests {
             game_started: true,
             start_when_full: true,
             ranked: false,
+            password_protected: false,
             booster_pack_pool: None,
             lobby_meta: None,
             deck_pools: Vec::new(),
@@ -9818,6 +9839,7 @@ mod tests {
             ai_configs: [(ai_pid, cedh_config)].into_iter().collect(),
             ai_session: None,
             lobby_meta: None,
+            password_protected: false,
             game_started: false,
             start_when_full: true,
             ranked: false,

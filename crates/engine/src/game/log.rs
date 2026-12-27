@@ -1869,6 +1869,7 @@ fn format_segments_inner(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             let mut segments = vec![
                 card_seg(state, *attachment_id),

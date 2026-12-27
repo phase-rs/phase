@@ -181,7 +181,8 @@ enum HumanResponseModel {
 
 /// CR 602.2b: a crew, saddle or station prompt that lists no creature can't be
 /// paid, so canceling is the only answer to it. A restored prompt gets here when
-/// split second (CR 702.61a) forbids the activation; see
+/// split second (CR 702.61a) forbids the activation, or when its source or a
+/// creature it listed is phased out (CR 702.26b); see
 /// `engine::withdraw_prohibited_tap_payment_offer`. The response model and the
 /// selection projection both ask this, so what is published can be submitted.
 fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {

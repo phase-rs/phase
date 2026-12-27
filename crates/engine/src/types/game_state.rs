@@ -31247,13 +31247,14 @@ pub enum WaitingFor {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reveal_until_hit_snapshot: Option<Box<EventObjectSnapshot>>,
     },
-    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution (PriorLook source) where
-    /// all looked-at cards are put on the bottom of the library "in any order"
-    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for
-    /// the cards. The response is `GameAction::SelectCards { cards }` carrying
-    /// a permutation of `cards`; the engine places them on the library bottom in
-    /// that submitted order. Raised only when 2+ cards are bottomed — a single
-    /// card has no ordering choice.
+    /// CR 701.20e + CR 401.4 + CR 608.2d: In a `Dig` resolution where looked-at cards
+    /// are put on the bottom of the library "in any order"
+    /// (`DigRestOrder::PlayerChoice`), the controller announces the order for the
+    /// cards: all of them (PriorLook source), or the rest after a keep that stays on
+    /// top. The response is `GameAction::SelectCards { cards }` carrying a permutation
+    /// of `cards`; the engine places them on the library bottom in that submitted
+    /// order. Raised only when 2+ cards are bottomed — a single card has no ordering
+    /// choice.
     DigBottomOrder {
         player: PlayerId,
         source_id: ObjectId,
@@ -47996,9 +47997,9 @@ impl GameState {
     ///   after the mana ability that triggered it, without waiting for
     ///   priority".
     ///
-    /// Prompts owned by a resolution are deliberately not counted, so the
-    /// #962 safety net still ends a game stuck waiting on a player who has
-    /// already lost. Wider than [`WaitingFor::has_pending_cast`], the display
+    /// Prompts owned by a resolution are deliberately not counted: a resolution
+    /// is not an announcement or a payment. The #962 player-loss safety net holds
+    /// a loss at those prompts by its own check (CR 704.4). Wider than [`WaitingFor::has_pending_cast`], the display
     /// and `CancelCast` predicate.
     pub fn withholds_priority(&self) -> bool {
         self.pending_cast.is_some()
@@ -85126,8 +85127,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     /// CR 608.2 + CR 616.1: a replacement prompt left over from a resolution's
-    /// own life payment keeps the resolution's #962 safety net; the same prompt
-    /// during a cast's payment does not.
+    /// own life payment belongs to the resolution; the same prompt during a
+    /// cast's payment withholds priority for the cast.
     #[test]
     fn cost_owner_decides_whether_priority_is_withheld() {
         let mut state = GameState::new_two_player(42);

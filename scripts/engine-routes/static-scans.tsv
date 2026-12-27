@@ -76,10 +76,10 @@
 3d	crates/engine/src/game/layers.rs	started_effects_of_lost_abilities	static_definitions	1
 3d	crates/engine/src/game/layers.rs	static_source_effects_in_pass	static_definitions	1
 # 3e
+3e	crates/engine/src/analysis/resource.rs	comparators_with_triggers	static_definitions	1
 3e	crates/engine/src/analysis/resource.rs	cost_surface_references_growing_class	static_definitions	1
 3e	crates/engine/src/analysis/resource.rs	fire_time_conditions_read_projected_resource_scoped	static_definitions	1
 3e	crates/engine/src/analysis/resource.rs	fire_time_surfaces	static_definitions	1
-3e	crates/engine/src/analysis/resource.rs	functioning_comparators	static_definitions	1
 3e	crates/engine/src/analysis/resource.rs	live_history_reads_by_kind	static_definitions	1
 3e	crates/engine/src/analysis/resource.rs	projected_cost_multipliers	static_definitions	1
 3e	crates/engine/src/game/effects/choose_one_of.rs	villainous_extra_instances_for	per-object scan	1

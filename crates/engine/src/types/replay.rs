@@ -107,7 +107,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// the can't-untap lock or the exile clause, came back when the next object turned that face
 /// over. CR 712.8a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
 /// (see `StoredFaceCleanupRules`).
-/// Version 20 asks for the counter a spell's cost puts on a creature (Lethal Sting), and never
+/// Version 20 keeps a player whose loss is due in the game until the resolving spell or
+/// ability is done (CR 704.3, CR 704.4), so they make the rest of its choices (Torment of
+/// Hailfire). Earlier formats removed a player at 0 or less life as soon as a resolution
+/// asked them for a choice; `ReplayPlayer` rejects such a recording at that choice.
+/// Version 21 asks for the counter a spell's cost puts on a creature (Lethal Sting), and never
 /// casts a spell whose required cost it has no payment for (CR 601.2h). Earlier formats skipped
 /// both and finished the cast. It also returns priority, after a miracle reveal is accepted or
 /// refused, to the player the prompt displaced (CR 117.5), and after the miracle cast offer is
@@ -122,7 +126,11 @@ pub const REPLAY_FORMAT_VERSION: u32 = SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VE
 
 /// First format version that pays or refuses every spell cost, and returns priority after a
 /// miracle answer to the player it is owed to.
-pub const SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION: u32 = 20;
+pub const SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION: u32 = 21;
+
+/// First format version in which a player whose loss is due still makes the choices of the
+/// spell or ability that is resolving.
+pub const RESOLUTION_LOSS_TIMING_FORMAT_VERSION: u32 = 20;
 
 /// First format version whose departure clean-up also removes an effect from the stored face
 /// of a permanent that leaves the battlefield.

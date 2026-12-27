@@ -39,9 +39,9 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
     FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    SIMULTANEOUS_FLIP_FORMAT_VERSION, SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
+    SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -59,8 +59,9 @@ use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
-    priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
-    start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
+    priority_window_holder, resolution_waits_on_a_losing_chooser, resolve_all_ready_access,
+    resolve_all_ready_prefix, start_game, start_game_winner_plays_first,
+    start_game_with_starting_player, ResolveAllReadyAccess,
 };
 use super::engine_priority::priority_recipient_after_departure;
 use super::functioning_abilities::game_active_statics;
@@ -553,6 +554,11 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_spell_cost_recording(spells_before, &state, &applied.events, recorded.seq)?;
+            reject_pre_resolution_loss_timing_choice(
+                self.log.format_version,
+                &state,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -620,6 +626,11 @@ impl ReplayPlayer {
                     spells_before,
                     &state,
                     &fast_forward.events,
+                    recorded.seq,
+                )?;
+                reject_pre_resolution_loss_timing_choice(
+                    self.log.format_version,
+                    &state,
                     recorded.seq,
                 )?;
             }
@@ -863,6 +874,30 @@ fn reject_pre_surviving_work_departure(
                 "recording predates replay format version {SIMULTANEOUS_FLIP_FORMAT_VERSION}: a \
                  player left the game at a choice inside another player's draw, and what that \
                  player was still owed was dropped when it was recorded (CR 800.4a)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 704.3 + CR 704.4: a recording made before `RESOLUTION_LOSS_TIMING_FORMAT_VERSION`
+/// removed a player whose loss was due when a resolving spell or ability asked them for a
+/// choice. The current engine waits for that choice, which the recording doesn't hold.
+fn reject_pre_resolution_loss_timing_choice(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < RESOLUTION_LOSS_TIMING_FORMAT_VERSION)
+        && resolution_waits_on_a_losing_chooser(state)
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version \
+                 {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
+                 game when a resolving spell or ability asked them for a choice, and now makes \
+                 that choice first (CR 704.3, CR 704.4)"
             ),
         });
     }
@@ -4684,12 +4719,12 @@ mod tests {
             .expect("a bystander's concession replays");
     }
 
-    /// P0's Traumatic Critique deals lethal damage to P1, and Notion Thief redirects the first
-    /// draw to P1. The engine's #962 safety net removes P1 when Abundance asks during
-    /// resolution. P0 still draws and discards the second card. Older recordings are refused at
-    /// that step.
+    /// P0's Traumatic Critique deals lethal damage to P1, Notion Thief gives P0's draws to P1,
+    /// and Abundance asks P1 about each. P1 is still in the game until the spell has resolved
+    /// (CR 704.4) and answers. Replay formats before 20 removed P1 at the first choice, so an
+    /// older recording is refused at that step.
     #[test]
-    fn older_replay_refuses_a_loss_inside_another_players_draw() {
+    fn older_replay_refuses_a_losing_players_choice_during_a_resolution() {
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         let db = shared_card_db();
         let game = |thief: bool| {
@@ -4733,29 +4768,32 @@ mod tests {
             let mut player = player_from(initial, log);
             player.seek(player.len()).cloned()
         };
-        let before = SIMULTANEOUS_FLIP_FORMAT_VERSION - 1;
+        let before = RESOLUTION_LOSS_TIMING_FORMAT_VERSION - 1;
 
         let stolen = game(true);
-        // P0 discards the card they drew, beside Traumatic Critique.
-        let drew_and_discarded = |state: &GameState| {
-            let player = &state.players[usize::from(p0.0)];
-            let mut graveyard: Vec<_> = player
-                .graveyard
-                .iter()
-                .map(|id| state.objects[id].name.as_str())
-                .collect();
-            graveyard.sort_unstable();
-            assert_eq!(graveyard, ["Forest", "Traumatic Critique"]);
-            assert_eq!((player.library.len(), player.hand.len()), (2, 0));
+        // P1 at 0 life is still in the game and is asked about the draw.
+        let asks_p1 = |state: &GameState| {
+            assert_eq!(state.waiting_for.acting_player(), Some(p1));
+            assert_eq!(state.players[1].life, 0);
+            assert!(!state.players[1].is_eliminated);
+            assert!(state.resolving_stack_entry.is_some());
         };
-        let after =
+        let mut live =
             replay(&stolen, REPLAY_FORMAT_VERSION, None).expect("a current recording replays");
-        assert!(after.players[1].is_eliminated && after.game_end.is_none());
-        drew_and_discarded(&after);
+        asks_p1(&live);
+        // Once P1 has declined Abundance for both draws, the spell is done and P1 loses.
+        for _ in 0..2 {
+            asks_p1(&live);
+            apply(&mut live, p1, GameAction::ChooseReplacement { index: 1 })
+                .expect("P1 declines Abundance");
+        }
+        assert!(live.players[1].is_eliminated && live.game_end.is_none());
+        assert!(live.resolving_stack_entry.is_none());
+        assert_eq!(live.players[0].library.len(), 3, "P0's draws went to P1");
         let error = replay(&stolen, before, None).expect_err("an older recording is refused");
         assert!(
             matches!(&error, ReplayError::Desync { index: 0, message }
-                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+                if message.contains(&format!("version {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}"))),
             "{error:?}"
         );
 
@@ -4818,12 +4856,11 @@ mod tests {
             player_from(&asking, log).seek(1).cloned()
         };
         let after = batch(REPLAY_FORMAT_VERSION).expect("a current batch replays");
-        assert!(after.players[1].is_eliminated && after.game_end.is_none());
-        drew_and_discarded(&after);
+        asks_p1(&after);
         let error = batch(before).expect_err("an older batch is refused");
         assert!(
             matches!(&error, ReplayError::Desync { index: 0, message }
-                if message.contains(&format!("version {SIMULTANEOUS_FLIP_FORMAT_VERSION}"))),
+                if message.contains(&format!("version {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}"))),
             "{error:?}"
         );
 
@@ -7298,7 +7335,7 @@ mod tests {
     fn assert_refused(result: Result<GameState, ReplayError>, step: u32) {
         assert!(
             matches!(&result, Err(ReplayError::Desync { index, message })
-                if *index == step && message.contains("replay format version 20")),
+                if *index == step && message.contains("replay format version 21")),
             "{result:?}"
         );
     }
@@ -7306,7 +7343,7 @@ mod tests {
     /// CR 601.2g + CR 601.2h: an older recording is refused at the step that asks which
     /// creature gets Lethal Sting's counter.
     #[test]
-    fn a_format_19_counter_cost_is_refused_where_it_is_asked() {
+    fn a_format_20_counter_cost_is_refused_where_it_is_asked() {
         let (start, sting, victim) = holding_spell("Lethal Sting", LETHAL_STING, 2);
         let own = *start
             .battlefield
@@ -7322,35 +7359,35 @@ mod tests {
                 (p0, GameAction::SelectCards { cards: vec![own] }),
             ],
         );
-        assert_refused(replay_at(&start, &log, 19), 1);
-        assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
+        assert_refused(replay_at(&start, &log, 20), 1);
+        assert_eq!(replay_at(&start, &log, 21).expect("replays"), live);
     }
 
     /// CR 118.3 + CR 601.2h: with no creature for the counter the older engine cast Lethal
     /// Sting at P1's only creature anyway and recorded the pass that followed.
     #[test]
-    fn a_format_19_counter_cost_nothing_can_pay_is_refused() {
+    fn a_format_20_counter_cost_nothing_can_pay_is_refused() {
         let (start, sting, _) = holding_spell("Lethal Sting", LETHAL_STING, 0);
         let p0 = PlayerId(0);
         let mut log = ReplayLog::new(two_player_header(start.rng_seed));
         log.push_action(p0, cast_of(&start, sting));
         log.push_action(p0, GameAction::PassPriority);
-        assert_refused(replay_at(&start, &log, 19), 0);
+        assert_refused(replay_at(&start, &log, 20), 0);
     }
 
     /// CR 601.2h: Burn at the Stake's cost has no payment, so it can no longer be cast.
     #[test]
-    fn a_format_19_cast_of_a_cost_without_payment_is_refused() {
+    fn a_format_20_cast_of_a_cost_without_payment_is_refused() {
         let (start, burn, victim) = holding_spell("Burn at the Stake", BURN_AT_THE_STAKE, 1);
         let p0 = PlayerId(0);
         let mut log = ReplayLog::new(two_player_header(start.rng_seed));
         log.push_action(p0, cast_of(&start, burn));
         log.push_action(p0, target(victim));
-        assert_refused(replay_at(&start, &log, 19), 0);
+        assert_refused(replay_at(&start, &log, 20), 0);
     }
 
     #[test]
-    fn a_format_19_cast_without_a_changed_cost_replays() {
+    fn a_format_20_cast_without_a_changed_cost_replays() {
         let (start, shock, victim) = holding_spell("Shock", SHOCK, 1);
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         let (live, log) = record_steps(
@@ -7363,7 +7400,7 @@ mod tests {
             ],
         );
         assert_eq!(live.objects[&victim].zone, Zone::Graveyard, "reach");
-        assert_eq!(replay_at(&start, &log, 19).expect("replays"), live);
+        assert_eq!(replay_at(&start, &log, 20).expect("replays"), live);
     }
 
     /// P0 casts `cantrip`, and the miracle reveal prompt of `drawer`'s Thunderous Wrath is
@@ -7440,7 +7477,7 @@ mod tests {
     /// CR 117.5 + CR 117.3b + CR 702.94a: P1 answers a miracle prompt on P0's turn. An older
     /// recording gave P1 priority, so it is refused at each of the three answers.
     #[test]
-    fn a_format_19_miracle_answer_that_moves_priority_is_refused() {
+    fn a_format_20_miracle_answer_that_moves_priority_is_refused() {
         let reveal = at_miracle_reveal("Vision Skeins", VISION_SKEINS, PlayerId(1));
         let offer = at_miracle_cast_offer();
         for (start, answer) in [
@@ -7449,14 +7486,14 @@ mod tests {
             (&offer, REFUSE),
         ] {
             let (live, log) = record_steps(start, &[(PlayerId(1), answer)]);
-            assert_refused(replay_at(start, &log, 19), 0);
-            assert_eq!(replay_at(start, &log, 20).expect("replays"), live);
+            assert_refused(replay_at(start, &log, 20), 0);
+            assert_eq!(replay_at(start, &log, 21).expect("replays"), live);
         }
     }
 
     /// The answerer is the player who would have had priority anyway, or the offer is taken.
     #[test]
-    fn a_format_19_miracle_answer_that_keeps_priority_replays() {
+    fn a_format_20_miracle_answer_that_keeps_priority_replays() {
         let own_draw = at_miracle_reveal("Reach Through Mists", REACH_THROUGH_MISTS, PlayerId(0));
         let offer = at_miracle_cast_offer();
         for (start, actor, answer) in [
@@ -7465,7 +7502,7 @@ mod tests {
             (&offer, PlayerId(1), miracle_cast(&offer)),
         ] {
             let (live, log) = record_steps(start, &[(actor, answer)]);
-            assert_eq!(replay_at(start, &log, 19).expect("replays"), live);
+            assert_eq!(replay_at(start, &log, 20).expect("replays"), live);
         }
     }
 }

@@ -132,6 +132,9 @@ kept:inspects	crates/engine/src/game/effects/deal_damage.rs	forecast_damage_deli
 kept:inspects	crates/engine/src/game/effects/player_counter.rs	preview_player_counter_addition	ReplacementResult::Execute	3
 kept:inspects	crates/engine/src/game/triggers.rs	own_triggers_on_entry	ReplacementResult::Execute	2
 kept:inspects	crates/engine/src/game/turns.rs	projected_replaced_step	ReplacementResult::Execute	1
+kept:inspects	crates/phase-ai/src/combat_ai.rs	combat_damage_recipient	ReplacementResult::Execute	2
+kept:inspects	crates/phase-ai/src/combat_ai.rs	damage_after_effects	ReplacementResult::Execute	2
+kept:inspects	crates/phase-ai/src/combat_ai.rs	zone_after_death	ReplacementResult::Execute	2
 # kept:route
 kept:route	crates/engine/src/game/replacement.rs	apply_umbra_armor_replacement	ReplacementResult::Execute	1
 kept:route	crates/engine/src/game/replacement.rs	entry_branch	ReplacementResult::Execute	1

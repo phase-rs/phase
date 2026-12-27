@@ -133,6 +133,7 @@ kept:builds	crates/engine/src/game/ability_utils.rs	park_announcing_receipt	fn	1
 kept:builds	crates/engine/src/game/effects/choose_from_zone.rs	park	fn	1
 kept:builds	crates/engine/src/game/effects/copy_choice.rs	park_copy_answers	fn	1
 kept:builds	crates/engine/src/game/effects/deal_damage.rs	park_waiting	fn	1
+kept:builds	crates/engine/src/game/effects/dig.rs	pause_bottom_order	fn	1
 kept:builds	crates/engine/src/game/replacement.rs	hold_damage_rider	fn	1
 kept:builds	crates/engine/src/game/replacement.rs	hold_unpreventable_counter_removal	fn	1
 kept:builds	crates/engine/src/game/triggers.rs	hold_paused_instruction_discards	fn	1

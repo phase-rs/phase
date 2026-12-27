@@ -1983,7 +1983,9 @@ pub(crate) enum UtilityImperativeAst {
         object_pronoun_ref: Option<TargetFilter>,
     },
     Regenerate {
-        text: String,
+        target: TargetFilter,
+        /// CR 115.10a: `All` for the untargeted "each/all ..." population.
+        scope: EffectScope,
     },
     Copy {
         target: TargetFilter,
@@ -2010,9 +2012,7 @@ pub(crate) enum UtilityImperativeAst {
     /// rather than a parameterization of it because CR 701.27a and CR 710 are
     /// different game actions with different copiable-value semantics
     /// (CR 710.1c holds color and mana cost fixed).
-    FlipPermanent {
-        target: TargetFilter,
-    },
+    FlipPermanent { target: TargetFilter },
     Attach {
         attachment: TargetFilter,
         target: TargetFilter,
@@ -2054,9 +2054,7 @@ pub(crate) enum UtilityImperativeAst {
         target: TargetFilter,
     },
     /// CR 613.4d: Switch power and toughness.
-    SwitchPT {
-        target: TargetFilter,
-    },
+    SwitchPT { target: TargetFilter },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -4316,6 +4314,7 @@ mod duration_distribution_tests_7923 {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration,
+            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
         }
     }
 
