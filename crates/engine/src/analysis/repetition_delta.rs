@@ -7027,6 +7027,7 @@ impl AdvanceOperands for GameEvent {
             }
             Self::PermanentTapped {
                 object_id,
+                player: _,
                 caused_by,
                 incarnation,
             } => {
