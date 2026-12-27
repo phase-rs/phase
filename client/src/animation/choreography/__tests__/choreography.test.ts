@@ -1663,7 +1663,7 @@ describe("commit-owned spell landing", () => {
     expect(spawnCastArc.mock.calls[0][3].from).toMatchObject({ x: 165, y: 286 });
   });
 
-  it.each(["face down", "back face", "group summary", "group representative"] as const)(
+  it.each(["face down", "back face"] as const)(
     "lands a pile arrival without borrowing art (%s)", (variant) => {
       const prefs = usePreferencesStore.getState();
       usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
@@ -1691,16 +1691,11 @@ describe("commit-owned spell landing", () => {
       });
       const surface = releasedElement();
       surface.getBoundingClientRect = () => new DOMRect(330, 180, 80, 112);
-      const summary = variant === "group summary";
-      const representative = variant === "group representative";
-      if (summary) surface.dataset.creaturePileLauncher = "";
-      else surface.dataset.permanentCard = String(representative ? Y : X);
-      if (summary || representative) surface.dataset.groupedIds = `${X} ${Y}`;
+      surface.dataset.permanentCard = String(X);
       useGameStore.getState().commitEngineSnapshot({
         state: post, seq: 5, legalResult: buildLegalActionsResult(),
       }, { presentedEvents: [event] });
-      if (summary || representative) vi.advanceTimersByTime(160);
-      else takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+      takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
       expect(spawnCastArc).toHaveBeenCalledTimes(1);
       const [startFace, , , board] = spawnCastArc.mock.calls[0];
       if (variant === "face down") {
@@ -1774,8 +1769,8 @@ describe("commit-owned spell landing", () => {
     expect(calls).toContain("reveal");
   });
 
-  it.each([[1, false], [2, false], [1, true], [2, true]] as const)(
-    "launches grouped returns in slot order after the fallback wait (pace: %s, individually mounted middle tile: %s)", (pace, mixed) => {
+  it.each([["group", 1, false], ["summary", 2, false], ["summary", 1, true]] as const)(
+    "shows a tileless pile arrival in a %s without flight, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const ids = [40, 41, 42];
@@ -1784,16 +1779,13 @@ describe("commit-owned spell landing", () => {
     seed(pre, post);
     const pile = releasedElement();
     pile.dataset.exilePile = "0";
-    const group = releasedElement();
-    group.dataset.creaturePileLauncher = "";
-    group.dataset.groupedIds = (mixed ? [40, 42] : ids).join(" ");
     const events = ids.map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
       object_id, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
     } }));
     const [{ effects: stepEffects }] = normalizeEvents(events, positionsFor(pre, post));
     const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
     for (const effect of stepEffects) presentEffect(effect, {
-      stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion: false,
+      stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion,
       classic: { ...recordingClassic([]), spawnCastArc },
       cardVfx: createCardVfxPresenter(() => null),
     });
@@ -1802,17 +1794,22 @@ describe("commit-owned spell landing", () => {
     useGameStore.getState().commitEngineSnapshot({
       state: post, seq: 5, legalResult: buildLegalActionsResult(),
     }, { presentedEvents: events });
-    if (mixed) {
+    const group = releasedElement();
+    if (kind === "summary") group.dataset.creaturePileLauncher = "";
+    else group.dataset.permanentCard = "43";
+    group.dataset.groupedIds = "43 41";
+    for (const id of [40, 42]) {
       const tile = releasedElement();
-      tile.dataset.permanentCard = "41";
-      takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, tile);
+      tile.dataset.permanentCard = String(id);
+      takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, tile);
+      if (reduceMotion) expect(tile.querySelector("[data-arrival-flash]")).not.toBeNull();
     }
-    vi.advanceTimersByTime(159);
-    expect(spawnCastArc).toHaveBeenCalledTimes(mixed ? 1 : 0);
-    vi.advanceTimersByTime(1);
-    const launches = spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing!.leaveAtMs]);
-    expect(launches.sort((a, b) => a[1] - b[1]))
-      .toEqual(ids.map((id, index) => [id, committedAt + 160 + index * FLIGHT_STAGGER_MS * pace]));
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(41)).toBe(false);
+    vi.advanceTimersByTime(160);
+    expect(group.querySelector("[data-arrival-flash]")).toBeNull();
+    expect(spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing?.leaveAtMs]))
+      .toEqual(reduceMotion ? [] : [[40, committedAt], [42, committedAt + 2 * FLIGHT_STAGGER_MS * pace]]);
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(41)).toBe(false);
   });
 
   it("shares the twelve-flight budget and stagger across returns split by CounterAdded", () => {
@@ -1858,8 +1855,8 @@ describe("commit-owned spell landing", () => {
       takeCardLanding(id, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     }
     const launches = spawnCastArc.mock.calls.map(([, , , board]) => board.timing?.leaveAtMs);
-    expect(launches[0]).toBe(committedAt + 160);
-    expect(launches[1]).toBeGreaterThan(committedAt + 160);
+    expect(launches[0]).toBe(committedAt);
+    expect(launches[1]).toBeGreaterThan(committedAt);
   });
 
   it("shares twelve board flights across all three piles and keeps the ordinary overflow route cap", () => {

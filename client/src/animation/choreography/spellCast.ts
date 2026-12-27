@@ -1,6 +1,5 @@
 import {
-  battlefieldSummary, boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen,
-  opponentHandRow, permanentSurface, sourceElement,
+  boardFlightEndpoint, handLandingLayer, handReturnAwaitingDrawer, onScreen, opponentHandRow, sourceElement,
   viewportCardPose, type CardPose,
 } from "../../components/animation/cardVfx/cardAnchors.ts";
 import { boardFlightMode } from "../../components/animation/cardVfx/cardFlightSpecs.ts";
@@ -111,9 +110,7 @@ export const presentBoardFlight = (
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
-  const launch = (
-    aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"], timing = context.boardTiming,
-  ): boolean => {
+  const launch = (aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"]): boolean => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
       return false;
@@ -124,7 +121,7 @@ export const presentBoardFlight = (
       objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
       flight: spec,
       artAim,
-      timing,
+      timing: pileArrival ? { leaveAtMs: performance.now() + spec.delayMs } : context.boardTiming,
       launchPlacement: placementAtLaunch,
       ...(waitForAim && { waitForAim }),
       accepts,
@@ -140,8 +137,7 @@ export const presentBoardFlight = (
     return !declined;
   };
   if (mode === "resolve-permanent" && effect.event.type === "ZoneChanged") {
-    const fallbackSurface = pileArrival ? () => permanentSurface(objectId) ?? battlefieldSummary(objectId) : undefined;
-    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, staggerStartMs) => {
+    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
@@ -161,14 +157,12 @@ export const presentBoardFlight = (
         }
         const sameFace = !startFace || (startFace.faceIndex === 0 && !startFace.faceDownMarker
           && startFace.cardName === endFace?.cardName && startFace.oracleId === endFace?.oracleId);
-        const usesFallback = pileArrival && surface.dataset.permanentCard !== String(objectId);
-        const sharedSurface = pileArrival && (usesFallback || surface.hasAttribute("data-grouped-ids"));
+        const sharedSurface = pileArrival && surface.hasAttribute("data-grouped-ids");
         const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
-        const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), staggerStartMs + spec.delayMs) } : context.boardTiming;
-        launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim, timing);
+        launch(() => viewportCardPose(surface), artAim);
       }
-    }, releaseVeil, fallbackSurface, pileArrival?.size);
+    }, releaseVeil);
     if (!registered) releaseVeil?.();
     // The arrival flight starts only when the commit hands the surface over (or
     // drops at the 160 ms landing timeout): no flight is shown yet, so the

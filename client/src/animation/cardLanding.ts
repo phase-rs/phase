@@ -9,13 +9,11 @@ interface Landing {
   generation: number;
   seq: number;
   arrived: boolean;
-  staggerStartMs?: number;
   cancel: () => void;
-  arrive: (surface: HTMLElement, staggerStartMs: number) => void;
+  arrive: (surface: HTMLElement) => void;
   onDropped?: () => void;
 }
 const landings = new Map<ObjectId, Landing>();
-const LANDING_FALLBACK_MS = 160;
 
 /** Only the event's engine-stamped entry authorizes a landing. The renderer
  *  must not infer it from the final object or from a reused id. This is a
@@ -24,9 +22,7 @@ const LANDING_FALLBACK_MS = 160;
  *  cancelled before any surface claims it. */
 export function rememberCardLanding(
   id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
-  arrive: Landing["arrive"], onDropped?: () => void,
-  fallbackSurface?: () => HTMLElement | null,
-  batchSize = 1,
+  arrive: (surface: HTMLElement) => void, onDropped?: () => void,
 ): boolean {
   const prior = landings.get(id);
   if (prior && (prior.generation > generation || (prior.generation === generation && prior.seq > seq))) return false;
@@ -45,14 +41,8 @@ export function rememberCardLanding(
   const unsubscribe = useGameStore.subscribe((game) => {
     if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
-      // Own tiles and group fallbacks share the same launch window.
-      landing.staggerStartMs = performance.now() + (batchSize > 1 ? LANDING_FALLBACK_MS : 0);
       // A grouped or offscreen seat may never mount this object.
-      timeout = setTimeout(() => {
-        const surface = fallbackSurface?.();
-        if (!surface) return cancel();
-        takeCardLanding(id, landing.incarnation, generation, seq, surface);
-      }, LANDING_FALLBACK_MS);
+      timeout = setTimeout(cancel, 160);
     }
   });
   landings.set(id, landing);
@@ -63,9 +53,9 @@ export function takeCardLanding(
   id: ObjectId, incarnation: number, generation: number, committedSeq: number, surface: HTMLElement,
 ): void {
   const landing = landings.get(id);
-  if (!landing || landing.arrived || landing.generation !== generation || landing.seq !== committedSeq || landing.incarnation !== incarnation) return;
+  if (!landing || landing.generation !== generation || landing.seq !== committedSeq || landing.incarnation !== incarnation) return;
   landing.arrived = true;
-  try { landing.arrive(surface, landing.staggerStartMs ?? performance.now()); }
+  try { landing.arrive(surface); }
   finally { landing.cancel(); }
 }
 
