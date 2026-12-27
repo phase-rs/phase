@@ -16517,6 +16517,9 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
 
     /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` recipients are every
     /// player of the triggering event batch, for both player-damage effects.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
     #[test]
     fn damage_to_triggering_players_hits_every_player_of_the_event_batch() {
         let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {

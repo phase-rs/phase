@@ -53385,6 +53385,54 @@ turn, and you may spend mana as though it were mana of any color to cast those s
         .sub_ability
         .as_deref()
         .is_some_and(grants_the_exiled_cards));
+
+    // No printed card has this delayed, two-card form; Breeches, Brazen Plunderer
+    // is the nearest. A delayed head introduces "those opponents" too.
+    let delayed = parse_oracle_text(
+        "Whenever one or more Pirates you control deal damage to your opponents this turn, \
+exile the top two cards of each of those opponents' libraries.",
+        "Delayed",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    let [spell] = delayed.abilities.as_slice() else {
+        panic!("expected one spell ability, got {:?}", delayed.abilities);
+    };
+    let Effect::CreateDelayedTrigger { effect: body, .. } = spell.effect.as_ref() else {
+        panic!("expected a delayed trigger, got {spell:?}");
+    };
+    assert!(
+        matches!(
+            body.effect.as_ref(),
+            Effect::ExileTop {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 2 },
+                ..
+            }
+        ),
+        "{body:?}"
+    );
+    assert_eq!(body.player_scope, Some(PlayerFilter::TriggeringPlayer));
+}
+
+/// CR 603.2c: the mode and the recipient each gate the plural antecedent. No
+/// printed head has these two shapes; Breeches, Brazen Plunderer is the nearest.
+#[test]
+fn plural_opponent_antecedent_needs_the_batched_mode_and_an_opponent_recipient() {
+    let (_, head) = parse_trigger_condition(
+        "whenever one or more pirates you control deal damage to your opponents",
+        &mut ParseContext::default(),
+    );
+    assert!(plural_opponent_antecedent_for_condition(&head).is_some());
+
+    let mut other_mode = head.clone();
+    other_mode.mode = TriggerMode::DamageDone;
+    assert!(plural_opponent_antecedent_for_condition(&other_mode).is_none());
+
+    let mut any_player = head;
+    any_player.valid_target = Some(TargetFilter::Player);
+    assert!(plural_opponent_antecedent_for_condition(&any_player).is_none());
 }
 
 #[test]

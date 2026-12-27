@@ -20672,6 +20672,9 @@ mod tests {
     /// of the triggering event batch. `EventContextPlayerCount` reads the same batch,
     /// and still reads it when no representative event is bound, where
     /// `TriggeringPlayer` names nobody.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Malcolm, Keen-Eyed Navigator is the nearest.
     #[test]
     fn triggering_player_counts_cover_every_player_of_the_event_batch() {
         let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {

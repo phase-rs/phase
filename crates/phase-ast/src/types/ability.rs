@@ -17568,7 +17568,9 @@ pub enum PlayerFilter {
     /// whose subject is a player (e.g. Firemane Commando's "another player ... they
     /// draw a card"). A "one or more" trigger's event batch
     /// (`state.current_trigger_events`) may name several ("each of those opponents",
-    /// Breeches, Brazen Plunderer).
+    /// Breeches, Brazen Plunderer). As a player scope, recipient or count it names
+    /// all of them; `TriggerCondition::DuringPlayersTurn` ("that player's turn")
+    /// reads the representative event only.
     TriggeringPlayer,
     /// CR 109.4 + CR 608.2h + CR 608.2k: the controller of the object the
     /// trigger event carries — "that creature's controller" after "whenever a

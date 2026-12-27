@@ -5956,8 +5956,10 @@ pub(crate) fn resolve_tracked_set_sentinel(
 #[cfg(test)]
 mod tests {
 
-    /// CR 603.2c + CR 115.7d: a bound stack entry answers "those players" from its
-    /// own event batch, not from the resolving trigger's.
+    /// CR 603.2c: a bound stack entry answers "those players" from its own event
+    /// batch, not from the resolving trigger's. An entry is bound while an effect
+    /// chooses new targets for it (CR 115.7d). No printed card reaches this with
+    /// several players; Breeches, Brazen Plunderer is the nearest.
     #[test]
     fn triggering_player_scope_reads_the_bound_stack_entrys_batch() {
         let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {

@@ -540,6 +540,9 @@ mod tests {
 
     /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` names every player of
     /// the triggering event batch.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
     #[test]
     fn triggering_player_filter_names_every_player_of_the_event_batch() {
         let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {

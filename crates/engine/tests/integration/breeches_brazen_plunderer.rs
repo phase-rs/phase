@@ -13,7 +13,9 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
-use engine::types::ability::{CastingPermission, ManaSpendPermission, TargetRef};
+use engine::types::ability::{
+    AbilityTag, CastingPermission, Duration, ManaSpendPermission, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -142,6 +144,7 @@ fn exiled_with_grant(runner: &GameRunner, id: ObjectId) -> bool {
             object.casting_permissions.as_slice(),
             [CastingPermission::PlayFromExile {
                 granted_to: P0,
+                duration: Duration::UntilEndOfTurn,
                 mana_spend_permission: Some(ManaSpendPermission::AnyColor),
                 ..
             }]
@@ -489,6 +492,87 @@ fn noncombat_damage_names_every_damaged_opponent() {
     assert_eq!(exiled(&runner), [tops[1], tops[2]]);
 }
 
+/// CR 109.2: "Pirates you control" means permanents. Magmakin Artillerist's cycling
+/// trigger deals its damage from the graveyard, so no Pirate you control dealt it.
+#[test]
+fn a_cycled_pirate_card_does_not_trigger_breeches() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut table = Table::new(3);
+    for player in [P1, P2] {
+        table.top(player);
+    }
+    table.mountains(P0, 2);
+    let artillerist = table
+        .scenario
+        .add_real_card(P0, "Magmakin Artillerist", Zone::Hand, db);
+    let breeches = table.breeches;
+    let mut runner = table.scenario.build();
+
+    let ability_index = runner.state().objects[&artillerist]
+        .abilities
+        .iter()
+        .position(|ability| ability.ability_tag == Some(AbilityTag::Cycling))
+        .expect("synthesized cycling ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: artillerist,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cycle");
+    drive(&mut runner, |r| {
+        r.state().stack.is_empty() || !triggers_of(r, breeches).is_empty()
+    });
+
+    assert_eq!(zone(&runner, artillerist), Zone::Graveyard);
+    assert_eq!([P0, P1, P2].map(|p| runner.life(p)), [20, 19, 19]);
+    assert!(triggers_of(&runner, breeches).is_empty());
+    assert!(exiled(&runner).is_empty());
+}
+
+/// Fanatical Firebrand is sacrificed to pay for its damage. It was a Pirate you
+/// control as it left, so damaging an opponent counts and damaging you does not.
+#[test]
+fn a_sacrificed_pirate_names_only_a_damaged_opponent() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    for (victim, triggers) in [(P1, true), (P0, false)] {
+        let mut table = Table::new(3);
+        let tops = [P0, P1, P2].map(|player| table.top(player));
+        let firebrand =
+            table
+                .scenario
+                .add_real_card(P0, "Fanatical Firebrand", Zone::Battlefield, db);
+        let breeches = table.breeches;
+        let mut runner = table.scenario.build();
+
+        activate(&mut runner, firebrand);
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(victim)),
+                })
+                .expect("target a player");
+        }
+        drive(&mut runner, |r| {
+            r.state().stack.is_empty() || !triggers_of(r, breeches).is_empty()
+        });
+
+        assert_eq!(zone(&runner, firebrand), Zone::Graveyard);
+        assert_eq!(runner.life(victim), 19, "the damage was dealt");
+        assert_eq!(triggers_of(&runner, breeches).len(), usize::from(triggers));
+        if triggers {
+            resolve_trigger(&mut runner);
+            assert!(exiled_with_grant(&runner, tops[1]));
+            assert_eq!(exiled(&runner), [tops[1]]);
+        } else {
+            assert!(exiled(&runner).is_empty());
+        }
+    }
+}
+
 /// CR 707.10: a copy of the trigger names the same opponents as the original.
 #[test]
 fn a_copied_trigger_names_the_same_opponents() {
@@ -673,7 +757,14 @@ fn an_unplayed_card_stays_exiled_without_its_permission() {
     assert!(exiled_with_grant(&runner, bolt));
     assert!(can_cast_object_now(runner.state(), P0, bolt));
 
-    drive(&mut runner, |r| r.state().active_player == P1);
+    // The first future turn is an opponent's: the permission is already gone there.
+    drive(&mut runner, |r| {
+        r.state().active_player == P1 && has_priority(r, P0)
+    });
+    assert_eq!(untapped(&runner, &mountains), 1);
+    assert!(granted(&runner).is_empty());
+    assert_cast_refused(&mut runner, P0, bolt, NO_PERMISSION);
+
     drive(&mut runner, |r| settled_in(r, Phase::PreCombatMain, P0));
     assert_eq!(untapped(&runner, &mountains), 1);
     assert_eq!(zone(&runner, bolt), Zone::Exile);
@@ -886,7 +977,12 @@ fn an_exiled_spell_can_be_cast_for_its_alternative_cost() {
         assert_eq!(untapped(&runner, &mountains), count);
         assert_eq!(can_cast_object_now(runner.state(), P0, fireblast), castable);
         if castable {
-            cast_fireblast_for_mountains(&mut runner, fireblast, &mountains);
+            runner
+                .cast(fireblast)
+                .target_player(P2)
+                .accept_optional()
+                .sacrifice_with(&mountains)
+                .resolve();
             assert_eq!(zone(&runner, fireblast), Zone::Graveyard);
             assert_eq!(runner.life(P2), 16);
             for &mountain in &mountains {
@@ -894,34 +990,6 @@ fn an_exiled_spell_can_be_cast_for_its_alternative_cost() {
             }
         }
     }
-}
-
-fn cast_fireblast_for_mountains(
-    runner: &mut GameRunner,
-    fireblast: ObjectId,
-    mountains: &[ObjectId],
-) {
-    let action = cast_action(runner, fireblast);
-    runner.act(action).expect("announce Fireblast");
-    let mut offered = false;
-    while !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-        let action = match &runner.state().waiting_for {
-            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
-                target: Some(TargetRef::Player(P2)),
-            },
-            WaitingFor::OptionalCostChoice { .. } => {
-                offered = true;
-                GameAction::DecideOptionalCost { index: 0 }
-            }
-            WaitingFor::PayCost { .. } => GameAction::SelectCards {
-                cards: mountains.to_vec(),
-            },
-            other => panic!("unexpected prompt: {other:?}"),
-        };
-        runner.act(action).expect("cast step");
-    }
-    assert!(offered, "the alternative cost is a choice");
-    drive(runner, |r| r.state().stack.is_empty());
 }
 
 fn activate(runner: &mut GameRunner, source: ObjectId) {
