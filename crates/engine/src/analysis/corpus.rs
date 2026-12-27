@@ -504,7 +504,43 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             ],
             family: ResourceFamily::Landfall,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_scute_coralhelm),
+            spec: offer(18, drive_scute_coralhelm),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, a library of Forests, Islands and Grizzly Bears",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: offer(5, drive_scute_coralhelm_mixed_library),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, stopped at three lands",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: refused(
+                Cover(ResourceRecurrence(None)),
+                drive_scute_coralhelm_three_lands,
+            ),
+        },
+        ComboRow {
+            name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, from two lands",
+            cards: &[
+                "Scute Swarm",
+                "Retreat to Coralhelm",
+                "Wight of the Reliquary",
+            ],
+            family: ResourceFamily::Landfall,
+            win_kind: WinKind::Advantage,
+            spec: offer(18, drive_scute_coralhelm_two_lands),
         },
         ComboRow {
             name: "Scute Swarm + Retreat to Coralhelm + Wight of the Reliquary, the top revealed by Courser of Kruphix",
@@ -999,10 +1035,15 @@ pub(crate) fn family_matches_axis(
                 | ResourceAxis::DamageDealt(_)
                 | ResourceAxis::Life(_)
         ),
-        F::Landfall => matches!(
-            axis,
-            ResourceAxis::LandfallTriggers | ResourceAxis::EtbTriggers | ResourceAxis::Mana(_)
-        ),
+        // CR 701.23a: a landfall loop that searches for its lands searches its controller's
+        // library, so the proposer's falling library is the landfall family's axis too.
+        F::Landfall => match axis {
+            ResourceAxis::LandfallTriggers | ResourceAxis::EtbTriggers | ResourceAxis::Mana(_) => {
+                true
+            }
+            ResourceAxis::LibraryDelta(seat) => *seat == proposer,
+            _ => false,
+        },
         // CR 121.1: a draw moves the top card of its drawer's library, so the proposer's falling
         // library is the draw family's axis too.
         F::Draw => match axis {
@@ -4993,6 +5034,39 @@ fn drive_scute_coralhelm(db: &CardDatabase) -> Option<Driven> {
     scute_coralhelm_board(db, &[])?.played()
 }
 
+/// [`drive_scute_coralhelm`] over a library of 7 Forests, 7 Islands and 6 Grizzly Bears: the
+/// Wight's "a land card" admits the Islands, but each repetition's recorded pick is a Forest.
+fn drive_scute_coralhelm_mixed_library(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board_over(
+        db,
+        &[],
+        &[("Forest", 7), ("Island", 7), ("Grizzly Bears", 6)],
+        6,
+    )?
+    .played()
+}
+
+/// CR 732.2a: from one Forest, Scute Swarm's "If you control six or more lands, create a token
+/// that's a copy of this creature instead" counts each found Forest toward six, so the read of the
+/// found card stays live while the count rises.
+fn drive_scute_coralhelm_three_lands(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_three_lands_board(db)?.played()
+}
+
+/// [`scute_coralhelm_board_over`] from one Forest, stopped at P0's first priority with three
+/// lands.
+pub(crate) fn scute_coralhelm_three_lands_board(db: &CardDatabase) -> Option<Board> {
+    let mut board = scute_coralhelm_board_over(db, &[], &[("Forest", 20)], 1)?;
+    board.stop = 17;
+    Some(board)
+}
+
+/// CR 732.2a: from two Forests the switch to copies at six lands is a predictable result of the
+/// repetitions, not a conditional action.
+fn drive_scute_coralhelm_two_lands(db: &CardDatabase) -> Option<Driven> {
+    scute_coralhelm_board_over(db, &[], &[("Forest", 20)], 2)?.played()
+}
+
 /// [`drive_scute_coralhelm`] with Courser of Kruphix's "Play with the top card of your library
 /// revealed." on P0's side: the searched library's top is shown to every seat (CR 401.5).
 fn drive_scute_coralhelm_courser(db: &CardDatabase) -> Option<Driven> {
@@ -5039,9 +5113,22 @@ pub(crate) fn scute_coralhelm_board(
     db: &CardDatabase,
     extra: &[(&str, PlayerId)],
 ) -> Option<Board> {
+    scute_coralhelm_board_over(db, extra, &[("Forest", 20)], 6)
+}
+
+/// [`scute_coralhelm_board`] over P0's `library`, each card that many times, with `lands` Forests
+/// on P0's battlefield.
+pub(crate) fn scute_coralhelm_board_over(
+    db: &CardDatabase,
+    extra: &[(&str, PlayerId)],
+    library: &[(&str, usize)],
+    lands: usize,
+) -> Option<Board> {
     let mut sc = GameScenario::new();
     sc.at_phase(Phase::PreCombatMain);
-    put_n(&mut sc, db, P0, "Forest", Zone::Library, 20)?;
+    for (card, count) in library {
+        put_n(&mut sc, db, P0, card, Zone::Library, *count)?;
+    }
     put_n(&mut sc, db, P1, "Island", Zone::Library, 30)?;
     for card in [
         "Scute Swarm",
@@ -5054,7 +5141,7 @@ pub(crate) fn scute_coralhelm_board(
     for (card, seat) in extra {
         put(&mut sc, db, *seat, card, Zone::Battlefield)?;
     }
-    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, 6)?;
+    put_n(&mut sc, db, P0, "Forest", Zone::Battlefield, lands)?;
     Some(Board {
         runner: finish(sc),
         stop: 40,
@@ -6238,4 +6325,71 @@ fn drake_earthcraft_play(s: &GameState, pick: IslandPick) -> Option<GameAction> 
         return cast(s, Zone::Hand, "Shrieking Drake");
     }
     tap_for_mana(s, "Island")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::period_confirm::confirm_for_tests;
+
+    /// CR 701.23a: the landfall family's falling library is the proposer's, not an opponent's.
+    #[test]
+    fn the_landfall_family_admits_the_proposers_library_only() {
+        let landfall = ResourceFamily::Landfall;
+        assert!(family_matches_axis(
+            landfall,
+            &ResourceAxis::LibraryDelta(P0),
+            P0
+        ));
+        assert!(!family_matches_axis(
+            landfall,
+            &ResourceAxis::LibraryDelta(P1),
+            P0
+        ));
+    }
+
+    /// CR 723.5 + CR 732.2a: once P1's Opposition Agent ("You control your opponents while
+    /// they're searching their libraries.") controls P0's searches, a replay of the Scute Swarm,
+    /// Retreat to Coralhelm and Wight of the Reliquary period reads a search P0 does not make
+    /// alone, and refuses on the hidden cards it would read.
+    #[test]
+    fn a_controlled_search_in_a_period_is_refused_on_the_hidden_card() {
+        let db = crate::test_support::shared_card_db();
+        let board =
+            scute_coralhelm_three_lands_board(db).expect("the corpus cards are in the fixture");
+        let (reading, mut state) = board.played_to();
+        assert!(
+            matches!(reading, Some(Driven::Refused(OfferRefusal::Cover(_)))),
+            "reach guard: the period replays to its cover: {reading:?}"
+        );
+        let covered: Vec<_> = confirm_for_tests(&state)
+            .into_iter()
+            .filter(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Cover(_))))
+            .map(|(span, _)| span)
+            .collect();
+        assert!(
+            !covered.is_empty(),
+            "reach guard: a span replays to its cover"
+        );
+        let face = db
+            .get_face_by_name("Opposition Agent")
+            .expect("in the fixture");
+        let agent = crate::game::deck_loading::create_object_from_card_face(&mut state, face, P1);
+        crate::game::zones::remove_from_zone(&mut state, agent, Zone::Library, P1);
+        crate::game::zones::add_to_zone(&mut state, agent, Zone::Battlefield, P1);
+        state.objects.get_mut(&agent).expect("placed").zone = Zone::Battlefield;
+        crate::game::layers::mark_layers_full(&mut state);
+        crate::game::public_state::finalize_public_state(&mut state);
+        let verdicts = confirm_for_tests(&state);
+        for span in &covered {
+            assert!(
+                verdicts.iter().any(|(named, verdict)| named == span
+                    && *verdict
+                        == Err(OfferRefusal::UnpredictableOutcome {
+                            source: OutcomeSource::HiddenCard,
+                        })),
+                "{verdicts:?}"
+            );
+        }
+    }
 }

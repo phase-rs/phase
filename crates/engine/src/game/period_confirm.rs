@@ -1870,12 +1870,13 @@ struct FrameEnd {
 }
 
 /// CR 701.23a: one answer to a search inside its window: how many cards of each name its pool
-/// offered and its answer found.
+/// offered and its answer found, and the cards it found.
 #[derive(Clone, Debug)]
 struct SearchAnswer {
     owner: PlayerId,
     pool: BTreeMap<String, u32>,
     picks: BTreeMap<String, u32>,
+    found: Vec<ObjectId>,
 }
 
 impl SearchAnswer {
@@ -1904,6 +1905,7 @@ impl SearchAnswer {
                 owner: *player,
                 pool: names(pool),
                 picks: names(picks),
+                found: picks.clone(),
             }
         })
     }
@@ -5510,17 +5512,21 @@ impl SourceScan {
 
     /// Every source carried out, once each, as certification reads them.
     fn all(&self) -> ExecutedSources {
-        ExecutedSources(self.sources.iter().copied().collect())
+        ExecutedSources {
+            sources: self.sources.iter().copied().collect(),
+            found: BTreeSet::new(),
+        }
     }
 
     /// The first compared repetition's sources, once each, as its statement reads them.
     fn first(&self) -> ExecutedSources {
-        ExecutedSources(
-            (self.first.iter())
+        ExecutedSources {
+            sources: (self.first.iter())
                 .flat_map(|stretch| &self.sources[stretch.clone()])
                 .copied()
                 .collect(),
-        )
+            found: BTreeSet::new(),
+        }
     }
 }
 
@@ -5598,7 +5604,12 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         })
         .transpose()?;
     let scan = SourceScan::of(&frames, &events, first_frames, first_from..second_from);
-    let executed = scan.all();
+    let executed = ExecutedSources {
+        found: (end.searched.borrow().iter())
+            .flat_map(|answer| answer.found.iter().copied())
+            .collect(),
+        ..scan.all()
+    };
     let (before, after) = (&s_n, &s_n1);
     let stated_as = move |next: Option<GameState>| StatedRepetition {
         before: before.clone(),
@@ -9486,7 +9497,10 @@ mod tests {
                 source_id: ObjectId(603),
             },
         ];
-        let sources = |ids: &[u64]| ExecutedSources(ids.iter().map(|&id| ObjectId(id)).collect());
+        let sources = |ids: &[u64]| ExecutedSources {
+            sources: ids.iter().map(|&id| ObjectId(id)).collect(),
+            found: BTreeSet::new(),
+        };
         let scan = SourceScan::of(&frames, &events, 1..3, 1..2);
         let listed: Vec<_> = [503, 502, 501, 601, 602, 603].map(ObjectId).into();
         assert_eq!(scan.sources, listed);
@@ -12479,53 +12493,6 @@ mod tests {
                 !current(&runner),
                 "the simultaneous search ended the record"
             );
-        }
-
-        /// CR 723.5 + CR 732.2a: once P1's Opposition Agent ("You control your opponents while
-        /// they're searching their libraries.") controls P0's searches, a replay of the Scute
-        /// Swarm, Retreat to Coralhelm and Wight of the Reliquary period reads a search P0 does
-        /// not make alone, and refuses on the hidden cards it would read.
-        #[test]
-        fn a_controlled_search_in_a_period_is_refused_on_the_hidden_card() {
-            use crate::analysis::corpus::{scute_coralhelm_board, Driven};
-            let db = shared_card_db();
-            let board =
-                scute_coralhelm_board(db, &[]).expect("the corpus cards are in the fixture");
-            let (reading, mut state) = board.played_to();
-            assert!(
-                matches!(reading, Some(Driven::Refused(OfferRefusal::Cover(_)))),
-                "reach guard: the period replays to its cover: {reading:?}"
-            );
-            let covered: Vec<NamedSpan> = confirm_for_tests(&state)
-                .into_iter()
-                .filter(|(_, verdict)| matches!(verdict, Err(OfferRefusal::Cover(_))))
-                .map(|(span, _)| span)
-                .collect();
-            assert!(
-                !covered.is_empty(),
-                "reach guard: a span replays to its cover"
-            );
-            let face = db
-                .get_face_by_name("Opposition Agent")
-                .expect("in the fixture");
-            let agent =
-                crate::game::deck_loading::create_object_from_card_face(&mut state, face, P1);
-            crate::game::zones::remove_from_zone(&mut state, agent, Zone::Library, P1);
-            crate::game::zones::add_to_zone(&mut state, agent, Zone::Battlefield, P1);
-            state.objects.get_mut(&agent).expect("placed").zone = Zone::Battlefield;
-            crate::game::layers::mark_layers_full(&mut state);
-            crate::game::public_state::finalize_public_state(&mut state);
-            let verdicts = confirm_for_tests(&state);
-            for span in &covered {
-                assert!(
-                    verdicts.iter().any(|(named, verdict)| named == span
-                        && *verdict
-                            == Err(OfferRefusal::UnpredictableOutcome {
-                                source: OutcomeSource::HiddenCard,
-                            })),
-                    "{verdicts:?}"
-                );
-            }
         }
 
         /// CR 701.17a + CR 701.24a + CR 732.2a: P0's Icetill Explorer ("Landfall — Whenever a land

@@ -269,14 +269,6 @@ fn kiki_copy_cycle(
     performed
 }
 
-fn grown_not_inert(verdict: &Result<Vec<String>, OfferRefusal>) -> bool {
-    matches!(
-        verdict,
-        Err(OfferRefusal::Cover(ObjectGrowthVerdict::FodderGrowth(pairs)))
-            if pairs.iter().all(|refusals| refusals.contains(&FodderCoverRefusal::GrownNotInert))
-    )
-}
-
 /// The seat `state` hands priority to, when it waits on priority and publishes that seat.
 fn handed_to(state: &GameState) -> Option<PlayerId> {
     match state.waiting_for {
@@ -10334,10 +10326,11 @@ fn a_magda_period_growing_unused_treasures_is_offered() {
     assert_eq!(treasures_at, [1, 2], "reach: one Treasure a cycle");
 }
 
-/// CR 602.2: tapping a Treasure the period made to pay Clock of Omens uses it, so the grown
-/// Treasures are not inert.
+/// CR 732.2a + CR 107.5 + CR 111.10a: each activation of Clock of Omens taps the Treasure the last
+/// one made and Magda makes another; a tapped Treasure's "{T}, Sacrifice this token" cannot be
+/// activated, so no later repetition does anything different and the period is offered.
 #[test]
-fn a_magda_period_tapping_its_treasures_is_refused_at_the_cover() {
+fn a_magda_period_tapping_its_treasures_is_offered() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, automaton, clock, battered) = magda_board(AutoMayChoice::Accept, db);
     magda_cycle(&mut runner, (automaton, clock), battered);
@@ -10347,21 +10340,29 @@ fn a_magda_period_tapping_its_treasures_is_refused_at_the_cover() {
     );
     act(&mut runner, GameAction::DeclineShortcut);
     settle(&mut runner, &|_| 0);
-    for cycle in 0..3 {
-        let state = runner.state();
-        let untapped = tokens(state, P0)
-            .into_iter()
-            .find(|id| !state.objects[id].tapped)
-            .expect("an untapped Treasure");
-        magda_cycle(&mut runner, (automaton, clock), untapped);
-        assert!(
-            runner.state().objects[&untapped].tapped,
-            "reach: cycle {cycle} tapped a Treasure"
-        );
-        assert!(!is_offer(runner.state()), "cycle {cycle}");
-    }
-    let verdict = latest_verdict(runner.state());
-    assert!(grown_not_inert(&verdict), "{verdict:?}");
+    let state = runner.state();
+    let untapped = tokens(state, P0)
+        .into_iter()
+        .find(|id| !state.objects[id].tapped)
+        .expect("an untapped Treasure");
+    magda_cycle(&mut runner, (automaton, clock), untapped);
+    assert!(
+        runner.state().objects[&untapped].tapped,
+        "reach: the cycle tapped a Treasure"
+    );
+    assert!(
+        is_offer(runner.state()),
+        "{:?}",
+        latest_verdict(runner.state())
+    );
+    let tapped = |state: &GameState| {
+        (tokens(state, P0).into_iter())
+            .filter(|id| state.objects[id].tapped)
+            .count()
+    };
+    assert_eq!((treasures(runner.state()), tapped(runner.state())), (2, 1));
+    take(&mut runner, 5);
+    assert_eq!((treasures(runner.state()), tapped(runner.state())), (7, 6));
 }
 
 /// CR 603.5 + CR 118.3: with Battered Golem's "may" declined it stays tapped, so the next

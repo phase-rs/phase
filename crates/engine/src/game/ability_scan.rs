@@ -164,6 +164,9 @@ struct Axes<'a> {
     /// CR 805.4d: reads "that player" of a per-player instance — the scoped player or the
     /// triggering event's player.
     that_player: bool,
+    /// CR 608.2c: visits a parent-target anaphor, whose referent the stacked ability's
+    /// announcement decides.
+    parent_target: bool,
 }
 
 impl<'a> Axes<'a> {
@@ -175,6 +178,7 @@ impl<'a> Axes<'a> {
         source_counters: false,
         history: HistoryReads::NONE,
         that_player: false,
+        parent_target: false,
     };
     /// A read of "that player" and nothing else.
     const THAT_PLAYER: Self = Axes {
@@ -192,6 +196,7 @@ impl<'a> Axes<'a> {
         source_counters: true,
         history: HistoryReads::ALL,
         that_player: false,
+        parent_target: false,
     };
 
     /// CR 732.2a: a shortcut proposal is legal only on outcomes the loop's own progress cannot
@@ -216,6 +221,7 @@ impl<'a> Axes<'a> {
             source_counters: false,
             history: HistoryReads::of(member),
             that_player: false,
+            parent_target: false,
         }
     }
 
@@ -236,6 +242,7 @@ impl<'a> Axes<'a> {
             source_counters: self.source_counters || other.source_counters,
             history: self.history.or(other.history),
             that_player: self.that_player || other.that_player,
+            parent_target: self.parent_target || other.parent_target,
         }
     }
 
@@ -272,6 +279,7 @@ impl<'a> Axes<'a> {
             source_counters,
             history,
             that_player,
+            parent_target,
         } = self;
         let sibling = match sibling {
             SiblingReads::None => SiblingReads::None,
@@ -284,6 +292,7 @@ impl<'a> Axes<'a> {
             source_counters,
             history,
             that_player,
+            parent_target,
         }
     }
 }
@@ -302,15 +311,23 @@ pub(crate) enum SiblingReads<'a> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SiblingRead<'a> {
     /// A census or aggregate over the objects `filter` admits: their membership plus
-    /// `aggregate`.
+    /// `aggregate`, among the objects in `zones` when it names any.
     Filtered {
         filter: &'a TargetFilter,
         aggregate: CharacteristicKinds,
+        zones: Option<&'a [crate::types::zones::Zone]>,
     },
     /// The one object `scope` names: its `aggregate`.
     Scoped {
         scope: &'a ObjectScope,
         aggregate: CharacteristicKinds,
+    },
+    /// A census of the objects `filter` admits compared with `threshold`: their membership, as
+    /// `Filtered` reads it, and which side of the threshold their count is on.
+    Threshold {
+        filter: &'a TargetFilter,
+        comparator: Comparator,
+        threshold: i32,
     },
 }
 
@@ -321,7 +338,30 @@ impl<'a> SiblingReads<'a> {
 
     /// Payloads feed only the `LoopFirewall` consult, so `Conservative` records `Any`.
     fn filtered(filter: &'a TargetFilter, aggregate: CharacteristicKinds, mode: ScanMode) -> Self {
-        Self::recorded(SiblingRead::Filtered { filter, aggregate }, mode)
+        Self::recorded(
+            SiblingRead::Filtered {
+                filter,
+                aggregate,
+                zones: None,
+            },
+            mode,
+        )
+    }
+
+    /// CR 701.23a: a search reads the cards in the zones it searches that its filter admits.
+    fn searched(
+        filter: &'a TargetFilter,
+        zones: &'a [crate::types::zones::Zone],
+        mode: ScanMode,
+    ) -> Self {
+        Self::recorded(
+            SiblingRead::Filtered {
+                filter,
+                aggregate: CharacteristicKinds::EMPTY,
+                zones: Some(zones),
+            },
+            mode,
+        )
     }
 
     fn scoped(scope: &'a ObjectScope, aggregate: CharacteristicKinds, mode: ScanMode) -> Self {
@@ -743,6 +783,7 @@ fn scan_zone_choice_candidate_source(
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 }
             } else {
                 Axes::NONE
@@ -1995,9 +2036,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc
         }
         Effect::SearchLibrary {
-            // Source zones, reveal flag and the destination split (zones + fixed
-            // count/tap selector) are leaf values.
-            source_zones: _,
+            // Reveal flag and the destination split (zones + fixed count/tap selector) are
+            // leaf values.
+            source_zones,
             filter,
             count,
             reveal: _,
@@ -2005,7 +2046,11 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             selection_constraint,
             split: _,
         } => {
-            let mut acc = Axes::CONSERVATIVE
+            let searched = Axes {
+                sibling: SiblingReads::searched(filter, source_zones, mode),
+                ..Axes::CONSERVATIVE
+            };
+            let mut acc = searched
                 .or(scan_target_filter(filter, target_ctx, mode))
                 .or(scan_quantity_expr(count, mode));
             match selection_constraint {
@@ -3503,6 +3548,7 @@ fn scan_property_aggregate_source(source: &CardTypeSetSource, mode: ScanMode) ->
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 }
                 .or(scan_target_filter(
                     filter,
@@ -3526,6 +3572,7 @@ fn scan_property_aggregate_source(source: &CardTypeSetSource, mode: ScanMode) ->
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
                 CardTypeSetSource::TrackedSet {
                     set: TrackedAnaphorSource::ChainSet,
@@ -3548,6 +3595,7 @@ fn scan_property_aggregate_source(source: &CardTypeSetSource, mode: ScanMode) ->
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 }
                 .or(scan_count_scope(scope))
                 .or(filter.as_ref().map_or(Axes::NONE, |filter| {
@@ -3566,6 +3614,7 @@ fn scan_property_aggregate_source(source: &CardTypeSetSource, mode: ScanMode) ->
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 }
                 .or(scan_target_filter(
                     &CardTypeSetSource::targeted_objects_filter(slot),
@@ -3603,6 +3652,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -3619,6 +3669,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::StartingLifeTotal { player } => scan_player_scope(player),
         // CR 103.2a: the starting-deck latch is a second per-player starting
@@ -3638,6 +3689,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::ObjectCount { filter } => {
             let mut acc = Axes {
@@ -3647,6 +3699,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3669,6 +3722,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3693,6 +3747,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3714,6 +3769,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_filter(filter, mode));
             acc
@@ -3728,6 +3784,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: matches!(scope, ObjectScope::Source | ObjectScope::Anaphoric),
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3743,6 +3800,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3759,6 +3817,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_count_scope(scope));
             acc
@@ -3792,6 +3851,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3804,6 +3864,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3816,6 +3877,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3828,6 +3890,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3840,6 +3903,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3856,6 +3920,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3868,6 +3933,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3885,6 +3951,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3897,6 +3964,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3909,6 +3977,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_object_scope(scope));
             acc
@@ -3929,6 +3998,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -3951,6 +4021,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // The population axis is not decomposed here because no caller needs a
         // narrower answer.
@@ -3980,6 +4051,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::ExiledCardPower { index: _ } => Axes::NONE,
         QuantityRef::ZoneCardCount {
@@ -4060,6 +4132,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4076,6 +4149,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::Speed { player, .. } => {
             let mut acc = Axes::NONE;
@@ -4093,6 +4167,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::AttachmentsOnLeavingObject { controller, .. } => {
             let mut acc = Axes::NONE;
@@ -4108,6 +4183,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 700.2: reads the triggering-spell object (same event axis as
         // EventContextSourceCostX and TimesCostPaidThisResolution).
@@ -4118,6 +4194,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // `window` is bound and ignored on purpose, as for `LifeLost` above.
         QuantityRef::SpellsCast {
@@ -4132,6 +4209,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_count_scope(scope));
             if let Some(x) = filter {
@@ -4151,6 +4229,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_count_scope(scope));
             if let Some(x) = filter {
@@ -4170,6 +4249,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::of(HistoryMember::TurnNumber),
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4186,6 +4266,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc = acc.or(scan_target_filter(
@@ -4205,6 +4286,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // Controller turn-accumulator: no event/sibling/projected axis (mirrors
         // CrimesCommittedThisTurn / DescendedThisTurn).
@@ -4221,6 +4303,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4233,6 +4316,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::of(HistoryMember::CardsDrawnThisTurn),
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4245,6 +4329,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4257,6 +4342,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4282,6 +4368,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc = acc.or(scan_target_filter(
@@ -4313,6 +4400,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4335,6 +4423,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4362,6 +4451,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                     TurnWindow::LastTurn => HistoryReads::last_turn_damage_history(),
                 },
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 source,
@@ -4404,6 +4494,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4427,6 +4518,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_count_scope(scope));
             if let Some(x) = filter {
@@ -4450,6 +4542,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_count_scope(actor));
             acc = acc.or(scan_target_filter(
@@ -4472,6 +4565,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc = acc.or(scan_target_filter(
@@ -4489,6 +4583,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_player_scope(player));
             acc
@@ -4511,6 +4606,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         QuantityRef::ManaSpentToCast { scope: _, metric } => match metric {
             CastManaSpentMetric::FromSource { source_filter } => Axes::CONSERVATIVE.or(
@@ -4542,6 +4638,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 };
                 acc = acc.or(scan_target_filter(
                     filter,
@@ -4574,6 +4671,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 };
                 acc = acc.or(scan_target_filter(
                     &crate::types::ability::CardTypeSetSource::targeted_objects_filter(slot),
@@ -4594,6 +4692,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 source_counters: matches!(filter, TargetFilter::SelfRef),
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4682,6 +4781,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         AbilityCondition::AdditionalCostPaid { subject, .. } => {
             let mut acc = Axes::NONE;
@@ -4757,6 +4857,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::of(HistoryMember::TurnNumber),
             that_player: false,
+            parent_target: false,
         },
         AbilityCondition::CastVariantPaid { subject, .. } => {
             let mut acc = Axes::history_of(HistoryMember::TurnNumber);
@@ -4769,11 +4870,31 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
         AbilityCondition::QuantityCheck {
             lhs,
             rhs,
-            comparator: _,
+            comparator,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_quantity_expr(lhs, mode));
             acc = acc.or(scan_quantity_expr(rhs, mode));
+            if let (
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount { filter },
+                },
+                QuantityExpr::Fixed { value },
+                SiblingReads::Reads(reads),
+            ) = (lhs, rhs, &mut acc.sibling)
+            {
+                // The condition compares its census with a fixed number.
+                for read in reads.iter_mut() {
+                    if matches!(read, SiblingRead::Filtered { filter: census, .. } if std::ptr::eq(*census, filter))
+                    {
+                        *read = SiblingRead::Threshold {
+                            filter,
+                            comparator: *comparator,
+                            threshold: *value,
+                        };
+                    }
+                }
+            }
             acc
         }
         AbilityCondition::QuantityQuality {
@@ -4808,6 +4929,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 309.7: controller-state predicate — touches no scan axis.
         AbilityCondition::CompletedDungeon { .. } => Axes::NONE,
@@ -4853,6 +4975,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4879,6 +5002,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4899,6 +5023,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -4952,6 +5077,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         AbilityCondition::FirstCombatPhaseOfTurn => Axes {
             event: false,
@@ -4960,6 +5086,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         AbilityCondition::FirstEndStepOfTurn => Axes {
             event: false,
@@ -4968,6 +5095,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // `destination` refines the same event-ledger read (the moved object's
         // current zone) — no new axis beyond the `event: true` already set.
@@ -4983,6 +5111,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -5047,6 +5176,7 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         AbilityCondition::SourceLacksKeyword { keyword } => scan_keyword(keyword, mode),
         AbilityCondition::ScopedPlayerMatches { filter } => {
@@ -5070,6 +5200,7 @@ fn scan_parsed_condition(x: &ParsedCondition, mode: ScanMode) -> Axes<'_> {
         source_counters: false,
         history: HistoryReads::NONE,
         that_player: false,
+        parent_target: false,
     };
     // A per-turn or per-game journal `project_out_resources` clears.
     const JOURNAL: Axes = Axes {
@@ -5079,6 +5210,7 @@ fn scan_parsed_condition(x: &ParsedCondition, mode: ScanMode) -> Axes<'_> {
         source_counters: false,
         history: HistoryReads::NONE,
         that_player: false,
+        parent_target: false,
     };
     // The source's own characteristics.
     let source_read = |aggregate| {
@@ -5300,6 +5432,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(x
             .extract_zones()
@@ -5359,6 +5492,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
                 source_counters: props.source_counters,
                 history: props.history,
                 that_player: props.that_player,
+                parent_target: props.parent_target,
             }
         }
         TargetFilter::Not { filter } => {
@@ -5411,6 +5545,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::ChosenCard => Axes::NONE,
         TargetFilter::ChoiceResult => Axes::CONSERVATIVE,
@@ -5435,6 +5570,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::TriggeringSpellOwner => Axes {
             event: true,
@@ -5443,6 +5579,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::TriggeringPlayer => Axes {
             event: true,
@@ -5451,6 +5588,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         TargetFilter::TriggeringSource | TargetFilter::CastingSpell => Axes {
             event: true,
@@ -5459,6 +5597,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::EventTarget => Axes {
             event: true,
@@ -5467,6 +5606,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::TriggeringSourceController => Axes {
             event: true,
@@ -5475,6 +5615,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // Engine classification: reads `DamageDealt.target` off the firing
         // event, so it carries the same `event` walker axis as `EventTarget`
@@ -5486,22 +5627,28 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
+        // CR 608.2c: an anaphor reads the triggering event only when its ability announced no
+        // target, which `ability_uses_event_context` decides from the announcement.
         TargetFilter::ParentTarget => Axes {
-            event: true,
+            event: mode == ScanMode::Conservative,
             sibling: SiblingReads::None,
             projected: false,
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: true,
         },
+        // CR 608.2c: these resolve from the announced slot or declared player alone.
         TargetFilter::ParentTargetSlot { .. } | TargetFilter::DeclaredPlayer { .. } => Axes {
-            event: true,
+            event: mode == ScanMode::Conservative,
             sibling: SiblingReads::None,
             projected: false,
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::ParentTargetController => Axes {
             event: true,
@@ -5510,6 +5657,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::ParentTargetOwner => Axes {
             event: true,
@@ -5518,6 +5666,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::SourceChosenPlayer => Axes::NONE,
         TargetFilter::PlayerWhoChoseLabel { label: _ } => Axes::NONE,
@@ -5534,6 +5683,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 615.5: resolves the prevented event's damage source — an event read.
         TargetFilter::PostReplacementDamageSource => Axes {
@@ -5543,6 +5693,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::PostReplacementDamageTarget => Axes {
             event: true,
@@ -5551,6 +5702,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::PostReplacementDamageTargetOwner => Axes {
             event: true,
@@ -5559,6 +5711,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::DefendingPlayer { .. } => Axes::NONE,
         // CR 506.3: reads the bound attack event (event) and live combat and
@@ -5571,6 +5724,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TargetFilter::HasChosenName => Axes::NONE,
         TargetFilter::ChosenDamageSource { filter } => {
@@ -5581,6 +5735,7 @@ fn scan_target_filter(x: &TargetFilter, ctx: FilterReadContext, mode: ScanMode) 
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             if let Some(f) = filter {
                 acc = acc.or(scan_target_filter(f, ctx, mode));
@@ -5613,6 +5768,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ObjectScope::CostPaidObject => Axes {
             event: true,
@@ -5621,6 +5777,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ObjectScope::Anaphoric => Axes::NONE,
         ObjectScope::Demonstrative => Axes::NONE,
@@ -5650,6 +5807,7 @@ fn scan_object_scope(x: &ObjectScope) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
     }
 }
@@ -5880,6 +6038,7 @@ fn scan_trigger_definition(
     acc = acc.or(Axes {
         event: false,
         that_player: false,
+        parent_target: false,
         ..matcher
     });
     acc
@@ -5986,6 +6145,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::LostLife => Axes {
             event: false,
@@ -5994,6 +6154,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::Descended => Axes::history_of(HistoryMember::PlayerDescendedThisTurn),
         TriggerCondition::ControlsType { filter } => {
@@ -6004,6 +6165,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6019,6 +6181,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::TwoOrMoreSpellsCastLastTurn => Axes {
             event: false,
@@ -6027,6 +6190,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::DuringPlayersTurn { player } => {
             let mut acc = Axes::NONE;
@@ -6040,6 +6204,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::of(HistoryMember::TurnNumber),
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::SourceAttackedThisCombat
         | TriggerCondition::SourceBlockedThisCombat
@@ -6054,6 +6219,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::EchoDue => Axes::NONE,
         TriggerCondition::MinCoAttackers {
@@ -6111,6 +6277,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::DealtDamageBySourceThisTurn => Axes {
             event: false,
@@ -6119,6 +6286,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::DealtDamageThisTurnBySource { source } => {
             let mut acc = Axes {
@@ -6128,6 +6296,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 source,
@@ -6145,6 +6314,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::ControlCount { filter, minimum: _ } => {
             let mut acc = Axes {
@@ -6154,6 +6324,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6183,6 +6354,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // Same event-bound read as `ChoseOtherRingBearer`: the chooser and
         // the chosen bearer live on the triggering temptation event.
@@ -6193,6 +6365,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::FirstCombatPhaseOfTurn => Axes {
             event: false,
@@ -6201,6 +6374,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::CastSpellThisTurn { filter } => {
             let mut acc = Axes {
@@ -6210,6 +6384,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             if let Some(x) = filter {
                 acc = acc.or(scan_target_filter(
@@ -6269,6 +6444,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::HasCityBlessing => Axes::NONE,
         TriggerCondition::HasEnduringStory => Axes::NONE,
@@ -6285,6 +6461,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 603.3b: Mirrors `CounterAddedThisTurn` (same `counter_added_this_turn`
         // board ledger) — `projected: true`. NOT the tapped sibling's `Axes::NONE`;
@@ -6297,6 +6474,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::LostLifeLastTurn => Axes {
             event: false,
@@ -6305,6 +6483,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::of(HistoryMember::PlayerLifeLostLastTurn),
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::DefendingPlayerControlsNone { filter } => {
             let mut acc = Axes::NONE;
@@ -6331,6 +6510,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::ManaSpentCondition { text: _ } => Axes {
             event: false,
@@ -6339,6 +6519,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::HadCounters { .. } => Axes {
             event: false,
@@ -6347,6 +6528,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 903.3d: live battlefield census — same self-asserted board read as the
         // `AbilityCondition` / `StaticCondition` mirrors of this printed clause.
@@ -6357,6 +6539,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::IsRenowned { subject: _ } => Axes::NONE,
         TriggerCondition::HasCounters { .. } => Axes {
@@ -6366,6 +6549,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::ZoneChangeObjectMatchesFilter {
             filter,
@@ -6379,6 +6563,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6394,6 +6579,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::SourceMatchesFilter { filter } => {
             let mut acc = Axes::NONE;
@@ -6412,6 +6598,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6428,6 +6615,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6443,6 +6631,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::ChosenLabelIs { label: _ } => Axes::NONE,
         TriggerCondition::AttackersDeclaredCount {
@@ -6481,6 +6670,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         TriggerCondition::TriggeringSpellTargetsFilter { filter } => {
             let mut acc = Axes {
@@ -6490,6 +6680,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6506,6 +6697,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -6676,6 +6868,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::IsPresent { filter } => {
             let mut acc = Axes::NONE;
@@ -6733,6 +6926,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::CastVariantPaid { variant: _ } => Axes::NONE,
         StaticCondition::RecipientHasCounters { .. } => Axes {
@@ -6742,6 +6936,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::ClassLevelGE { level: _ } => Axes::NONE,
         StaticCondition::DefendingPlayerControls { filter } => {
@@ -6790,6 +6985,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 508.6: turn-history projection over the cleanup-time attack snapshot;
         // mirrors `SpellCastWithVariantThisTurn` (projected, not event/sibling).
@@ -6800,6 +6996,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // Turn-structure ledger read (same class as the last-turn analog
         // above) plus the endpoint axes (WasStartingPlayer pattern).
@@ -6822,6 +7019,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 508.1h: a flat or per-attacker tax counts the declared attackers, no history.
         StaticCondition::UnlessPay {
@@ -6851,6 +7049,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::of(HistoryMember::TurnNumber),
             that_player: false,
+            parent_target: false,
         },
         // CR 701.43d: exert is an optional cost to attack, read only as this permanent's exertion.
         StaticCondition::SourceExertedThisTurn => Axes {
@@ -6864,6 +7063,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::WasCast { zone: _ } => Axes::NONE,
         StaticCondition::IsRingBearer => Axes::NONE,
@@ -6877,6 +7077,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::SourceIsTapped => Axes::NONE,
         StaticCondition::IsTapped { scope, .. } => {
@@ -6934,6 +7135,7 @@ fn scan_static_condition(x: &StaticCondition, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         StaticCondition::None => Axes::NONE,
     }
@@ -7183,6 +7385,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         PlayerFilter::OpponentGainedLife => Axes {
             event: false,
@@ -7191,6 +7394,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         PlayerFilter::HasLostTheGame => Axes::NONE,
         // `kind` is a static damage-kind selector (combat/noncombat/any) — not an
@@ -7217,6 +7421,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             if let Some(x) = source {
                 acc = acc.or(scan_target_filter(
@@ -7238,6 +7443,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             },
         },
         // CR 508.6: inverse combat relation of `OpponentAttacked` — reads the
@@ -7274,6 +7480,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         // Engine classification: the twin of `TargetFilter::TriggeringSourceController`
         // (same axes). It reads the event object's controller, not the "that
@@ -7285,6 +7492,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         PlayerFilter::OpponentOtherThanTriggering => Axes {
             event: true,
@@ -7293,6 +7501,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         PlayerFilter::OpponentOfTriggeringPlayer => Axes {
             event: true,
@@ -7301,6 +7510,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         PlayerFilter::OpponentOfTriggeringPlayerNotAttacked => Axes {
             event: true,
@@ -7309,6 +7519,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         PlayerFilter::VotedFor { choice_index: _ } => Axes::NONE,
         PlayerFilter::ParentObjectTargetController => Axes {
@@ -7318,6 +7529,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         PlayerFilter::ControlsCount {
             filter,
@@ -7332,6 +7544,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 filter,
@@ -7354,6 +7567,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_quantity_ref(attr, mode));
             acc = acc.or(scan_quantity_expr(value, mode));
@@ -7367,6 +7581,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 603.3b + CR 608.2c: the membership set is published by a PRECEDING
         // SIBLING effect in the same chain, and the per-member filter reads live
@@ -7385,6 +7600,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(scan_target_filter(
             filter,
@@ -7414,6 +7630,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // CR 614.1d: an "enters tapped unless you control a [subtype]" self-entry
         // replacement. Its evaluator censuses the live battlefield — other permanents
@@ -7434,6 +7651,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ReplacementCondition::UnlessControlsOtherLeq { count: _, filter } => {
             Axes::CONSERVATIVE.or(typed_filter_axes(filter, mode))
@@ -7463,6 +7681,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ReplacementCondition::UnlessMultipleOpponents => Axes::NONE,
         ReplacementCondition::UnlessYourTurn => Axes::NONE,
@@ -7516,6 +7735,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ReplacementCondition::OpponentDamagedThisTurn => Axes {
             event: false,
@@ -7524,6 +7744,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ReplacementCondition::CastViaKicker {
             variant: _,
@@ -7538,6 +7759,7 @@ fn scan_replacement_condition(x: &ReplacementCondition, mode: ScanMode) -> Axes<
                 source_counters: false,
                 history: HistoryReads::NONE,
                 that_player: false,
+                parent_target: false,
             };
             acc = acc.or(scan_target_filter(
                 source,
@@ -7613,6 +7835,7 @@ fn scan_player_scope(x: &PlayerScope) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         PlayerScope::SourceChosenPlayer => Axes::NONE,
         // CR 513.1: turn-agnostic end-step deadline reached via the
@@ -7674,6 +7897,7 @@ fn scan_controller_ref(x: &ControllerRef) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // Engine classification: event-axis read, same as the sibling above.
         ControllerRef::EventTargetController => Axes {
@@ -7683,6 +7907,7 @@ fn scan_controller_ref(x: &ControllerRef) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ControllerRef::ParentTargetOwner => Axes {
             event: true,
@@ -7691,6 +7916,7 @@ fn scan_controller_ref(x: &ControllerRef) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         ControllerRef::DefendingPlayer { .. } => Axes::NONE,
         ControllerRef::ChosenPlayer { index: _ } => Axes::NONE,
@@ -7702,6 +7928,7 @@ fn scan_controller_ref(x: &ControllerRef) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: true,
+            parent_target: false,
         },
         ControllerRef::EnchantedPlayer => Axes::NONE,
         // CR 102.1: a live read of `state.active_player` — no event/sibling axis.
@@ -7738,7 +7965,8 @@ pub(crate) fn ability_reads_projected_resource(ability: &ResolvedAbility) -> boo
 /// Axis 1: does this resolved ability read the concrete triggering-event /
 /// cost-paid-object context? (CR 603.4; `game::triggers` ordering asks `Conservative`.)
 pub(crate) fn ability_uses_event_context(ability: &ResolvedAbility, mode: ScanMode) -> bool {
-    resolved_ability_axes(ability, mode).event
+    let axes = resolved_ability_axes(ability, mode);
+    axes.event || (axes.parent_target && ability.targets.is_empty())
 }
 
 /// Axis 2: does this resolved ability read a source/recipient or board-scoped
@@ -9028,6 +9256,7 @@ fn scan_keyword(kw: &Keyword, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
     } else {
         Axes::NONE
@@ -9329,6 +9558,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(scan_quantity_expr(count, mode)),
         // SCOPED-OBJECT (Omnath, Locus of All): a SINGLE scoped object's colors,
@@ -9347,6 +9577,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(scan_target_filter(
             filter,
@@ -9360,6 +9591,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(scan_quantity_expr(count, mode))
         .or(scan_target_filter(
@@ -9382,6 +9614,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         }
         .or(scan_quantity_expr(count, mode))
         .or(scan_target_filter(
@@ -9397,6 +9630,7 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
         // read-free: fixed colors / fixed pre-specified combinations read nothing.
         ManaProduction::Fixed { .. }
@@ -10025,6 +10259,7 @@ fn scan_activation_restriction(
             source_counters: false,
             history: HistoryReads::NONE,
             that_player: false,
+            parent_target: false,
         },
     }
 }
@@ -11849,6 +12084,7 @@ fn stated_triple(
         let axes = scan_quantity_expr(side, ScanMode::LoopFirewall);
         crate::game::quantity::quantity_expr_uses_resolution_only_object_scope(side)
             || axes.event
+            || axes.parent_target
             || (scope == ReadScope::Source && axes.that_player)
     };
     if unbound(lhs) || unbound(rhs) {
@@ -13135,7 +13371,7 @@ mod tests {
             assert!(
                 matches!(
                     read,
-                    SiblingRead::Filtered { filter: recorded, aggregate }
+                    SiblingRead::Filtered { filter: recorded, aggregate, zones: None }
                         if std::ptr::eq(*recorded, filter)
                             && *aggregate == CharacteristicKinds::EMPTY
                 ),
@@ -13910,6 +14146,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
             (
@@ -13925,6 +14162,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
             (chain.clone(), Axes::NONE),
@@ -13937,6 +14175,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
             (
@@ -13948,6 +14187,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
             // CR 603.3b: a chain set is effect-visible (NONE) until a member
@@ -13963,6 +14203,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
             (
@@ -13982,6 +14223,7 @@ mod tests {
                     source_counters: false,
                     history: HistoryReads::NONE,
                     that_player: false,
+                    parent_target: false,
                 },
             ),
         ];
@@ -17677,7 +17919,11 @@ mod tests {
                 )
                 .detached();
                 assert_eq!(
-                    (axes.event, axes.sibling.is_read(), axes.projected),
+                    (
+                        axes.event || axes.parent_target,
+                        axes.sibling.is_read(),
+                        axes.projected
+                    ),
                     expected,
                     "{variant} / {label}: only a population matcher reads the growing class"
                 );

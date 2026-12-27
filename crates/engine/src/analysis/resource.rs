@@ -810,7 +810,7 @@ impl PeriodObjects {
         after: &GameState,
     ) -> Self {
         // CR 400.2: a card in a hidden zone is not stated.
-        let sources = (executed.0.iter().copied())
+        let sources = (executed.sources.iter().copied())
             .filter(|id| frame.objects.get(id).is_some_and(|o| o.zone.is_public()))
             .collect();
         let mut changes = Vec::new();
@@ -4940,6 +4940,18 @@ pub(crate) fn certify_instructed_library_departure(
     libraries: [&GameState; 2],
     proposer: PlayerId,
 ) -> Option<CertifiedInstructedDeparture> {
+    certify_executed_library_departure(prior, current, libraries, proposer, None)
+}
+
+/// [`certify_instructed_library_departure`] for a period that carried out `executed`, whose
+/// found cards depart as [`LibraryDeparture::Found`].
+fn certify_executed_library_departure(
+    prior: &GameState,
+    current: &GameState,
+    libraries: [&GameState; 2],
+    proposer: PlayerId,
+    executed: Option<&ExecutedSources>,
+) -> Option<CertifiedInstructedDeparture> {
     use crate::game::replacement::ReplacementResult;
     use crate::types::events::GameEvent;
     use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
@@ -4959,6 +4971,7 @@ pub(crate) fn certify_instructed_library_departure(
     // REDACTED clone, so a card that departs inside the drive is blank in BOTH frames and
     // differs only in `zone`.
     let mut departed: HashSet<ObjectId> = HashSet::new();
+    let mut found: HashSet<ObjectId> = HashSet::new();
     let mut per_victim: BTreeMap<PlayerId, i64> = BTreeMap::new();
     for (id, prior_obj) in prior.objects.iter() {
         if prior_obj.zone != Zone::Library {
@@ -4971,6 +4984,12 @@ pub(crate) fn certify_instructed_library_departure(
         // `current.zone` is still `Library` — so whatever it did to that library's id
         // vector is unaccounted and C1b refuses.
         if current_obj.zone == Zone::Library || drawn_this_period.contains(id) {
+            continue;
+        }
+        // CR 701.23a: a found card arrives where its search put it, as a new object there.
+        if executed.is_some_and(|executed| executed.found.contains(id)) {
+            found.insert(*id);
+            departed.insert(*id);
             continue;
         }
         // Content-equal MODULO `zone`, on a clone of the prior object with `zone` set to
@@ -5030,6 +5049,19 @@ pub(crate) fn certify_instructed_library_departure(
     // over the certified ids' own landing zones plus the graveyard — read directly off the
     // frames, which is not the action inference C1a repairs.
     let class = DepartureClass::of(current, departed.iter().copied());
+    let departure = |id: &ObjectId| {
+        if found.contains(id) {
+            LibraryDeparture::Found
+        } else {
+            LibraryDeparture::Mill
+        }
+    };
+    // CR 603.2 + CR 701.23a: an observer the period carried out that no other departure fires
+    // fires only on the found cards.
+    let unfound = DepartureClass::of(
+        current,
+        departed.iter().copied().filter(|id| !found.contains(id)),
+    );
     // The shipped walk, unwidened and unnarrowed. It already applies
     // `trigger_definition_functions_in_zone` (CR 113.6 / CR 113.6b), so C2 inherits a
     // zone-of-FUNCTION gate and ships no residence test of its own. It needs no public-zone
@@ -5048,6 +5080,8 @@ pub(crate) fn certify_instructed_library_departure(
             // source is admitted; its growth is relieved below.
             || (crate::game::ability_scan::own_counter_write(def).is_some()
                 && source.zone == Zone::Battlefield)
+            || (executed.is_some_and(|executed| executed.contains(source.id))
+                && unfound.excludes(def))
     }) {
         return None;
     }
@@ -5056,7 +5090,7 @@ pub(crate) fn certify_instructed_library_departure(
     let fires = |source: &GameObject, def: &crate::types::ability::TriggerDefinition, id| {
         !crate::game::visibility::interaction_object_identity_is_visible(current, id)
             || current.objects.get(&id).is_some_and(|card| {
-                departed_card_matches(current, source, def, id, card.zone, LibraryDeparture::Mill)
+                departed_card_matches(current, source, def, id, card.zone, departure(&id))
             })
     };
     // CR 614.1a + CR 616.1: what one firing writes, as the frame's replacements modify it;
@@ -5143,14 +5177,7 @@ pub(crate) fn certify_instructed_library_departure(
                 .copied()
                 .filter(|&id| {
                     current.objects.get(&id).is_some_and(|card| {
-                        departed_card_matches(
-                            current,
-                            source,
-                            def,
-                            id,
-                            card.zone,
-                            LibraryDeparture::Mill,
-                        )
+                        departed_card_matches(current, source, def, id, card.zone, departure(&id))
                     })
                 })
                 .collect();
@@ -5422,6 +5449,8 @@ pub(crate) enum LibraryDeparture {
     Draw,
     /// CR 701.17a: a mill puts the top card of its owner's library into their graveyard.
     Mill,
+    /// CR 701.23a: a search puts a card its searcher found where its instruction says.
+    Found,
     /// Not a library departure: a mana source's move off the battlefield, which the walk never
     /// reads.
     Other,
@@ -7051,18 +7080,30 @@ fn library_departures_cover(
         return true;
     }
     let restored = flush_clone(&copy);
-    certify_instructed_library_departure(
-        &project_out_resources(&flush_clone(prior)),
+    let flushed = flush_clone(prior);
+    certify_executed_library_departure(
+        &project_out_resources(&flushed),
         &project_out_resources(&restored),
         [prior, &copy],
         caster,
+        executed,
     )
     .is_some_and(|certified| {
-        grown_objects_are_inert(&restored, &certified.departed)
-            && covers(
-                &frame_without(prior, &certified.departed),
-                &frame_without(&copy, &certified.departed),
-            )
+        certified.departed.iter().all(|&id| {
+            let found = executed.is_some_and(|executed| executed.found.contains(&id))
+                && restored
+                    .objects
+                    .get(&id)
+                    .is_some_and(|card| card.zone == Zone::Battlefield);
+            if found {
+                found_card_is_inert(&flushed, &restored, id, executed)
+            } else {
+                restored.objects.get(&id).is_some_and(grown_object_is_inert)
+            }
+        }) && covers(
+            &frame_without(prior, &certified.departed),
+            &frame_without(&copy, &certified.departed),
+        )
     })
 }
 
@@ -7340,15 +7381,20 @@ fn live_history_reads(state: &GameState, executed: Option<&ExecutedSources>) -> 
     reads.statics.or(reads.others)
 }
 
-/// CR 732.2a: the objects whose abilities a replayed period carried out: each stack entry's
-/// source that left the stack between two frames, and each source an activation, replacement or
-/// mana ability names. Object-level, so a superset of the definitions that acted.
+/// CR 732.2a: what a replayed period carried out.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ExecutedSources(pub(crate) BTreeSet<ObjectId>);
+pub(crate) struct ExecutedSources {
+    /// The objects whose abilities it carried out: each stack entry's source that left the stack
+    /// between two frames, and each source an activation, replacement or mana ability names.
+    /// Object-level, so a superset of the definitions that acted.
+    pub(crate) sources: BTreeSet<ObjectId>,
+    /// CR 701.23a: the cards its holder's searches found.
+    pub(crate) found: BTreeSet<ObjectId>,
+}
 
 impl ExecutedSources {
     fn contains(&self, id: ObjectId) -> bool {
-        self.0.contains(&id)
+        self.sources.contains(&id)
     }
 }
 
@@ -7798,6 +7844,73 @@ fn grown_token_triggers_only_on_itself(o: &GameObject) -> bool {
                     crate::game::ability_scan::ability_definition_reads_growing_class_for_loop,
                 )
         })
+}
+
+/// CR 602.2 + CR 732.2a: a card a search put onto the battlefield is inert when it is inert
+/// without the activated abilities the period did not activate, and no other surface reads it
+/// where what it reads can change from one repetition to the next.
+fn found_card_is_inert(
+    prior: &GameState,
+    current: &GameState,
+    id: ObjectId,
+    executed: Option<&ExecutedSources>,
+) -> bool {
+    let Some(card) = current.objects.get(&id) else {
+        return false;
+    };
+    let judged = if executed.is_some_and(|executed| executed.contains(id)) {
+        Cow::Borrowed(card)
+    } else {
+        let mut unactivated = card.clone();
+        std::sync::Arc::make_mut(&mut unactivated.abilities)
+            .retain(|a| a.kind != crate::types::ability::AbilityKind::Activated);
+        Cow::Owned(unactivated)
+    };
+    object_is_inert(&judged)
+        && !grown_objects_read_by_another_with(prior, current, &[id], &|source, read| {
+            threshold_read_is_settled(prior, current, source, read)
+        })
+}
+
+/// A census compared with a fixed number whose comparison `prior` and `current` give alike, its
+/// count moving away from the threshold, so no later repetition changes it.
+fn threshold_read_is_settled(
+    prior: &GameState,
+    current: &GameState,
+    source: Option<ObjectId>,
+    read: &crate::game::ability_scan::SiblingRead<'_>,
+) -> bool {
+    use crate::game::ability_scan::SiblingRead;
+    use crate::types::ability::{QuantityExpr, QuantityRef};
+    let (
+        SiblingRead::Threshold {
+            filter,
+            comparator,
+            threshold,
+        },
+        Some(source),
+    ) = (read, source)
+    else {
+        return false;
+    };
+    let count = |frame: &GameState| {
+        let controller = frame.objects.get(&source)?.controller;
+        crate::game::quantity::try_resolve_quantity_in_source_context(
+            frame,
+            &QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: (*filter).clone(),
+                },
+            },
+            controller,
+            source,
+        )
+    };
+    let (Some(before), Some(after)) = (count(prior), count(current)) else {
+        return false;
+    };
+    comparator.evaluate(before, *threshold) == comparator.evaluate(after, *threshold)
+        && (after - threshold).abs() >= (before - threshold).abs()
 }
 
 /// CR 732.2a: every grown object is churn-inert.
@@ -8593,6 +8706,17 @@ pub(crate) fn grown_objects_read_by_another(
     current: &GameState,
     members: &[ObjectId],
 ) -> bool {
+    grown_objects_read_by_another_with(prior, current, members, &|_, _| false)
+}
+
+/// [`grown_objects_read_by_another`], skipping also each read `relief` settles for its surface's
+/// source.
+fn grown_objects_read_by_another_with(
+    prior: &GameState,
+    current: &GameState,
+    members: &[ObjectId],
+    relief: &dyn Fn(Option<ObjectId>, &crate::game::ability_scan::SiblingRead<'_>) -> bool,
+) -> bool {
     use crate::game::ability_scan::{SiblingRead, SiblingReads};
     use crate::types::ability::TargetFilter;
     let dormant: Vec<&crate::types::ability::TriggerDefinition> = current
@@ -8634,8 +8758,9 @@ pub(crate) fn grown_objects_read_by_another(
                     .filter(|read| {
                         !matches!(
                             read,
-                            SiblingRead::Filtered { filter, .. } if names_only_own_made(filter)
-                        )
+                            SiblingRead::Filtered { filter, .. }
+                            | SiblingRead::Threshold { filter, .. } if names_only_own_made(filter)
+                        ) && !relief(source, read)
                     })
                     .collect();
                 if kept.is_empty() {
@@ -8720,13 +8845,30 @@ fn sibling_reads_live(
         SiblingReads::None => false,
         SiblingReads::Any => true,
         SiblingReads::Reads(reads) => reads.iter().any(|read| match *read {
-            SiblingRead::Filtered { filter, aggregate } => source.is_none_or(|source| {
+            SiblingRead::Filtered {
+                filter,
+                aggregate,
+                zones,
+            } => {
+                zones.is_none_or(|zones| {
+                    (state.objects.get(&member)).is_some_and(|object| zones.contains(&object.zone))
+                }) && source.is_none_or(|source| {
+                    matches_target_filter(
+                        state,
+                        member,
+                        filter,
+                        &crate::game::filter::FilterContext::from_source(state, source),
+                    ) && differing
+                        .meets(target_filter_characteristic_reads(filter).union(aggregate))
+                })
+            }
+            SiblingRead::Threshold { filter, .. } => source.is_none_or(|source| {
                 matches_target_filter(
                     state,
                     member,
                     filter,
                     &crate::game::filter::FilterContext::from_source(state, source),
-                ) && differing.meets(target_filter_characteristic_reads(filter).union(aggregate))
+                ) && differing.meets(target_filter_characteristic_reads(filter))
             }),
             SiblingRead::Scoped { scope, aggregate } => {
                 (!matches!(scope, crate::types::ability::ObjectScope::Source)
@@ -31304,5 +31446,253 @@ mod tests {
             filter: Box::new(TargetFilter::LastCreated),
         };
         assert!(with_count(Some(not)).1, "Not(LastCreated)");
+    }
+
+    /// CR 608.2c: a parent-target anaphor reads the triggering event under the loop firewall only
+    /// when its stacked ability announced no target; the trigger-ordering scan keeps the read.
+    mod parent_reference_by_mode {
+        use crate::game::ability_scan::{ability_uses_event_context, ScanMode};
+        use crate::game::combat::AttackTarget;
+        use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::test_support::shared_card_db;
+        use crate::types::ability::{ResolvedAbility, TargetRef};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::{GameState, StackEntryKind, WaitingFor};
+        use crate::types::identifiers::ObjectId;
+        use crate::types::mana::{ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        fn mana(kinds: &[(ManaType, usize)]) -> Vec<ManaUnit> {
+            (kinds.iter())
+                .flat_map(|&(kind, count)| {
+                    std::iter::repeat_n(ManaUnit::new(kind, ObjectId(0), false, vec![]), count)
+                })
+                .collect()
+        }
+
+        /// Answers each prompt until `source`'s trigger waits on the stack under priority: a mode
+        /// prompt takes the first mode and a target prompt takes `target`, or its first legal one.
+        fn stack_trigger(runner: &mut GameRunner, source: ObjectId, target: Option<TargetRef>) {
+            for _ in 0..32 {
+                let state = runner.state();
+                let stacked = trigger_of(state, source).is_some();
+                let action = match &state.waiting_for {
+                    WaitingFor::Priority { .. } if stacked => return,
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    WaitingFor::ModeChoice { .. } | WaitingFor::AbilityModeChoice { .. } => {
+                        GameAction::SelectModes { indices: vec![0] }
+                    }
+                    WaitingFor::TargetSelection { .. }
+                    | WaitingFor::TriggerTargetSelection { .. }
+                        if target.is_none() =>
+                    {
+                        runner.choose_first_legal_target().expect("a legal target");
+                        continue;
+                    }
+                    WaitingFor::TargetSelection { .. }
+                    | WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                        target: target.clone(),
+                    },
+                    other => panic!("unexpected prompt {other:?}"),
+                };
+                let shown = format!("{action:?}");
+                runner
+                    .act(action)
+                    .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+            }
+            panic!("the trigger never reached the stack");
+        }
+
+        fn trigger_of(state: &GameState, source: ObjectId) -> Option<&ResolvedAbility> {
+            (state.stack.iter()).find_map(|entry| match &entry.kind {
+                StackEntryKind::TriggeredAbility { ability, .. } if entry.source_id == source => {
+                    Some(&**ability)
+                }
+                _ => None,
+            })
+        }
+
+        /// The stacked trigger of `source`: its announced target count and its event read under
+        /// the loop firewall and under the trigger-ordering scan.
+        fn read(state: &GameState, source: ObjectId) -> (usize, bool, bool) {
+            let ability = trigger_of(state, source).expect("a stacked trigger");
+            (
+                ability.targets.len(),
+                ability_uses_event_context(ability, ScanMode::LoopFirewall),
+                ability_uses_event_context(ability, ScanMode::Conservative),
+            )
+        }
+
+        fn board(build: impl FnOnce(&mut GameScenario) -> ObjectId) -> (GameRunner, ObjectId) {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = build(&mut scenario);
+            (scenario.build(), source)
+        }
+
+        /// Retreat to Coralhelm: "Landfall — Whenever a land you control enters, choose one —
+        /// • You may tap or untap target creature. • Scry 1."
+        #[test]
+        fn an_announced_parent_target_reads_no_event_under_the_firewall() {
+            let db = shared_card_db();
+            let mut forest = ObjectId(0);
+            let mut bears = ObjectId(0);
+            let (mut runner, retreat) = board(|scenario| {
+                bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+                forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+                scenario.add_real_card(P0, "Retreat to Coralhelm", Zone::Battlefield, db)
+            });
+            let card_id = runner.state().objects[&forest].card_id;
+            runner
+                .act(GameAction::PlayLand {
+                    object_id: forest,
+                    card_id,
+                })
+                .expect("P0 plays the Forest");
+            stack_trigger(&mut runner, retreat, Some(TargetRef::Object(bears)));
+            assert_eq!(read(runner.state(), retreat), (1, false, true));
+        }
+
+        /// Bloodgift Demon: "At the beginning of your upkeep, target player draws a card and
+        /// loses 1 life."
+        #[test]
+        fn an_announced_declared_player_reads_no_event_under_the_firewall() {
+            let db = shared_card_db();
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::Untap);
+            let demon = scenario.add_real_card(P0, "Bloodgift Demon", Zone::Battlefield, db);
+            scenario.add_real_card(P1, "Island", Zone::Library, db);
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+            let mut runner = scenario.build();
+            runner.advance_to_upkeep();
+            stack_trigger(&mut runner, demon, Some(TargetRef::Player(P1)));
+            assert_eq!(read(runner.state(), demon), (1, false, true));
+        }
+
+        /// Case of the Gateway Express: "When this Case enters, choose target creature you don't
+        /// control. Each creature you control deals 1 damage to that creature."
+        #[test]
+        fn an_announced_parent_target_slot_reads_no_event_under_the_firewall() {
+            let db = shared_card_db();
+            let mut bears = ObjectId(0);
+            let (mut runner, case) = board(|scenario| {
+                bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+                scenario.with_mana_pool(P0, mana(&[(ManaType::White, 2)]));
+                scenario.add_real_card(P0, "Case of the Gateway Express", Zone::Hand, db)
+            });
+            drop(runner.cast(case).commit());
+            stack_trigger(&mut runner, case, Some(TargetRef::Object(bears)));
+            assert_eq!(read(runner.state(), case), (1, false, true));
+        }
+
+        /// With no announced target the anaphor reads the event wherever it sits, also where
+        /// `Effect::target_filter` does not return it: Gylwain, Casting Director's "Create a
+        /// Royal Role token attached to that creature." (`attach_to`), Brimaz, King of Oreskos's
+        /// "create a 1/1 white Cat Soldier creature token with vigilance that's blocking that
+        /// creature." (`enters_blocking`) and Veteran Ghoulcaller's "conjure a duplicate of that
+        /// card into your hand." (`duplicate_of`).
+        #[test]
+        fn an_unannounced_parent_target_reads_the_event_under_the_firewall() {
+            let db = shared_card_db();
+            let mut bears = ObjectId(0);
+            let (mut runner, gylwain) = board(|scenario| {
+                bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+                scenario.with_mana_pool(P0, mana(&[(ManaType::Green, 2)]));
+                scenario.add_real_card(P0, "Gylwain, Casting Director", Zone::Battlefield, db)
+            });
+            drop(runner.cast(bears).commit());
+            stack_trigger(&mut runner, gylwain, None);
+            assert_eq!(read(runner.state(), gylwain), (0, true, true), "Gylwain");
+
+            let mut attacker = ObjectId(0);
+            let (mut runner, brimaz) = board(|scenario| {
+                attacker = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+                scenario.add_real_card(P1, "Brimaz, King of Oreskos", Zone::Battlefield, db)
+            });
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+                .expect("the Bears attack");
+            for _ in 0..8 {
+                if matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareBlockers { .. }
+                ) {
+                    break;
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            runner
+                .declare_blockers(&[(brimaz, attacker)])
+                .expect("Brimaz blocks");
+            stack_trigger(&mut runner, brimaz, None);
+            assert_eq!(read(runner.state(), brimaz), (0, true, true), "Brimaz");
+
+            let mut raise = ObjectId(0);
+            let mut dead = ObjectId(0);
+            let (mut runner, ghoulcaller) = board(|scenario| {
+                raise = scenario.add_real_card(P0, "Raise Dead", Zone::Hand, db);
+                dead = scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+                scenario.with_mana_pool(P0, mana(&[(ManaType::Black, 1)]));
+                scenario.add_real_card(P0, "Veteran Ghoulcaller", Zone::Battlefield, db)
+            });
+            drop(runner.cast(raise).target_object(dead).commit());
+            stack_trigger(&mut runner, ghoulcaller, None);
+            assert_eq!(
+                read(runner.state(), ghoulcaller),
+                (0, true, true),
+                "Veteran Ghoulcaller"
+            );
+        }
+
+        /// A parent target's player reads the event first on one resolver path, so an
+        /// announcement leaves the read: Acolyte Hybrid's "destroy up to one target artifact. If
+        /// an artifact is destroyed this way, its controller draws a card." and Dinrova Horror's
+        /// "return target permanent to its owner's hand, then that player discards a card."
+        #[test]
+        fn a_parent_targets_player_keeps_the_event_read() {
+            let db = shared_card_db();
+            let mut thopter = ObjectId(0);
+            let (mut runner, acolyte) = board(|scenario| {
+                thopter = scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+                scenario.add_real_card(P0, "Acolyte Hybrid", Zone::Battlefield, db)
+            });
+            runner.advance_to_combat();
+            runner
+                .declare_attackers(&[(acolyte, AttackTarget::Player(P1))])
+                .expect("Acolyte Hybrid attacks");
+            stack_trigger(&mut runner, acolyte, Some(TargetRef::Object(thopter)));
+            assert_eq!(
+                read(runner.state(), acolyte),
+                (1, true, true),
+                "Acolyte Hybrid"
+            );
+
+            let mut horror = ObjectId(0);
+            let (mut runner, _) = board(|scenario| {
+                scenario.add_real_card(P1, "Ornithopter", Zone::Battlefield, db);
+                scenario.with_mana_pool(
+                    P0,
+                    mana(&[
+                        (ManaType::Blue, 1),
+                        (ManaType::Black, 1),
+                        (ManaType::Colorless, 4),
+                    ]),
+                );
+                horror = scenario.add_real_card(P0, "Dinrova Horror", Zone::Hand, db);
+                horror
+            });
+            drop(runner.cast(horror).commit());
+            stack_trigger(&mut runner, horror, None);
+            assert_eq!(
+                read(runner.state(), horror),
+                (1, true, true),
+                "Dinrova Horror"
+            );
+        }
     }
 }
