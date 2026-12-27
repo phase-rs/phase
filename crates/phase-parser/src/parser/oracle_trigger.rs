@@ -17732,6 +17732,12 @@ fn parse_damage_to_qualifier_with_rest(
     .parse(rest)
 }
 
+fn parse_damage_to_that_player(after_damage: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = (tag::<_, _, OracleError<'_>>("to "), tag("that player"))
+        .parse(after_damage.trim_start())?;
+    nom_primitives::peek_clause_terminator(rest)
+}
+
 /// CR 603.1 + CR 603.2: A relative clause in a damage trigger's recipient
 /// ("to a player who …") narrows the event's damaged player. It is evaluated
 /// while matching that event through `valid_target`, rather than installed as
@@ -18786,6 +18792,11 @@ fn try_parse_event(
                 // guard inside the combinator declines "creature or player" /
                 // "creature or opponent", which fall through to the player axis.
                 def.valid_target = Some(filter);
+            } else if ctx.trigger_condition_scope == TriggerConditionScope::Delayed
+                && parse_damage_to_that_player(after_damage).is_ok()
+            {
+                // CR 603.2 + CR 603.7a: only damage to the chosen player matches.
+                def.valid_target = Some(TargetFilter::ParentTarget);
             } else if let Some(filter) = parse_damage_to_qualifier(after_damage) {
                 // Ordinary player recipient ("to a player" / "to an opponent" /
                 // …) — unchanged from the pre-Taii behavior.
