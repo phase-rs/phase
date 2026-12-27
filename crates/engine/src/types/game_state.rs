@@ -2506,7 +2506,16 @@ fn is_battlefield_zone(zone: &Zone) -> bool {
 #[serde(tag = "type", content = "data")]
 pub enum ActivationTargetFact {
     Player(PlayerId),
-    Object { id: ObjectId, lki: Box<LKISnapshot> },
+    Object {
+        id: ObjectId,
+        lki: Box<LKISnapshot>,
+        /// CR 109.2: the zone the target was in when the ability was activated.
+        #[serde(
+            default = "battlefield_zone",
+            skip_serializing_if = "is_battlefield_zone"
+        )]
+        zone: Zone,
+    },
 }
 
 /// Snapshot of a spell's characteristics at cast time for per-turn history queries.
@@ -4615,6 +4624,12 @@ pub struct PendingDamagePostLoss {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     pub source_id: ObjectId,
     /// CR 400.7: the source incarnation captured with the damage context —
     /// authoritative if the source changes zones across the pause.
@@ -4674,6 +4689,12 @@ pub struct PendingDamagePostCounter {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7: the damage context at pause time (source identity/incarnation,
     /// controller, keywords, `excess_recipient`, `lifelink_bonus`).
     pub ctx: DamageContextSnapshot,
@@ -4762,18 +4783,24 @@ pub struct DamageRecord {
 
 /// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub(crate) enum DamageKind {
+pub enum DamageKind {
     Noncombat,
     Combat,
 }
 
+impl DamageKind {
+    pub(crate) const fn from_combat(is_combat: bool) -> Self {
+        if is_combat {
+            Self::Combat
+        } else {
+            Self::Noncombat
+        }
+    }
+}
+
 impl DamageRecord {
     pub(crate) fn kind(&self) -> DamageKind {
-        if self.is_combat {
-            DamageKind::Combat
-        } else {
-            DamageKind::Noncombat
-        }
+        DamageKind::from_combat(self.is_combat)
     }
 }
 
@@ -13143,6 +13170,24 @@ pub struct CounterPopulation {
     pub(crate) countered: Vec<(ObjectId, Option<ThisWayCause>)>,
 }
 
+/// CR 608.2d + CR 800.4a: candidates a battlefield pick's entry check withheld
+/// when it was offered, with the pick's bounds had they been offered, so a
+/// departure re-judges them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryWithheldPick {
+    pub cards: Vec<ObjectId>,
+    pub count: usize,
+    pub min_count: usize,
+}
+
+/// CR 608.2d + CR 800.4a: the `DigChoice` counterpart of [`EntryWithheldPick`];
+/// `keep_count` is the keep count had the cards been selectable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntryWithheldKeep {
+    pub cards: Vec<ObjectId>,
+    pub keep_count: usize,
+}
+
 /// CR 701.20a + CR 701.20e + CR 608.2c: a Dig's pending SECOND keep (from a
 /// revealed or privately looked-at pile), resolved at apply time
 /// and carried from the first `DigChoice` through the kept delivery so it
@@ -13166,7 +13211,7 @@ pub struct DigSecondKeepPrompt {
     #[serde(default)]
     pub up_to: bool,
     /// Second-keepable cards from the full pile — intersected with the
-    /// remainder at prompt time; the frontend greys out others.
+    /// remainder and entry-checked at prompt time; the frontend greys out others.
     #[serde(default)]
     pub selectable_cards: Vec<ObjectId>,
     /// Where second-kept cards go.
@@ -15613,7 +15658,8 @@ pub struct PendingCast {
     /// gift, ...) were announced through the queue before targets. Once targets
     /// are chosen, the additional-cost authority still collects the spell's
     /// other costs (a required sacrifice, a printed choice, a cost an effect
-    /// imposes for the chosen targets) and does not offer the queue again.
+    /// imposes for the chosen targets) and does not offer the queue again. A
+    /// kicker declared before targets takes the same route.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keyword_queue_before_targets: bool,
     /// CR 601.2b + CR 601.2f: retain the alternative declaration across
@@ -15622,10 +15668,10 @@ pub struct PendingCast {
     pub alternative_cost_election: SpellAlternativeCostElection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declared_kickers_to_pay: Vec<KickerVariant>,
-    /// CR 702.33f: Non-repeatable kicker options the player has declined in
-    /// the current casting announcement. Paid options are tracked on
-    /// `ability.context.kickers_paid`; this list only prevents re-prompting
-    /// declined sibling kickers.
+    /// CR 702.33c + CR 702.33f: kicker costs the player has finished declaring
+    /// in the current casting announcement, including a multikicker's. Paid
+    /// options are tracked on `ability.context.kickers_paid`; this list only
+    /// prevents re-prompting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub declined_kickers: Vec<KickerVariant>,
     /// CR 702.51c: Creatures tapped to pay this spell's convoke cost.
@@ -16168,6 +16214,12 @@ pub enum PendingCostMoveResume {
         /// `handle_replacement_choice`; resumption starts with the next object.
         paused_at_index: usize,
         destination: Zone,
+        /// CR 401.4: where in the library the cards still to be moved go, for a
+        /// cost that puts chosen cards on the top or bottom. `None` for every
+        /// other destination, and for a source's own move, which has no card
+        /// left to place once it has paused.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_position: Option<LibraryPosition>,
         completion: PendingCostMoveCompletion,
         /// CR 118.11: the number of objects this cost CALLED FOR, owed to
         /// `last_effect_count` once every parked move has settled. A deterministic
@@ -17189,6 +17241,18 @@ impl GameState {
             .checked_add(1)
             .expect("resolution-cast offer allocator exhausted");
         ResolutionCastOfferId(id)
+    }
+
+    /// Mint a presentation identity for one damage batch.
+    pub(crate) fn allocate_damage_batch_id(&mut self) -> u32 {
+        self.resolution_stack.allocate_damage_batch_id()
+    }
+
+    pub(crate) fn current_damage_batch_id(&self) -> Option<u32> {
+        match self.damage_batch_ledger.as_ref() {
+            Some(ledger) => ledger.display_id,
+            None => *self.resolution_stack.damage_result_batch_id.get(),
+        }
     }
 
     /// Mint the nonzero identity of one damage instruction.
@@ -20846,6 +20910,14 @@ pub enum PayCostKind {
     /// Exile objects from the specified zone.
     ExileFromZone {
         zone: ExileCostSourceZone,
+    },
+    /// CR 118.3 + CR 401.4: Put cards the payer chooses from their own hand or
+    /// graveyard on the top or bottom of their library (Penance, Battlefield
+    /// Scrounger). The payer owns those cards, so the order they are chosen in is
+    /// the owner's arrangement: the first chosen ends up nearest the top.
+    PutIntoLibrary {
+        zone: ExileCostSourceZone,
+        position: LibraryPosition,
     },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
@@ -24999,6 +25071,27 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
     validate_final_part_at_boundary(state, None)
 }
 
+/// CR 608.2g: whether the prompt belongs to a spell that is cast during a resolution. That
+/// resolution is not done, also when none of its instructions follow the cast.
+fn announces_resolution_cast(state: &GameState) -> bool {
+    let card = match &state.waiting_for {
+        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
+    };
+    card.and_then(|card| state.objects.get(&card))
+        .is_some_and(|object| {
+            object.casting_permissions.iter().any(|permission| {
+                matches!(
+                    permission,
+                    CastingPermission::ExileWithAltCost {
+                        resolution_cleanup: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+}
+
 fn validate_final_part_at_boundary(
     state: &GameState,
     casting_parent: Option<ObjectId>,
@@ -25197,6 +25290,7 @@ fn validate_final_part_at_boundary(
             StackReportDebt::Instructions { entry: id }
                 if entry.id == id
                     && (casting_parent == Some(id)
+                        || announces_resolution_cast(state)
                         || !crate::game::engine::resolution_instructions_are_done(state)) => {}
             StackReportDebt::SpellDelivery {
                 spell,
@@ -29508,10 +29602,12 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
         // CR 702.167a: craft materials from the battlefield or the graveyard.
         PayCostKind::ExileMaterials { .. } => &[Zone::Battlefield, Zone::Graveyard],
-        PayCostKind::ExileFromZone { zone } => match zone {
-            ExileCostSourceZone::Hand => &[Zone::Hand],
-            ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
-        },
+        PayCostKind::ExileFromZone { zone } | PayCostKind::PutIntoLibrary { zone, .. } => {
+            match zone {
+                ExileCostSourceZone::Hand => &[Zone::Hand],
+                ExileCostSourceZone::Graveyard => &[Zone::Graveyard],
+            }
+        }
         PayCostKind::ExileFromManaZone { zone } | PayCostKind::ExileAggregate { zone, .. } => {
             std::slice::from_ref(zone)
         }
@@ -31460,6 +31556,10 @@ pub enum WaitingFor {
         /// the reveal. `None` on every other dig.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         explore_completion: Option<ExploreCompletion>,
+        /// CR 608.2d + CR 800.4a: kept cards the entry check withheld from
+        /// `selectable_cards`; `None` when it withheld none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_withheld: Option<EntryWithheldKeep>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -32023,6 +32123,10 @@ pub enum WaitingFor {
         /// prompts omit the field and fall back to the exact paused producer.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         privacy_zones: Option<Vec<Zone>>,
+        /// CR 608.2d + CR 800.4a: candidates the entry check withheld from
+        /// `cards`; `None` when it withheld none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entry_withheld: Option<EntryWithheldPick>,
     },
     /// Player chooses which drawn-this-turn hand cards to put on top of their
     /// library. Each unchosen required card is kept by paying life.
@@ -33968,21 +34072,55 @@ pub struct PreventedDamage {
     /// CR 615.5 + CR 615.7: the first debit in a redirect consult binds the resolved
     /// follow-up for the whole application, including any forced remainder.
     pub runtime_execute: Option<ReplacementContinuationId>,
-    /// Display only: each source's share, empty when unknown.
+    /// Display only: each source's share per kind, empty when unknown.
     pub hits: DisplayOnly<PreventedShares>,
     /// Display only: combat damage or not, `None` when unknown or mixed.
     pub is_combat: DisplayOnly<Option<bool>>,
 }
 
-/// Display only: each source's share of a prevented amount while its batch is in
-/// flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
-/// over the others; ordered, so that the list made from it is the same every time.
-pub type PreventedShares = im::OrdMap<ObjectId, u32>;
+/// Display only: a source's combat and noncombat shares stay apart (CR 120.2a + CR 120.2b),
+/// and a share of unknown kind joins neither.
+pub type PreventedShareKey = (ObjectId, Option<DamageKind>);
 
-/// Adds one source's share, clamped like the tally's own `i32` amount.
-fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
-    let share = shares.entry(hit.source_id).or_insert(0);
-    *share = share.saturating_add(hit.amount).min(i32::MAX as u32);
+/// The facts of a [`PreventedHit`] beside its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PreventedShare {
+    pub amount: u32,
+    pub ended: Option<u32>,
+}
+
+/// Display only: each source's share, per kind, of a prevented amount while its batch is
+/// in flight. Keyed, so that a Fog over a wide attack finds each attacker without a walk
+/// over the others; ordered, so that the list made from it is the same every time.
+pub type PreventedShares = im::OrdMap<PreventedShareKey, PreventedShare>;
+
+/// Adds one share to its source and kind, clamped like the tally's own `i32` amount.
+/// An `ended` unknown on either side leaves only this key's `ended` unknown.
+pub(crate) fn add_prevented_share(shares: &mut PreventedShares, hit: PreventedHit) {
+    let key = (hit.source_id, hit.kind);
+    let (amount, ended) = match shares.get(&key) {
+        Some(before) => (
+            before.amount.saturating_add(hit.amount),
+            before
+                .ended
+                .zip(hit.ended)
+                .and_then(|(a, b)| a.checked_add(b)),
+        ),
+        None => (hit.amount, hit.ended),
+    };
+    let amount = amount.min(i32::MAX as u32);
+    shares.insert(key, PreventedShare { amount, ended });
+}
+
+fn prevented_hit(
+    (&(source_id, kind), share): (&PreventedShareKey, &PreventedShare),
+) -> PreventedHit {
+    PreventedHit {
+        source_id,
+        amount: share.amount,
+        kind,
+        ended: share.ended,
+    }
 }
 
 /// The shares of a parked or finished row, keyed again.
@@ -33994,18 +34132,15 @@ pub(crate) fn prevented_shares(hits: &im::Vector<PreventedHit>) -> PreventedShar
     shares
 }
 
-/// The list a row or an event carries, by source id.
+/// The list a row or an event carries, by source id, then kind.
 pub(crate) fn prevented_hits(shares: &PreventedShares) -> im::Vector<PreventedHit> {
-    shares
-        .iter()
-        .map(|(&source_id, &amount)| PreventedHit { source_id, amount })
-        .collect()
+    shares.iter().map(prevented_hit).collect()
 }
 
-/// The display breakdown of several prevention rows taken together. Rows that
-/// prevented nothing say nothing, and a row that stands alone is used as it is. One
-/// row without a breakdown (saved by an older build) leaves the whole unknown, so a
-/// partial list is never shown.
+/// The display breakdown, per source and kind, of several prevention rows taken
+/// together. Rows that prevented nothing say nothing, and a row that stands alone is
+/// used as it is. One row without a breakdown (saved by an older build) leaves the
+/// whole unknown, so a partial list is never shown.
 pub(crate) fn combine_prevented_display<'a>(
     rows: impl Iterator<
         Item = (
@@ -34059,11 +34194,23 @@ pub(crate) fn prevented_shares_less(
     }
     let mut left = total.get().clone();
     for hit in paid.get() {
-        let share = left.get(&hit.source_id).copied().unwrap_or(0);
-        if share > hit.amount {
-            left.insert(hit.source_id, share - hit.amount);
+        let key = (hit.source_id, hit.kind);
+        let Some(share) = left.get(&key).copied() else {
+            continue;
+        };
+        if share.amount > hit.amount {
+            left.insert(
+                key,
+                PreventedShare {
+                    amount: share.amount - hit.amount,
+                    ended: share
+                        .ended
+                        .zip(hit.ended)
+                        .and_then(|(a, b)| a.checked_sub(b)),
+                },
+            );
         } else {
-            left.remove(&hit.source_id);
+            left.remove(&key);
         }
     }
     DisplayOnly::new(left)
@@ -34083,8 +34230,8 @@ impl PreventedDamage {
             if total.is_none() || self.hits.get().is_empty() || other.hits.get().is_empty() {
                 self.hits = DisplayOnly::default();
             } else {
-                for (&source_id, &amount) in other.hits.get() {
-                    add_prevented_share(self.hits.get_mut(), PreventedHit { source_id, amount });
+                for entry in other.hits.get() {
+                    add_prevented_share(self.hits.get_mut(), prevented_hit(entry));
                 }
             }
             if self.is_combat.get() != other.is_combat.get() {
@@ -34225,6 +34372,11 @@ pub struct PendingCombatPhaseCRemnant {
 /// survivors (see `PendingCombatLeg`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PendingCombatLifelink {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 702.15e: per-source gains still owed, in batch order — separate life
     /// gain events, never merged.
     ///
@@ -47145,11 +47297,18 @@ pub struct PendingReplacement {
     /// The instruction whose damage is still being delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Presentation identity of the damage batch parked here.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     pub proposed: ProposedEvent,
     /// CR 608.2f + CR 700.1: the guards of the simultaneous damage batch this portion
-    /// belongs to, read again when the answer re-scans this portion.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settled_damage_guards: Vec<crate::types::ability::SettledDamageGuard>,
+    /// belongs to, read again when the answer re-scans this portion. Lazily boxed to
+    /// keep the inline pending replacement within the state size budget.
+    #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
+    pub settled_damage_guards: LazyBoxedVec<crate::types::ability::SettledDamageGuard>,
     /// CR 701.21a + CR 614.1: An inner Battlefield→graveyard `ZoneChange`
     /// can pause for a `Moved` replacement after its enclosing sacrifice was
     /// already accepted. Preserve that action's subject and controller until
@@ -47299,6 +47458,7 @@ pub(crate) enum DamageIntercept {
 /// settled so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct DamageBatchLedger {
+    pub(crate) display_id: Option<u32>,
     /// CR 614.9: armed only while the owning batch consults replacements.
     pub(crate) consult: Option<DamageIntercept>,
     /// A consumed one-shot stays eligible only for the same source's portions of a combat
@@ -59501,6 +59661,7 @@ pub(crate) fn object_content_eq(x: &GameObject, y: &GameObject) -> bool {
         // oscillating designations that a loop body can drift on a stable object.
         && x.intensity == y.intensity // Alchemy Intensify accumulator
         && x.perpetual_mods == y.perpetual_mods // perpetual-edit accumulator
+        && x.perpetual_pt_bases == y.perpetual_pt_bases // CR 208.4b base power and toughness
         && x.stickers == y.stickers // CR 123.1 sticker accumulator
         && x.class_level == y.class_level // CR 716.3 level-up accumulator
         && x.contraption_sprocket == y.contraption_sprocket
@@ -61576,6 +61737,7 @@ mod drain_stack_reentrancy_tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         let target = TargetFilter::Typed(
             crate::types::ability::TypedFilter::creature().properties(vec![
@@ -62461,6 +62623,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion,
+            entry_withheld: None,
         }
     }
 
@@ -67496,6 +67659,7 @@ mod tests {
     /// produces (Inkshield's tokens) inside a batch that then parks.
     fn parked_combat_lifelink(record: ZoneChangeRecord) -> Box<PendingCombatLifelink> {
         Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
@@ -67522,7 +67686,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
                 runtime_execute: None,
-                hits: PreventedHit::alone(ObjectId(77), 2),
+                hits: PreventedHit::alone(ObjectId(77), 2, 0, true),
                 is_combat: DisplayOnly::new(Some(true)),
             }],
             unpreventable_damage_riders: Vec::new(),
@@ -67615,6 +67779,8 @@ mod tests {
             vec![PreventedHit {
                 source_id: ObjectId(77),
                 amount: 2,
+                kind: Some(DamageKind::Combat),
+                ended: Some(1),
             }]
         );
         assert_eq!(*shown.is_combat.get(), Some(true));
@@ -73782,6 +73948,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![deferred_event],
@@ -73841,6 +74008,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73862,6 +74030,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Hand,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![],
@@ -73892,6 +74061,38 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ..
             } if deferred_cost_events.is_empty() && departure_record_indices.is_empty()
         ));
+    }
+
+    /// CR 401.4: a paused cost move keeps its library position; a root saved
+    /// before the field existed reads as having none.
+    #[test]
+    fn cast_cost_move_root_library_position_is_additive_on_the_wire() {
+        let root = |library_position| PendingCostMoveResume::Cast {
+            player: PlayerId(0),
+            pending: None,
+            chosen: vec![ObjectId(3), ObjectId(4)],
+            paused_at_index: 0,
+            destination: Zone::Library,
+            library_position,
+            completion: PendingCostMoveCompletion::FinishPending,
+            requested_cost_count: None,
+            deferred_cost_events: vec![],
+            departure_record_indices: vec![],
+            completed_action: None,
+            departure_snapshots: vec![],
+        };
+        let reload = |json: &str| match serde_json::from_str(json).expect("deserialize the root") {
+            PendingCostMoveResume::Cast {
+                library_position, ..
+            } => library_position,
+            other => panic!("expected a cast root, got {other:?}"),
+        };
+        let json = serde_json::to_string(&root(None)).expect("serialize");
+        assert!(!json.contains("library_position"), "{json}");
+        assert_eq!(reload(&json), None);
+
+        let json = serde_json::to_string(&root(Some(LibraryPosition::Bottom))).expect("serialize");
+        assert_eq!(reload(&json), Some(LibraryPosition::Bottom));
     }
 
     /// N1 (P5b-1, C5b1.4): CR 104.4b + CR 608.2h: `normalize_for_loop` keeps
@@ -74592,6 +74793,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             dealer,
             draw_one(dealer),
             Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: dealer,
                 source_incarnation: Some(selected + shift),
                 target_incarnation: None,
@@ -76164,6 +76366,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             }
             AbilityPinSlot::CreationLookbackEvent => {
                 ability.context.creation_lookback_event = Some(Box::new(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: x,
                     source_incarnation: Some(named),
                     target_incarnation: None,
@@ -76374,6 +76577,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     x,
                     draw_one(x),
                     Some(GameEvent::DamageDealt {
+                        damage_batch_id: Default::default(),
                         source_id: x,
                         target: TargetRef::Player(PlayerId(1)),
                         amount: 2,
@@ -77813,6 +78017,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 x,
                 draw_one(x),
                 Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: x,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -78336,6 +78541,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             source,
             draw_one(source),
             Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 2,
@@ -83951,6 +84157,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),
@@ -84112,6 +84319,21 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 spell: dummy_pending(),
             },
         }));
+        for (zone, position) in [
+            (ExileCostSourceZone::Hand, LibraryPosition::Top),
+            (ExileCostSourceZone::Graveyard, LibraryPosition::Bottom),
+        ] {
+            variants.push(Box::new(WaitingFor::PayCost {
+                player: PlayerId(0),
+                kind: PayCostKind::PutIntoLibrary { zone, position },
+                choices: vec![ObjectId(1)],
+                count: 1,
+                min_count: 1,
+                resume: CostResume::Spell {
+                    spell: dummy_pending(),
+                },
+            }));
+        }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
@@ -84208,6 +84430,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         }));
         variants.push(Box::new(WaitingFor::DefilerPayment {
             player: PlayerId(0),
@@ -84224,7 +84447,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 43);
+        assert_eq!(variants.len(), 45);
     }
 
     #[test]
@@ -85656,6 +85879,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
         let json = serde_json::to_string(&wf).unwrap();
         let deserialized: WaitingFor = serde_json::from_str(&json).unwrap();
@@ -87253,6 +87477,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
         let json = serde_json::to_string(&wf).expect("serialize");
         // Modern shape must be emitted, NOT the legacy bool field.
@@ -87335,6 +87560,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         let carried = wf(Some(PlayerId(1)));
         let json = serde_json::to_value(&carried).expect("serialize");
@@ -89271,8 +89497,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
 
     fn pending_life_gain_replacement(policy: UnrepresentablePolicy) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::LifeGain {
                 player_id: PlayerId(0),
                 amount: 1,
@@ -89456,7 +89683,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(legacy.settled_damage_guards.is_empty());
 
         let mut carried = empty;
-        carried.settled_damage_guards = vec![guard.clone()];
+        carried.settled_damage_guards = vec![guard.clone()].into();
         let json = serde_json::to_value(&carried).expect("record must serialize");
         assert!(json.get("settled_damage_guards").is_some(), "{json}");
         let round_trip: PendingReplacement =
@@ -89703,6 +89930,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         let decoded = GameStateDecode::decode_cast_inverse(raw.clone(), Some(clone)).unwrap();
         assert_eq!(decoded.resolving_stack_outcome, gap.resolving_stack_outcome);
+        // CR 608.2g: the target prompt of a spell that isn't cast during the resolution
+        // doesn't stand in for unfinished instructions.
+        let mut ordinary = GameScenario::new();
+        ordinary.at_phase(Phase::PreCombatMain);
+        ordinary.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let shock = ordinary.add_real_card(P0, "Shock", Zone::Hand, &db);
+        let mut ordinary = ordinary.build();
+        let card_id = ordinary.state().objects[&shock].card_id;
+        ordinary
+            .act(GameAction::CastSpell {
+                object_id: shock,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        assert!(matches!(
+            ordinary.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let mut foreign = ordinary.state().clone();
+        foreign.resolving_stack_entry = gap.resolving_stack_entry.clone();
+        foreign.resolving_stack_outcome = gap.resolving_stack_outcome;
+        assert_eq!(
+            validate_owed_spell_final_part_coherence(&foreign),
+            Err("stack report does not match its suspended operation".to_string())
+        );
         let mut legacy = raw;
         legacy["resolving_stack_outcome"] = serde_json::json!("Resolved");
         assert!(
@@ -91300,6 +91554,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
@@ -91331,6 +91586,7 @@ mod restored_exact_attack_authority_tests {
                         chosen: vec![],
                         paused_at_index: 0,
                         destination: Zone::Graveyard,
+                        library_position: None,
                         completion: PendingCostMoveCompletion::FinalizeDelvedCast {
                             phyrexian_choices: None,
                             pre_payment_checks: Some(Box::new(pre_payment_checks())),
@@ -93804,6 +94060,7 @@ mod legacy_damage_each_player_source_restore_tests {
                 ability: Box::new(legacy_arcbond),
                 condition: None,
                 trigger_event: Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: shock,
                     target: TargetRef::Object(nighthawk),
                     amount: 2,
@@ -94652,9 +94909,107 @@ mod prevented_display_tests {
             .map(|&(source, amount)| PreventedHit {
                 source_id: ObjectId(source),
                 amount,
+                kind: is_combat.map(DamageKind::from_combat),
+                ended: Some(0),
             })
             .collect();
         (amount, DisplayOnly::new(hits), DisplayOnly::new(is_combat))
+    }
+
+    /// Source, amount, kind and ended portions.
+    type Fact = (u64, u32, Option<DamageKind>, Option<u32>);
+
+    const C: Option<DamageKind> = Some(DamageKind::Combat);
+    const N: Option<DamageKind> = Some(DamageKind::Noncombat);
+
+    fn listed(facts: &[Fact]) -> DisplayOnly<im::Vector<PreventedHit>> {
+        DisplayOnly::new(
+            facts
+                .iter()
+                .map(|&(source, amount, kind, ended)| PreventedHit {
+                    source_id: ObjectId(source),
+                    amount,
+                    kind,
+                    ended,
+                })
+                .collect(),
+        )
+    }
+
+    fn facts(hits: &im::Vector<PreventedHit>) -> Vec<Fact> {
+        hits.iter()
+            .map(|hit| (hit.source_id.0, hit.amount, hit.kind, hit.ended))
+            .collect()
+    }
+
+    /// Two rows for one recipient, published together.
+    fn published(one: &[Fact], two: &[Fact]) -> Vec<Fact> {
+        let kind = DisplayOnly::new(None);
+        let (hits, _) = combine_prevented_display(
+            [(1, &listed(one), &kind), (1, &listed(two), &kind)].into_iter(),
+        );
+        facts(hits.get())
+    }
+
+    fn less(total: &[Fact], paid: &[Fact]) -> Vec<Fact> {
+        let total = DisplayOnly::new(prevented_shares(listed(total).get()));
+        facts(&prevented_hits(
+            prevented_shares_less(&total, &listed(paid)).get(),
+        ))
+    }
+
+    /// CR 120.2a + CR 120.2b: one source's combat and noncombat shares are two entries, in
+    /// a list, in a merge and in a subtraction.
+    #[test]
+    fn same_source_two_kinds() {
+        let both = [(1, 2, N, Some(0)), (1, 3, C, Some(1))];
+        assert_eq!(published(&both[1..], &both[..1]), both);
+        assert_eq!(less(&both, &both[..1]), both[1..]);
+
+        let share = |hit| PreventedDamage {
+            amount: 1,
+            damage_source: None,
+            runtime_execute: None,
+            hits: DisplayOnly::new(prevented_shares(listed(&[hit]).get())),
+            is_combat: DisplayOnly::new(None),
+        };
+        let mut merged = share(both[1]);
+        merged.merge(share(both[0]));
+        assert_eq!(facts(&prevented_hits(merged.hits.get())), both);
+    }
+
+    #[test]
+    fn ended_portions_add_up_and_come_off() {
+        let total = published(&[(1, 2, C, Some(1))], &[(1, 3, C, Some(1))]);
+        assert_eq!(total, [(1, 5, C, Some(2))]);
+        assert_eq!(less(&total, &[(1, 2, C, Some(1))]), [(1, 3, C, Some(1))]);
+        assert_eq!(less(&total, &total), []);
+    }
+
+    /// Unknown on one side makes that source and kind unknown, and no other.
+    #[test]
+    fn an_unknown_ended_count_stays_with_its_own_share() {
+        let known = [(1, 2, C, Some(1)), (2, 2, C, Some(1))];
+        let part_unknown = [(1, 1, C, None), (2, 1, C, Some(0))];
+        assert_eq!(
+            published(&known, &part_unknown),
+            [(1, 3, C, None), (2, 3, C, Some(1))]
+        );
+        assert_eq!(
+            less(&known, &part_unknown),
+            [(1, 1, C, None), (2, 1, C, Some(1))]
+        );
+    }
+
+    /// A row an older build saved has shares without the facts. Folded into the total and
+    /// taken off again, it leaves exactly what is new.
+    #[test]
+    fn a_legacy_prefix_comes_off_exactly() {
+        let legacy = [(1, 2, None, None)];
+        let new = [(1, 3, C, Some(1))];
+        let total = published(&legacy, &new);
+        assert_eq!(total, [legacy[0], new[0]]);
+        assert_eq!(less(&total, &legacy), new);
     }
 
     fn combined(rows: &[Row]) -> (Vec<(u64, u32)>, Option<bool>) {
@@ -94714,7 +95069,10 @@ mod prevented_display_tests {
         let total = DisplayOnly::new(prevented_shares(total.get()));
         let paid = row(3, &[(1, 2), (2, 1)], Some(true)).1;
         let left = prevented_shares_less(&total, &paid);
-        assert_eq!(left.get(), &im::ordmap! { ObjectId(2) => 2 });
+        assert_eq!(
+            facts(&prevented_hits(left.get())),
+            [(2, 2, Some(DamageKind::Combat), Some(0))]
+        );
         assert!(prevented_shares_less(&total, &DisplayOnly::default())
             .get()
             .is_empty());
@@ -94727,7 +95085,9 @@ mod prevented_display_tests {
             amount,
             damage_source: None,
             runtime_execute: None,
-            hits: DisplayOnly::new(im::ordmap! { ObjectId(source) => amount as u32 }),
+            hits: DisplayOnly::new(prevented_shares(
+                PreventedHit::alone(ObjectId(source), amount as u32, 0, true).get(),
+            )),
             is_combat: DisplayOnly::new(Some(true)),
         };
         let mut total = share(1, i32::MAX - 1);

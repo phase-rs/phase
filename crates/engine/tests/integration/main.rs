@@ -174,6 +174,7 @@ mod ironsoul_enforcer_commander_attacks_alone;
 mod issue_1020_level_up_double_counters;
 mod issue_10268_crown_of_gondor_equip_monarch;
 mod issue_1124_ohran_frostfang_attacking_deathtouch;
+mod issue_11603_ur_sphinx_is_a_sphinx;
 mod issue_11685_stuffy_doll_tap_self_damage;
 mod issue_1191_tzaangor_shaman;
 mod issue_12322_free_cast_opponents;
