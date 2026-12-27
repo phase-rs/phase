@@ -3352,7 +3352,7 @@ fn handle_replacement_choice_inner(
                     )
                     .is_ok()
                     {
-                        events.push(GameEvent::permanent_tapped(state, object_id, None));
+                        events.push(GameEvent::permanent_tapped(state, object_id, None, None));
                     }
                 }
                 // CR 701.26b: Untap accepted after replacement choice.
@@ -8522,16 +8522,25 @@ fn record_parked_land_play_completion(state: &mut GameState, land: ObjectId) {
 
 /// Whole-carrier abandonment's removal: drop the pending entries of the family
 /// that `carrier` parked. A completed entry happened and stays for the take, and
-/// a pending entry of another carrier stays for its own producer.
+/// a pending entry of another carrier stays for its own producer. The move that
+/// delivered a dropped entry may still be owned by a surviving resolution (Eureka's
+/// next player leaves at their own permanent's as-enters choice); its record drops
+/// the entry too, so that owner does not collect it.
 pub(crate) fn drop_abandoned_family_entries(state: &mut GameState, carrier: Option<ObjectId>) {
-    state
-        .deferred_entry_events
-        .retain(|parked| match parked.state {
-            ParkedEntryState::Completed => true,
+    let (dropped, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut state.deferred_entry_events)
+        .into_iter()
+        .partition(|parked| match parked.state {
+            ParkedEntryState::Completed => false,
             ParkedEntryState::Pending {
                 carrier: parked_carrier,
-            } => parked_carrier != carrier,
+            } => parked_carrier == carrier,
         });
+    state.deferred_entry_events = kept;
+    for paused in state.resolution_stack.paused_zone_change_deliveries_mut() {
+        paused
+            .delivery_events
+            .retain(|event| !dropped.iter().any(|parked| parked.event == *event));
+    }
 }
 
 /// CR 616.1g: a retired dispatch's entries belong to whatever owns the rest of
@@ -16543,6 +16552,7 @@ mod entry_continuation_release_tests {
         };
         let tapped = |object_id| GameEvent::PermanentTapped {
             object_id,
+            player: None,
             caused_by: None,
             incarnation: None,
         };
