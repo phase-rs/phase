@@ -16847,6 +16847,7 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 4;
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -27395,6 +27396,7 @@ mod tests {
     fn resolve_event_context_amount_from_damage() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27478,6 +27480,7 @@ mod tests {
             PlayerId(0),
         );
         let damage_dealt = |amount: u32| crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -27590,6 +27593,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 5,
@@ -27613,6 +27617,7 @@ mod tests {
         let scoped_player = PlayerId(1);
         state.last_effect_counts_by_player = HashMap::from([(scoped_player, 9)]);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(scoped_player),
             amount: 2,
@@ -27649,6 +27654,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_match_count = Some(7);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -27673,6 +27679,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = Some(17);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27698,6 +27705,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.die_result_this_resolution = None;
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27831,6 +27839,7 @@ mod tests {
         state.die_result_this_resolution = Some(17);
         state.current_trigger_match_count = Some(3);
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 6,
@@ -27966,6 +27975,7 @@ mod tests {
             .unwrap()
             .set_toughness(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,
@@ -28207,6 +28217,7 @@ mod tests {
             .unwrap()
             .set_power(Some(3));
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -28303,6 +28314,7 @@ mod tests {
             source.mana_cost = ManaCost::generic(8);
         }
         state.current_trigger_event = Some(crate::types::events::GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: trigger_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -32056,6 +32068,7 @@ mod tests {
         // CR 120.1: the dealer is the event's `source_id`, the recipient its
         // `target` — the whole point of the distinction under test.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: dealer,
             target: TargetRef::Object(recipient),
             amount: 3,

@@ -707,6 +707,7 @@ fn non_spell_aura_entry_copies_chosen_creature() {
         prior_kept: vec![],
         constraint: None,
         explore_completion: None,
+        entry_withheld: None,
     };
 
     runner

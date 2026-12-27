@@ -1586,6 +1586,10 @@ fn apply_action_boundary_core(
     answer: AnswerJournal,
 ) -> Result<RawActionApplication, EngineError> {
     let _damage_scope = effects::DamageDeliveryScope::enter(None);
+    // CR 117.3c: a player acting at priority receives priority again afterward.
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.trigger_placements.priority_received();
+    }
     // One prompt node per action; a payment shadow's re-entry continues the live action's node.
     if !state.payment_transaction_replay {
         state.action_prompt_node = None;
@@ -4439,7 +4443,14 @@ fn mandatory_outcome(
                     // The repetitions that would have won are not played, so their damage is
                     // missing from the count.
                     super::game_record::mark_damage_uncounted(state);
-                    super::elimination::end_game(state, Some(winner), &mut result.events);
+                    super::elimination::end_game(
+                        state,
+                        crate::types::game_state::GameEnd {
+                            winner: Some(winner),
+                            cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                        },
+                        &mut result.events,
+                    );
                     return true;
                 }
                 MandatoryDecision::Keep(verdict) => {
@@ -4451,7 +4462,14 @@ fn mandatory_outcome(
     };
     match verdict {
         Witnessed::Declared => {
-            super::elimination::end_game(state, None, &mut result.events);
+            super::elimination::end_game(
+                state,
+                crate::types::game_state::GameEnd {
+                    winner: None,
+                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                },
+                &mut result.events,
+            );
             true
         }
         Witnessed::Offered {
@@ -5996,8 +6014,8 @@ fn entry_announces(
     // belongs to a resolve that is not happening yet) and the authority evaluates it LAST, so the
     // clone-bearing arms need `optional ∧ ¬optional_for ∧ ¬repeat` and an effect that is
     // `CastFromZone`, or a `ChangeZone` pick onto the battlefield with an Aura candidate (at
-    // most one entry projection per distinct Aura card, stopping at the first card that can be
-    // chosen, and none when a card that isn't an Aura can be).
+    // most one entry projection per distinct Aura card, stopping once the pick's minimum can be
+    // chosen, and none when enough cards that aren't Auras can be).
     //
     // This withholds the slot for an `optional_for` ability (CR 608.2d + CR 101.4 — a fan-out
     // is an APNAP cascade of up to one window PER LIVING PLAYER, and one published slot
@@ -7077,7 +7095,14 @@ fn apply_confirmed_shortcut(
         // CR 104.4b + CR 732.4: only a period whose in-loop actions are all mandatory is
         // offered without end, and every player accepted it, so the game is a draw.
         crate::analysis::decision_template::IterationCount::WithoutEnd => {
-            super::elimination::end_game(state, None, &mut result.events);
+            super::elimination::end_game(
+                state,
+                crate::types::game_state::GameEnd {
+                    winner: None,
+                    cause: crate::types::game_state::GameEndCause::MandatoryLoop,
+                },
+                &mut result.events,
+            );
             result.waiting_for = state.waiting_for.clone();
             Ok(())
         }
@@ -7821,10 +7846,10 @@ pub(crate) fn certify_object_growth_frames(
         }
         verdict => verdict,
     };
-    // CR 732.2a: a token the period spent and made again is the same permanent to the board's
-    // recurrence, so each pair is compared without it; a period that mints nothing else is
+    // CR 732.2a: a token or spell copy the period spent and made again is the same object to the
+    // board's recurrence, so each pair is compared without it; a period that mints nothing else is
     // covered as one that mints nothing.
-    let (first_remade, second_remade) = (remade_tokens(s_n, s_n1), remade_tokens(s_n1, s_n2));
+    let (first_remade, second_remade) = (remade_objects(s_n, s_n1), remade_objects(s_n1, s_n2));
     if !first_remade.is_empty() || !second_remade.is_empty() {
         let without = |prior: &GameState, current: &GameState, remade: &[(ObjectId, ObjectId)]| {
             let spent: Vec<ObjectId> = remade.iter().map(|&(spent, _)| spent).collect();
@@ -7858,7 +7883,11 @@ pub(crate) fn certify_object_growth_frames(
                 caster,
             )
         };
-        return ObjectGrowthVerdict::FodderGrowth([refusals(&first), refusals(&second)]);
+        return fodder_growth_verdict(
+            [refusals(&first), refusals(&second)],
+            (&first.0, &first.1),
+            (&second.0, &second.1),
+        );
     }
     // CR 732.2a board recurrence on BOTH pairs — two disjoint recurrence shapes:
     //  - fodder-growth (one or more classes of members was reproduced each period,
@@ -7885,7 +7914,7 @@ pub(crate) fn certify_object_growth_frames(
                 &fodder_classes,
                 caster,
             );
-            ObjectGrowthVerdict::FodderGrowth([first, second])
+            fodder_growth_verdict([first, second], (s_n, s_n1), (s_n1, s_n2))
         }
         None => {
             let first = crate::analysis::resource::resource_recurrence_covers(
@@ -7905,6 +7934,60 @@ pub(crate) fn certify_object_growth_frames(
             rises_held(PairCover::of_pairs(first, second))
         }
     }
+}
+
+/// CR 732.2a: the fodder verdict of two pairs, without the refusals of grown objects that are read
+/// or not inert when the replay shows the growth constant per repetition.
+fn fodder_growth_verdict(
+    mut pairs: [Vec<crate::analysis::resource::FodderCoverRefusal>; 2],
+    first: (&GameState, &GameState),
+    second: (&GameState, &GameState),
+) -> crate::analysis::resource::ObjectGrowthVerdict {
+    use crate::analysis::resource::FodderCoverRefusal::{
+        BoardCover, GrownNotInert, LoyaltyActivationCount, NonObjectRemainder, StackEntryRead,
+        SupersededStackPin,
+    };
+    let waivable = |refusal: &_| match refusal {
+        GrownNotInert | StackEntryRead => true,
+        BoardCover | NonObjectRemainder | LoyaltyActivationCount | SupersededStackPin => false,
+    };
+    if pairs.iter().flatten().any(waivable) && growth_constant_per_repetition(first, second) {
+        for pair in &mut pairs {
+            pair.retain(|refusal| !waivable(refusal));
+        }
+    }
+    crate::analysis::resource::ObjectGrowthVerdict::FodderGrowth(pairs)
+}
+
+/// Both pairs mint the same classes by the same counts, and in each pair's flushed later frame no
+/// surface whose reading can change between repetitions reads a grown object.
+fn growth_constant_per_repetition(
+    first: (&GameState, &GameState),
+    second: (&GameState, &GameState),
+) -> bool {
+    let (Some(a), Some(b)) = (
+        derived_fodder_classes(first.0, first.1),
+        derived_fodder_classes(second.0, second.1),
+    ) else {
+        return false;
+    };
+    let values = crate::game::printed_cards::intrinsic_copiable_values;
+    let same_classes = a.len() == b.len()
+        && a.iter().all(|(class, k)| {
+            b.iter().any(|(other, l)| {
+                k == l
+                    && crate::analysis::resource::fodder_content_eq(class, other)
+                    && values(class) == values(other)
+            })
+        });
+    same_classes
+        && [first, second].into_iter().all(|(prior, current)| {
+            !crate::analysis::resource::grown_objects_read_by_another(
+                prior,
+                &crate::analysis::resource::flush_clone(current),
+                &minted_battlefield_ids(prior, current),
+            )
+        })
 }
 
 /// [`certify_object_growth_frames`] on frames the integration suite reached through `apply()`.
@@ -7943,13 +8026,13 @@ pub fn certify_object_growth_frames_for_tests(
 /// direction an extra member matching the class does not make the class heterogeneous, so the
 /// count would silently rise.
 ///
-/// CR 111.1 + CR 111.3: a token the period made in place of one it spent ([`remade_tokens`]) is
+/// CR 111.1 + CR 111.3: a token the period made in place of one it spent ([`remade_objects`]) is
 /// not a mint either, since the board holds the same permanents after it as before.
 ///
 /// ONE test, THREE readers: the class derivation, the sign check's token-axis feed and
 /// `ResourceVector::period`.
 pub(crate) fn minted_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
-    let remade = remade_tokens(before, after);
+    let remade = remade_objects(before, after);
     new_battlefield_ids(before, after)
         .into_iter()
         .filter(|id| remade.iter().all(|(_, made)| made != id))
@@ -7967,19 +8050,21 @@ fn new_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
 }
 
 /// CR 111.7 + CR 111.3: each battlefield object of `before` that has ceased to exist in `after`,
-/// with one object `after` made that has its tapped status, its content and its copiable values.
-pub(crate) fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
+/// with one object `after` made that has its tapped status, its content and its copiable values;
+/// then each spell copy [`remade_spell_copies`] pairs.
+pub(crate) fn remade_objects(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
     let spent: Vec<_> = before
         .battlefield
         .iter()
         .filter(|id| !after.objects.contains_key(id))
         .filter_map(|id| before.objects.get(id))
         .collect();
-    if spent.is_empty() {
-        return Vec::new();
-    }
     let values = crate::game::printed_cards::intrinsic_copiable_values;
-    let mut made = new_battlefield_ids(before, after);
+    let mut made = if spent.is_empty() {
+        Vec::new()
+    } else {
+        new_battlefield_ids(before, after)
+    };
     let mut pairs = Vec::new();
     for spent in spent {
         let twin = made.iter().position(|candidate| {
@@ -7991,6 +8076,74 @@ pub(crate) fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(Objec
         });
         if let Some(twin) = twin {
             pairs.push((spent.id, made.remove(twin)));
+        }
+    }
+    pairs.extend(remade_spell_copies(before, after));
+    pairs
+}
+
+/// CR 707.10 + CR 707.10a: each spell copy on `before`'s stack that has ceased to exist in `after`,
+/// with one copy `after` put on the stack under the same controller whose copied decisions, content
+/// and copiable values are the spent copy's.
+fn remade_spell_copies(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
+    let copy = |state: &GameState, entry: &&crate::types::game_state::StackEntry| {
+        state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|object| object.is_token && object.zone == Zone::Stack)
+    };
+    let mut made: Vec<_> = after
+        .stack
+        .iter()
+        .filter(|entry| !before.objects.contains_key(&entry.id) && copy(after, entry))
+        .collect();
+    let values = crate::game::printed_cards::intrinsic_copiable_values;
+    let mut pairs = Vec::new();
+    let spent_copies = before
+        .stack
+        .iter()
+        .filter(|entry| copy(before, entry) && !after.objects.contains_key(&entry.id));
+    let shift = after.next_object_id.wrapping_sub(before.next_object_id);
+    for spent in spent_copies {
+        let Some(spent_object) = before.objects.get(&spent.id) else {
+            continue;
+        };
+        // CR 707.10c + CR 400.7: a copied target naming an object the repetition minted before the
+        // copy was made names that object's successor, minted one repetition later.
+        let minted = spent.id.0.saturating_sub(shift)..spent.id.0;
+        let mut spent_kind = spent.kind.clone();
+        if let crate::types::game_state::StackEntryKind::Spell {
+            ability: Some(ability),
+            ..
+        } = &mut spent_kind
+        {
+            for id in minted.clone().rev().map(ObjectId) {
+                ability.rename_target_object_for_loop(
+                    id,
+                    crate::game::period_confirm::rebound_minted(id, minted.clone(), shift),
+                );
+            }
+        }
+        let twin = made.iter().position(|candidate| {
+            let mut kind = candidate.kind.clone();
+            if let crate::types::game_state::StackEntryKind::Spell {
+                ability: Some(ability),
+                ..
+            } = &mut kind
+            {
+                crate::game::effects::copy_spell::set_resolved_source_recursive(ability, spent.id);
+            }
+            after.objects.get(&candidate.id).is_some_and(|object| {
+                let mut object = object.clone();
+                object.spell_announcement = spent_object.spell_announcement;
+                candidate.controller == spent.controller
+                    && kind == spent_kind
+                    && crate::analysis::resource::fodder_content_eq(spent_object, &object)
+                    && values(spent_object) == values(&object)
+            })
+        });
+        if let Some(twin) = twin {
+            pairs.push((spent.id, made.remove(twin).id));
         }
     }
     pairs
@@ -13268,7 +13421,15 @@ fn run_auto_pass_loop_with_event_limit(
                                 // repeated a prior state with no way to stop — a
                                 // draw. CR 801.16: limited-range partial draw N/A
                                 // while format_config.range_of_influence is None.
-                                super::elimination::end_game(state, None, &mut result.events);
+                                super::elimination::end_game(
+                                    state,
+                                    crate::types::game_state::GameEnd {
+                                        winner: None,
+                                        cause:
+                                            crate::types::game_state::GameEndCause::MandatoryLoop,
+                                    },
+                                    &mut result.events,
+                                );
                                 result.waiting_for = state.waiting_for.clone();
                                 return Ok(advanced);
                             }
@@ -17640,6 +17801,7 @@ fn apply_non_priority_pass_action(
                 PayCostKind::TapCreatures { mode, direction } => {
                     casting_costs::pay_tap_creatures_selection(
                         state,
+                        *player,
                         *min_count,
                         *count,
                         *mode,
@@ -19200,7 +19362,12 @@ fn apply_non_priority_pass_action(
             // CR 701.26a + CR 508.1f: route the convoke tap through the single
             // authority so a "can't become tapped" creature is refused (no
             // summoning sickness check — CR 702.51a + CR 302.6).
-            crate::game::restrictions::tap_permanent_for_cost(state, object_id, &mut events)?;
+            crate::game::restrictions::tap_permanent_for_cost(
+                state,
+                *player,
+                object_id,
+                &mut events,
+            )?;
             // CR 702.51a + CR 702.126a + CR 701.67a: each mode taps the permanent
             // "rather than pay that mana", so no mana is produced (CR 106.3).
             // `convoke_payment` is the one marker for that substitution: it
@@ -24804,7 +24971,7 @@ fn handle_crew_announcement(
     // creature "crews" the Vehicle. Routed through the single authority so a
     // "can't become tapped" creature is refused.
     for &cid in creature_ids {
-        crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
+        crate::game::restrictions::tap_permanent_for_cost(state, player, cid, events)?;
     }
 
     // CR 602.5b: Record this crew activation so an "Activate only once each turn"
@@ -24955,7 +25122,7 @@ fn handle_station_announcement(
     // CR 701.26a: Tap the creature as cost payment. Routed through the single
     // authority (CR 508.1f exempts attacker declaration) so a "can't become
     // tapped" creature is refused.
-    crate::game::restrictions::tap_permanent_for_cost(state, creature_id, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, player, creature_id, events)?;
 
     Ok(push_keyword_action(
         state,
@@ -25138,7 +25305,7 @@ fn handle_saddle_announcement(
     // creature "saddles" the Mount. Routed through the single authority so a
     // "can't become tapped" creature is refused.
     for &cid in creature_ids {
-        crate::game::restrictions::tap_permanent_for_cost(state, cid, events)?;
+        crate::game::restrictions::tap_permanent_for_cost(state, player, cid, events)?;
     }
     record_saddle_payment(state, mount_id, creature_ids);
 
@@ -33283,6 +33450,7 @@ mod damage_history_priority_cost_tests {
                 )),
                 condition: None,
                 trigger_event: Some(GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     source_incarnation: Some(incarnation),
                     target_incarnation: None,

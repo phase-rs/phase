@@ -1634,7 +1634,6 @@ per-player target announcement.
 - The Crab Queen
 - The Dogronmaster
 - The Hive
-- Thelonite Druid
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -3300,7 +3299,6 @@ per-player target announcement.
 - Selfless Squire
 - Seraph
 - Shah of Naar Isle
-- Sharae of Numbing Depths
 - Siona, Captain of the Pyleas
 - Skewer Slinger
 - Skophos Maze-Warden
@@ -4421,7 +4419,6 @@ are outside the detector's class.
 - Nacatl War-Pride
 - Shadow of the Goblin
 - Shifting Shadow
-- Solitary Sanctuary
 - Soul Bleed
 - Stampede Surfer
 - Stormforged Armor
@@ -4606,7 +4603,6 @@ are outside the detector's class.
 - Thanos, the Mad Titan
 - V.A.T.S.
 - Valor's Reach Tag Team
-- Void Winnower
 - Zimone's Hypothesis
 
 </details>
