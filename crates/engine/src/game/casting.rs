@@ -29661,70 +29661,70 @@ pub(super) fn tap_cost_with_symbols_left_to_life(
     {
         return None;
     }
-    let mut flushed = state.clone();
-    super::layers::flush_layers(&mut flushed);
-    let spell_meta = build_spell_meta(&flushed, player, source_id)?;
-    let without_symbols = |paid_with_life: usize| {
-        let choices = vec![crate::types::game_state::ShardChoice::PayLife; paid_with_life];
-        let no_colors = crate::types::mana::LifePaymentColors::EMPTY;
-        mana_payment::mana_cost_for_phyrexian_choices(cost, &choices, no_colors)
-    };
-    // CR 601.2b + CR 601.2f: the player chooses life before Trinisphere counts the mana, but
-    // the minimum in `cost` counted the symbols as mana.
-    let least_mana = without_symbols(symbols);
-    let mut with_minimum = least_mana.clone();
-    apply_cost_floor(&flushed, player, source_id, &mut with_minimum);
-    if with_minimum != least_mana {
-        return None;
-    }
-    let context = PaymentContext::Spell(&spell_meta);
-    let life_before_taps = super::life_costs::max_phyrexian_life_payments_for_payment(
-        &flushed,
-        player,
-        Some(&context),
-    );
-    // The Phyrexian symbols of a printed cost are all the same, so only their number counts.
-    (1..=symbols)
-        .map(|paid_with_life| (paid_with_life, without_symbols(paid_with_life)))
-        .find(|(paid_with_life, tap_cost)| {
-            let mut tapped = flushed.clone();
-            let payable = can_pay_mana_cost_after_auto_tap_with_context_in_place(
-                &mut tapped,
-                player,
-                Some(source_id),
-                tap_cost,
-                Some(&context),
-                &HashSet::new(),
-            );
-            let permissions = super::static_abilities::build_cost_permission_context(
-                &tapped,
-                player,
-                player_mana_spend_permission_for_payment(
-                    &tapped,
+    with_flushed_cast_state(state, player, probe, |flushed| {
+        let spell_meta = build_spell_meta(flushed, player, source_id)?;
+        let without_symbols = |paid_with_life: usize| {
+            let choices = vec![crate::types::game_state::ShardChoice::PayLife; paid_with_life];
+            let no_colors = crate::types::mana::LifePaymentColors::EMPTY;
+            mana_payment::mana_cost_for_phyrexian_choices(cost, &choices, no_colors)
+        };
+        // CR 601.2b + CR 601.2f: the player chooses life before Trinisphere counts the mana, but
+        // the minimum in `cost` counted the symbols as mana.
+        let least_mana = without_symbols(symbols);
+        let mut with_minimum = least_mana.clone();
+        apply_cost_floor(flushed, player, source_id, &mut with_minimum);
+        if with_minimum != least_mana {
+            return None;
+        }
+        let context = PaymentContext::Spell(&spell_meta);
+        let life_before_taps = super::life_costs::max_phyrexian_life_payments_for_payment(
+            flushed,
+            player,
+            Some(&context),
+        );
+        // The Phyrexian symbols of a printed cost are all the same, so only their number counts.
+        (1..=symbols)
+            .map(|paid_with_life| (paid_with_life, without_symbols(paid_with_life)))
+            .find(|(paid_with_life, tap_cost)| {
+                let mut tapped = flushed.clone();
+                let payable = can_pay_mana_cost_after_auto_tap_with_context_in_place(
+                    &mut tapped,
                     player,
                     Some(source_id),
+                    tap_cost,
                     Some(&context),
-                ),
-            );
-            // CR 119.4: the choice of life is checked before the taps, and the life is paid
-            // after them. The payment then taps for `tap_cost`, so mana alone must pay it.
-            payable
-                && *paid_with_life <= life_before_taps as usize
-                && *paid_with_life <= permissions.max_life as usize
-                && tapped.players.iter().any(|payer| {
-                    payer.id == player
-                        && mana_payment::can_pay_for_spell(
-                            &payer.mana_pool,
-                            tap_cost,
-                            Some(&context),
-                            crate::types::mana::CostPermissionContext {
-                                max_life: 0,
-                                ..permissions
-                            },
-                        )
-                })
-        })
-        .map(|(_, tap_cost)| tap_cost)
+                    &HashSet::new(),
+                );
+                let permissions = super::static_abilities::build_cost_permission_context(
+                    &tapped,
+                    player,
+                    player_mana_spend_permission_for_payment(
+                        &tapped,
+                        player,
+                        Some(source_id),
+                        Some(&context),
+                    ),
+                );
+                // CR 119.4: the choice of life is checked before the taps, and the life is paid
+                // after them. The payment then taps for `tap_cost`, so mana alone must pay it.
+                payable
+                    && *paid_with_life <= life_before_taps as usize
+                    && *paid_with_life <= permissions.max_life as usize
+                    && tapped.players.iter().any(|payer| {
+                        payer.id == player
+                            && mana_payment::can_pay_for_spell(
+                                &payer.mana_pool,
+                                tap_cost,
+                                Some(&context),
+                                crate::types::mana::CostPermissionContext {
+                                    max_life: 0,
+                                    ..permissions
+                                },
+                            )
+                    })
+            })
+            .map(|(_, tap_cost)| tap_cost)
+    })
 }
 
 fn auto_tap_probe(
