@@ -57,11 +57,12 @@ function board(resolved: boolean) {
       sideboard_policy: { type: "Limited", data: 15 }, default_deck_copy_limit: { type: "UpTo", data: 4 } },
     players: nativeState.players.slice(0, 2).map((player, id) => ({
       ...player, id, name: id === 0 ? "You" : "Rowan", life: 20, hand: [], library: [],
+      turns_taken: id === 0 ? 3 : 2,
       graveyard: id === 0 && resolved ? [TREASON] : [], mana_pool: { mana: [] },
     })),
     objects: {
       [BEARS]: object(bears, BEARS, 1, { zone: "Battlefield", controller: resolved ? 0 : 1, incarnation: 1,
-        entered_battlefield_turn: 4, keywords: resolved ? ["Haste"] : [] }),
+        entered_battlefield_turn: 4, has_summoning_sickness: !resolved, keywords: resolved ? ["Haste"] : [] }),
       [TREASON]: object(treason, TREASON, 0, { zone: resolved ? "Graveyard" : "Stack", incarnation: resolved ? 2 : 1, entered_battlefield_turn: null }),
     },
     derived: resolved ? {
@@ -72,8 +73,10 @@ function board(resolved: boolean) {
     stack: resolved ? [] : [{ id: TREASON, source_id: TREASON, controller: 0,
       kind: { type: "Spell", data: { card_id: TREASON, ability: { targets: [{ Object: BEARS }] } } },
     }],
-    exile: [], command_zone: [], next_object_id: 200, priority_player: resolved ? 0 : 1,
-    waiting_for: { type: "Priority", data: { player: resolved ? 0 : 1 } },
+    // P0 has priority immediately after casting and again after the spell resolves.
+    exile: [], command_zone: [], next_object_id: 200, priority_player: 0,
+    waiting_for: { type: "Priority", data: { player: 0 } },
+    spells_cast_this_turn: 1, spells_cast_this_game: { 0: 1, 1: 1 },
   };
 }
 
@@ -93,7 +96,7 @@ test("a reported Act of Treason glows once on the new controller's real tile", a
     database, images, playerCount: 2,
     viewerInteraction: {
       waitingForKind: { code: "choose", terminal: false, simultaneous: null },
-      authorizedSubmitters: [], canSubmit: false, autoPassRecommended: false,
+      authorizedSubmitters: [0], canSubmit: true, autoPassRecommended: false,
       opportunities: [], availability: { type: "inputRequired" }, attachmentFans: {}, attachmentViews: {},
     },
     preferences: { animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },

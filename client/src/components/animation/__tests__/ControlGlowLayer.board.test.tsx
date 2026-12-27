@@ -40,6 +40,7 @@ const board = (...cards: GameObjectFactory[]) => {
   const objects = [...cards, ...commanders].map((card) => card.build());
   return gameStateFactory.withPlayers(...[0, 1, 2].map((id) => ({
     id, life: 40, graveyard: objects.filter((card) => card.zone === "Graveyard" && card.owner === id).map((card) => card.id),
+    hand: objects.filter((card) => card.zone === "Hand" && card.owner === id).map((card) => card.id),
   }))).withObjects(...objects).params({ format_config: format, command_zone: [90, 91, 92] })
     .onTurn(12).activePlayer(1).priority(1);
 };
@@ -380,7 +381,8 @@ it("does not glow when Shock damage becomes lethal after losing Glorious Anthem'
 
 it("clears when Thassa's end-step trigger returns the stolen Bears under her controller", () => {
   const thassa = gameObjectFactory.enchantment().legendary().onBattlefield().withId(3).ownedBy(1)
-    .named("Thassa, Deep-Dwelling").withCost(["Blue"], 3).colored("Blue").params({ devotion: 1 });
+    .named("Thassa, Deep-Dwelling").withCost(["Blue"], 3).colored("Blue")
+    .params({ devotion: 1, power: 6, toughness: 5, base_power: 6, base_toughness: 5 });
   show(treasonStack(bear(1), thassa).build());
   commit(board(stolen, thassa, resolved(treason)).build());
   expect(glows()).toHaveLength(1);
@@ -401,6 +403,82 @@ it("keeps the existing glow across an unrelated priority pass", () => {
   commit({ ...afterTreason, priority_player: 2, waiting_for: { type: "Priority", data: { player: 2 } } },
     [{ type: "PriorityPassed", data: { player_id: 1 } }]);
   expect(glows()).toEqual([glow]);
+});
+
+it("glows once per permanent taken by Blatant Thievery", () => {
+  const thievery = gameObjectFactory.sorcery().withId(21).ownedBy(1).named("Blatant Thievery")
+    .withCost(["Blue", "Blue", "Blue"], 4).colored("Blue");
+  const looter = gameObjectFactory.creature(1, 1).withId(2).ownedBy(2).named("Merfolk Looter").withCost(["Blue"], 1).colored("Blue")
+    .params({ incarnation: 1, card_types: { subtypes: ["Merfolk", "Rogue"] } });
+  show(board(bear(1), looter, onStack(thievery)).withStack(spell(21, 1, 1, 2)).build());
+  commit(board(bear(1).controlledBy(1).params({ has_summoning_sickness: true }),
+    looter.controlledBy(1).params({ has_summoning_sickness: true }), resolved(thievery)).build(),
+  [change(), change(2, 2), zoneChanged(21, "Stack", "Graveyard")]);
+  expect(glows().map((glow) => glow.parentElement)).toEqual(expect.arrayContaining([tile(), tile(2)]));
+  expect(glows()).toHaveLength(2);
+});
+
+it.each([1, 4])("does not light a Rat Colony taken by Dominate into a group with %i other Rats", (count) => {
+  const dominate = gameObjectFactory.instant().withId(21).ownedBy(1).named("Dominate").withCost(["X", "Blue", "Blue"], 1).colored("Blue");
+  const rat = gameObjectFactory.creature(2, 1).named("Rat Colony").withCost(["Black"], 1).colored("Black")
+    .params({ incarnation: 1, card_types: { subtypes: ["Rat"] } });
+  const taken = rat.withId(1);
+  // Rat Colony allows any number in a deck. P1's Rats all entered this turn.
+  const stayers = Array.from({ length: count }, (_, index) => rat.withId(index + 2).ownedBy(1)
+    .params({ has_summoning_sickness: true, entered_battlefield_turn: 12, power: count + 1 }));
+  show(board(taken, ...stayers, onStack(dominate)).withStack(spell(21, 1, 1)).build());
+  commit(board(taken.controlledBy(1).params({ has_summoning_sickness: true, power: count + 2 }),
+    ...stayers.map((card) => card.params({ power: count + 2 })), resolved(dominate)).build(),
+  [change(), zoneChanged(21, "Stack", "Graveyard")]);
+  expectSeat(1);
+  if (count === 1) expect(tile().closest("[data-staggered-group]")).toContainElement(tile(2));
+  else expect(tile()).toHaveAttribute("data-permanent-count-anchor", "pile");
+  expect(glows()).toHaveLength(0);
+});
+
+it.each([false, true])("replaces the live glow on Homeward Path only for the same permanent (blink: %s)", (blink) => {
+  const path = gameObjectFactory.land().withId(5).named("Homeward Path");
+  const flicker = gameObjectFactory.instant().withId(21).named("Flicker of Fate").withCost(["White"], 1).colored("White");
+  const reins = gameObjectFactory.instant().withId(22).ownedBy(2).named("Reins of Power").withCost(["Blue", "Blue"], 2).colored("Blue");
+  const intervening = [flicker, reins];
+  const hand = blink ? intervening.map((card) => card.inHand().params({ incarnation: 1 })) : [];
+  const exchange = buildStackEntry({
+    id: 22, source_id: 22, controller: 2,
+    kind: { type: "Spell", data: { card_id: 22, ability: { targets: [{ Player: 0 }] } } },
+  });
+  const reclaim = buildStackEntry({
+    id: 93, source_id: 5, controller: 0,
+    kind: { type: "ActivatedAbility", data: { source_id: 5, ability: { targets: [] } } },
+  });
+  show(treasonStack(bear(1), path, ...hand).build());
+  commit(board(stolen, path, resolved(treason), ...hand).build());
+  const oldGlow = glows()[0];
+  expect(oldGlow).toHaveStyle({ color: SEAT_COLORS[1] });
+
+  // Path returns the Bears to P0, Flicker blinks them, then Reins takes P0's current creatures.
+  const stackCards = blink ? intervening.map((card) => onStack(card).params({ incarnation: 2 })) : [];
+  commit(board(stolen, path.tapped(), resolved(treason), ...stackCards)
+    .withStack(...(blink ? [exchange, spell(21, 0, 1), reclaim] : [reclaim])).params({ next_object_id: 94 }).build(), []);
+  expect(glows()).toEqual([oldGlow]);
+  const graveyard = blink ? intervening.map((card) => resolved(card).params({ incarnation: 3 })) : [];
+  const destination = blink ? 2 : 0;
+  commit(board(bear(1).controlledBy(destination).params({
+    incarnation: blink ? 3 : 1, entered_battlefield_turn: blink ? 12 : 1, has_summoning_sickness: false, keywords: ["Haste"],
+  }), path.tapped(), resolved(treason), ...graveyard).params({ next_object_id: 94 }).build(), [
+    change(1, 1, 0),
+    ...(blink ? [
+      zoneChanged(1, "Battlefield", "Exile"), zoneChanged(1, "Exile", "Battlefield"), zoneChanged(21, "Stack", "Graveyard"),
+      change(1, 0, 2), zoneChanged(22, "Stack", "Graveyard"),
+    ] : []),
+  ]);
+  expectSeat(destination);
+  expect(animations[0].stop).toHaveBeenCalledOnce();
+  expect(oldGlow).not.toBeInTheDocument();
+  expect(glows()).toHaveLength(blink ? 0 : 1);
+  if (!blink) {
+    expect(glows()[0].parentElement).toBe(tile());
+    expect(glows()[0]).toHaveStyle({ color: SEAT_COLORS[0] });
+  }
 });
 
 it.each([
