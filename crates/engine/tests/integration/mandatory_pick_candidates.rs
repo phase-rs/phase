@@ -15,7 +15,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db as load_db;
+use crate::support::{left_the_game, shared_card_db as load_db};
 
 const P2: PlayerId = PlayerId(2);
 
@@ -596,7 +596,7 @@ fn gyruda_finishes_when_the_only_candidates_owner_concedes() {
         .expect("concede");
     assert_at_empty_priority(&pick.runner);
     for bear in &pick.p1_bears {
-        assert_ne!(zone(&pick.runner, *bear), Zone::Battlefield);
+        assert!(left_the_game(pick.runner.state(), *bear));
     }
 }
 
