@@ -50475,8 +50475,8 @@ pub enum ContinuousModification {
     /// prints the same clause as an intra-sentence ", then this creature loses
     /// this ability" tail, which `split_comma_clause_boundary` does not yet cut,
     /// so that card produces nothing today and is covered only by the
-    /// two-sentence fixture in
-    /// `tests/integration/loses_this_ability_removal.rs`.
+    /// two-sentence parser tests in
+    /// `phase-parser/src/parser/oracle_effect/tests.rs`.
     ///
     /// CR 113.7a lets the activated ability that installs this effect finish
     /// resolving after it has removed itself: once activated, the ability exists

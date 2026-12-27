@@ -1421,8 +1421,8 @@ pub(crate) enum LossMember {
     /// included). Great Fang Chroniclers prints the same clause as an
     /// intra-sentence ", then this creature loses this ability" tail, which
     /// `split_comma_clause_boundary` does not yet cut, so it reaches this arm
-    /// only through the two-sentence fixture in
-    /// `tests/integration/loses_this_ability_removal.rs`.
+    /// only through the two-sentence parser tests in
+    /// `oracle_effect/tests.rs`.
     /// CR 113.10 is the authorizing rule and names this exact predicate: "an
     /// effect that removes an ability will state that the object 'loses' that
     /// ability." Singular where `Abilities` is total.
