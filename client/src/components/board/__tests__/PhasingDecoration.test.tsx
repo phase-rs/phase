@@ -7,7 +7,7 @@ import type { PhasingCue } from "../../../animation/phasingCues.ts";
 import { PhasingDecoration } from "../PhasingDecoration.tsx";
 
 const cue: PhasingCue = {
-  seq: 1, incarnation: 1, direction: "in", faces: new WeakSet(),
+  seq: 1, incarnation: 1, direction: "in",
   durationMs: 825, startedAt: null,
 };
 

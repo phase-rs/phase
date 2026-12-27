@@ -27,12 +27,7 @@ function board(out = false) {
 }
 
 let previousSpeed: number;
-let face: HTMLElement;
 beforeEach(() => {
-  face = document.createElement("div");
-  face.dataset.permanentCard = "7";
-  face.dataset.objectIncarnation = "1";
-  document.body.append(face);
   useGameStore.getState().reset();
   previousSpeed = usePreferencesStore.getState().animationSpeedMultiplier;
   usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
@@ -42,7 +37,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  face.remove();
   cancelPresentationTails();
   useGameStore.getState().reset();
   usePreferencesStore.setState({ animationSpeedMultiplier: previousSpeed });

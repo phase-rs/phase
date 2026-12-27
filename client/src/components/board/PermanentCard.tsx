@@ -669,9 +669,10 @@ export const PermanentCard = memo(function PermanentCard({
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
   const isPhasedOut = obj?.phase_status?.status === "PhasedOut";
   const cue = usePhasingCues((cues) => cues.get(objectId));
-  const canAnimateTapOrPhase = tapVisible && !reduceMotion && effectPace > 0;
-  const phaseCue = canAnimateTapOrPhase && cue && cardRef.current && cue.faces.has(cardRef.current)
-    && isPhasedOut === (cue.direction === "out") ? cue : undefined;
+  const effectsEnabled = !reduceMotion && effectPace > 0;
+  const canAnimateTap = tapVisible && effectsEnabled;
+  const phaseCue = effectsEnabled && cue && obj?.zone === "Battlefield"
+    && cue.incarnation === (incarnation ?? 0) && isPhasedOut === (cue.direction === "out") ? cue : undefined;
   const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
@@ -704,7 +705,7 @@ export const PermanentCard = memo(function PermanentCard({
   const [completedTapTurn, setCompletedTapTurn] = useState<number | null>(null);
   const [expiredTapFlash, setExpiredTapFlash] = useState<number | null>(null);
   const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
-  const tapEdgeEligible = canAnimateTapOrPhase && previousTap?.visible === true
+  const tapEdgeEligible = canAnimateTap && previousTap?.visible === true
     && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
     && previousTap.rewindCount === rewindCount;
 
@@ -853,7 +854,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const tapFlashActive = canAnimateTapOrPhase && tapEdge?.tapped === tapped;
+  const tapFlashActive = canAnimateTap && tapEdge?.tapped === tapped;
   const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
   const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
   // Keep the last declarative target while the imperative edge owns rotation.

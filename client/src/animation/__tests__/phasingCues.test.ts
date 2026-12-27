@@ -26,12 +26,7 @@ function board(out: boolean, incarnation = 1, ...others: GameObject[]) {
 }
 
 let previousPacing: { animationSpeedMultiplier: number; pacingMultipliers: Record<PacingCategory, number> };
-let faces: HTMLElement;
 beforeEach(() => {
-  faces = document.createElement("div");
-  faces.innerHTML = `<div data-permanent-card="7" data-object-incarnation="1"></div>
-    <div data-permanent-card="8" data-object-incarnation="1"></div>`;
-  document.body.append(faces);
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.spyOn(document, "hidden", "get").mockReturnValue(false);
   const { animationSpeedMultiplier, pacingMultipliers } = usePreferencesStore.getState();
@@ -41,7 +36,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  faces.remove();
   cancelPresentationTails();
   turnBannerPaint.setState(false, true);
   useUiStore.getState().resetTurnBanner();
@@ -144,18 +138,6 @@ describe("live phasing cues", () => {
     expect(usePhasingCues.getState().get(7)?.direction).toBe("out");
     useGameStore.getState().commitEngineSnapshot(board(false));
     useGameStore.getState().commitEngineSnapshot(board(true));
-    expect(usePhasingCues.getState().has(7)).toBe(false);
-  });
-
-  it.each(["data-seat-held", "class", "data-swing-original"])("does not sweep a face revealed after publication under %s", (veil) => {
-    useGameStore.getState().commitEngineSnapshot(board(false));
-    faces.setAttribute(veil, veil === "class" ? "invisible" : "");
-    const after = board(true);
-    const settle = preparePhasingCues(after, [OUT]);
-    useGameStore.getState().commitEngineSnapshot(after);
-    settle?.();
-    faces.removeAttribute(veil);
-    expect(useGameStore.getState().gameState).toBe(after.state);
     expect(usePhasingCues.getState().has(7)).toBe(false);
   });
 

@@ -5,8 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameEvent, GameObject, SubmitResult } from "../../../adapter/types.ts";
 import { nextSnapshotSeq } from "../../../adapter/types.ts";
-import { LANDING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "../../../animation/cardTurn.ts";
-import { PHASING_SWEEP_MS } from "../../../animation/phasingCues.ts";
+import { turnBannerPaint } from "../../../animation/phasingCues.ts";
 import { cancelPresentationTails } from "../../../animation/presentationTail.ts";
 import { processRemoteUpdate } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -254,84 +253,37 @@ describe("PermanentCard tap edges", () => {
     expect(drawn.card.animate?.opacity).toBe(0.7);
   });
 
-  it("opens a collapsed lands summary to the resting look mid-sweep", async () => {
-    usePreferencesStore.setState({ collapseLands: "on" });
-    const island = useGameStore.getState().gameState!.objects[7];
-    const artifact = gameObjectFactory.artifact().onBattlefield().withId(8).build();
-    publish([island, artifact], []);
-    const groups = buildPlayerBattlefieldView(useGameStore.getState().gameState, 0, false).lands;
-    const { container } = render(<>
-      <BattlefieldZoneOverflow groups={groups} zone="lands" side="left" />
-      <PermanentCard objectId={8} />
-    </>);
-    expect(container.querySelector('[data-permanent-card="7"]')).toBeNull();
-
-    await act(async () => {
-      await processRemoteUpdate({
-        state: gameStateFactory.withObjects(...[island, artifact].map((object): GameObject => ({
-          ...object, phase_status: { status: "PhasedOut", cause: "Directly" },
-        }))).build(),
-        legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
-      }, [7, 8].map((id) => ({ type: "PermanentPhasedOut", data: { object_id: id, indirect: false } })));
-    });
-    act(() => vi.advanceTimersByTime(PHASING_SWEEP_MS / 2));
-    expect(container.querySelector('[data-permanent-card="8"] [data-phasing-sweep="out"]')).not.toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
-    const drawer = screen.getByRole("dialog");
-    expect(drawer.querySelector('[data-permanent-card="7"] [data-phased-out]')).not.toBeNull();
-    expect(drawer.querySelector("[data-phasing-sweep]")).toBeNull();
-    expect(drawn.card.animate?.opacity).toBe(0.7);
-  });
-
-  it("opens a second rendering of a sweeping creature at rest in the drawer", async () => {
-    seedCreatures(false, []);
+  it("keeps the queued look and sweep on a land remounted by a phase-out split", async () => {
+    seed(false, 1, true, []);
     const before = useGameStore.getState().gameState!;
-    const { container } = render(<CrowdedCreatures />);
-    const overviewFace = container.querySelector('[data-permanent-card="7"]')!;
-
-    await act(async () => {
-      await processRemoteUpdate({
-        state: { ...before, objects: { ...before.objects, 7: {
-          ...before.objects[7], phase_status: { status: "PhasedOut", cause: "Directly" },
-        } } },
-        legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
-      }, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
-    });
-    act(() => vi.advanceTimersByTime(PHASING_SWEEP_MS / 2));
-    expect(overviewFace.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
-
-    fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
-    const drawerFace = screen.getByRole("dialog").querySelector('[data-permanent-card="7"]');
-    expect(drawerFace?.querySelector("[data-phased-out]")).not.toBeNull();
-    expect(drawerFace?.querySelector("[data-phasing-sweep]")).toBeNull();
-    expect(overviewFace.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
-  });
-
-  it.each([TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE, LANDING_ATTRIBUTE])(
-    "reveals only the resting tint after a face phases out under %s",
-    async (cover) => {
-      const island = useGameStore.getState().gameState!.objects[7];
-      const { container } = render(<PermanentCard objectId={7} />);
-      const card = container.querySelector('[data-permanent-card="7"]')!;
-      card.setAttribute(cover, "");
-
+    const { container } = render(<GroupedLands />);
+    const selector = '[data-permanent-card="8"]';
+    const original = container.querySelector(selector);
+    expect(original).not.toBeNull();
+    turnBannerPaint.setState(true, true);
+    try {
       await act(async () => {
         await processRemoteUpdate({
-          state: gameStateFactory.withObjects({
-            ...island, phase_status: { status: "PhasedOut", cause: "Directly" },
-          }).build(),
+          state: { ...before, objects: { ...before.objects, 8: {
+            ...before.objects[8], phase_status: { status: "PhasedOut", cause: "Directly" },
+          } } },
           legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq(),
-        }, [{ type: "PermanentPhasedOut", data: { object_id: 7, indirect: false } }]);
+        }, [{ type: "PermanentPhasedOut", data: { object_id: 8, indirect: false } }]);
       });
-      act(() => vi.advanceTimersByTime(PHASING_SWEEP_MS / 2));
-      card.removeAttribute(cover);
-      expect(card.querySelector("[data-phased-out]")).not.toBeNull();
-      expect(card.querySelector("[data-phasing-sweep]")).toBeNull();
-    },
-  );
 
-  it("sweeps the attachment peek but opens the hidden Aura at rest mid-sweep", async () => {
+      const remounted = container.querySelector(selector)!;
+      expect(remounted).not.toBe(original);
+      expect(remounted.querySelector("[data-phasing-waiting='out']")).not.toBeNull();
+      expect(remounted.querySelector("[data-phased-out], [data-phasing-sweep]")).toBeNull();
+
+      act(() => turnBannerPaint.setState(false, true));
+      expect(remounted.querySelector("[data-phasing-sweep='out']")).not.toBeNull();
+    } finally {
+      act(() => turnBannerPaint.setState(false, true));
+    }
+  });
+
+  it("sweeps a visible attachment peek that phases out indirectly", async () => {
     const host = gameObjectFactory.land().onBattlefield().withId(7).params({ attachments: [8, 9] }).build();
     const attachment = (id: number) => gameObjectFactory.enchantment().onBattlefield().withId(id).named("Wild Growth")
       .params({ card_types: { subtypes: ["Aura"] }, attached_to: { type: "Object", data: 7 } }).build();
@@ -350,11 +302,6 @@ describe("PermanentCard tap edges", () => {
     const owners = Array.from(container.querySelectorAll("[data-phasing-sweep='out']"), (sweep) =>
       sweep.closest("[data-permanent-card]")?.getAttribute("data-permanent-card"));
     expect(owners.sort()).toEqual(["7", "8"]);
-    expect(container.querySelector('[data-permanent-card="9"]')).toBeNull();
-    act(() => useUiStore.getState().selectObject(7)); // Expand the inline attachment fan.
-    const revealed = container.querySelector('[data-permanent-card="9"]');
-    expect(revealed?.querySelector("[data-phased-out]")).not.toBeNull();
-    expect(revealed?.querySelector("[data-phasing-sweep]")).toBeNull();
   });
 
   it.each(["classic", "mtga"] as const)("turns and flashes on tap and untap without changing the %s resting angle", async (tapRotation) => {

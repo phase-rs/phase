@@ -4,20 +4,15 @@ import type { EngineSnapshot, GameEvent, ObjectId } from "../adapter/types.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion } from "./cardFlightTiming.ts";
-import { LANDING_ATTRIBUTE, TURNING_ATTRIBUTE, UNPAINTED_ATTRIBUTE } from "./cardTurn.ts";
 import { trackPresentationCue } from "./presentationTail.ts";
 
 export const PHASING_SWEEP_MS = 550;
 
 type Direction = "in" | "out";
-const FACE_VEIL = ".invisible, [data-seat-held], [data-swing-original]";
-// These covers hide the tile's own face, not the faces of its attachment peeks.
-const FACE_COVER = `[${TURNING_ATTRIBUTE}], [${UNPAINTED_ATTRIBUTE}], [${LANDING_ATTRIBUTE}]`;
 
 interface PhaseTarget {
   direction: Direction;
   incarnation: number;
-  faces: WeakSet<Element>;
 }
 
 export interface PhasingCue extends PhaseTarget {
@@ -44,7 +39,7 @@ function canPlay(): boolean {
     && typeof document !== "undefined" && !document.hidden && !skipsDrawMotion();
 }
 
-/** Capture the drawn faces at acceptance; start their cues only after publication. */
+/** Capture object transitions at acceptance; start their cues only after publication. */
 export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly GameEvent[]): (() => void) | undefined {
   const before = useGameStore.getState();
   if (snapshot.seq <= before.lastCommittedSeq || !before.gameState) return;
@@ -67,12 +62,7 @@ export function preparePhasingCues(snapshot: EngineSnapshot, events: readonly Ga
     const wasOut = old.phase_status?.status === "PhasedOut";
     const isOut = next.phase_status?.status === "PhasedOut";
     if (wasOut === isOut || isOut !== (direction === "out")) continue;
-    const incarnation = next.incarnation ?? 0;
-    let faces: WeakSet<Element> | undefined;
-    for (const face of document.querySelectorAll(`[data-permanent-card="${id}"][data-object-incarnation="${incarnation}"]`)) {
-      if (!face.closest(FACE_VEIL) && !face.matches(FACE_COVER)) (faces ??= new WeakSet()).add(face);
-    }
-    if (faces) targets.set(id, { direction, incarnation, faces });
+    targets.set(id, { direction, incarnation: next.incarnation ?? 0 });
   }
   if (!targets.size) return;
 
