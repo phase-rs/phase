@@ -2310,6 +2310,7 @@ mod tests {
 
     fn unless_pay(color: ManaColor) -> UnlessPayModifier {
         UnlessPayModifier {
+            kind: Default::default(),
             cost: mana_cost(color),
             payer: TargetFilter::Controller,
         }

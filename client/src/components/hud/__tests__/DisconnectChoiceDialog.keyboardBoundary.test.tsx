@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   PASS_PRIORITY,
@@ -25,13 +25,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real host disconnect prompt under Priority, where Space would pass priority.
 describe("DisconnectChoiceDialog global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -55,7 +53,7 @@ describe("DisconnectChoiceDialog global activation boundary", () => {
   // every row lets that frame pass so the initial focus cannot land after the
   // row's own.
   async function mountDisconnect(isOpen = true) {
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build());
     const handlers = { onPauseAndWait: vi.fn(), onContinueWithout: vi.fn(), onDismiss: vi.fn() };
     const { rerender } = renderWithShortcuts(disconnect(isOpen, handlers));
     await act(() => new Promise<number>(requestAnimationFrame));
@@ -99,7 +97,6 @@ describe("DisconnectChoiceDialog global activation boundary", () => {
     expect(handlers.onPauseAndWait).not.toHaveBeenCalled();
     expect(handlers.onContinueWithout).not.toHaveBeenCalled();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("returns focus to the control that held it before the prompt opened", async () => {
@@ -132,7 +129,6 @@ describe("DisconnectChoiceDialog global activation boundary", () => {
     expect(handlers[handler]).toHaveBeenCalledTimes(1);
     expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   // The hook is live: a key that does not start inside the dialog still
@@ -158,7 +154,6 @@ describe("DisconnectChoiceDialog global activation boundary", () => {
     await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(handlers.onDismiss).toHaveBeenCalledTimes(1);
     expect(handlers.onPauseAndWait).not.toHaveBeenCalled();
     expect(handlers.onContinueWithout).not.toHaveBeenCalled();

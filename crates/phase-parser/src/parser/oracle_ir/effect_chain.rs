@@ -1447,7 +1447,7 @@ impl ClauseIrBuilder {
         boundary: Option<ClauseBoundary>,
         disposition: ClauseDisposition,
     ) -> ClauseDraft<'_> {
-        ClauseDraft {
+        ClauseDraft(Box::new(ClauseDraftFields {
             builder: self,
             source_text: source_text.to_string(),
             parsed,
@@ -1476,7 +1476,7 @@ impl ClauseIrBuilder {
             declared_player_group: None,
             placement: ClausePlacement::Sibling,
             head_window: None,
-        }
+        }))
     }
 
     /// Whether any clause has been pushed yet.
@@ -1643,8 +1643,13 @@ impl RepeatCount {
 /// A clause under construction: mandatory provenance was supplied to
 /// [`ClauseIrBuilder::clause`]; optional local attributes are set by chaining,
 /// then [`ClauseDraft::push`] mints identity + source and commits it.
+///
+/// Boxed so that each chained setter moves a pointer. By value, every link kept
+/// its own copy of the clause on the recursive parser's debug stack frame.
 #[must_use = "a ClauseDraft does nothing until `.push()` commits it"]
-pub(crate) struct ClauseDraft<'a> {
+pub(crate) struct ClauseDraft<'a>(Box<ClauseDraftFields<'a>>);
+
+struct ClauseDraftFields<'a> {
     builder: &'a mut ClauseIrBuilder,
     source_text: String,
     parsed: ParsedEffectClause,
@@ -1677,14 +1682,14 @@ pub(crate) struct ClauseDraft<'a> {
 
 impl ClauseDraft<'_> {
     pub(crate) fn condition(mut self, v: Option<AbilityCondition>) -> Self {
-        self.condition = v;
+        self.0.condition = v;
         self
     }
     pub(crate) fn token_creation_result_guard(
         mut self,
         guard: Option<TokenCreationResultGuard>,
     ) -> Self {
-        self.token_creation_result_guard = guard;
+        self.0.token_creation_result_guard = guard;
         self
     }
 
@@ -1692,10 +1697,12 @@ impl ClauseDraft<'_> {
         mut self,
         connector: Option<AffirmativeReflexiveConnector>,
     ) -> Self {
-        self.affirmative_connector = connector;
+        self.0.affirmative_connector = connector;
         self
     }
+}
 
+impl ClauseDraftFields<'_> {
     fn declare_token_creation_result(&self) -> Option<TokenCreationResultRead> {
         let guard = self.token_creation_result_guard?;
         let bind = || {
@@ -1779,70 +1786,72 @@ impl ClauseDraft<'_> {
         };
         Some(bind().unwrap_or(TokenCreationResultRead::Unproved))
     }
+}
 
+impl ClauseDraft<'_> {
     // Consuming builder setter mirroring the `is_optional` field name; the
     // `is_*`-takes-`&self` convention does not apply to a chainable builder.
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn is_optional(mut self, v: bool) -> Self {
-        self.is_optional = v;
+        self.0.is_optional = v;
         self
     }
     pub(crate) fn opponent_may_scope(mut self, v: Option<OpponentMayScope>) -> Self {
-        self.opponent_may_scope = v;
+        self.0.opponent_may_scope = v;
         self
     }
     pub(crate) fn accepting_player_bindings(mut self, v: Vec<AcceptingPlayerBinding>) -> Self {
-        self.accepting_player_bindings = v;
+        self.0.accepting_player_bindings = v;
         self
     }
     pub(crate) fn repeat_for(mut self, v: Option<RepeatCount>) -> Self {
-        self.repeat_for = v;
+        self.0.repeat_for = v;
         self
     }
     pub(crate) fn player_scope(mut self, v: Option<PlayerFilter>) -> Self {
-        self.player_scope = v;
+        self.0.player_scope = v;
         self
     }
     pub(crate) fn starting_with(mut self, v: Option<TurnOrderAnchor>) -> Self {
-        self.starting_with = v;
+        self.0.starting_with = v;
         self
     }
     pub(crate) fn delayed_condition(mut self, v: Option<DelayedTriggerCondition>) -> Self {
-        self.delayed_condition = v;
+        self.0.delayed_condition = v;
         self
     }
     pub(crate) fn prefix_delayed_condition(mut self, v: Option<DelayedTriggerCondition>) -> Self {
-        self.prefix_delayed_condition = v;
+        self.0.prefix_delayed_condition = v;
         self
     }
     pub(crate) fn multi_target(mut self, v: Option<MultiTargetSpec>) -> Self {
-        self.multi_target = v;
+        self.0.multi_target = v;
         self
     }
     pub(crate) fn where_x_expression(mut self, v: Option<String>) -> Self {
-        self.where_x_expression = v;
+        self.0.where_x_expression = v;
         self
     }
     /// The antecedents a controller anaphor in the where-X count binds to. Set
     /// alongside [`Self::where_x_expression`] from `ctx.player_antecedents()`.
     pub(crate) fn where_x_player_antecedents(mut self, v: PlayerAntecedents) -> Self {
-        self.where_x_player_antecedents = v;
+        self.0.where_x_player_antecedents = v;
         self
     }
     pub(crate) fn unless_pay(mut self, v: Option<UnlessPayModifier>) -> Self {
-        self.unless_pay = v;
+        self.0.unless_pay = v;
         self
     }
     pub(crate) fn target_selection_mode(mut self, v: TargetSelectionMode) -> Self {
-        self.target_selection_mode = v;
+        self.0.target_selection_mode = v;
         self
     }
     pub(crate) fn target_chooser(mut self, v: Option<TargetFilter>) -> Self {
-        self.target_chooser = v;
+        self.0.target_chooser = v;
         self
     }
     pub(crate) fn optional_player_actor(mut self, v: Option<TargetFilter>) -> Self {
-        self.optional_player_actor = v;
+        self.0.optional_player_actor = v;
         self
     }
     /// CR 115.10a + CR 701.41a: declare THIS clause's target-choice timing
@@ -1854,7 +1863,7 @@ impl ClauseDraft<'_> {
     /// "target", and classify a targeted announcement as a described
     /// resolution-time pick — suppressing its target slots entirely.
     pub(crate) fn declared_target_choice_timing(mut self, v: Option<TargetChoiceTiming>) -> Self {
-        self.declared_target_choice_timing = v;
+        self.0.declared_target_choice_timing = v;
         self
     }
     /// CR 105.4 + CR 608.2c: declare that THIS clause's text printed its own
@@ -1870,24 +1879,31 @@ impl ClauseDraft<'_> {
     /// clause that did stamp the filter yields a fail-closed, match-NOTHING
     /// filter with no `Effect::Unimplemented` and no parse warning.
     pub(crate) fn printed_color_choice(mut self, v: Option<ChoiceType>) -> Self {
-        self.printed_color_choice = v;
+        self.0.printed_color_choice = v;
         self
     }
     pub(crate) fn declared_player_group(mut self, v: Option<ChosenGroupId>) -> Self {
-        self.declared_player_group = v;
+        self.0.declared_player_group = v;
         self
     }
     /// CR 611.2a: declare the window this clause's text printed at its head (see
     /// `ClauseIr::head_window`). The only writer is the chain chunk loop, lifting
     /// `ParseContext::head_window` after the clause's main parse.
     pub(crate) fn head_window(mut self, v: Option<Duration>) -> Self {
-        self.head_window = v;
+        self.0.head_window = v;
         self
     }
 
+    /// Mint identity and source, and commit the clause.
+    pub(crate) fn push(self) {
+        self.0.commit()
+    }
+}
+
+impl ClauseDraftFields<'_> {
     /// Mint the `ClauseId` + `ChainRelative` `OracleUnitSource` and commit the
     /// clause into the builder's source-ordered list.
-    pub(crate) fn push(mut self) {
+    fn commit(mut self) {
         // CR 611.2a + CR 608.2c: a chunk severed from a leading-duration sentence
         // carries the printed duration as a TYPED value rather than in its own text,
         // so the duration must be applied here — the single funnel every emitted

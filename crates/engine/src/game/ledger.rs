@@ -1009,6 +1009,7 @@ pub fn apply_resolved_ledger_edit(
             }
             // CR 120.8 + CR 608.2i: retain committed, nonzero player damage for lifetime look-backs.
             state.record_player_damage_history(record);
+            super::game_record::count_damage(state, record);
             let source_id = record.source_id;
             let source_incarnation = record.source_incarnation;
             let is_combat = record.is_combat;
@@ -1774,7 +1775,7 @@ mod tests {
             origins: Some(vec![(
                 ObjectId(3),
                 TrackedMemberOrigin {
-                    departed_from: Zone::Battlefield,
+                    departed_from: Some(Zone::Battlefield),
                     departure_incarnation: 1,
                 },
             )]),
@@ -1867,7 +1868,7 @@ mod tests {
         assert_eq!(
             row.origins.as_ref().map(|origins| origins
                 .iter()
-                .map(|(id, origin)| (*id, origin.departed_from))
+                .map(|(id, origin)| (*id, origin.departed_from.unwrap()))
                 .collect::<Vec<_>>()),
             Some(exiled.iter().map(|id| (*id, Zone::Battlefield)).collect())
         );

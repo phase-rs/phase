@@ -22,6 +22,7 @@ import * as connection from "../../network/connection";
 import * as scryfall from "../../services/scryfall";
 import * as deckSubmission from "../../services/deckSubmission";
 import { useConnectivityStore } from "../../stores/connectivityStore";
+import { dispatchAction, isDispatchIdle } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useMultiplayerDraftStore, type DraftMatchRecoveryOutcome } from "../../stores/multiplayerDraftStore";
@@ -32,6 +33,7 @@ import { p2pFinalStateCommitment } from "../../services/p2pTerminalResult";
 import * as terminalPersistence from "../../services/p2pTerminalResult";
 import { libraryBack, objectBack, resolveBack, sleeveAsset, type SleeveRef } from "../../services/sleeves";
 import { FORMAT_DEFAULTS } from "../../stores/multiplayerStore";
+import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import { P2PGuestAdapter, P2PHostAdapter } from "../p2p-adapter";
 import type { GameAction, GameEvent, GameState } from "../types";
 import { WasmAdapter } from "../wasm-adapter";
@@ -111,8 +113,11 @@ beforeAll(async () => {
   const corpseFixture = await readFile(resolve(__dirname, "../../../../crates/engine/tests/fixtures/integration_cards/w.jsonl"), "utf8");
   const corpse = corpseFixture.trimEnd().split("\n").map((line) => JSON.parse(line)).find((entry) => entry.key === "walking corpse")?.card;
   expect(corpse?.name).toBe("Walking Corpse");
+  const faces = await readIntegrationCards();
+  const loopCards = ["swamp", "phyrexian altar", "gravecrawler", "altar of the brood", "soul warden"];
   cardDatabaseJson = JSON.stringify({
     forest, control, island, "typhoid rats": rats, "llanowar elves": elves, "walking corpse": corpse,
+    ...Object.fromEntries(loopCards.map((name) => [name, faces[name]])),
   });
   const bytes = await readFile(resolve(__dirname, "../../wasm/engine_wasm_bg.wasm"));
   const module = await WebAssembly.compile(bytes);
@@ -3447,7 +3452,8 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
     const wasm = useMultiplayerDraftStore.getState().matchAdapter as WasmAdapter;
     const waiting = (await wasm.getState()).waiting_for;
     if (waiting.type === "ChooseStartingPlayer" && waiting.data.player === 0) {
-      await useGameStore.getState().dispatch({ type: "ChooseStartingPlayer", data: { player: 0 } });
+      await dispatchAction({ type: "ChooseStartingPlayer", data: { player: 0 } });
+      await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
     }
     await vi.waitFor(async () => {
       const index = submitAi.mock.calls.findIndex(([proposal]) =>
@@ -3479,3 +3485,114 @@ it.each([false, true])("loads the bot's selected occurrence and drives its openi
     usePreferencesStore.setState({ artChain: preferences.artChain, artOverrides: preferences.artOverrides });
   }
 }, 40_000);
+
+// Phyrexian Altar ("Sacrifice a creature: Add one mana of any color."), Gravecrawler ("You may cast this card from
+// your graveyard as long as you control a Zombie."), Walking Corpse, Altar of the Brood and Soul Warden: casting
+// Gravecrawler and sacrificing it to the Altar repeats a board state, which a held Tournament key records.
+it.each([true, false])("keeps a key re-pressed during a disconnect pause from completing the first hold's loop after the reconnect (re-press %s)", async (repress) => {
+  vi.stubGlobal("Worker", class {
+    constructor() { throw new Error("force the production main-thread fallback"); }
+  });
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === "/card-data.json" ? new Response(cardDatabaseJson) : new Response(null, { status: 404 })));
+  const peer = { id: "phase-loop-host", destroyed: false, disconnected: false,
+    on() { return this; }, off() { return this; }, destroy() {},
+  } as unknown as TransportPeer;
+  let accept!: (connection: TransportConnection) => void;
+  const swamps = { main_deck: Array<string>(20).fill("Swamp"), sideboard: [], commander: [] };
+  const host = new P2PHostAdapter({ player: swamps, opponent: swamps }, peer, (handler) => {
+    accept = handler;
+    return () => {};
+  }, 2, { ...FORMAT_DEFAULTS.Freeform, allow_debug_actions: true }, { match_type: "Bo1", loop_detection: { type: "Tournament" } });
+  type Trusted = { objects: Record<string, { name: string }>; stack: unknown[]; phase: string; waiting_for: { type: string; data?: { player?: number } } };
+  const trusted = () => (JSON.parse(engine.export_game_state_json()) as { state: Trusted }).state;
+  const named = (name: string) => Number(Object.entries(trusted().objects).find(([, object]) => object.name === name)![0]);
+  const HELD: GameAction = { type: "SetLoopRecordingKey", data: { key: { Held: { scope: "AllTurns" } } } };
+  const RELEASED: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+  let guest: P2PGuestAdapter | undefined;
+  let reconnect: P2PGuestAdapter | undefined;
+  try {
+    const joined = vi.fn();
+    const away = vi.fn();
+    host.onEvent((event) => {
+      if (event.type === "roomFull") joined();
+      if (event.type === "opponentDisconnectedWithChoice") away();
+    });
+    await host.initialize();
+    const initial = connectPair(accept);
+    guest = new P2PGuestAdapter({ player: swamps }, peer, peer.id, initial.guest);
+    await guest.initialize();
+    await vi.waitFor(() => expect(joined).toHaveBeenCalled());
+    await host.initializeGame();
+    await guest.initializeGame();
+    const setup = (await initial.host.getSentMessages() as P2PMessage[]).find((frame) => frame.type === "game_setup");
+    if (!setup?.playerToken) throw new Error("game setup did not admit a reconnect token");
+    let seat1: P2PGuestAdapter = guest;
+    const submit = (seat: number, action: GameAction) => seat === 0 ? host.submitAction(action, 0) : seat1.submitAction(action, 1);
+    await submit(trusted().waiting_for.data!.player!, { type: "ChooseStartingPlayer", data: { player: 0 } });
+    for (const seat of [0, 1]) await submit(seat, { type: "MulliganDecision", data: { choice: { type: "Keep" } } });
+    for (let i = 0; i < 10; i++) {
+      const state = trusted();
+      if (state.phase === "PreCombatMain" && state.waiting_for.type === "Priority" && state.waiting_for.data!.player === 0) break;
+      await submit(state.waiting_for.data!.player!, { type: "PassPriority" });
+    }
+    const create = (card_name: string, zone: string) => submit(0, { type: "Debug", data: { type: "CreateCard",
+      data: { card_name, owner: 0, zone, run_etb: false, nonlegendary: false, creation_kind: "Card", count: 1 } } } as GameAction);
+    for (const name of ["Phyrexian Altar", "Walking Corpse", "Swamp", "Altar of the Brood", "Soul Warden"]) await create(name, "Battlefield");
+    await create("Gravecrawler", "Graveyard");
+    const altar = named("Phyrexian Altar");
+    const crawler = named("Gravecrawler");
+    /** Plays the stack out; returns the prompt that ends it: an empty-stack priority or a loop offer. */
+    const settle = async () => {
+      for (let i = 0; i < 60; i++) {
+        const { waiting_for: waiting, stack } = trusted();
+        if (waiting.type === "LoopShortcut" || (waiting.type === "Priority" && stack.length === 0)) return waiting.type;
+        if (waiting.type === "Priority") {
+          await submit(waiting.data!.player!, { type: "PassPriority" });
+          continue;
+        }
+        const legal = (await host.getLegalActions()).actions;
+        const pick = legal.find((action) => JSON.stringify(action).includes('"Black"'))
+          ?? legal.find((action) => JSON.stringify(action) === JSON.stringify({ type: "SelectCards", data: { cards: [crawler] } }))
+          ?? legal[0];
+        await submit(waiting.data?.player ?? 0, pick);
+      }
+      throw new Error("the stack never settled");
+    };
+    /** Even halves cast Gravecrawler from the graveyard; odd halves sacrifice it to Phyrexian Altar for mana. */
+    const half = async (at: number) => {
+      await submit(0, at % 2 === 0
+        ? { type: "CastSpell", data: { object_id: crawler, card_id: crawler, targets: [], payment_mode: { type: "Auto" } } } as GameAction
+        : { type: "ActivateAbility", data: { source_id: altar, ability_index: 0, payment_mode: { type: "Auto" } } } as GameAction);
+      return settle();
+    };
+
+    await host.submitAction(HELD, 0);
+    expect(await half(0)).toBe("Priority");
+    guest.dispose();
+    initial.host.simulateClose();
+    await vi.waitFor(() => expect(away).toHaveBeenCalled());
+    if (repress) {
+      await host.submitAction(RELEASED, 0);
+      await host.submitAction(HELD, 0);
+    }
+    const resumed = connectPair(accept);
+    reconnect = new P2PGuestAdapter({ player: swamps }, peer, peer.id, resumed.guest, setup.playerToken);
+    await reconnect.initialize();
+    await reconnect.initializeGame();
+    seat1 = reconnect;
+
+    if (!repress) {
+      expect(await half(1)).toBe("LoopShortcut");
+      return;
+    }
+    expect(await half(1)).toBe("Priority");
+    let offered = false;
+    for (let at = 2; at < 16 && !offered; at++) offered = (await half(at)) === "LoopShortcut";
+    expect(offered).toBe(true);
+  } finally {
+    reconnect?.dispose();
+    guest?.dispose();
+    host.dispose();
+  }
+}, 60_000);

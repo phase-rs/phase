@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   ARMED_AUTO_PASS,
@@ -20,13 +20,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real host kick confirmation under Priority, where Space would pass priority.
 describe("KickConfirmDialog global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -42,7 +40,7 @@ describe("KickConfirmDialog global activation boundary", () => {
       .withPlayers(0, 1)
       .priority(0)
       .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     const handlers = { onConfirm: vi.fn(), onCancel: vi.fn() };
     renderWithShortcuts(
       <KickConfirmDialog isOpen playerLabel="Opp" {...handlers} />
@@ -78,7 +76,6 @@ describe("KickConfirmDialog global activation boundary", () => {
 
     expect(handlers[handler]).toHaveBeenCalledTimes(1);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("cancels on Escape inside the dialog instead of cancelling auto-pass", async () => {

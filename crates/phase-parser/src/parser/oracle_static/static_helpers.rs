@@ -6,6 +6,7 @@ use super::prelude::*;
 use super::support::*;
 use crate::types::ability::PlayerScope;
 use crate::types::ability::TurnWindow;
+use nom::sequence::delimited;
 
 /// CR 113.6 + CR 201.2: Recognize the "sources with the chosen name" / "cards with
 /// the chosen name" subject phrase and map it to `TargetFilter::HasChosenName`.
@@ -342,7 +343,7 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     match filter {
         TargetFilter::Typed(mut tf) => {
             for prop in &mut tf.properties {
-                remap_shares_quality_imprint_reference(prop);
+                bind_shares_quality_to_linked_exile(prop);
             }
             TargetFilter::Typed(tf)
         }
@@ -356,7 +357,11 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     }
 }
 
-fn remap_shares_quality_imprint_reference(prop: &mut FilterProp) {
+/// CR 607.2a: rebind a shared-quality "the exiled card" reference from the
+/// same-resolution `TrackedSet` to the source's linked exile pile. Only for
+/// positions where nothing earlier in the same resolution can have exiled a
+/// card; every other reference is left unchanged.
+pub(crate) fn bind_shares_quality_to_linked_exile(prop: &mut FilterProp) {
     if let FilterProp::SharesQuality { reference, .. } = prop {
         if matches!(reference.as_deref(), Some(TargetFilter::TrackedSet { .. })) {
             *reference = Some(Box::new(TargetFilter::ExiledBySource));
@@ -499,7 +504,11 @@ pub(crate) fn try_parse_impose_additional_cost(
         None
     };
 
-    let target_cost_filter = parse_cost_modifier_target_filter(lower)?;
+    let CostModifierTargetClause::Restricts(target_cost_filter) =
+        parse_cost_modifier_target_clause(lower)
+    else {
+        return None;
+    };
     let spell_filter = Some(target_cost_filter);
 
     let is_self_scoped = nom_primitives::scan_contains(lower, "of this land")
@@ -631,7 +640,12 @@ pub(crate) fn try_parse_cost_modification(
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
-    let target_cost_filter = parse_cost_modifier_target_filter(lower);
+    // CR 601.2f + CR 115.9b: an unread target clause fails closed.
+    let target_cost_filter = match parse_cost_modifier_target_clause(lower) {
+        CostModifierTargetClause::Absent => None,
+        CostModifierTargetClause::Restricts(filter) => Some(filter),
+        CostModifierTargetClause::Unparsed => return None,
+    };
 
     // Extract "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]
@@ -831,6 +845,17 @@ pub(crate) fn try_parse_cost_modification(
 
     let spell_filter = merge_cost_modifier_target_filter(spell_filter, target_cost_filter);
 
+    let spell_filter = match extract_cost_modifier_exception(lower) {
+        CostModifierException::Absent => spell_filter,
+        CostModifierException::Spares(filter) => merge_cost_modifier_target_filter(
+            spell_filter,
+            Some(TargetFilter::Not {
+                filter: Box::new(filter),
+            }),
+        ),
+        CostModifierException::Unparsed => return None,
+    };
+
     // Merge cast-from-zone restriction into the spell filter.
     // If zones were extracted, add InZone/InAnyZone to ensure the cost modification
     // only applies when the spell is being cast from the specified zone(s).
@@ -1011,8 +1036,9 @@ pub(crate) fn try_parse_cost_modification(
             // CR 303.4b: Enchanted-player scope is not supported for cost statics;
             // fall back to untyped filter (same as TriggeringPlayer).
             Some(ControllerRef::EnchantedPlayer) => TargetFilter::Typed(TypedFilter::card()),
-            // CR 102.1: active-player scope is not emitted for cost statics;
-            // fall back to an untyped card filter (same as TriggeringPlayer).
+            // CR 102.1: active-player scope is not emitted as a cost static's `affected`
+            // scope (a caster's-turn exception is carried by `spell_filter`); fall back to
+            // an untyped card filter (same as TriggeringPlayer).
             Some(ControllerRef::ActivePlayer) => TargetFilter::Typed(TypedFilter::card()),
             Some(ControllerRef::SpecificPlayer { .. }) => TargetFilter::Typed(TypedFilter::card()),
             None => TargetFilter::Typed(TypedFilter::card()),
@@ -1168,21 +1194,28 @@ enum TrailingGate<'a> {
     Several,
 }
 
+/// The cost verb of a cost-modifier line, after its amount.
+fn parse_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((
+            tag("less to cast"),
+            tag("more to cast"),
+            tag("less to activate"),
+            tag("more to activate"),
+        )),
+    )
+    .parse(input)
+}
+
 /// CR 601.2f: Find the gate after the FIRST cost verb ("less/more to
 /// cast/activate"). Markers ("if ", "as long as ") are counted over the whole
 /// post-verb remainder of the line, with no sentence window: a line that prints
 /// two gated reductions is two cost modifiers, and this static surface carries
 /// one — fail closed rather than ship one gate for two.
 fn extract_trailing_cost_modifier_gate(lower: &str) -> TrailingGate<'_> {
-    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, |i| {
-        alt((
-            tag::<_, _, OracleError<'_>>("less to cast"),
-            tag("more to cast"),
-            tag("less to activate"),
-            tag("more to activate"),
-        ))
-        .parse(i)
-    }) else {
+    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, parse_cost_modifier_verb)
+    else {
         return TrailingGate::Absent;
     };
     let gate_marker = |i| alt((tag::<_, _, OracleError<'_>>("as long as "), tag("if "))).parse(i);
@@ -1193,6 +1226,48 @@ fn extract_trailing_cost_modifier_gate(lower: &str) -> TrailingGate<'_> {
         Some(_) => TrailingGate::Several,
         None => TrailingGate::One(first_rest.trim().trim_end_matches('.')),
     }
+}
+
+/// CR 601.2f: the "except ..." clause after a cost verb.
+enum CostModifierException {
+    /// No exception after the cost verb.
+    Absent,
+    /// The spells the exception spares.
+    Spares(TargetFilter),
+    /// An exception the typed surface cannot carry; the caller fails closed.
+    Unparsed,
+}
+
+/// CR 601.2f: Find the exception after the FIRST cost verb, over the same
+/// post-verb remainder as `extract_trailing_cost_modifier_gate`.
+fn extract_cost_modifier_exception(lower: &str) -> CostModifierException {
+    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, parse_cost_modifier_verb)
+    else {
+        return CostModifierException::Absent;
+    };
+    let Some((_, _, exception)) =
+        nom_primitives::scan_preceded(after_verb, |i| tag("except ").parse(i))
+    else {
+        return CostModifierException::Absent;
+    };
+    all_consuming(terminated(parse_caster_turn_exception, opt(tag("."))))
+        .parse(exception)
+        .map_or(CostModifierException::Unparsed, |(_, filter)| {
+            CostModifierException::Spares(filter)
+        })
+}
+
+/// CR 112.2 + CR 102.1 + CR 805.4a: in "during its controller's turn" (Defense
+/// Grid) "its" is the spell, so the clause names the spells cast during their
+/// caster's turn, including a turn the caster's team shares.
+fn parse_caster_turn_exception(input: &str) -> OracleResult<'_, TargetFilter> {
+    delimited(
+        tag("during "),
+        value(ControllerRef::ActivePlayer, tag("its controller's")),
+        tag(" turn"),
+    )
+    .map(|scope| TargetFilter::Typed(TypedFilter::default().controller(scope)))
+    .parse(input)
 }
 
 /// CR 601.2f: the typed reading of a cost-modifier gate.

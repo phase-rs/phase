@@ -485,6 +485,28 @@ it("cancels only the rejected snapshot's projections", () => {
   }
 });
 
+it("aims an uncommitted Classic flight's first frame at a hand raised since it mounted", () => {
+  const { advance } = drawFrames();
+  const draw = drawFixture({ from: null });
+  const { unmount, container } = render(<>
+    <div data-player-hand data-draw-hand="4" />
+    <HandDrawAnimation draw={draw} />
+  </>);
+  try {
+    const hand = container.querySelector<HTMLElement>("[data-draw-hand]")!;
+    Object.defineProperty(hand, "offsetWidth", { configurable: true, value: 1000 });
+    const flight = screen.getByText("Card back").closest<HTMLElement>("[data-hand-draw-flight]")!;
+
+    hand.setAttribute("data-hand-raised", "");
+    advance(16);
+    // The whole raise at once: following it over several frames starts with this one.
+    const y = Number(/translate\(-?[\d.]+px, (-?[\d.]+)px\)/.exec(flight.style.transform)?.[1]);
+    expect(y).toBeCloseTo(100 - 84 / 2 - SLIM_HAND_RAISE_PX, 5);
+  } finally {
+    unmount();
+  }
+});
+
 it("bends an uncommitted Classic flight toward the hand raise and lower as they change", () => {
   const { advance } = drawFrames();
   const draw = drawFixture({ from: null });

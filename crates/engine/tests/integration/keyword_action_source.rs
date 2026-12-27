@@ -3,6 +3,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::engine::{crew_pending_on_stack, crew_resolved_this_turn_contains};
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::effective_keyword_instances;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -256,6 +257,7 @@ impl Activation {
             original,
         } = self.activate(name, "Grizzly Bears", response);
         let applied = matches!(response, Response::None | Response::TakeControl);
+        let paying = live_ref(&r, bears);
         if matches!(response, Response::None | Response::Flicker) {
             let raw = serde_json::to_value(r.state()).unwrap();
             let captured =
@@ -271,6 +273,25 @@ impl Activation {
                     original,
                     applied,
                 );
+
+                if matches!(self, Self::Saddle) {
+                    let mut old = wire.clone();
+                    let objects = if old.get("state").is_some() {
+                        &mut old["state"]["objects"]
+                    } else {
+                        &mut old["objects"]
+                    };
+                    let removed = objects[source.0.to_string()]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("saddled_by");
+                    if response == Response::None {
+                        assert_eq!(removed, Some(json!([paying])));
+                        assert_eq!(restore(old).unwrap_err(), UNRECORDED_SADDLERS);
+                    } else {
+                        assert_eq!(removed, None);
+                    }
+                }
 
                 let state = if wire.get("state").is_some() {
                     &mut wire["state"]
@@ -366,7 +387,7 @@ impl Activation {
                     permanent.saddled_by,
                     // CR 702.26d: a phased-out Mount retains the turn's rider history.
                     if applied || permanent.is_phased_out() {
-                        vec![bears]
+                        vec![live_ref(r, bears)]
                     } else {
                         vec![]
                     }
@@ -769,7 +790,11 @@ fn saddle_with_bears(r: &mut GameRunner, mount: ObjectId, bears: ObjectId) {
     resolve(r, first, [P0, P1]);
     assert!(r.state().stack.is_empty());
     assert!(r.state().objects[&mount].is_saddled);
-    assert_eq!(r.state().objects[&mount].saddled_by, [bears]);
+    assert_eq!(r.state().objects[&mount].saddled_by, [live_ref(r, bears)]);
+}
+
+fn live_ref(r: &GameRunner, id: ObjectId) -> ObjectIncarnationRef {
+    ObjectIncarnationRef::from_object(&r.state().objects[&id])
 }
 
 // CR 702.26d + CR 702.171b: phasing preserves the already-saddled Mount.
@@ -816,7 +841,13 @@ fn already_saddled_phased_mount_retains_payment_history() {
         "the returned creature did not pay"
     );
     assert!(r.state().objects[&mount].is_saddled);
-    assert_eq!(r.state().objects[&mount].saddled_by, [bears, rider]);
+    assert_eq!(
+        r.state().objects[&mount].saddled_by,
+        [
+            live_ref(&r, bears),
+            ObjectIncarnationRef::of(rider, rider_before)
+        ]
+    );
 }
 
 #[test]
@@ -1159,7 +1190,7 @@ fn check_phased_beaver(cleanup: bool) {
     assert!(!mount.is_saddled);
     if cleanup {
         // CR 514.2: even an absent permanent loses its rider history at cleanup.
-        assert_eq!(mount.saddled_by, [rider]);
+        assert_eq!(mount.saddled_by, [live_ref(&r, rider)]);
         r.advance_to_combat();
         assert!(matches!(
             r.state().waiting_for,
@@ -1240,8 +1271,136 @@ fn phased_beaver_forgets_rider_at_cleanup() {
     check_phased_beaver(true);
 }
 
+// CR 702.171c + CR 400.7: Giant Beaver's legal targets are the payers at their paying
+// incarnation, including the payer of a countered activation and not a blinked payer.
+#[test]
+fn beaver_targets_payers_of_a_countered_activation_but_not_a_blinked_payer() {
+    use engine::game::combat::AttackTarget;
+    use engine::types::ability::TargetRef;
+
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let beaver = s.add_real_card(P0, "Giant Beaver", Zone::Battlefield, db);
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let giant = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let stifle = s.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let ephemerate = s.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+    s.add_basic_land(P0, ManaColor::Blue);
+    s.add_basic_land(P0, ManaColor::White);
+    let mut r = s.build();
+    for creature_ids in [vec![], vec![bears, elves]] {
+        r.act(GameAction::SaddleMount {
+            mount_id: beaver,
+            creature_ids,
+        })
+        .unwrap();
+    }
+    let first = r.state().stack[0].id;
+    resolve(&mut r, first, [P0, P1]);
+    assert!(r.state().objects[&beaver].is_saddled);
+
+    r.act(Activation::Saddle.action(beaver, None)).unwrap();
+    r.act(Activation::Saddle.action(beaver, Some(giant)))
+        .unwrap();
+    let second = r.state().stack[0].id;
+    let mut events = r
+        .cast(stifle)
+        .target_object(second)
+        .commit()
+        .events()
+        .to_vec();
+    for _ in 0..2 {
+        events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().objects[&giant].tapped);
+    assert!(events.iter().any(|e| matches!(e,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Countered }
+            if *object_id == second)));
+
+    let bears_before = r.state().objects[&bears].incarnation;
+    r.cast(ephemerate).target_object(bears).commit();
+    resolve(&mut r, ephemerate, [P0, P1]);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+    assert_ne!(r.state().objects[&bears].incarnation, bears_before);
+
+    r.advance_to_combat();
+    r.declare_attackers(&[(beaver, AttackTarget::Player(P1))])
+        .unwrap();
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("expected Giant Beaver's target prompt");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(
+        target_slots[selection.current_slot].legal_targets,
+        [TargetRef::Object(elves), TargetRef::Object(giant)]
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(giant)),
+    })
+    .unwrap();
+    resolve_ability(&mut r, beaver);
+    let plus_ones = |id: ObjectId| {
+        r.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+    };
+    assert_eq!(plus_ones(giant), Some(1));
+    assert_eq!(plus_ones(bears), None);
+    assert_eq!(plus_ones(elves), None);
+}
+
+// CR 702.171c + CR 400.7: a payer that left after paying stays recorded at its paying incarnation.
+#[test]
+fn saddle_saved_after_its_payer_blinked_restores_with_the_payer_recorded() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let beaver = s.add_real_card(P0, "Giant Beaver", Zone::Battlefield, db);
+    let giant = s.add_real_card(P0, "Hill Giant", Zone::Battlefield, db);
+    let ephemerate = s.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+    s.add_basic_land(P0, ManaColor::White);
+    let mut r = s.build();
+    r.act(Activation::Saddle.action(beaver, None)).unwrap();
+    r.act(Activation::Saddle.action(beaver, Some(giant)))
+        .unwrap();
+    let entry = r.state().stack[0].id;
+    let giant_before = r.state().objects[&giant].incarnation;
+    r.cast(ephemerate).target_object(giant).commit();
+    resolve(&mut r, ephemerate, [P0, P1]);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].id, entry);
+    assert_eq!(r.state().objects[&giant].zone, Zone::Battlefield);
+    assert_ne!(r.state().objects[&giant].incarnation, giant_before);
+
+    let raw = serde_json::to_value(r.state()).unwrap();
+    let captured = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
+    for wire in [raw, captured] {
+        let mut restored = GameRunner::from_state(restore(wire).expect("current save"));
+        resolve(&mut restored, entry, [P0, P1]);
+        let mount = &restored.state().objects[&beaver];
+        assert!(mount.is_saddled);
+        assert_eq!(
+            mount.saddled_by,
+            [ObjectIncarnationRef::of(giant, giant_before)]
+        );
+    }
+}
+
 const MISSING_SOURCE: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
     "pending Crew, Saddle or Station is missing its source incarnation",
+);
+const UNRECORDED_SADDLERS: PersistedRestoreError = PersistedRestoreError::UnsupportedStackObject(
+    "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it",
 );
 
 fn restore(wire: Value) -> Result<engine::types::game_state::GameState, PersistedRestoreError> {
@@ -1460,7 +1619,10 @@ fn check_copied_saddle(case: CopiedSaddle) {
             );
             if let Some(bears) = bears {
                 assert!(restored.objects[&mount].is_saddled);
-                assert_eq!(restored.objects[&mount].saddled_by, [bears, rider]);
+                assert_eq!(
+                    restored.objects[&mount].saddled_by,
+                    [live_ref(&r, bears), live_ref(&r, rider)]
+                );
             }
             r = GameRunner::from_state(restored);
         }
@@ -1492,7 +1654,7 @@ fn check_copied_saddle(case: CopiedSaddle) {
         assert!(!permanent.has_keyword(&Keyword::Flying));
         assert!(!r.state().objects[&rider].has_keyword(&Keyword::Flying));
     } else {
-        assert_eq!(permanent.saddled_by, [rider]);
+        assert_eq!(permanent.saddled_by, [live_ref(&r, rider)]);
     }
 }
 

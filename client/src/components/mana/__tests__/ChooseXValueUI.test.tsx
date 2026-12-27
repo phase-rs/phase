@@ -15,10 +15,10 @@ import {
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
-const cancelDispatch = vi.hoisted(() => vi.fn());
+const dispatch = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => cancelDispatch,
+  useGameDispatch: () => dispatch,
 }));
 
 function createGameState(overrides: Partial<GameState> = {}): GameState {
@@ -60,7 +60,7 @@ function chooseXWaitingFor(max: number, min?: number): WaitingFor {
 describe("ChooseXValueUI", () => {
   beforeEach(() => {
     useGameStore.getState().reset();
-    cancelDispatch.mockClear();
+    dispatch.mockClear();
   });
 
   afterEach(() => {
@@ -78,13 +78,11 @@ describe("ChooseXValueUI", () => {
   });
 
   it("shows card name and dispatches ChooseX with selected value on confirm", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(5);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
@@ -104,13 +102,11 @@ describe("ChooseXValueUI", () => {
   });
 
   it("supports manual numeric input and stepper buttons", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(5);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
@@ -132,13 +128,11 @@ describe("ChooseXValueUI", () => {
   });
 
   it("sets X to its maximum and dispatches the exact ChooseX action", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(5);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
@@ -219,13 +213,11 @@ describe("ChooseXValueUI", () => {
   // a committed 10. The multi-digit-typing capability it guards SURVIVES — the final dispatch
   // assertion is unchanged.
   it("allows typing a multi-digit X value that starts below the minimum", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(20, 10);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
@@ -245,13 +237,11 @@ describe("ChooseXValueUI", () => {
   // which `handleCommit`'s null-guard is observable. Matched pair: the negative alone would
   // be satisfied by a component that never dispatches at all.
   it("CX/enter: Enter submits a valid X and refuses to coerce an out-of-range one", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(5, 2);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
@@ -267,31 +257,26 @@ describe("ChooseXValueUI", () => {
   });
 
   it("dispatches CancelCast when cancel is clicked", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(3);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<ChooseXValueUI />);
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(cancelDispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
-    expect(dispatch).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   it("honors min value and resets to a valid value when ChooseXValue state re-enters", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(10, 1);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     const { rerender } = render(<ChooseXValueUI />);
@@ -308,7 +293,6 @@ describe("ChooseXValueUI", () => {
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: nextWaitingFor }),
       waitingFor: nextWaitingFor,
-      dispatch,
     });
 
     rerender(<ChooseXValueUI />);
@@ -324,13 +308,11 @@ describe("ChooseXValueUI", () => {
   // fields made the enumeration wrong; it names the shape now, for the same reason the component's
   // copy of this note does.)
   it("resets an entry stranded above a narrowed max when min is unchanged", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(10, 0);
 
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     const { rerender } = render(<ChooseXValueUI />);
@@ -348,7 +330,6 @@ describe("ChooseXValueUI", () => {
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: nextWaitingFor }),
       waitingFor: nextWaitingFor,
-      dispatch,
     });
 
     rerender(<ChooseXValueUI />);
@@ -421,7 +402,6 @@ describe("ChooseXValueUI", () => {
   // the box preserves exactly that strength; the stepper half is added because the steppers
   // are now the drag-replacement surface a #2427-class regression would break next.
   it("amount box and steppers accept input when mounted inside DialogHost (#2427)", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
     const waitingFor = chooseXWaitingFor(5);
 
     setGameStoreForTest({
@@ -431,7 +411,6 @@ describe("ChooseXValueUI", () => {
         waiting_for: waitingFor,
       }),
       waitingFor,
-      dispatch,
     });
 
     render(

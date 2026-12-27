@@ -3,10 +3,12 @@ use engine::ai_support::is_pact_payment_ability;
 use engine::ai_support::{
     certify_pact_plan, current_target_selection_targets, find_copy_targets, is_pact_payment_cast,
 };
+use engine::game::casting::pending_cast_cost_with_targets;
 use engine::game::combat;
 use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::effects::draw::can_draw_at_least_one;
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::game_object::GameObject;
 use engine::game::keywords;
 use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafety};
 use engine::game::mana_abilities;
@@ -23,9 +25,9 @@ use engine::types::ability::AbilityCondition;
 #[cfg(test)]
 use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition,
-    Effect, EffectScope, QuantityExpr, ReplacementMode, SubAbilityLink, TapStateChange,
-    TargetFilter, TargetRef,
+    become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
+    AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
+    Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -36,7 +38,6 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, WardCost};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 use crate::card_value::intrinsic_value;
@@ -52,12 +53,13 @@ use super::copy_value::{
 };
 use super::effect_classify::{
     aggregate_player_impact, aura_polarity, effect_polarity, effect_targets_object,
-    exact_pending_player_impact, extract_target_filter, is_spell_beneficial, lethal_to_creature,
-    targeted_object_impact, targeted_player_impact, targets_creatures, targets_creatures_only,
-    EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
+    exact_pending_player_impact, extract_target_filter, filter_admits_creature,
+    is_spell_beneficial, lethal_to_creature, targeted_object_impact, targeted_player_impact,
+    targets_creatures, targets_creatures_only, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
+use super::effect_legs::{slot_reading, slot_targets, untaps_one, SlotReading, StealRider};
 use super::registry::{
-    DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
+    DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
 };
 use super::removal_lethality;
 use super::self_cost::count_death_triggers_on_board;
@@ -82,10 +84,11 @@ impl AntiSelfHarmPolicy {
             }
             GameAction::ChooseTarget { target } => target
                 .as_ref()
-                .map_or(-0.25, |target| score_target_ref(ctx, target)),
+                .map_or(-0.25, |target| score_target_ref(ctx, 0, target)),
             GameAction::SelectTargets { targets } => targets
                 .iter()
-                .map(|target| score_target_ref(ctx, target))
+                .enumerate()
+                .map(|(position, target)| score_target_ref(ctx, position, target))
                 .sum(),
             GameAction::SelectModes { .. } => score_selected_modes(ctx),
             // Penalise accepting an optional effect whose life cost would kill or nearly kill us.
@@ -120,6 +123,14 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        self.verdict_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+    }
+
+    fn verdict_in_sweep(
+        &self,
+        ctx: &PolicyContext<'_>,
+        sweep: &mut PolicySweep<'_>,
+    ) -> PolicyVerdict {
         if let CandidateLifeSafety::Unsafe {
             before,
             after,
@@ -133,7 +144,7 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
                     .with_fact("committed", i64::from(committed)),
             );
         }
-        if let Some(reason) = reject_reason(ctx) {
+        if let Some(reason) = reject_reason(ctx).or_else(|| extra_target_unpayable(ctx, sweep)) {
             return PolicyVerdict::reject(reason);
         }
 
@@ -178,12 +189,56 @@ fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
         }
         GameAction::ChooseTarget { target } => target
             .as_ref()
-            .and_then(|target| target_reject_reason(ctx, target)),
-        GameAction::SelectTargets { targets } => targets
-            .iter()
-            .find_map(|target| target_reject_reason(ctx, target)),
+            .and_then(|target| target_reject_reason(ctx, 0, target, slot_reading(ctx, 0, target))),
+        GameAction::SelectTargets { targets } => {
+            targets.iter().enumerate().find_map(|(position, target)| {
+                target_reject_reason(ctx, position, target, slot_reading(ctx, position, target))
+            })
+        }
         _ => None,
     }
+}
+
+/// CR 601.2f + CR 601.2h: a further target of a spell that costs more for each one
+/// (Fireball, strive), when the AI cannot pay the raised total. The cast could only
+/// be reversed (CR 733.1).
+fn extra_target_unpayable(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+) -> Option<PolicyReason> {
+    let GameAction::ChooseTarget {
+        target: Some(target),
+    } = &ctx.candidate.action
+    else {
+        return None;
+    };
+    let WaitingFor::TargetSelection {
+        player,
+        pending_cast,
+        target_slots,
+        selection,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return None;
+    };
+    let chosen = selection.selected_slots.get(..selection.current_slot)?;
+    if !chosen.iter().any(Option::is_some)
+        || ctx
+            .state
+            .objects
+            .get(&pending_cast.object_id)?
+            .strive_cost
+            .is_none()
+    {
+        return None;
+    }
+    let mut slots = chosen.to_vec();
+    slots.push(Some(target.clone()));
+    slots.resize(target_slots.len(), None);
+    let cost = pending_cast_cost_with_targets(ctx.state, *player, pending_cast, &slots)?;
+    (!sweep.can_pay_announced(*player, pending_cast.object_id, cost))
+        .then(|| PolicyReason::new("extra_target_unpayable"))
 }
 
 /// Whether a beneficial effect's target can be a creature on the battlefield.
@@ -226,7 +281,7 @@ fn beneficial_creature_spell_has_no_friendly_recipient(ctx: &PolicyContext<'_>) 
         return false;
     }
 
-    if ai_controls_a_creature(ctx) {
+    if beneficial_spell_reaches_an_own_creature(ctx) {
         return false;
     }
 
@@ -457,7 +512,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>) -> f64 {
     // `!Hexproof && !Shroud` check would whiff on Protection / HexproofFrom and
     // mis-score a fizzling removal spell as castable.
     let has_targetable_opponent_creature = if effects.is_empty() {
-        harmful_aura_has_opponent_creature_target(ctx)
+        harmful_aura_has_opposing_host(ctx)
     } else {
         effects
             .iter()
@@ -700,18 +755,36 @@ fn has_opponent_bounce_target(ctx: &PolicyContext<'_>, effects: &[&Effect]) -> b
         .any(|target| ctx.has_legal_opponent_creature_target(target, source.id, |_| true))
 }
 
-fn harmful_aura_has_opponent_creature_target(ctx: &PolicyContext<'_>) -> bool {
+/// Whether a harmful Aura has an opposing host worth casting it for. One that
+/// takes control of its host gains from any permanent; the rest are priced against
+/// creatures.
+fn harmful_aura_has_opposing_host(ctx: &PolicyContext<'_>) -> bool {
     let Some(source) = ctx.source_object() else {
         return true;
     };
-    source
-        .keywords
-        .iter()
-        .find_map(|keyword| match keyword {
-            Keyword::Enchant(filter) => Some(filter),
-            _ => None,
+    let Some(filter) = source.keywords.iter().find_map(|keyword| match keyword {
+        Keyword::Enchant(filter) => Some(filter),
+        _ => None,
+    }) else {
+        return true;
+    };
+    // CR 613.1b: "You control enchanted land" takes the land.
+    let takes_control = source.static_definitions.iter_unchecked().any(|granted| {
+        granted
+            .modifications
+            .contains(&ContinuousModification::ChangeController)
+    });
+    if !takes_control {
+        return ctx.has_legal_opponent_creature_target(filter, source.id, |_| true);
+    }
+    find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
+        .into_iter()
+        .any(|target| {
+            matches!(target, TargetRef::Object(id)
+            if ctx.state.objects.get(&id).is_some_and(|host| {
+                players::is_opponent(ctx.state, ctx.ai_player, host.controller)
+            }))
         })
-        .is_none_or(|filter| ctx.has_legal_opponent_creature_target(filter, source.id, |_| true))
 }
 
 /// Resolve the harmful creature-only effect's target filter and check, via the
@@ -861,6 +934,7 @@ fn is_deliberate_self_target_rider(effect: &&Effect) -> bool {
 fn own_permanent_with_opponent_alternative(
     ctx: &PolicyContext<'_>,
     object_id: ObjectId,
+    reading: SlotReading,
 ) -> Option<PolicyReason> {
     if !matches!(
         ctx.candidate.action,
@@ -871,16 +945,20 @@ fn own_permanent_with_opponent_alternative(
         return None;
     }
 
-    if players::is_opponent(
-        ctx.state,
-        ctx.ai_player,
-        ctx.state.objects.get(&object_id)?.controller,
-    ) {
+    let object = ctx.state.objects.get(&object_id)?;
+    if players::is_opponent(ctx.state, ctx.ai_player, object.controller) {
         return None;
     }
 
     if ctx.effects().iter().any(is_deliberate_self_target_rider) {
         return None;
+    }
+
+    match reading {
+        SlotReading::Helps | SlotReading::Survives | SlotReading::NoOp => return None,
+        SlotReading::Takes(rider) if untaps_own(ctx, object, rider) => return None,
+        SlotReading::Hurts if goes_back_to_an_opponent_this_turn(ctx, object) => return None,
+        SlotReading::Hurts | SlotReading::Takes(_) | SlotReading::Unread => {}
     }
 
     if slot_polarity(ctx, targeted_object_impact(ctx, object_id)) != EffectPolarity::Harmful {
@@ -896,6 +974,35 @@ fn own_permanent_with_opponent_alternative(
             TargetRef::Player(_) => false,
         })
         .then(|| PolicyReason::new("anti_self_harm_own_permanent_with_opponent_target"))
+}
+
+/// Whether a steal spell aimed at a permanent the AI already controls is a way to
+/// untap it.
+fn untaps_own(ctx: &PolicyContext<'_>, object: &GameObject, rider: StealRider) -> bool {
+    rider == StealRider::UntapsAndHelps && object.tapped && object.controller == ctx.ai_player
+}
+
+/// CR 108.3 + CR 514.2: whether the AI holds an opponent's permanent only until
+/// the cleanup step, so that spending it costs the AI nothing it would keep.
+fn goes_back_to_an_opponent_this_turn(ctx: &PolicyContext<'_>, object: &GameObject) -> bool {
+    if object.controller != ctx.ai_player
+        || !players::is_opponent(ctx.state, ctx.ai_player, object.owner)
+    {
+        return false;
+    }
+    let mut holds = ctx
+        .state
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| {
+            effect.controller == ctx.ai_player
+                && effect.affected == TargetFilter::SpecificObject { id: object.id }
+                && effect
+                    .modifications
+                    .contains(&ContinuousModification::ChangeController)
+        })
+        .peekable();
+    holds.peek().is_some() && holds.all(|effect| effect.duration == Duration::UntilEndOfTurn)
 }
 
 /// Refuse an ACTIVATION whose every legal target is a permanent the AI's team
@@ -1238,7 +1345,55 @@ fn ai_controls_a_creature(ctx: &PolicyContext<'_>) -> bool {
     })
 }
 
-fn target_reject_reason(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<PolicyReason> {
+/// CR 601.2c + CR 702.18a: whether the AI controls a creature this spell can
+/// help. A spell that announces its creatures needs one it may target.
+fn beneficial_spell_reaches_an_own_creature(ctx: &PolicyContext<'_>) -> bool {
+    if !ai_controls_a_creature(ctx) {
+        return false;
+    }
+    let Some(source) = ctx.source_object() else {
+        return true;
+    };
+    let mut announced = ctx
+        .effects_without_created_token_placements()
+        .into_iter()
+        // A creature card put onto the battlefield is not a creature the spell
+        // helps, and may come from an opponent's graveyard.
+        .filter(|effect| {
+            !matches!(
+                effect,
+                Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+            )
+        })
+        .filter(|effect| {
+            matches!(effect, Effect::TargetOnly { .. })
+                || effect_polarity(effect) == EffectPolarity::Beneficial
+        })
+        .filter_map(extract_target_filter_from_effect)
+        .filter(|filter| filter_admits_creature(filter))
+        .peekable();
+    announced.peek().is_none()
+        || announced.any(|filter| {
+            find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
+                .iter()
+                .any(|target| {
+                    matches!(target, TargetRef::Object(id)
+                        if ctx.state.objects.get(id).is_some_and(|object| object.controller == ctx.ai_player))
+                })
+        })
+}
+
+/// `reading` is what filling the slot at `position` of the submission with
+/// `target` does to it.
+fn target_reject_reason(
+    ctx: &PolicyContext<'_>,
+    position: usize,
+    target: &TargetRef,
+    reading: SlotReading,
+) -> Option<PolicyReason> {
     match target {
         TargetRef::Player(player_id) => {
             if let Some(impact) = exact_pending_player_impact(ctx, target) {
@@ -1248,9 +1403,33 @@ fn target_reject_reason(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<P
                     .then(|| PolicyReason::new("anti_self_harm_wrong_player_target"));
             }
 
-            let beneficial = is_spell_beneficial(ctx);
             let is_friendly = !players::is_opponent(ctx.state, ctx.ai_player, *player_id);
+            // A clear reading rejects the wrong side only while the slot offers the
+            // right one. With the wrong side alone, the general heuristic decides.
+            let wanted_friendly = match reading {
+                SlotReading::NoOp => return None,
+                SlotReading::Helps => Some(true),
+                SlotReading::Hurts => Some(false),
+                SlotReading::Survives | SlotReading::Takes(_) | SlotReading::Unread => None,
+            };
+            if let Some(wanted_friendly) = wanted_friendly {
+                let right_side_offered =
+                    slot_targets(ctx, position)
+                        .iter()
+                        .any(|offered| match offered {
+                            TargetRef::Player(offered) => {
+                                players::is_opponent(ctx.state, ctx.ai_player, *offered)
+                                    != wanted_friendly
+                            }
+                            TargetRef::Object(_) => false,
+                        });
+                if right_side_offered {
+                    return (is_friendly != wanted_friendly)
+                        .then(|| PolicyReason::new("anti_self_harm_wrong_player_target"));
+                }
+            }
 
+            let beneficial = is_spell_beneficial(ctx);
             if !is_friendly && !beneficial {
                 if let Some(damage) = extract_damage_amount(&ctx.effects()) {
                     let opponent_life = ctx.state.players[player_id.0 as usize].life;
@@ -1271,7 +1450,8 @@ fn target_reject_reason(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<P
                 return Some(PolicyReason::new("anti_self_harm_sacrificed_source_target"));
             }
 
-            if let Some(reason) = own_permanent_with_opponent_alternative(ctx, *object_id) {
+            if let Some(reason) = own_permanent_with_opponent_alternative(ctx, *object_id, reading)
+            {
                 return Some(reason);
             }
 
@@ -1289,18 +1469,20 @@ fn target_reject_reason(ctx: &PolicyContext<'_>, target: &TargetRef) -> Option<P
     }
 }
 
-fn score_target_ref(ctx: &PolicyContext<'_>, target: &TargetRef) -> f64 {
+fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef) -> f64 {
     if matches!(target, TargetRef::Player(_))
         && exact_pending_player_impact(ctx, target) == Some(0.0)
     {
         return 0.0;
     }
-    if target_reject_reason(ctx, target).is_some() {
+    let reading = slot_reading(ctx, position, target);
+    if target_reject_reason(ctx, position, target, reading).is_some() {
         return 0.0;
     }
 
     let beneficial = is_spell_beneficial(ctx);
     match target {
+        TargetRef::Player(_) if reading == SlotReading::NoOp => 0.0,
         TargetRef::Player(player_id) => {
             let is_friendly = !players::is_opponent(ctx.state, ctx.ai_player, *player_id);
 
@@ -1316,11 +1498,129 @@ fn score_target_ref(ctx: &PolicyContext<'_>, target: &TargetRef) -> f64 {
 
             4.0 + threat_level(ctx.state, ctx.ai_player, *player_id) * 8.0
         }
-        TargetRef::Object(object_id) => {
-            let object_beneficial =
-                slot_is_beneficial(ctx, targeted_object_impact(ctx, *object_id), beneficial);
-            score_target_object(ctx, *object_id, object_beneficial)
-        }
+        TargetRef::Object(object_id) => match reading {
+            SlotReading::Helps => score_target_object(ctx, *object_id, true),
+            SlotReading::Hurts => score_target_object(ctx, *object_id, false),
+            SlotReading::Takes(rider) => score_steal(ctx, *object_id, rider),
+            SlotReading::Survives => {
+                let friendly = ctx.state.objects.get(object_id).is_some_and(|object| {
+                    !players::is_opponent(ctx.state, ctx.ai_player, object.controller)
+                });
+                // The reward alone: the permanent's own worth is not at stake, and a
+                // free token must not outbid destroying an opposing permanent.
+                if friendly {
+                    TARGET_SIDE_VALUE
+                } else {
+                    -TARGET_SIDE_VALUE
+                }
+            }
+            SlotReading::NoOp => 0.0,
+            SlotReading::Unread => match own_copy_recipient(ctx, position) {
+                Some(recipient) => score_copy_source(ctx, *object_id, recipient),
+                None => {
+                    let object_beneficial = slot_is_beneficial(
+                        ctx,
+                        targeted_object_impact(ctx, *object_id),
+                        beneficial,
+                    );
+                    score_target_object(ctx, *object_id, object_beneficial)
+                }
+            },
+        },
+    }
+}
+
+/// CR 601.2c: the AI's own permanent that becomes a copy of whatever fills this
+/// slot. The recipient is announced first.
+fn own_copy_recipient<'a>(ctx: &'a PolicyContext<'_>, position: usize) -> Option<&'a GameObject> {
+    let WaitingFor::TargetSelection {
+        pending_cast,
+        selection,
+        ..
+    } = &ctx.decision.waiting_for
+    else {
+        return None;
+    };
+    become_copy_recipient_slot_filter(&pending_cast.ability.effect)?;
+    if position != 0 || selection.current_slot != 1 {
+        return None;
+    }
+    let Some(Some(TargetRef::Object(id))) = selection.selected_slots.first() else {
+        return None;
+    };
+    ctx.state
+        .objects
+        .get(id)
+        .filter(|recipient| recipient.controller == ctx.ai_player)
+}
+
+/// What making the copy costs, so that turning a permanent into an equal one
+/// scores below not doing it.
+const COPY_ACTIVATION_PRICE: f64 = 2.0;
+
+/// CR 707.2: the copy is worth what the copied permanent is, whoever controls it,
+/// in place of what the recipient was, less what the legend rule then costs.
+fn score_copy_source(ctx: &PolicyContext<'_>, object_id: ObjectId, recipient: &GameObject) -> f64 {
+    let Some(object) = ctx.state.objects.get(&object_id) else {
+        return -10.0;
+    };
+    let strips = ctx.effects().into_iter().any(copy_effect_strips_legendary);
+    permanent_value(ctx.state, object)
+        - permanent_value(ctx.state, recipient)
+        - COPY_ACTIVATION_PRICE
+        - copy_target_penalties(ctx.state, ctx.ai_player, None, object, strips)
+}
+
+/// The part of an object target's score that depends only on whose it is.
+const TARGET_SIDE_VALUE: f64 = 2.0;
+
+/// CR 613.1b: a steal is worth what it takes from an opponent, like removal, plus
+/// the use of a tapped permanent it untaps. Aimed at a permanent the AI's team
+/// already controls it gains at most that untap, which must stay below the price
+/// of any opposing permanent.
+fn score_steal(ctx: &PolicyContext<'_>, object_id: ObjectId, rider: StealRider) -> f64 {
+    let hostile = score_target_object(ctx, object_id, false);
+    let Some(object) = ctx.state.objects.get(&object_id) else {
+        return hostile;
+    };
+    if players::is_opponent(ctx.state, ctx.ai_player, object.controller) {
+        let untaps = object.tapped && ctx.effects().into_iter().any(untaps_one);
+        return if untaps {
+            hostile + ctx.penalties().untap_own_tapped_bonus
+        } else {
+            hostile
+        };
+    }
+    if untaps_own(ctx, object, rider) {
+        (0.1 * permanent_value(ctx.state, object)).min(1.9)
+    } else {
+        hostile
+    }
+}
+
+/// What a permanent is worth to whoever controls it.
+fn permanent_value(state: &GameState, object: &GameObject) -> f64 {
+    let core_types = &object.card_types.core_types;
+    if core_types.contains(&CoreType::Creature) {
+        evaluate_creature(state, object.id)
+    } else if object.is_token {
+        // Tokens (Map, Clue, Food, Treasure) are low-value targets.
+        0.5
+    } else if core_types.contains(&CoreType::Planeswalker) {
+        // Planeswalkers are high-priority removal targets
+        object.mana_cost.mana_value() as f64 + 2.0
+    } else if core_types.contains(&CoreType::Land) {
+        // A land has no mana cost, so its mana value (CR 202.3)
+        // is 0 and the mana-value proxy below would price destroying one at
+        // nothing — leaving "Beast Within my own Forest" scored at the bare
+        // `controller_delta * TARGET_SIDE_VALUE`. `card_value::intrinsic_value` is
+        // the crate's single authority for a permanent's worth as a card and
+        // already prices a land by its mana development; reuse it rather
+        // than inventing a second land constant.
+        intrinsic_value(state, object.id)
+    } else {
+        // Artifacts/enchantments: mana value (capped) as a proxy for impact
+        (object.mana_cost.mana_value() as f64).min(6.0)
     }
 }
 
@@ -1339,19 +1639,8 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
 
     let effects = ctx.effects();
 
-    let gains_control = beneficial && gain_control_target_has_ai_beneficiary(ctx);
-    let effective_controller =
-        if gains_control && players::is_opponent(ctx.state, ctx.ai_player, object.controller) {
-            ctx.ai_player
-        } else {
-            object.controller
-        };
-    // CR 102.3: help and harm are scored for the AI's team; gained control goes to the AI's own seat.
-    let friendly = if gains_control {
-        effective_controller == ctx.ai_player
-    } else {
-        !players::is_opponent(ctx.state, ctx.ai_player, effective_controller)
-    };
+    // CR 102.3: help and harm are scored for the AI's team.
+    let friendly = !players::is_opponent(ctx.state, ctx.ai_player, object.controller);
     let controller_delta = if friendly {
         if beneficial {
             1.0
@@ -1363,21 +1652,12 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
     } else {
         1.0
     };
-    let mut score = controller_delta * 2.0;
+    let mut score = controller_delta * TARGET_SIDE_VALUE;
 
     if beneficial
-        && effects.iter().any(|effect| {
-            // CR 701.26b: only single-target untap (legacy `Effect::Untap`)
-            // factors here; the mass scope was never matched.
-            matches!(
-                effect,
-                Effect::SetTapState {
-                    scope: EffectScope::Single,
-                    state: TapStateChange::Untap,
-                    ..
-                }
-            ) && effect_targets_object(ctx, effect, object_id)
-        })
+        && effects
+            .iter()
+            .any(|effect| untaps_one(effect) && effect_targets_object(ctx, effect, object_id))
     {
         if object.tapped {
             score += if friendly {
@@ -1402,9 +1682,9 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
         }
     }
 
-    if object.card_types.core_types.contains(&CoreType::Creature) {
-        score += controller_delta * evaluate_creature(ctx.state, object_id);
+    score += controller_delta * permanent_value(ctx.state, object);
 
+    if object.card_types.core_types.contains(&CoreType::Creature) {
         if !beneficial {
             // CR 704.5f/g: penalize removal that provably won't kill its target.
             // `lethal_to_creature` unifies the three shrink/burn modalities (damage,
@@ -1507,35 +1787,6 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
                 }
             }
         }
-    } else {
-        // Non-creature permanent valuation: scale by mana value as a proxy for
-        // impact. Tokens (Map, Clue, Food, Treasure) are low-value targets;
-        // planeswalkers and high-MV enchantments/artifacts are high-value.
-        let noncreature_value = if object.is_token {
-            0.5
-        } else if object
-            .card_types
-            .core_types
-            .contains(&CoreType::Planeswalker)
-        {
-            // Planeswalkers are high-priority removal targets
-            object.mana_cost.mana_value() as f64 + 2.0
-        } else if object.card_types.core_types.contains(&CoreType::Land) {
-            // A land has no mana cost, so its mana value (CR 202.3)
-            // is 0 and the mana-value proxy below would price destroying one at
-            // nothing — leaving "Beast Within my own Forest" scored at the bare
-            // `controller_delta * 2.0`. `card_value::intrinsic_value` is the
-            // crate's single authority for a permanent's worth as a card and
-            // already prices a land by its mana development; reuse it rather
-            // than inventing a second land constant. The `controller_delta`
-            // multiplier below keeps the sign, so this is a magnitude floor for
-            // either controller's land.
-            intrinsic_value(ctx.state, object_id)
-        } else {
-            // Artifacts/enchantments: scale by mana value (capped)
-            (object.mana_cost.mana_value() as f64).min(6.0)
-        };
-        score += controller_delta * noncreature_value;
     }
 
     // Price the cost of an *affordable* ward (must pay an extra cost). Applies to every
@@ -1730,108 +1981,6 @@ fn pump_taps_blocker_penalty(ctx: &PolicyContext<'_>) -> f64 {
     -(5.0 * creatures_tapped as f64)
 }
 
-fn gain_control_target_has_ai_beneficiary(ctx: &PolicyContext<'_>) -> bool {
-    let WaitingFor::TriggerTargetSelection {
-        target_slots,
-        selection,
-        ..
-    } = &ctx.decision.waiting_for
-    else {
-        return false;
-    };
-    if selection.current_slot != 0
-        || !selection.selected_slots.is_empty()
-        || target_slots.len() != 1
-        || target_slots
-            .get(selection.current_slot)
-            .is_none_or(|slot| slot.effect_kind != engine::types::ability::EffectKind::GainControl)
-    {
-        return false;
-    }
-
-    let Some(trigger) = ctx.state.pending_trigger.as_deref() else {
-        return false;
-    };
-    let root = &trigger.ability;
-    let Effect::GainControl { target } = &root.effect else {
-        return false;
-    };
-    if matches!(target, TargetFilter::SelfRef)
-        || root.original_controller.unwrap_or(root.controller) != ctx.ai_player
-        || !is_unbranched_resolved_ability(root)
-    {
-        return false;
-    }
-
-    let mut saw_supported_rider = false;
-    let mut next = root.sub_ability.as_deref();
-    while let Some(ability) = next {
-        if ability.sub_link != SubAbilityLink::SequentialSibling
-            || !is_unbranched_resolved_ability(ability)
-        {
-            return false;
-        }
-        match &ability.effect {
-            Effect::SetTapState {
-                target: TargetFilter::ParentTarget,
-                scope: EffectScope::Single,
-                state: TapStateChange::Untap,
-            } => saw_supported_rider = true,
-            Effect::GenericEffect {
-                static_abilities,
-                target: None,
-                end_cost: None,
-                ..
-            } if has_supported_post_control_static_riders(static_abilities) => {
-                saw_supported_rider = true;
-            }
-            _ => return false,
-        }
-        next = ability.sub_ability.as_deref();
-    }
-
-    saw_supported_rider
-}
-
-fn is_unbranched_resolved_ability(ability: &engine::types::ability::ResolvedAbility) -> bool {
-    ability.else_ability.is_none()
-        && ability.condition.is_none()
-        && !ability.optional
-        && ability.optional_player.is_none()
-        && ability.optional_for.is_none()
-        && !ability.optional_targeting
-        && ability.modal.is_none()
-        && ability.mode_abilities.is_empty()
-        && ability.repeat_for.is_none()
-}
-
-fn has_supported_post_control_static_riders(
-    static_abilities: &[engine::types::ability::StaticDefinition],
-) -> bool {
-    !static_abilities.is_empty()
-        && static_abilities.iter().all(|static_ability| {
-            static_ability.mode == StaticMode::Continuous
-                && static_ability.affected == Some(TargetFilter::ParentTarget)
-                && static_ability.condition.is_none()
-                && static_ability.per_player_condition.is_none()
-                && static_ability.affected_zone.is_none()
-                && static_ability.effect_zone.is_none()
-                && static_ability.active_zones.is_empty()
-                && !static_ability.characteristic_defining
-                && static_ability.source_controller.is_none()
-                && static_ability.source_object.is_none()
-                && !static_ability.modifications.is_empty()
-                && static_ability.modifications.iter().all(|modification| {
-                    matches!(
-                        modification,
-                        ContinuousModification::AddKeyword {
-                            keyword: Keyword::Haste
-                        } | ContinuousModification::AddSubtype { .. }
-                    )
-                })
-        })
-}
-
 /// Returns true if `object_id` is the source of an activated ability whose cost
 /// includes sacrificing itself. Targeting such an object is wasteful because the
 /// source will be gone before the ability resolves.
@@ -1897,10 +2046,10 @@ mod tests {
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, AdditionalCost, AdditionalCostRepeatability,
         BounceSelection, CardSelectionMode, ContinuousModification, ControllerRef,
-        DiscardSelfScope, Duration, EffectKind, FilterProp, ModalChoice, OpponentMayScope, PtValue,
+        DiscardSelfScope, Duration, EffectKind, EffectScope, FilterProp, ModalChoice, PtValue,
         QuantityModification, QuantityRef, ReplacementDefinition, ResolvedAbility, SacrificeCost,
-        StaticCondition, StaticDefinition, SubAbilityLink, TargetFilter, TriggerConstraint,
-        TriggerDefinition, TypeFilter, TypedFilter, UnlessPayScaling,
+        StaticCondition, StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter,
+        TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter, UnlessPayScaling,
     };
     use engine::types::format::FormatConfig;
     use engine::types::game_state::{
@@ -5619,6 +5768,164 @@ mod tests {
         );
     }
 
+    /// The policy's score for an action `ai_player` may take at priority.
+    fn priority_action_score(state: &GameState, ai_player: PlayerId, action: GameAction) -> f64 {
+        let config = AiConfig::default();
+        AntiSelfHarmPolicy.score(&PolicyContext {
+            state,
+            decision: &AiDecisionContext {
+                waiting_for: WaitingFor::Priority { player: ai_player },
+                candidates: Vec::new(),
+            },
+            candidate: &CandidateAction {
+                action,
+                metadata: ActionMetadata::for_actor(Some(ai_player), TacticalClass::Spell),
+            },
+            ai_player,
+            config: &config,
+            context: &crate::context::AiContext::empty(&config.weights),
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        })
+    }
+
+    /// The cast score of an Aura in P0's hand, with a Forest on P1's board and
+    /// whatever `opposing` adds there.
+    fn aura_cast_score(
+        name: &str,
+        oracle: &str,
+        enchant: TargetFilter,
+        opposing: impl FnOnce(&mut engine::game::scenario::GameScenario),
+    ) -> f64 {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new();
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        scenario.add_basic_land(P1, engine::types::mana::ManaColor::Green);
+        opposing(&mut scenario);
+        let aura = scenario
+            .add_enchantment_to_hand_from_oracle(P0, name, oracle)
+            .with_subtypes(vec!["Aura"])
+            .with_keyword(Keyword::Enchant(enchant))
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        priority_action_score(
+            state,
+            P0,
+            GameAction::CastSpell {
+                object_id: aura,
+                card_id: state.objects[&aura].card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+    }
+
+    /// The untap is aimed at the attacker, so the AI needs no creature it may target.
+    #[test]
+    fn maze_of_ith_is_not_priced_as_wasted_against_an_attacker() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker = scenario.add_creature(P0, "Colossal Dreadmaw", 6, 6).id();
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let maze = scenario
+            .add_land_from_oracle(P1, "Maze of Ith", "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.")
+            .id();
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .expect("the attack is legal");
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+        let activate = GameAction::ActivateAbility {
+            source_id: maze,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(engine::ai_support::legal_actions(runner.state()).contains(&activate));
+        assert_eq!(priority_action_score(runner.state(), P1, activate), 0.0);
+    }
+
+    /// The destroy mode is worth the card without a suspected creature.
+    #[test]
+    fn deadly_complication_is_not_priced_as_wasted_without_a_suspected_creature() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::ManaColor;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for color in [ManaColor::Black, ManaColor::Black, ManaColor::Red] {
+            scenario.add_basic_land(P0, color);
+        }
+        let own = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        scenario.add_creature(P1, "Colossal Dreadmaw", 6, 6);
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Deadly Complication", false, "Choose one or both —\n• Destroy target creature.\n• Put a +1/+1 counter on target suspected creature you control. You may have it become no longer suspected.")
+            .with_mana_cost(ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        assert!(!state.objects[&own].is_suspected);
+        let cast = GameAction::CastSpell {
+            object_id: spell,
+            card_id: state.objects[&spell].card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(engine::ai_support::legal_actions(state).contains(&cast));
+        assert_eq!(priority_action_score(state, P0, cast), 0.0);
+    }
+
+    #[test]
+    fn a_control_aura_needs_an_opposing_host_of_any_type() {
+        let annex = "Enchant land (Target a land as you cast this. This card enters attached to that land.)\nYou control enchanted land.";
+        let steal_artifact = "Enchant artifact\nYou control enchanted artifact.";
+        let of = |t| TargetFilter::Typed(TypedFilter::new(t));
+
+        assert_eq!(
+            aura_cast_score("Annex", annex, of(TypeFilter::Land), |_| {}),
+            0.0,
+            "the opposing Forest is worth taking"
+        );
+        assert!(
+            aura_cast_score(
+                "Steal Artifact",
+                steal_artifact,
+                of(TypeFilter::Artifact),
+                |_| {}
+            ) < -5.0,
+            "no opposing artifact to take"
+        );
+    }
+
+    #[test]
+    fn a_removal_aura_still_needs_an_opposing_creature() {
+        let text = "Enchant artifact, creature, or planeswalker\nEnchanted permanent can't attack or block, and its activated abilities can't be activated.";
+        let enchant = || TargetFilter::Or {
+            filters: [
+                TypeFilter::Artifact,
+                TypeFilter::Creature,
+                TypeFilter::Planeswalker,
+            ]
+            .into_iter()
+            .map(|t| TargetFilter::Typed(TypedFilter::new(t)))
+            .collect(),
+        };
+
+        assert!(aura_cast_score("Planar Disruption", text, enchant(), |_| {}) < -5.0);
+        assert_eq!(
+            aura_cast_score("Planar Disruption", text, enchant(), |scenario| {
+                scenario.add_creature(engine::game::scenario::P1, "Colossal Dreadmaw", 6, 6);
+            }),
+            0.0
+        );
+    }
+
     fn add_harmful_aura(state: &mut GameState, owner: PlayerId, name: &str) -> ObjectId {
         let id = create_object(
             state,
@@ -6555,7 +6862,7 @@ mod tests {
     }
 
     #[test]
-    fn gain_control_empty_static_rider_keeps_existing_opponent_score() {
+    fn gain_control_with_an_empty_static_rider_takes_the_opposing_creature() {
         let empty_rider = AbilityDefinition::new(
             AbilityKind::Database,
             Effect::GenericEffect {
@@ -6583,12 +6890,12 @@ mod tests {
         );
         assert!(matches!(
             anti_self_harm,
-            PolicyVerdict::Score { delta, .. } if delta < 0.0
+            PolicyVerdict::Score { delta, .. } if delta > 0.0
         ));
     }
 
     #[test]
-    fn gain_control_empty_static_modifications_keep_existing_opponent_score() {
+    fn gain_control_with_empty_static_modifications_takes_the_opposing_creature() {
         let empty_modifications = AbilityDefinition::new(
             AbilityKind::Database,
             Effect::GenericEffect {
@@ -6618,7 +6925,7 @@ mod tests {
         );
         assert!(matches!(
             anti_self_harm,
-            PolicyVerdict::Score { delta, .. } if delta < 0.0
+            PolicyVerdict::Score { delta, .. } if delta > 0.0
         ));
     }
 
@@ -6653,7 +6960,7 @@ mod tests {
     }
 
     #[test]
-    fn gain_control_second_target_slot_keeps_existing_opponent_score() {
+    fn gain_control_with_a_second_target_slot_takes_the_opposing_creature() {
         let mut rider = recruiter_haste_subtype_rider();
         let mut second_target = AbilityDefinition::new(
             AbilityKind::Database,
@@ -6678,7 +6985,7 @@ mod tests {
         assert!(beneficial);
         assert!(matches!(
             anti_self_harm,
-            PolicyVerdict::Score { delta, .. } if delta < 0.0
+            PolicyVerdict::Score { delta, .. } if delta > 0.0
         ));
     }
 
@@ -6706,19 +7013,6 @@ mod tests {
             anti_self_harm,
             PolicyVerdict::Score { delta, .. } if delta < 0.0
         ));
-    }
-
-    #[test]
-    fn unbranched_resolved_ability_rejects_optional_player_and_opponent_scopes() {
-        let mut ability = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0));
-        assert!(is_unbranched_resolved_ability(&ability));
-
-        ability.optional_player = Some(TargetFilter::Any);
-        assert!(!is_unbranched_resolved_ability(&ability));
-
-        ability.optional_player = None;
-        ability.optional_for = Some(OpponentMayScope::AnyOpponent);
-        assert!(!is_unbranched_resolved_ability(&ability));
     }
 
     #[test]
@@ -6813,7 +7107,7 @@ mod tests {
     }
 
     #[test]
-    fn gain_control_nonsequential_parent_target_rider_keeps_existing_opponent_score() {
+    fn gain_control_with_a_nonsequential_rider_takes_the_opposing_creature() {
         let (state, _, opponent, _) = recruiter_target_selection_state(
             make_state(),
             PlayerId(1),
@@ -6834,12 +7128,12 @@ mod tests {
         assert!(beneficial, "the ParentTarget Untap establishes polarity");
         assert!(matches!(
             anti_self_harm,
-            PolicyVerdict::Score { delta, .. } if delta < 0.0
+            PolicyVerdict::Score { delta, .. } if delta > 0.0
         ));
     }
 
     #[test]
-    fn gain_control_conditional_root_keeps_existing_opponent_score() {
+    fn gain_control_with_a_conditional_root_takes_the_opposing_creature() {
         let (state, _, opponent, _) = recruiter_target_selection_state(
             make_state(),
             PlayerId(1),
@@ -6855,7 +7149,7 @@ mod tests {
         assert!(beneficial);
         assert!(matches!(
             anti_self_harm,
-            PolicyVerdict::Score { delta, .. } if delta < 0.0
+            PolicyVerdict::Score { delta, .. } if delta > 0.0
         ));
     }
 
@@ -8707,6 +9001,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

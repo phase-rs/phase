@@ -827,6 +827,11 @@ fn the_engine_driven_seat_can_answer_a_window_whose_range_is_empty() {
     );
     let (guard_responder, _) = window(&guard);
     let guard_candidates = legal_actions(&guard);
+    let issued = GameAction::RespondToShortcut {
+        response: ShortcutResponse::Shorten {
+            at_iteration: AI_SHORTEN_PLACE,
+        },
+    };
     assert_eq!(
         guard_candidates,
         vec![
@@ -834,15 +839,14 @@ fn the_engine_driven_seat_can_answer_a_window_whose_range_is_empty() {
                 response: ShortcutResponse::Accept
             },
             GameAction::RespondToShortcut {
-                response: ShortcutResponse::Shorten {
-                    at_iteration: AI_SHORTEN_PLACE
-                }
+                response: ShortcutResponse::Shorten { at_iteration: 0 }
             },
+            issued.clone(),
         ],
         "reach-guard: on a range that holds a place this seat, seated there with Relic of \
-         Progenitus to activate, keeps the issued Shorten"
+         Progenitus to activate, keeps the issued Shortens"
     );
-    apply(&mut guard, guard_responder, guard_candidates[1].clone())
+    apply(&mut guard, guard_responder, issued)
         .expect("the named place is legal on the proposal that admits it");
 }
 

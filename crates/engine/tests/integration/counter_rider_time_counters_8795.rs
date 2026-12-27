@@ -311,7 +311,7 @@ fn delay_exiles_the_countered_spell_with_three_time_counters_and_suspend() {
 #[test]
 fn delay_does_not_grant_suspend_to_a_card_that_has_it() {
     let rift_bolt_suspend = Keyword::Suspend {
-        count: 1,
+        count: engine::types::keywords::SuspendCount::Fixed(1),
         cost: ManaCost::Cost {
             generic: 0,
             shards: vec![ManaCostShard::Red],

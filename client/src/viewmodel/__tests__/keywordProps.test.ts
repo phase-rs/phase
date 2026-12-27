@@ -6,13 +6,12 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import payloadWire from "../../test/fixtures/keyword-payload-wire.json";
 import { SHARD_ABBREVIATION } from "../costLabel";
 import {
+  compareKeywords,
   formatKeywordManaCost,
   getKeywordDetail,
   getKeywordDisplayText,
   getKeywordName,
   getKeywordReminderText,
-  isGrantedKeyword,
-  sortKeywords,
 } from "../keywordProps";
 
 describe("getKeywordName", () => {
@@ -120,6 +119,7 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail({ Protection: "Multicolored" })).toBe("from multicolored");
     expect(getKeywordDetail({ Protection: "ChosenColor" })).toBe("from chosen color");
     expect(getKeywordDetail({ Protection: "RingBearers" })).toBe("from Ring-bearers");
+    expect(getKeywordDetail({ Protection: "ChosenPlayer" })).toBe("from chosen player");
     expect(getKeywordDetail({ Protection: { CardType: "Instant" } })).toBe("from instants");
     expect(getKeywordDetail({ Protection: { Quality: "Dragons" } })).toBe("from Dragons");
     // A typed quality prints as the noun phrase it was lowered from.
@@ -380,6 +380,37 @@ describe("getKeywordDetail", () => {
   });
 });
 
+describe("getKeywordDetail for object-shaped numeric keywords", () => {
+  it("prints the number or X for Bloodthirst, never an object", () => {
+    expect(getKeywordDetail({ Bloodthirst: { type: "Fixed", data: 2 } })).toBe("2");
+    expect(getKeywordDetail({ Bloodthirst: { type: "X" } })).toBe("X");
+  });
+
+  it("formats Devour's simple qualities and leaves compound filters unnamed", () => {
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Creature" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 1, quality: { Subtype: "Goblin" } } })).toBe("Goblin 1");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: "Artifact" } } })).toBe("nonartifact 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { Non: { Subtype: "Food" } } } })).toBe("non-Food 2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: { AnyOf: ["Artifact", "Land"] } } })).toBe("2");
+    expect(getKeywordDetail({ Devour: { n: 2, quality: "Any" } })).toBe("2");
+    expect(getKeywordDetail({ Devour: 2 })).toBe("2");
+  });
+
+  it("prints the number for the later u32 keywords", () => {
+    for (const name of ["Afflict", "StartingIntensity", "Frenzy", "Ripple", "Teamwork", "Casualty", "Discover"]) {
+      expect(getKeywordDetail({ [name]: 3 })).toBe("3");
+    }
+  });
+
+  it("renders Hexproof from through the protection wording and string payloads as text", () => {
+    expect(getKeywordDetail({ HexproofFrom: { type: "Color", data: "Blue" } })).toBe("from blue");
+    expect(getKeywordDetail({ HexproofFrom: { type: "ChosenColor" } })).toBe("from chosen color");
+    expect(getKeywordDetail({ Offering: "Goblin" })).toBe("Goblin");
+    expect(getKeywordDetail({ Champion: "Elf" })).toBe("Elf");
+    expect(getKeywordDetail({ BandsWithOther: "Legend" })).toBe("Legend");
+  });
+});
+
 describe("getKeywordDisplayText", () => {
   it("combines name and detail", () => {
     expect(getKeywordDisplayText({ Equip: { type: "Cost", shards: [], generic: 3 } })).toBe("Equip {3}");
@@ -390,6 +421,26 @@ describe("getKeywordDisplayText", () => {
       } as unknown as Keyword),
     ).toBe("Crew 3");
     expect(getKeywordDisplayText({ Firebending: { type: "Fixed", value: 2 } })).toBe("Firebending 2");
+  });
+
+  it.each([
+    { card: "Feasting Hobbit", quality: { Subtype: "Food" }, n: 3, text: "Devour Food 3" },
+    { card: "Caprichrome", quality: "Artifact", n: 1, text: "Devour artifact 1" },
+    { card: "Mycoloth", quality: "Creature", n: 2, text: "Devour 2" },
+  ])("renders $card's $text as printed", ({ quality, n, text }) => {
+    expect(getKeywordDisplayText({ Devour: { n, quality } })).toBe(text);
+  });
+
+  it.each<{ keyword: Keyword; text: string }>([
+    { keyword: { HexproofFrom: { type: "CardType", data: "instants" } }, text: "Hexproof from instants" },
+    { keyword: { HexproofFrom: { type: "Color", data: "Black" } }, text: "Hexproof from black" },
+    { keyword: { HexproofFrom: { type: "Color", data: "White" } }, text: "Hexproof from white" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "Planeswalkers" } }, text: "Hexproof from planeswalkers" },
+    { keyword: { HexproofFrom: { type: "ChosenColor" } }, text: "Hexproof from chosen color" },
+    { keyword: { HexproofFrom: { type: "CardType", data: "" } }, text: "Hexproof From" },
+  ])("renders $text without changing the printed/granted name", ({ keyword, text }) => {
+    expect(getKeywordDisplayText(keyword)).toBe(text);
+    expect(getKeywordName(keyword)).toBe("Hexproof From");
   });
 
   it("returns just name for simple keywords", () => {
@@ -418,32 +469,16 @@ describe("getKeywordReminderText", () => {
   });
 });
 
-describe("isGrantedKeyword", () => {
-  it("returns true when keyword is not in base", () => {
-    expect(isGrantedKeyword("Flying", ["Deathtouch"])).toBe(true);
-  });
-
-  it("returns false when keyword is in base", () => {
-    expect(isGrantedKeyword("Flying", ["Flying", "Deathtouch"])).toBe(false);
-  });
-
-  it("compares by name for parameterized keywords", () => {
-    const current: Keyword = { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } };
-    const base: Keyword[] = [{ Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 1 } } }];
-    expect(isGrantedKeyword(current, base)).toBe(false);
-  });
-});
-
-describe("sortKeywords", () => {
+describe("compareKeywords", () => {
   it("sorts combat keywords first", () => {
     const keywords: Keyword[] = ["Haste", "Deathtouch", "Flying"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Flying", "Deathtouch", "Haste"]);
   });
 
   it("sorts non-priority keywords alphabetically", () => {
     const keywords: Keyword[] = ["Prowess", "Changeling", "Ascend"];
-    const sorted = sortKeywords(keywords);
+    const sorted = keywords.sort(compareKeywords);
     expect(sorted.map((k) => getKeywordName(k))).toEqual(["Ascend", "Changeling", "Prowess"]);
   });
 });
@@ -535,12 +570,16 @@ describe("keyword detail over the engine's keyword payload golden", () => {
     };
     const isType = (type: string) => (kw: Keyword) =>
       (payloadOf(kw) as { type?: string }).type === type;
-    expect(detailOf("Suspend")).toBe("Suspend 2—{1}{R}");
+    const suspends = (type: string) => (kw: Keyword) =>
+      (payloadOf(kw) as { count: { type: string } }).count.type === type;
+    expect(detailOf("Suspend", suspends("Fixed"))).toBe("Suspend 2—{1}{R}");
+    expect(detailOf("Suspend", suspends("X"))).toBe("Suspend X—{3}{X}{R}");
     expect(detailOf("Awaken")).toBe("Awaken 4—{5}{W}{W}{W}");
     expect(detailOf("Reinforce")).toBe("Reinforce 3—{2}{G}");
     expect(detailOf("Impending")).toBe("Impending 4—{2}{W}");
     expect(detailOf("Splice")).toBe("Splice onto Arcane {1}{U}");
     expect(detailOf("Prototype")).toBe("Prototype {1}{U} — 2/3");
+    expect(detailOf("Devour")).toBe("Devour artifact 3");
     expect(detailOf("Ward", isType("Compound"))).toBe("Ward {2}, pay 2 life");
     expect(detailOf("Ward", isType("Waterbend"))).toBe("Ward waterbend {4}");
     expect(detailOf("Blitz", isType("NonMana"))).toBe("Blitz Pay 3 life");

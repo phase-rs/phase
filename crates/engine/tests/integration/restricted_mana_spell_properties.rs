@@ -831,8 +831,8 @@ fn titans_nest_colors_without_x_gate_rejects_colorless_and_x_spells() {
     // At X=0 Fireball costs just {R} and the Mountain pays it, so the offer
     // predicate cannot discriminate. X=1 is the honest probe: {1}{R} needs two
     // mana, the Mountain supplies {R}, and the Nest {C} must be withheld
-    // because the printed cost contains {X}. The refusal therefore has to come
-    // through the real cast pipeline at payment (CR 601.2f/h).
+    // because the printed cost contains {X}. So the X prompt stops at 0
+    // (CR 601.2f): it counts floating mana only if it could be spent here.
     let card_id = runner.state().objects[&fireball].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -843,48 +843,15 @@ fn titans_nest_colors_without_x_gate_rejects_colorless_and_x_spells() {
         })
         .expect("announcing Fireball does not pay its cost");
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ChooseXValue { .. }),
-        "Fireball must announce X before any payment, got {:?}",
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseXValue { min: 0, max: 0, .. }
+        ),
+        "with only a Mountain, X=1 is unpayable: the Nest {{C}} may not pay for a \
+         spell with {{X}} in its printed cost; got {:?}",
         runner.state().waiting_for
     );
-    runner
-        .act(GameAction::ChooseX { value: 1 })
-        .expect("X=1 is within the payable range at announcement");
-
-    // CR 601.2c: choose the one target, then close the optional "any number"
-    // slots exactly as the production client does.
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Player(P1)),
-        })
-        .expect("P1 is a legal target for Fireball");
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ) {
-        runner
-            .act(GameAction::ChooseTarget { target: None })
-            .expect("the optional target slots must close");
-    }
-    // CR 601.2h: a Mountain (one {R}) plus the Nest's {C} cannot make {1}{R},
-    // because that {C} is restricted to spells without {X}. Whether the single
-    // target's division is a prompt or auto-split, the payment is attempted at
-    // this boundary and must be refused.
-    let refused = match runner.state().waiting_for.clone() {
-        WaitingFor::DistributeAmong { targets, .. } => {
-            assert_eq!(targets.len(), 1, "X=1 over one target");
-            runner.act(GameAction::DistributeAmong {
-                distribution: vec![(targets[0].clone(), 1)],
-            })
-        }
-        WaitingFor::ManaPayment { .. } => runner.act(GameAction::PassPriority),
-        other => panic!("Fireball must reach its payment boundary, got {other:?}"),
-    };
-    assert!(
-        refused.is_err(),
-        "with only a Mountain, the {{1}}{{R}} Fireball at X=1 is unpayable: \
-         the Nest {{C}} may not pay for a spell with {{X}} in its printed cost"
-    );
+    assert!(runner.act(GameAction::ChooseX { value: 1 }).is_err());
     assert_units_restricted(&runner, &titans_nest_restrictions(), 1);
 
     // Control: Forest + Mountain cast Fireball (X=1) with the Nest unit left.

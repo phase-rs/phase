@@ -2904,7 +2904,7 @@ fn declined_search_refuses_unavailable_nested_scalar_thresholds() {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::AbilityTarget,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Green,
+                        color: ManaType::Green,
                     },
                 },
             },
@@ -4171,7 +4171,7 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
         CastManaSpentMetric::Total,
         CastManaSpentMetric::DistinctColors,
         CastManaSpentMetric::OfColor {
-            color: ManaColor::Green,
+            color: ManaType::Green,
         },
         CastManaSpentMetric::FromSource {
             source_filter: TargetFilter::Typed(TypedFilter::land()),

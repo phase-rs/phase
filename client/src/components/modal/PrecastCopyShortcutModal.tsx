@@ -2,6 +2,7 @@ import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { GameAction, PrecastCopyShortcutResponse } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { DialogShell } from "./DialogShell.tsx";
@@ -15,7 +16,7 @@ export function PrecastCopyShortcutOfferModal() {
   const { t } = useTranslation("game");
   const canAct = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   const handlePropose = useCallback(() => {
     if (waitingFor?.type !== "PrecastCopyShortcutOffer") return;
@@ -90,7 +91,7 @@ export function RespondToPrecastCopyShortcutModal() {
   const canAct = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
   const legalActions = useGameStore((s) => s.legalActions);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const epoch = waitingFor?.type === "RespondToPrecastCopyShortcut" ? waitingFor.data.epoch : null;
   // The engine's validated legal actions carry a Shorten only where the reducer accepts it, so
   // the modal renders exactly those actions and dispatches them unchanged. The public

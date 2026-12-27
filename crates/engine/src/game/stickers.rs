@@ -8,7 +8,7 @@ use serde::Deserialize;
 use crate::database::synthesis::{
     merge_extracted_keywords, parse_oracle_with_cleave_brackets, synthesize_all,
 };
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, KeywordGrantSource};
 use crate::types::ability::{
     ContinuousModification, FilterProp, TargetFilter, TypeFilter, TypedFilter,
 };
@@ -315,22 +315,13 @@ pub(crate) fn ability_sticker_keywords(obj: &GameObject) -> Vec<Keyword> {
         .collect()
 }
 
-pub fn apply_battlefield_name_and_ability_stickers(
-    state: &mut GameState,
-    battlefield: &[ObjectId],
-) -> bool {
-    let mut has_ability_sticker = false;
-    for &id in battlefield {
-        let Some(obj) = state.objects.get_mut(&id) else {
-            continue;
-        };
-        has_ability_sticker |= obj
-            .stickers
-            .iter()
-            .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
-        apply_name_stickers_from_current(obj);
-        apply_ability_stickers(obj);
-    }
+pub(super) fn apply_name_and_ability_stickers(obj: &mut GameObject) -> bool {
+    let has_ability_sticker = obj
+        .stickers
+        .iter()
+        .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
+    apply_name_stickers_from_current(obj);
+    apply_ability_stickers(obj);
     has_ability_sticker
 }
 
@@ -792,7 +783,7 @@ fn apply_ability_stickers(obj: &mut GameObject) {
 fn grant_ability_sticker(obj: &mut GameObject, text: &str) {
     let parsed = parse_sticker_ability_face(text);
     for keyword in parsed.keywords {
-        obj.keywords.push(keyword);
+        obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
     }
     Arc::make_mut(&mut obj.abilities).extend(parsed.abilities);
     for trigger in parsed.triggers {

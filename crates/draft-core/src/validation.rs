@@ -9,10 +9,9 @@ use engine::game::deck_validation::{companion_eligibility_for_deck, GrantableCom
 
 use crate::types::DeckAddableCards;
 
-/// Standard basic land names that are always available in unlimited quantity.
-/// CR 100.2a: basic lands are exempt from copy limits. All cards with the
-/// Basic supertype are listed here (five originals, Wastes, and all
-/// Snow-Covered variants).
+/// Standard basic land names authorized by default under
+/// `DeckAddableCardPolicy::StandardBasics`.
+/// CR 100.2a: basic lands are exempt from copy limits.
 pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Plains",
     "Island",
@@ -25,6 +24,26 @@ pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Snow-Covered Swamp",
     "Snow-Covered Mountain",
     "Snow-Covered Forest",
+];
+
+/// Built-in fallback names of basic lands (CR 205.4c), separate from
+/// [`STANDARD_BASIC_LANDS`] which lists the lands an event offers by default.
+/// The stateless workspace policy recognizes these by name before card details
+/// load. The list is not every printed basic land: any other one (Barry's Land)
+/// is recognized through the drafted copy's carried `land_kind`.
+pub const BASIC_LAND_NAMES: &[&str] = &[
+    "Plains",
+    "Island",
+    "Swamp",
+    "Mountain",
+    "Forest",
+    "Wastes",
+    "Snow-Covered Plains",
+    "Snow-Covered Island",
+    "Snow-Covered Swamp",
+    "Snow-Covered Mountain",
+    "Snow-Covered Forest",
+    "Snow-Covered Wastes",
 ];
 
 /// CR 305.6 + CR 205.4g: each basic land type's two standard basic lands, the

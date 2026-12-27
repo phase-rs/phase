@@ -63,17 +63,24 @@ vi.mock("../../game/dispatch.ts", () => ({
   currentSnapshot: new Map(),
 }));
 
-vi.mock("../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-  useCanActForWaitingState: () => true,
-  // The shortcut listener calls this imperative form on the Space/priority
-  // path. Omitting it made the Space case throw instead of reaching the
-  // PassPriority branch the test is meant to rule out.
-  getCanActForWaitingState: () => true,
-  waitingPlayer: () => null,
-  getPlayerId: () => 0,
-}));
+vi.mock("../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+    useCanActForWaitingState: () => true,
+    // The shortcut listener calls this imperative form on the Space/priority
+    // path. Omitting it made the Space case throw instead of reaching the
+    // PassPriority branch the test is meant to rule out.
+    getCanActForWaitingState: () => true,
+    waitingPlayer: () => null,
+    getPlayerId: () => 0,
+  };
+});
 
 vi.mock("../../hooks/useIsMobile", () => ({
   useIsMobile: () => false,
@@ -229,7 +236,6 @@ function seedChooser() {
   setGameStoreForTest({
     gameState,
     legalActionsByObject: { [String(ENGINE_ID)]: [ACTIVATION_ACTION] },
-    dispatch: dispatchMock,
   });
   act(() => {
     useUiStore.setState({
@@ -282,7 +288,6 @@ beforeEach(() => {
     viewerInteraction: null,
     adapter: null,
     stateHistory: [],
-    dispatch: dispatchMock,
   });
   act(() => useUiStore.setState({ pendingAbilityChoice: null }));
   usePreferencesStore.setState({
@@ -300,7 +305,6 @@ afterEach(() => {
     gameState: null,
     waitingFor: null,
     legalActions: [],
-    dispatch: useGameStore.getInitialState().dispatch,
   });
   useUiStore.setState({ pendingAbilityChoice: null });
   usePreferencesStore.setState({ confirmActivations: false });
@@ -338,7 +342,6 @@ function seedJace() {
   setGameStoreForTest({
     gameState: gameStateFactory.withPlayers(0, 1).withObjects(jace).priority(0).build(),
     legalActionsByObject: { [String(ENGINE_ID)]: JACE_ACTIONS },
-    dispatch: dispatchMock,
   });
 }
 
@@ -486,7 +489,6 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       gameState,
       waitingFor: gameState.waiting_for,
       legalActionsByObject: { [String(commander.id)]: [action] },
-      dispatch: dispatchMock,
     });
     return { commander, action };
   }
@@ -598,7 +600,6 @@ describe("GamePage — ability chooser keyboard handoff", () => {
       gameState,
       waitingFor: gameState.waiting_for,
       legalActionsByObject: { [String(emblem.id)]: [emblemAction] },
-      dispatch: dispatchMock,
     });
     usePreferencesStore.setState({ confirmActivations: true });
     render(gamePageElement());

@@ -25,13 +25,8 @@ vi.mock("../../game/dispatch", async (importOriginal) => {
   };
 });
 
-let storeDispatch = vi.fn().mockResolvedValue([]);
-
 function sentActions() {
-  return [
-    ...storeDispatch.mock.calls.map((c) => c[0]),
-    ...vi.mocked(dispatchAction).mock.calls.map((c) => c[0]),
-  ];
+  return vi.mocked(dispatchAction).mock.calls.map((c) => c[0]);
 }
 
 function Harness() {
@@ -88,13 +83,11 @@ function pressEscape(type: "keydown" | "keyup", repeat = false) {
 const HELP_SEARCH_PLACEHOLDER = "Search help or shortcuts";
 
 function seedWaitingState(makeWaitingFor: () => WaitingFor) {
-  storeDispatch = vi.fn().mockResolvedValue([]);
   vi.mocked(dispatchAction).mockClear();
   const gameState = buildGameState({ waiting_for: makeWaitingFor() });
   act(() => {
-    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, dispatch: storeDispatch, stateHistory: [] });
+    useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, stateHistory: [] });
   });
-  return storeDispatch;
 }
 
 const WAITING_STATES: ReadonlyArray<readonly [string, () => WaitingFor, GameAction]> = [

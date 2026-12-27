@@ -250,12 +250,14 @@ function CompactCommandDock({
     function onPointerDown(event: PointerEvent) {
       const target = event.target;
       if (!(target instanceof Node)) return;
+      // The press on a still copy is replayed on the live control.
+      if (target instanceof Element && target.closest("[data-seat-hold]")) return;
       if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
       setOpen(false);
     }
 
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => window.removeEventListener("pointerdown", onPointerDown);
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => window.removeEventListener("pointerdown", onPointerDown, true);
   }, [open]);
 
   useEffect(() => {

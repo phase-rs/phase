@@ -708,6 +708,7 @@ fn resolve_choice(
                 | GameAction::SetMayTriggerAutoChoice { .. }
                 | GameAction::UnAction { .. }
                 | GameAction::SetTriggerOrderTemplate { .. }
+                | GameAction::SetLoopRecordingKey { .. }
                 | GameAction::AssignCombatDamage { .. }
                 | GameAction::AssignBlockerDamage { .. }
                 | GameAction::DistributeAmong { .. }
@@ -1121,7 +1122,8 @@ pub(crate) mod projection_fixtures {
         // one of them from `state` via the single `AttackDeclarationConstraints`
         // authority.
         state.combat = Some(engine::game::combat::CombatState::default());
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         state
     }
 
@@ -2211,10 +2213,13 @@ mod tests {
             vec![
                 accept.clone(),
                 GameAction::RespondToShortcut {
+                    response: ShortcutResponse::Shorten { at_iteration: 0 },
+                },
+                GameAction::RespondToShortcut {
                     response: ShortcutResponse::Shorten { at_iteration: 1 },
                 },
             ],
-            "reach-guard: the Shorten is issued"
+            "reach-guard: the Shortens are issued"
         );
 
         let (seat, action, _, _) =

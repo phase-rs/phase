@@ -94,6 +94,7 @@
 
 use crate::analysis::resource::{HistoryMember, HistoryReads};
 use crate::game::filter::{shared_quality_characteristic_reads, CharacteristicKinds};
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::TurnOrderAnchor;
 use crate::types::ability::{
@@ -114,8 +115,7 @@ use crate::types::ability::{
     SpellStackToGraveyardReplacement, StaticCondition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TriggerCondition, TriggerConstraint, TriggerDefinition,
     TriggerLimitSpend, TurnWindow, TypedFilter, UnlessPayModifier, UnlessPayScaling,
-    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChangeOccurrence, ZoneChoiceCandidateSource,
-    ZoneOwner,
+    UntilCondition, VoteSubject, ZoneChangeClause, ZoneChoiceCandidateSource, ZoneOwner,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
@@ -371,7 +371,7 @@ pub(crate) enum ScanMode {
 
 /// Which part of a trigger or replacement definition a scan reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DefinitionPart {
+pub(crate) enum DefinitionPart {
     /// Every field.
     Whole,
     /// CR 603.2 + CR 603.4 + CR 614.1: what decides whether it applies (its event, filters and
@@ -1749,7 +1749,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 CopyRecipient::Target(filter) | CopyRecipient::Untargeted(filter) => {
                     acc = acc.or(scan_target_filter(filter, target_ctx, mode));
                 }
-                CopyRecipient::Source => {}
+                CopyRecipient::Source | CopyRecipient::Exchange => {}
             }
             if let Some(d) = duration {
                 acc = acc.or(scan_duration(d, mode));
@@ -4502,6 +4502,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             measure: _,
         } => Axes::NONE,
         QuantityRef::ConvokedCreatureCount => Axes::NONE,
+        QuantityRef::CrewHistoryCount { relation: _ } => Axes::NONE,
         QuantityRef::TimesCostPaidThisResolution => Axes {
             event: true,
             sibling: SiblingReads::None,
@@ -4601,7 +4602,11 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::VoteCount { choice_index: _ } => Axes::NONE,
-        QuantityRef::DieResultCount { filter: _ } => Axes::NONE,
+        QuantityRef::DieResultCount {
+            filter: _,
+            tally: _,
+        } => Axes::NONE,
+        QuantityRef::CoinFlipCount { filter: _ } => Axes::NONE,
     }
 }
 
@@ -5708,7 +5713,7 @@ fn scan_trigger_definition(
         // CR 508.3a: later declarations derive their ordinals from this turn's
         // exact attack history, so the matcher can observe its growth.
         attack_declaration_ordinal,
-        zone_change_occurrence,
+        event_occurrence,
 
         // ---- read-free: the Room-half (door) STAMP — a matcher key like the
         //      filters above, at its most inert end. `RoomDoor` is a fieldless two-variant
@@ -5793,7 +5798,12 @@ fn scan_trigger_definition(
     if let Some(c) = constraint {
         acc = acc.or(scan_trigger_constraint(c, mode));
     }
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(scan_ability_cost(cost, mode));
         // CR 118.12: `payer` names WHO PAYS — a player selector, not a board
         // census; nothing here counts objects. Same field class as
@@ -5815,11 +5825,17 @@ fn scan_trigger_definition(
     } else {
         Axes::NONE
     };
-    // CR 603.2c: matching the first group reads the turn's zone changes,
-    // a journal omitted from the projected state.
-    matcher = matcher.or(match zone_change_occurrence.unwrap_or_default() {
-        ZoneChangeOccurrence::Any => Axes::NONE,
-        ZoneChangeOccurrence::FirstEachTurn => Axes::CONSERVATIVE,
+    matcher = matcher.or(match (event_occurrence.unwrap_or_default(), trigger_mode) {
+        (EventOccurrence::Any, _) => Axes::NONE,
+        // CR 603.2 + CR 119.3: settlement stamps the first gain or loss from the
+        // player's projected turn counter. Only zero vs positive matters, and
+        // further changes in the same direction cannot make it zero again this turn.
+        (EventOccurrence::FirstEachTurn, TriggerMode::LifeGained | TriggerMode::LifeLost) => Axes {
+            projected: true,
+            ..Axes::NONE
+        },
+        // CR 603.2c: the first graveyard group still depends on the zone-change journal.
+        (EventOccurrence::FirstEachTurn, _) => Axes::CONSERVATIVE,
     });
     for f in [valid_card, valid_target, valid_subject_player, valid_source]
         .into_iter()
@@ -6029,6 +6045,7 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             that_player: false,
         },
         TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::AttackersDeclaredCount {
             subject: AttackersDeclaredCountSubject::CurrentCombat { exclude_source: _ },
             comparator: _,
@@ -6272,10 +6289,10 @@ fn scan_trigger_condition(x: &TriggerCondition, mode: ScanMode) -> Axes<'_> {
             history: HistoryReads::NONE,
             that_player: false,
         },
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` (same `counter_added_this_turn`
-        // board ledger) — `projected: true`. NOT the tapped sibling's `Axes::NONE`;
-        // this condition reads the counter journal, so the coverability/ordering
-        // detector must see the projected read (fail-open otherwise).
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — `projected: true`. NOT the
+        // tapped sibling's `Axes::NONE`; this condition reads the per-object counter
+        // placement tally, so the coverability/ordering detector must see the
+        // projected read (fail-open otherwise).
         TriggerCondition::FirstTimeObjectCountersAddedThisTurn => Axes {
             event: false,
             sibling: SiblingReads::None,
@@ -6996,7 +7013,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
         | FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source }
-        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source }
+        | FilterProp::IsChosenColor { chosen_by: crate::types::ability::ChosenColorBy::Source | crate::types::ability::ChosenColorBy::SourceLinked }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -8090,6 +8107,7 @@ pub(crate) fn bare_trigger_effect(def: &TriggerDefinition) -> Option<&Effect> {
         && def.unless_pay.is_none()
         && def.condition.is_none()
         && def.constraint.is_none()
+        && def.event_occurrence.unwrap_or_default() == EventOccurrence::Any
         && bare == *execute)
         .then_some(&*execute.effect)
 }
@@ -8315,7 +8333,12 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
     // Conservative fail-closed for cost/filter payloads:
     // an `unless pay {1} for each artifact` or a divide/distribute filter can each
     // express a board-scoped read.
-    if let Some(UnlessPayModifier { cost, payer }) = unless_pay {
+    if let Some(UnlessPayModifier {
+        cost,
+        payer,
+        kind: _,
+    }) = unless_pay
+    {
         acc = acc.or(Axes::CONSERVATIVE
             .or(scan_ability_cost(cost, mode))
             .or(scan_target_filter(
@@ -10249,6 +10272,7 @@ pub(crate) fn transient_effect_history(
         end_permission: _,
         granting_object: _,
         source_name: _,
+        public_source_name: _, // Display only; no rules reads.
     } = effect;
     let mode = ScanMode::LoopFirewall;
     let mut acc = scan_duration(duration, mode).or(scan_target_filter(
@@ -11914,16 +11938,24 @@ fn controller_speed() -> QuantityRef {
     }
 }
 
-/// CR 603.4: the comparisons a trigger's intervening-if and its effect's conditions read.
+/// The comparisons a trigger reads: under `Gate` the condition that decides whether it fires, an
+/// intervening-if (CR 603.4) or a state trigger's own condition (CR 603.8); under `Whole` also its
+/// effect's conditions, which are read as it resolves (CR 608.2c).
 pub(crate) fn trigger_definition_comparators(
     def: &TriggerDefinition,
+    part: DefinitionPart,
     out: &mut Vec<ComparatorRead>,
 ) {
     if let Some(condition) = &def.condition {
         trigger_condition_comparators(condition, out);
     }
-    if let Some(execute) = &def.execute {
-        ability_definition_comparators(execute, out);
+    match part {
+        DefinitionPart::Whole => {
+            if let Some(execute) = &def.execute {
+                ability_definition_comparators(execute, out);
+            }
+        }
+        DefinitionPart::Gate => {}
     }
 }
 
@@ -12162,6 +12194,7 @@ pub(crate) fn trigger_condition_comparators(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue
@@ -12529,6 +12562,8 @@ fn parsed_condition_comparators(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::types::ability::TurnWindow;
     use crate::types::ability::{
         AbilityKind, AggregateFunction, CastManaObjectScope, CastManaSpentMetric,
@@ -12541,7 +12576,7 @@ mod tests {
     use crate::types::events::ActivatedAbilityKind;
     use crate::types::identifiers::{ExtraPhaseId, ObjectId};
     use crate::types::keywords::CostBearingKeywordKind;
-    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost};
+    use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaCost, ManaType};
     use crate::types::player::{PlayerCounterKind, PlayerId};
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -12594,6 +12629,43 @@ mod tests {
         let triggers = printed_creature(name, oracle).triggers;
         let writes = triggers.iter().filter_map(own_counter_write).collect();
         (triggers.len(), writes)
+    }
+
+    /// Only Pridemate can write a counter on every projected gain.
+    #[test]
+    fn first_life_gain_is_not_a_bare_counter_write() {
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new();
+        s.at_phase(crate::types::phase::Phase::PreCombatMain)
+            .with_library_top(P0, &["Plains"; 3]);
+        for _ in 0..4 {
+            s.add_basic_land(P0, ManaColor::White);
+        }
+        let mate = s.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, db);
+        let cleric = s.add_creature_from_oracle(P0, "Cleric of Life's Bond", 2, 2,
+            "Whenever another Cleric you control enters, you gain 1 life.\nWhenever you gain life for the first time each turn, put a +1/+1 counter on this creature.").id();
+        let spells = [(); 2].map(|_| s.add_real_card(P0, "Revitalize", Zone::Hand, db));
+        let mut r = s.build();
+        for (id, expected) in [(mate, Some(1)), (cleric, None)] {
+            let trigger = r.state().objects[&id]
+                .base_trigger_definitions
+                .iter()
+                .find(|d| d.mode == TriggerMode::LifeGained)
+                .unwrap();
+            assert_eq!(own_counter_write(trigger), expected);
+        }
+        for spell in spells {
+            r.cast(spell).commit();
+            r.advance_until_stack_empty();
+        }
+        assert_eq!(r.life(P0), 26);
+        for (id, count) in [(mate, 2), (cleric, 1)] {
+            assert_eq!(
+                r.state().objects[&id].counters(crate::game::object_reads::Reader::Outside)
+                    [&CounterType::Plus1Plus1],
+                count
+            );
+        }
     }
 
     /// Ajani's Pridemate's trigger with one field changed by `edit`.
@@ -12713,6 +12785,7 @@ mod tests {
                 "unless_pay",
                 edited_pridemate(|def| {
                     def.unless_pay = Some(UnlessPayModifier {
+                        kind: Default::default(),
                         cost: AbilityCost::Tap,
                         payer: TargetFilter::Controller,
                     })
@@ -15862,9 +15935,10 @@ mod tests {
     /// `BecomeCopy` as Census for these reads. Signal (a) catches `become_copy.rs`
     /// through its separate linked-exile donor lookup.
     /// Bounded raw-iter / O(1) reads stay out of `CLASSIFIED` to keep set equality
-    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is snapshotted
-    /// at session start) and `switch_pt.rs` (O(1) `state.battlefield.contains()` over
-    /// the effect's own `ids`). Their variants correctly RELAX in the oracle.
+    /// over the idiom-matched files: `vote.rs` (`votes_per_session_for` is read
+    /// when the round opens and when a player leaves) and `switch_pt.rs` (O(1)
+    /// `state.battlefield.contains()` over the effect's own `ids`). Their variants
+    /// correctly RELAX in the oracle.
     ///
     /// NON-VACUITY: (i) deleting/adding any file in `CLASSIFIED` makes
     /// `matched != curated`; (ii) reverting a census-tag drops the variant from the
@@ -16376,7 +16450,7 @@ mod tests {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::SelfObject,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Red,
+                        color: ManaType::Red,
                     },
                 },
             },
@@ -17052,15 +17126,29 @@ mod tests {
         group.valid_card = Some(TargetFilter::Typed(TypedFilter::card()));
         for (occurrence, reads) in [
             (None, HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::Any), HistoryReads::NONE),
-            (Some(ZoneChangeOccurrence::FirstEachTurn), HistoryReads::ALL),
+            (Some(EventOccurrence::Any), HistoryReads::NONE),
+            (Some(EventOccurrence::FirstEachTurn), HistoryReads::ALL),
         ] {
-            group.zone_change_occurrence = occurrence;
+            group.event_occurrence = occurrence;
             let axes =
                 scan_trigger_definition(&group, ScanMode::LoopFirewall, DefinitionPart::Whole);
             assert_eq!(trigger_definition_gate_history(&group), reads);
             assert_eq!(axes.history, reads);
             assert!(!axes.event);
+        }
+    }
+
+    /// CR 603.2: an unrelated turn history, such as declared attackers, is not a read.
+    #[test]
+    fn first_life_occurrence_reads_only_the_projected_turn_counter() {
+        for mode in [TriggerMode::LifeGained, TriggerMode::LifeLost] {
+            let mut def = TriggerDefinition::new(mode);
+            def.event_occurrence = Some(EventOccurrence::FirstEachTurn);
+            let axes = scan_trigger_definition(&def, ScanMode::LoopFirewall, DefinitionPart::Gate);
+            assert!(axes.projected);
+            assert_eq!(axes.history, HistoryReads::NONE);
+            assert!(!axes.sibling.is_read());
+            assert!(!axes.event && !axes.source_counters && !axes.that_player);
         }
     }
 
@@ -17716,6 +17804,7 @@ mod tests {
         nondegenerate!(&f);
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 // Read-free cost, so this row isolates the `payer` sub-surface.
                 cost: AbilityCost::Tap,
                 payer: f,
@@ -17735,6 +17824,7 @@ mod tests {
     fn b1b_p7b_unless_pay_cost_is_scanned() {
         let def = TriggerDefinition {
             unless_pay: Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::ManaDynamic {
                     printed: None,
                     quantity: object_count(),
@@ -18433,7 +18523,7 @@ mod comparator_query_tests {
             .unwrap_or_else(|| panic!("the card database carries {name}"));
         let mut out = Vec::new();
         for def in &face.triggers {
-            trigger_definition_comparators(def, &mut out);
+            trigger_definition_comparators(def, DefinitionPart::Whole, &mut out);
         }
         for def in &face.replacements {
             replacement_definition_comparators(def, &mut out);
@@ -18633,7 +18723,7 @@ mod comparator_query_tests {
             })
             .unwrap_or_else(|| panic!("{:?}", parsed.triggers));
         let mut reads = Vec::new();
-        trigger_definition_comparators(trigger, &mut reads);
+        trigger_definition_comparators(trigger, DefinitionPart::Whole, &mut reads);
         assert_eq!(reads, Vec::new());
     }
     // ------------------------------------------------------------------
@@ -18971,6 +19061,7 @@ mod comparator_query_tests {
             // Unless-pay cost and payer.
             let mut unless_pay_cost = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_cost.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: ltd_expr(window),
                 },
@@ -18982,6 +19073,7 @@ mod comparator_query_tests {
             );
             let mut unless_pay_payer = AbilityDefinition::new(AbilityKind::Spell, Effect::NoOp);
             unless_pay_payer.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::Tap,
                 payer: ltd_filter(window),
             });

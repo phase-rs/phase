@@ -9,6 +9,12 @@ import { buildLegalActionsResult, gameStateFactory } from "../../../test/factori
 import { GameBoard } from "../../board/GameBoard.tsx";
 import { TargetingOverlay } from "../TargetingOverlay.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function secondSacrificeSnapshot(): EngineSnapshot {
   const selectedByP0 = [
     gameObjectFactory.land().onBattlefield().ownedBy(0).withId(10).named("Mountain").build(),
@@ -46,9 +52,9 @@ function secondSacrificeSnapshot(): EngineSnapshot {
 }
 
 function renderSnapshot(snapshot: EngineSnapshot, viewer: number) {
-  const dispatch = vi.fn().mockResolvedValue([]);
+  const dispatch = dispatchActionMock.mockClear();
   act(() => {
-    useGameStore.setState({ gameMode: "online", dispatch });
+    useGameStore.setState({ gameMode: "online" });
     useMultiplayerStore.setState({ activePlayerId: viewer, playerNames: new Map([[0, "Alice"]]) });
     expect(useGameStore.getState().commitEngineSnapshot(snapshot)).toBe(true);
   });
@@ -65,7 +71,6 @@ describe("battlefield sacrifice history", () => {
   afterEach(() => {
     cleanup();
     useGameStore.getState().reset();
-    useGameStore.setState({ dispatch: useGameStore.getInitialState().dispatch });
     useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
   });
 

@@ -5,7 +5,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
 use nom::multi::{many0, many_till};
-use nom::sequence::{delimited, preceded, terminated};
+use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use crate::types::ability::AttackRelationReading;
@@ -5296,13 +5296,15 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" — plain type-list
-    // exclusion (Scourglass: "Destroy all permanents except for artifacts and
-    // lands"; Elspeth Tirel: "except for lands and tokens"), distinct from the
-    // predicate-based "except those that" clause immediately above. Tried only
-    // when that block didn't match — "except those "/"other than those " vs
-    // "except for " diverge at the 8th character of "except ", so the two are
-    // mutually exclusive.
+    // CR 608.2c + CR 205.2b: "<type> except for <type-list>" and
+    // "<type> other than <type-list>" — plain type-list exclusion (Scourglass:
+    // "Destroy all permanents except for artifacts and lands"; Moonmist:
+    // "creatures other than Werewolves and Wolves"), distinct from the
+    // predicate-based "except those that" clause immediately above. The
+    // self-reference/attached-host reader and the "those that" block run first.
+    // "other than those …" also matches this head when that block declines, but
+    // "those" is not in the CR 205.3 subtype vocabulary, so the list reader
+    // declines the whole clause.
     {
         let rem = lower[pos..].trim_start();
         let ws = lower[pos..].len() - rem.len();
@@ -9062,8 +9064,31 @@ fn parse_power_suffix(
     // consumes the leading "with " itself (optional prefix), so pass `trimmed`.
     // Recompute the consumed-byte offset against the original `text` from the
     // combinator's remainder (`text.len() - rest.len()`).
-    let (rest, prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    let (rest, mut prop) = nom_filter::parse_pt_comparison(trimmed).ok()?;
+    // CR 608.2c: once the controller has chosen a number in this ability, "the chosen number" is
+    // that number, not one stored on the source object (Expel the Interlopers).
+    if let Some(number) = &ctx.chosen_number_antecedent {
+        bind_chosen_number(&mut prop, number);
+    }
     Some((prop, text.len() - rest.len()))
+}
+
+/// Makes "the chosen number" in a power or toughness comparison read `number`.
+fn bind_chosen_number(prop: &mut FilterProp, number: &QuantityRef) {
+    match prop {
+        FilterProp::PtComparison { value, .. } => value.each_ref_mut(&mut |qty| {
+            if matches!(qty, QuantityRef::ChosenNumber) {
+                *qty = number.clone();
+            }
+        }),
+        // "power or toughness" compares each of the two.
+        FilterProp::AnyOf { props } => {
+            props
+                .iter_mut()
+                .for_each(|prop| bind_chosen_number(prop, number));
+        }
+        _ => {}
+    }
 }
 
 /// Canonical object-membership predicate for a superlative aggregate. Shared
@@ -11398,6 +11423,17 @@ pub(crate) fn parse_shared_quality_clause<'a>(
     // plural head ("X cards that each share a color with …") — the same
     // per-object predicate as "that shares".
     let (rest, _) = opt(tag::<_, _, Vbe>("each ")).parse(rest)?;
+    parse_shared_quality_predicate(rest, ctx)
+}
+
+/// The predicate half of [`parse_shared_quality_clause`]: the relation verb,
+/// the shared quality and the optional "with <reference>", for callers whose
+/// subject is not introduced by "that" ("if it shares a card type with ...").
+pub(crate) fn parse_shared_quality_predicate<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> nom::IResult<&'a str, FilterProp, OracleError<'a>> {
+    type Vbe<'a> = OracleError<'a>;
     let (rest, relation) = alt((
         value(
             SharedQualityRelation::DoesNotShare,
@@ -11419,7 +11455,7 @@ pub(crate) fn parse_shared_quality_clause<'a>(
             Ok((rest, relation))
         },
     ))
-    .parse(rest)?;
+    .parse(input)?;
     let (rest, _) = opt(alt((tag::<_, _, Vbe>("a "), tag("at least one ")))).parse(rest)?;
     let (rest, quality) = parse_shared_quality(rest)?;
     let (rest, reference) = opt(nom::sequence::preceded(tag::<_, _, Vbe>(" with "), |i| {
@@ -12322,81 +12358,63 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
     Some((FilterProp::CastFromZone { zone }, consumed))
 }
 
+/// CR 105.2 + CR 608.2c: apply the relative clause's polarity to the whole
+/// color predicate, including any alternatives.
 fn parse_color_relative_clause_suffix(
     trimmed: &str,
     leading_ws: usize,
 ) -> Option<(Vec<FilterProp>, usize)> {
-    let (after_intro, intro_len) =
-        if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that's ").parse(trimmed) {
-            (rest, "that's ".len())
-        } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that is ").parse(trimmed) {
-            (rest, "that is ".len())
-        } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("that are ").parse(trimmed) {
-            (rest, "that are ".len())
-        } else {
-            return None;
-        };
-
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("one or more colors").parse(after_intro) {
-        let next_char_is_boundary = rest
-            .chars()
-            .next()
-            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-        if next_char_is_boundary {
+    let (after_intro, intro_len, negated) = parse_relative_clause_intro(trimmed)?;
+    // No printed card negates the conjunction ("that isn't both ..."), so that
+    // form declines: negating each color separately would mean "neither".
+    if !negated {
+        if let Ok((rest, props)) = terminated(
+            parse_color_conjunction,
+            not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+        )
+        .parse(after_intro)
+        {
             let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-            return Some((
-                vec![FilterProp::ColorCount {
+            return Some((props, consumed));
+        }
+    }
+    let (rest, prop) = terminated(
+        alt((
+            value(
+                FilterProp::ColorCount {
                     comparator: Comparator::GE,
                     count: 1,
-                }],
-                consumed,
-            ));
-        }
-    }
-
-    // CR 105.2: "that's exactly N colors" → ColorCount{EQ, N}. (Threefold Signal.)
-    if let Ok((after_n, _)) = tag::<_, _, OracleError<'_>>("exactly ").parse(after_intro) {
-        if let Ok((rest, n)) = nom_primitives::parse_number(after_n) {
-            if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>(" colors").parse(rest) {
-                let next_char_is_boundary = rest
-                    .chars()
-                    .next()
-                    .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-                if let (true, Ok(count)) = (next_char_is_boundary, u8::try_from(n)) {
-                    let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-                    return Some((
-                        vec![FilterProp::ColorCount {
-                            comparator: Comparator::EQ,
-                            count,
-                        }],
-                        consumed,
-                    ));
-                }
-            }
-        }
-    }
-
-    let (rest, colors) = parse_color_disjunction(after_intro).ok()?;
-    let next_char_is_boundary = rest
-        .chars()
-        .next()
-        .is_none_or(|c| !c.is_alphanumeric() && c != '_');
-    if colors.is_empty() || !next_char_is_boundary {
-        return None;
-    }
-
+                },
+                tag("one or more colors"),
+            ),
+            map_opt(
+                delimited(
+                    tag("exactly "),
+                    nom_primitives::parse_number,
+                    tag(" colors"),
+                ),
+                |n| {
+                    Some(FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count: u8::try_from(n).ok()?,
+                    })
+                },
+            ),
+            parse_color_disjunction,
+        )),
+        not(satisfy(|c: char| c.is_alphanumeric() || c == '_')),
+    )
+    .parse(after_intro)
+    .ok()?;
     let consumed = leading_ws + intro_len + after_intro.len() - rest.len();
-    let props = if colors.len() == 1 {
-        vec![FilterProp::HasColor { color: colors[0] }]
+    let prop = if negated {
+        FilterProp::Not {
+            prop: Box::new(prop),
+        }
     } else {
-        vec![FilterProp::AnyOf {
-            props: colors
-                .into_iter()
-                .map(|color| FilterProp::HasColor { color })
-                .collect(),
-        }]
+        prop
     };
-    Some((props, consumed))
+    Some((vec![prop], consumed))
 }
 
 fn parse_relative_clause_intro(trimmed: &str) -> Option<(&str, usize, bool)> {
@@ -12483,14 +12501,42 @@ fn parse_historic_relative_clause_suffix(
     Some((vec![prop], consumed))
 }
 
-fn parse_color_disjunction(
-    input: &str,
-) -> super::oracle_nom::error::OracleResult<'_, Vec<ManaColor>> {
-    let (rest, first) = nom_primitives::parse_color(input)?;
-    let (rest, mut tail) = many0(preceded_color_separator).parse(rest)?;
-    let mut colors = vec![first];
-    colors.append(&mut tail);
-    Ok((rest, colors))
+fn parse_color_disjunction(input: &str) -> OracleResult<'_, FilterProp> {
+    let (rest, first) = nom_filter::parse_color_predicate_atom(input)?;
+    if !matches!(first, FilterProp::HasColor { .. }) {
+        return Ok((rest, first));
+    }
+    let (rest, tail) = many0(preceded_color_separator).parse(rest)?;
+    if tail.is_empty() {
+        return Ok((rest, first));
+    }
+    let props = std::iter::once(first)
+        .chain(tail.into_iter().map(|color| FilterProp::HasColor { color }))
+        .collect();
+    Ok((rest, FilterProp::AnyOf { props }))
+}
+
+/// CR 105.2: "both red and white" (Battlegate Mimic: "Whenever you cast a spell
+/// that's both red and white") requires each listed color. The two properties
+/// are AND-combined by the property list; any further color is irrelevant.
+fn parse_color_conjunction(input: &str) -> OracleResult<'_, Vec<FilterProp>> {
+    map(
+        preceded(
+            tag("both "),
+            separated_pair(
+                nom_primitives::parse_color,
+                tag(" and "),
+                nom_primitives::parse_color,
+            ),
+        ),
+        |(first, second)| {
+            vec![
+                FilterProp::HasColor { color: first },
+                FilterProp::HasColor { color: second },
+            ]
+        },
+    )
+    .parse(input)
 }
 
 fn preceded_color_separator(input: &str) -> super::oracle_nom::error::OracleResult<'_, ManaColor> {
@@ -12513,16 +12559,24 @@ fn parse_except_for_head(input: &str) -> OracleResult<'_, ()> {
     value((), tag("except for")).parse(input)
 }
 
-fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
-    terminated(parse_except_for_head, tag(" ")).parse(input)
+/// The head of a type-list exclusion suffix: "except for " or "other than ".
+fn parse_type_list_exclusion_head(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        terminated(parse_except_for_head, tag(" ")),
+        value((), tag("other than ")),
+    ))
+    .parse(input)
 }
 
 /// CR 608.2c + CR 205.2b: "<type> except for <type-1>[, <type-2>]* and <type-N>"
 /// — a plain type-list exclusion suffix (Scourglass: "Destroy all permanents
 /// except for artifacts and lands"; Elspeth Tirel: "except for lands and
-/// tokens"). Distinct from `parse_that_isnt_subtype_suffix`/the "except those
-/// that <relative-clause>" suffix in `parse_type_phrase_folding_with_ctx`, which
-/// handle predicate-based exclusions, not bare type lists.
+/// tokens"). "other than `<type-list>`" is the second spelling of the same head
+/// (Moonmist: "creatures other than Werewolves and Wolves"), with the same list
+/// grammar and decline rules. Distinct from
+/// `parse_that_isnt_subtype_suffix`/the "except those that <relative-clause>"
+/// suffix in `parse_type_phrase_folding_with_ctx`, which handle predicate-based
+/// exclusions, not bare type lists.
 ///
 /// Reuses `classify_negation` per list item — it already produces
 /// `TypeFilter::Non(..)`-wrapped types and the matching `FilterProp`s
@@ -12567,7 +12621,7 @@ fn parse_except_for_type_list_head(input: &str) -> OracleResult<'_, ()> {
 fn parse_except_for_type_list_suffix(
     text: &str,
 ) -> Option<(Vec<TypeFilter>, Vec<FilterProp>, usize)> {
-    let (mut rest, ()) = parse_except_for_type_list_head(text).ok()?;
+    let (mut rest, ()) = parse_type_list_exclusion_head(text).ok()?;
     let mut consumed = text.len() - rest.len();
     let mut neg_types = Vec::new();
     let mut props = Vec::new();
@@ -12753,9 +12807,12 @@ pub(crate) fn parse_except_for_qualified_subset<'a>(
 ///
 /// Narrows the population by the parsed exclusion, or declines.
 ///
+/// Both spellings of the head ("except for", "other than") are covered by the
+/// parse and by the guard.
+///
 /// THREE outcomes, and the distinction between the last two is load-bearing:
 ///
-/// 1. **No `except for` tail** — returns `Some(filter)` unchanged. The path every
+/// 1. **No exclusion tail** — returns `Some(filter)` unchanged. The path every
 ///    mass return without an exclusion takes.
 /// 2. **Tail present and parsed** — the negations are pushed into the population
 ///    by [`narrow_population_for_exclusion`], which distributes over `Or`/`And`
@@ -12792,11 +12849,13 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // situations, and conflating them is a silent-widening bug (raised in review
     // of PR #8336):
     //
-    //   1. There is no "except for" tail at all. The population is unchanged —
-    //      the path every mass return without an exclusion takes.
+    //   1. There is no "except for"/"other than" tail at all. The population is
+    //      unchanged — the path every mass return without an exclusion takes.
     //   2. There IS a tail, and the parser REJECTED it: a card name or
     //      designation ("except for Mageta"), a mixed list containing one, or
     //      trailing text the grammar does not model.
+    //
+    // Both spellings of the head are probed.
     //
     // In case 2 the parser has recognized a rules-bearing exception and thrown it
     // away. Returning the population unchanged would emit a mass return BROADER
@@ -12818,8 +12877,7 @@ pub(crate) fn apply_except_for_type_list_exclusion(
     // `scan_at_word_boundaries` matches at word starts only. The corpus has
     // three mass returns carrying an exclusion (Whelming Wave, Slinn Voda,
     // Cyclone Summoner), and all three place it at offset 0.
-    if nom_primitives::scan_at_word_boundaries(&lowered, parse_except_for_type_list_head).is_some()
-    {
+    if nom_primitives::scan_at_word_boundaries(&lowered, parse_type_list_exclusion_head).is_some() {
         return None;
     }
     Some(filter)
@@ -13981,11 +14039,11 @@ fn extend_zone_properties(properties: &mut Vec<FilterProp>, zone_props: Vec<Filt
 /// words they accept — the continuation used to carry its own copy of the
 /// grammar and its own copy of the `on`-check. It is not the repo's only zone
 /// phrase grammar: `oracle_nom::condition::parse_zone_phrase` keeps its own
-/// preposition/qualifier table, `oracle_nom::quantity::parse_commander_zone_disjunction`
-/// is a verbatim tag for one phrase, and `oracle_effect::mod`'s
-/// `put_hand_graveyard_origin_zones` is a verbatim table for the
-/// prepositionless list. Consolidating those onto this entry is a separate
-/// change.
+/// preposition/qualifier table, and
+/// `oracle_nom::quantity::parse_commander_zone_disjunction` is a verbatim tag for
+/// one phrase. Consolidating those onto this entry is a separate change. The
+/// prepositionless hand/graveyard list the put and exile verbs read
+/// ([`parse_your_hand_or_graveyard_origin`]) is composed from this entry.
 ///
 /// Oracle text writes the battlefield with "on" and every other zone with "in"
 /// or "from" — CR 110.1 is why ("a permanent is a card or token ON the
@@ -14104,15 +14162,16 @@ fn parse_zone_suffix_nom(
     //   became a `many0` — so "from your hand or graveyard" (34 printed cards
     //   whose second zone omits its preposition) keeps declining HERE instead of
     //   half-reading the hand alone. Only part of that sub-class is covered
-    //   elsewhere: `oracle_effect::mod`'s `put_hand_graveyard_origin_zones` is a
-    //   verbatim-phrase table reaching just the hand/graveyard spellings, 17 of
-    //   the 34 are outside it, and 11 of the 34 are `supported: false` — e.g.
-    //   Soulless Jailer ("Players can't cast noncreature spells from graveyards
-    //   or exile"), whose single coverage gap IS that line. Generalizing the
-    //   continuation's preposition to `opt` would retire that table and cover
-    //   the whole sub-class; that is a separate change with its own 34-card
-    //   measurement, deliberately not folded in here. Declining is still the
-    //   right behavior for THIS grammar — an honest gap beats half a zone list.
+    //   elsewhere: `parse_your_hand_or_graveyard_origin`, composed from this
+    //   entry for the put and exile verbs, reads just the hand/graveyard
+    //   spellings, 17 of the 34 are outside them, and some of the 34 are
+    //   `supported: false` — e.g. Soulless Jailer ("Players can't cast
+    //   noncreature spells from graveyards or exile"), whose single coverage gap
+    //   IS that line. Generalizing the continuation's preposition to `opt` would
+    //   let this grammar cover the whole sub-class; that is a separate change
+    //   with its own 34-card measurement, deliberately not folded in here.
+    //   Declining is still the right behavior for THIS grammar — an honest gap
+    //   beats half a zone list.
     // * "and" does not commit. After a zone phrase it far more often joins the
     //   next instruction ("exile target card from a graveyard and put an oil
     //   counter on this creature") than another zone phrase. Measured over every
@@ -14219,6 +14278,44 @@ fn parse_single_zone_entry(i: &str) -> OracleResult<'_, (Vec<FilterProp>, Option
     )
     .parse(i)?;
     Ok((i, lower_zone_qual(FilterProp::InZone { zone }, &qual)))
+}
+
+/// CR 400.1 + CR 109.5: "from your hand or graveyard" (either order, "or" /
+/// "and/or"): one possessive over two of the controller's own zones, in printed
+/// order. Composes the shared zone entry, zone words and qualifier lowering.
+pub(crate) fn parse_your_hand_or_graveyard_origin(
+    i: &str,
+) -> OracleResult<'_, (Vec<FilterProp>, Option<ControllerRef>)> {
+    let (i, (qual, zones)) = verify(
+        map(
+            (
+                preceded(peek(tag("from ")), parse_zone_phrase_entry),
+                delimited(
+                    alt((tag(" and/or "), tag(" or "))),
+                    parse_zone_word,
+                    peek_zone_boundary,
+                ),
+            ),
+            |((qual, first), second)| (qual, [first, second]),
+        ),
+        |(qual, zones): &(ZoneQual, [Zone; 2])| {
+            *qual == ZoneQual::You
+                && matches!(
+                    zones,
+                    [Zone::Hand, Zone::Graveyard] | [Zone::Graveyard, Zone::Hand]
+                )
+        },
+    )
+    .parse(i)?;
+    Ok((
+        i,
+        lower_zone_qual(
+            FilterProp::InAnyZone {
+                zones: zones.to_vec(),
+            },
+            &qual,
+        ),
+    ))
 }
 
 /// CR 109.2 + CR 110.1: a zone-less leg is a battlefield permanent. A union of
@@ -14477,13 +14574,15 @@ pub(crate) fn peek_zone_boundary(i: &str) -> super::oracle_nom::error::OracleRes
 mod tests {
     use super::CombatRelationSubjectWord::{Demonstrative, OneOfThose, Pronoun, SelfName};
     use super::*;
+    use crate::parser::oracle::ParsedAbilities;
     use crate::parser::oracle_ir::context::ParseContext;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::ability::AttackerBlockStatus;
     use crate::types::ability::BlockPairDirection::{CandidateIsBlocker, Either, SubjectIsBlocker};
-    use crate::types::ability::{PtStat, PtValueScope};
+    use crate::types::ability::{AbilityKind, Effect, PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+    use crate::types::triggers::TriggerMode;
 
     #[test]
     fn graveyard_target_card_class_exclusion_requires_a_complete_suffix() {
@@ -16091,6 +16190,100 @@ mod tests {
             before,
             "the no-clause path must return the population byte-identically — it is \
              the path every mass return in the corpus takes"
+        );
+    }
+
+    /// CR 205.3a + CR 608.2c (issue #6899): "other than <type-list>" is the second
+    /// spelling of the type-list exclusion head, so every listed type becomes an
+    /// ANDed negation and the clause is consumed whole.
+    #[test]
+    fn parse_type_phrase_other_than_type_list() {
+        let subtype = |name: &str| TypeFilter::Non(Box::new(TypeFilter::Subtype(name.to_string())));
+        for (input, expected) in [
+            (
+                "creatures other than Werewolves and Wolves",
+                vec![TypeFilter::Creature, subtype("Werewolf"), subtype("Wolf")],
+            ),
+            (
+                "creatures other than Phyrexians",
+                vec![TypeFilter::Creature, subtype("Phyrexian")],
+            ),
+            (
+                "creatures other than Krakens, Leviathans, and Octopuses",
+                vec![
+                    TypeFilter::Creature,
+                    subtype("Kraken"),
+                    subtype("Leviathan"),
+                    subtype("Octopus"),
+                ],
+            ),
+            (
+                "permanents other than artifacts and lands",
+                vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Artifact)),
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+            ),
+        ] {
+            let (filter, rest) = parse_type_phrase_folding(input);
+            assert_eq!(rest, "", "{input:?} must be consumed");
+            let tf = typed_leg(&filter).expect("expected typed filter");
+            assert_eq!(tf.type_filters, expected, "{input:?}");
+        }
+    }
+
+    /// Issue #6899: an "other than" tail that is not a readable type list is
+    /// refused whole: the filter stays the bare head noun and the suffix stays
+    /// unconsumed. `parse_type_phrase_other_than_type_list` proves the same arm
+    /// is reachable.
+    #[test]
+    fn parse_type_phrase_other_than_non_type_list_unchanged() {
+        for suffix in [
+            "other than Mageta",
+            "other than Krakens and Mageta",
+            "other than Serpentine",
+            "other than a basic land",
+            "other than basic land cards",
+            "other than creatures you control with flying",
+        ] {
+            let input = format!("creature {suffix}");
+            let expected_rest = format!(" {suffix}");
+            assert_eq!(
+                parse_type_phrase_folding(&input),
+                (
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    expected_rest.as_str()
+                ),
+                "{input:?} must not gain an exclusion or consume the suffix"
+            );
+        }
+    }
+
+    /// CR 205.3a + CR 608.2c (issue #6899): an "other than" tail after a mass
+    /// population narrows it when the list is readable and declines otherwise.
+    #[test]
+    fn other_than_exclusion_narrows_or_declines_a_mass_population() {
+        let population = || {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                ..Default::default()
+            })
+        };
+
+        let narrowed = apply_except_for_type_list_exclusion(population(), " other than Krakens.")
+            .expect("a readable list must narrow");
+        assert_eq!(
+            typed_leg(&narrowed).expect("typed").type_filters,
+            vec![
+                TypeFilter::Creature,
+                TypeFilter::Non(Box::new(TypeFilter::Subtype("Kraken".to_string()))),
+            ]
+        );
+
+        assert!(
+            apply_except_for_type_list_exclusion(population(), " other than Mageta.").is_none(),
+            "a present-but-rejected exclusion tail must decline the effect"
         );
     }
 
@@ -19566,6 +19759,23 @@ mod tests {
                 TypedFilter::card().properties(vec![FilterProp::HasKeywordKind {
                     value: KeywordKind::Flashback,
                 },])
+            )
+        );
+    }
+
+    /// CR 702.1d: Arcbound Overseer's "with modular" means any modular ability.
+    #[test]
+    fn with_modular_suffix_uses_keyword_kind_filter() {
+        let (filter, rest) = parse_type_phrase_folding("creature you control with modular");
+        assert_eq!(rest, "");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(
+                TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .properties(vec![FilterProp::HasKeywordKind {
+                        value: KeywordKind::Modular,
+                    }])
             )
         );
     }
@@ -27004,6 +27214,137 @@ mod tests {
         );
     }
 
+    /// SHAPE — CR 105.2 + CR 608.2c: the negation applies to the full color test.
+    #[test]
+    fn negated_color_clauses_end_at_a_word_boundary() {
+        for (clause, count) in [
+            (" that isn't all colors", 5),
+            (" that aren't colorless", 0),
+            (" that isn't exactly two colors", 2),
+        ] {
+            let (props, consumed) =
+                parse_that_clause_suffix(&format!("{clause}."), None).expect(clause);
+            assert_eq!(consumed, clause.len());
+            assert_eq!(
+                props,
+                [FilterProp::Not {
+                    prop: Box::new(FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count
+                    }),
+                }]
+            );
+            for continuation in ["x", "_"] {
+                assert!(
+                    parse_that_clause_suffix(&format!("{clause}{continuation}"), None).is_none()
+                );
+            }
+        }
+    }
+
+    /// SHAPE — CR 109.2 + CR 608.2c: preserve the noun and controller alongside
+    /// each negated color predicate on the spell or entry trigger.
+    #[test]
+    fn negated_color_filters_survive_oracle_lowering() {
+        fn etb_effect(card: &ParsedAbilities) -> &Effect {
+            // CR 603.6a: inspect the trigger for this permanent entering.
+            let trigger = card
+                .triggers
+                .iter()
+                .find(|t| {
+                    t.mode == TriggerMode::ChangesZone
+                        && t.destination == Some(Zone::Battlefield)
+                        && t.valid_card == Some(TargetFilter::SelfRef)
+                })
+                .expect("entry trigger");
+            trigger
+                .execute
+                .as_ref()
+                .expect("entry instruction")
+                .effect
+                .as_ref()
+        }
+        let except = |count| {
+            vec![FilterProp::Not {
+                prop: Box::new(FilterProp::ColorCount {
+                    comparator: Comparator::EQ,
+                    count,
+                }),
+            }]
+        };
+
+        let maelstrom = crate::parser::parse_oracle_text(
+            "Destroy each creature that isn't all colors.",
+            "Iridian Maelstrom",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        let [spell] = maelstrom.abilities.as_slice() else {
+            panic!("expected one spell ability");
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        assert!(spell.sub_ability.is_none() && spell.else_ability.is_none());
+        assert!(
+            maelstrom.parse_warnings.is_empty(),
+            "{:?}",
+            maelstrom.parse_warnings
+        );
+        // CR 105.1 + CR 115.1a: exclude five-color creatures from untargeted destruction.
+        let Effect::DestroyAll { target, .. } = spell.effect.as_ref() else {
+            panic!("expected mass destruction, got {:?}", spell.effect);
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::creature().properties(except(5)))
+        );
+
+        let angel = crate::parser::parse_oracle_text(
+            "Flying, indestructible\n\
+             When Puresteel Angel enters, exile all artifacts that aren't colorless.\n\
+             Whenever Puresteel Angel deals combat damage to a player, you get an emblem with \"If you would lose the game, instead your life total becomes 20, shuffle your graveyard into your library, you lose all poison counters, and you lose this emblem.\"",
+            "Puresteel Angel", &["Flying".into(), "Indestructible".into()],
+            &["Artifact".into(), "Creature".into()], &["Angel".into()],
+        );
+        // CR 105.2c + CR 115.1d: exclude colorless artifacts from untargeted exile.
+        let Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            target,
+            ..
+        } = etb_effect(&angel)
+        else {
+            panic!("expected mass exile");
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact).properties(except(0)))
+        );
+
+        let invasion = crate::parser::parse_oracle_text(
+            "(As a Siege enters, choose an opponent to protect it. You and others can attack it. When it's defeated, exile it, then cast it transformed.)\n\
+             When this Siege enters, exile target nonland permanent an opponent controls that isn't exactly two colors.",
+            "Invasion of Ravnica", &["Transform".into()], &["Battle".into()], &["Siege".into()],
+        );
+        // CR 105.2 + CR 115.1d: the count restricts the opponent-controlled target.
+        let Effect::ChangeZone {
+            destination: Zone::Exile,
+            target,
+            ..
+        } = etb_effect(&invasion)
+        else {
+            panic!("expected targeted exile");
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(
+                TypedFilter::permanent()
+                    .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
+                    .controller(ControllerRef::Opponent)
+                    .properties(except(2))
+            )
+        );
+    }
+
     #[test]
     fn that_s_red_or_green_emits_color_disjunction() {
         let result = parse_that_clause_suffix(" that's red or green", None);
@@ -27022,6 +27363,65 @@ mod tests {
                 ],
             }]
         );
+    }
+
+    /// CR 105.2: the relative clauses of Battlegate, Nightsky, Riverfall,
+    /// Shorecrasher and Woodlurker Mimic each require both listed colors.
+    #[test]
+    fn that_s_both_colors_emits_color_conjunction() {
+        for (clause, first, second) in [
+            // Battlegate Mimic
+            (
+                " that's both red and white",
+                ManaColor::Red,
+                ManaColor::White,
+            ),
+            // Nightsky Mimic
+            (
+                " that's both white and black",
+                ManaColor::White,
+                ManaColor::Black,
+            ),
+            // Riverfall Mimic
+            (" that's both blue and red", ManaColor::Blue, ManaColor::Red),
+            // Shorecrasher Mimic
+            (
+                " that's both green and blue",
+                ManaColor::Green,
+                ManaColor::Blue,
+            ),
+            // Woodlurker Mimic
+            (
+                " that's both black and green",
+                ManaColor::Black,
+                ManaColor::Green,
+            ),
+        ] {
+            assert_eq!(
+                parse_that_clause_suffix(clause, None),
+                Some((
+                    vec![
+                        FilterProp::HasColor { color: first },
+                        FilterProp::HasColor { color: second },
+                    ],
+                    clause.len(),
+                )),
+                "{clause}"
+            );
+        }
+
+        for clause in [
+            // Printed on no card; the nearest is Battlegate Mimic's "a spell
+            // that's both red and white". They pin the word boundary, the
+            // declined negation, and the incomplete pair.
+            " that's both red and whitewashed",
+            " that isn't both red and white",
+            " that's both red",
+            // The Strixhaven-Lorwyn Rover: no color words, so no conjunction.
+            " that's both the chosen college's colors",
+        ] {
+            assert_eq!(parse_that_clause_suffix(clause, None), None, "{clause}");
+        }
     }
 
     /// #641 (Urza's Ruinous Blast — "Exile all nonland permanents that aren't

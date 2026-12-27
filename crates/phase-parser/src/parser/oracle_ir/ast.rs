@@ -766,8 +766,9 @@ pub(crate) enum ContinuationAst {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
-    /// A bounded selection filter could not be read completely.
-    DigFromAmongFilterUnreadable { fragment: String },
+    /// A bounded selection filter could not be read completely. `gap` is the coverage category
+    /// of the refused selection.
+    SelectionFilterUnreadable { gap: &'static str, fragment: String },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },
@@ -820,6 +821,19 @@ pub(crate) enum ContinuationAst {
     /// creation clause — source-defined token P/T printed as a separate
     /// sentence.
     TokenSourcePowerToughness { power: PtValue, toughness: PtValue },
+    /// CR 707.9a + CR 707.9b: a sentence after a token-copy instruction that
+    /// goes on defining the token ("Its equip cost is equal to its mana cost,
+    /// and it has \"<ability>\"" — The Miniaturizer). The modifications join the
+    /// copy's own exceptions, so they are part of the token's copiable values.
+    CopyTokenExceptions {
+        modifications: Vec<ContinuousModification>,
+    },
+    /// CR 707.2 + CR 608.2c: ", and that creature becomes a copy of ~" after
+    /// "~ becomes a copy of that creature" (Kallist Rhoka). Turns the preceding
+    /// self-copy into a swap ([`CopyRecipient::Exchange`]).
+    ///
+    /// [`CopyRecipient::Exchange`]: crate::types::ability::CopyRecipient::Exchange
+    BecomeCopyExchange,
     /// "After that turn, that player takes an extra turn." after a controlled-turn effect.
     GrantExtraTurnAfterControlledTurn,
     /// CR 701.20a: "Put that card [onto the battlefield / into your hand]" after RevealUntil —
@@ -2066,8 +2080,10 @@ pub(crate) enum HandRevealImperativeAst {
     /// type phrase the parser cannot read (Sacellum Godspeaker's "creature cards
     /// with power 5 or greater", Rosheen's "cards with {X} in their mana cost").
     /// Without a filter the selection could reveal nothing, so it lowers to an
-    /// explicit unimplemented gap rather than a silently empty reveal.
-    UnreadableAnyNumberFilter { fragment: String },
+    /// explicit unimplemented gap rather than a silently empty reveal. `gap` is the
+    /// coverage category: the same refusal covers a fused "and you choose …" whose
+    /// restriction is unread.
+    UnreadableCardFilter { gap: &'static str, fragment: String },
     /// CR 701.20a: a counted reveal from a hand — "reveals X cards from their
     /// hand, where X is …", "reveals a card at random from their hand". `target`
     /// is the hand's owner; `selection` is `Random` exactly when the text says
@@ -2139,6 +2155,10 @@ pub(crate) enum ChooseImperativeAst {
     RevealHandFilter {
         card_filter: TargetFilter,
         choice_optional: bool,
+    },
+    /// CR 608.2d: "choose a card from it" whose restriction is unread. Lowers to an explicit gap.
+    UnreadableRevealHandFilter {
+        clause: String,
     },
     /// "choose N of them/those [cards]" — anaphoric reference to a previously
     /// revealed/exiled set of cards. Lowered to `Effect::ChooseFromZone`.
@@ -2492,11 +2512,11 @@ pub(crate) enum CostResourceImperativeAst {
     /// The Effect is already fully constructed by try_parse_damage.
     DamageEffect(Box<Effect>),
     /// CR 118.1: `pay {cost}` as an effect verb (mana, life, energy, …) carrying
-    /// the unified `AbilityCost`, plus the resolution-time multiplier when the
-    /// clause scales the cost by a player-chosen amount (`pay any amount of {R}`,
-    /// CR 107.1c + CR 107.3f): lowered to `Effect::PayCost { cost, scale, .. }`;
-    /// `scale` is `Some(Ref(Variable "X"))` only for that clause and `None` for
-    /// every other payment.
+    /// the unified `AbilityCost`, lowered to `Effect::PayCost { cost, scale, .. }`.
+    /// `scale` is the resolution-time multiplier: the bare `Variable "X"` for a
+    /// player-chosen amount (`pay any amount of {R}`, CR 107.1c), a
+    /// count for `pay {1} for each artifact they control` (CR 608.2h), and `None`
+    /// for every other payment.
     Pay {
         cost: AbilityCost,
         scale: Option<QuantityExpr>,
@@ -3221,7 +3241,7 @@ pub(crate) fn with_clause_duration(
 /// is a non-`Option` `Duration` and therefore has no unset sentinel to test. A new
 /// duration-bearing variant whose field DOES have a distinguishable sentinel must be
 /// guarded the same way. (`duration_arms_match_governed_set` pins the 9/5 split.)
-fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
+pub(crate) fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
     // Both gap outcomes are recorded here and applied AFTER the match, so the
     // borrow of `*effect` taken by the arms has ended before it is replaced.
     // CR 608.2c (#8174): the printed cast bound the selected driver cannot carry.
@@ -3357,8 +3377,9 @@ fn apply_duration_to_effect(effect: &mut Effect, duration: &Duration) {
             // `Typed`. An `Or[InZone Hand, InZone Graveyard]` grant would
             // therefore be admitted and silently lose its graveyard leg. Asking
             // `extract_zones() == [Hand]` on a `Typed` target refuses every such
-            // shape instead. No card in the corpus prints one today — the double
-            // parse moves exactly one card — so this costs nothing now, and when
+            // shape instead. No card in the corpus prints one today (the
+            // promotion covers Chandra, Flame's Catalyst and Yusri, Fortune's
+            // Flame), so this costs nothing now, and when
             // such a card appears the gate DECLINES the promotion and leaves the
             // clause on the per-object mechanism rather than lowering it wrong.
             // That is a fallback, not a CR-level refusal: the per-object mechanism

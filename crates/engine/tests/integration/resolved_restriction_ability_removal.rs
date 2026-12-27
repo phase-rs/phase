@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_effect;
-use engine::game::game_object::AttachTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -15,7 +15,7 @@ use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -1062,7 +1062,12 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
                 .core_types
                 .contains(&CoreType::Creature));
         } else {
-            assert_eq!(branch.state().objects[&mount].saddled_by, [pilot]);
+            assert_eq!(
+                branch.state().objects[&mount].saddled_by,
+                [ObjectIncarnationRef::from_object(
+                    &branch.state().objects[&pilot]
+                )]
+            );
         }
     }
 }
@@ -1462,7 +1467,7 @@ fn stilt_man_prohibits_the_public_sacrifice_payment_for_both_controllers() {
 #[test]
 fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     use engine::game::combat::validate_blockers_for_player;
-    use engine::game::derived_views::derive_views;
+    use engine::game::derived_views::{derive_views, PermanentStatusView};
 
     let db = shared_card_db().expect("fixture database");
     let mut scenario = GameScenario::new();
@@ -1499,7 +1504,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&paid, P0);
     assert_eq!(paid.state().objects[&payment].zone, Zone::Graveyard);
     assert!(!derive_views(paid.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
     assert!(validate_blockers_for_player(paid.state(), P1, &[(blocker, source)]).is_ok());
 
@@ -1510,10 +1515,9 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&payment].zone, Zone::Battlefield);
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&source),
-        Some(&Some(source))
+        derive_views(runner.state(), None).battlefield_statuses[&source],
+        [PermanentStatusView::CantBeBlocked { source_name: None }],
+        "the declined payment grants unblockability without a self-source label"
     );
     assert!(validate_blockers_for_player(runner.state(), P1, &[(blocker, source)]).is_err());
     reach_blocks(&mut runner, P1);
@@ -1522,7 +1526,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_priority(&runner, P1);
     assert!(!derive_views(runner.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
 }
 

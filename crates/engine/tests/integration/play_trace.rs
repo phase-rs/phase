@@ -4663,3 +4663,68 @@ fn a_placed_permanent_is_settled_as_an_action_boundary_settles() {
         engine::types::game_state::PublicStateDirty::default()
     );
 }
+
+/// CR 613.1d: March of the Machines ("Each noncreature artifact is an artifact creature with power
+/// and toughness each equal to its mana value. (Equipment that's a creature can't equip a
+/// creature.)") makes Pyrite Spellbomb ("{R}, Sacrifice this artifact: It deals 2 damage to any
+/// target. / {1}, Sacrifice this artifact: Draw a card.") a creature in layer 4, so its sacrifice
+/// is a creature dying that untaps Salvaging Station ("{T}: Return target noncreature artifact
+/// card with mana value 1 or less from your graveyard to the battlefield. / Whenever a creature
+/// dies, you may untap this artifact."). The carrying index P0's crossing into combat leaves reads
+/// where each object is, the sacrificed Spellbomb in its graveyard, so its graph holds the Station
+/// loop.
+#[test]
+fn a_step_crossing_leaves_the_carrying_index_each_objects_current_face() {
+    use engine::analysis::ability_graph::{
+        candidate_cycles_from_sources, AbilitySlot, AbilitySource, SourceKey,
+    };
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island"; 5]);
+    scenario.with_library_top(P1, &["Island"; 5]);
+    let bomb = scenario.add_real_card(P0, "Pyrite Spellbomb", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Salvaging Station", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "March of the Machines", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let draw = (runner.state().objects[&bomb].abilities.iter())
+        .rposition(|ability| ability.kind == AbilityKind::Activated)
+        .expect("the Spellbomb's draw ability");
+    activate(&mut runner, bomb, draw);
+    settle(&mut runner, &names(&[]));
+    for _ in 0..BEAT_CAP {
+        if runner.state().phase == Phase::BeginCombat {
+            break;
+        }
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("the holding team passes");
+            }
+            _ => answer(&mut runner, &names(&[])),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+
+    let view = trace_of(runner.state());
+    let (_, faces) = (view.carrying.iter())
+        .find(|(seat, _)| *seat == P0)
+        .expect("reach-guard: P0 has a carrying index");
+    let sources: Vec<AbilitySource<'_>> = faces.iter().map(SourceKey::source).collect();
+    let station_loop = [
+        ("Pyrite Spellbomb", AbilitySlot::Ability(1)),
+        ("Salvaging Station", AbilitySlot::Ability(0)),
+        ("Salvaging Station", AbilitySlot::Trigger(0)),
+    ];
+    assert!(
+        candidate_cycles_from_sources(&sources)
+            .iter()
+            .any(|cycle| station_loop.iter().all(|(name, slot)| {
+                (cycle.members.iter())
+                    .any(|origin| faces[origin.source].name() == *name && origin.slot == *slot)
+            })),
+        "{:?}",
+        faces.iter().map(SourceKey::name).collect::<Vec<_>>()
+    );
+}

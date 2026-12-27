@@ -27,7 +27,7 @@ import {
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
 import { attemptStateRehydrate, onEngineLost, onNonFatalPanic, RECOVERY_DEADLINE_MS, routePanic } from "../engineRecovery";
-import { dispatchInteraction, restoreGameState } from "../dispatch";
+import { dispatchAction, dispatchInteraction, restoreGameState } from "../dispatch";
 
 const idb = vi.hoisted(() => ({ records: new Map<string, unknown>() }));
 
@@ -323,7 +323,7 @@ describe("recovery gate", () => {
 
     // A click on the board that is about to be replaced never reaches the
     // engine: its commit would be dropped with the old session.
-    await expect(useGameStore.getState().dispatch({ type: "PassPriority" })).resolves.toEqual([]);
+    await expect(dispatchAction({ type: "PassPriority" })).resolves.toBeUndefined();
     expect(adapter.submitAction).not.toHaveBeenCalled();
 
     restoring.resolve();
@@ -410,7 +410,7 @@ describe("recovery gate", () => {
       gameSessionGeneration: 2,
     });
 
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    await dispatchAction({ type: "PassPriority" });
     expect(newAdapter.submitAction).toHaveBeenCalledOnce();
 
     restoring.resolve();
@@ -950,7 +950,9 @@ describe("engine recovery session fencing", () => {
         kind: "captured", context: newest.localPosition!, state: { state: newest.state },
       });
       vi.mocked(idbSet).mockImplementationOnce(async (key, value) => { idb.records.set(String(key), value); });
-      await useGameStore.getState().dispatch({ type: "PassPriority" });
+      const playing = dispatchAction({ type: "PassPriority" });
+      await vi.runOnlyPendingTimersAsync();
+      await playing;
       await vi.advanceTimersByTimeAsync(0);
       const live = useGameStore.getState();
       expect(live.localPosition).toBe(newest.localPosition);

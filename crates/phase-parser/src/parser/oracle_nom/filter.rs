@@ -30,6 +30,22 @@ pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
 
+/// CR 105.1 + CR 105.2c: "all colors" means five. The shared color grammar
+/// handles named colors and count adjectives, including zero for "colorless".
+pub(crate) fn parse_color_predicate_atom(input: &str) -> OracleResult<'_, FilterProp> {
+    alt((
+        value(
+            FilterProp::ColorCount {
+                comparator: Comparator::EQ,
+                count: 5,
+            },
+            tag("all colors"),
+        ),
+        parse_color_property,
+    ))
+    .parse(input)
+}
+
 /// CR 608.2c: "not chosen this way" names the objects left out of the
 /// preceding instruction's choice. Callers handle the leading space and what follows.
 pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
@@ -1659,6 +1675,23 @@ mod tests {
                 assert_eq!(count, QuantityExpr::Fixed { value: 1 });
             }
             _ => panic!("expected Counters"),
+        }
+    }
+
+    /// SHAPE — CR 105.1 + CR 105.2c: all five colors or none. The caller owns punctuation.
+    #[test]
+    fn color_predicate_atom_leaves_the_period() {
+        for (text, count) in [("all colors.", 5), ("colorless.", 0)] {
+            assert_eq!(
+                parse_color_predicate_atom(text),
+                Ok((
+                    ".",
+                    FilterProp::ColorCount {
+                        comparator: Comparator::EQ,
+                        count
+                    }
+                ))
+            );
         }
     }
 

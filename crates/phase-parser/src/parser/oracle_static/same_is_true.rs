@@ -1,5 +1,8 @@
-//! CR 611.3a + CR 613.1d: type-changing statics with a "The same is true"
-//! continuation, including Maskwood Nexus and the chosen-type family.
+//! CR 611.3a + CR 613.1d: type-changing statics that reach both permanents you
+//! control and cards you own that aren't on the battlefield. Two printed forms
+//! share the subject and owned-card builders here: the two-sentence "The same is
+//! true" continuation (Maskwood Nexus and the chosen-type family), and the
+//! single-sentence compound subject with an additive subtype (Dune Chanter).
 
 #[allow(unused_imports)]
 use super::prelude::*;
@@ -70,6 +73,62 @@ fn parse_same_is_true_type_static_candidate_prefix(input: &str) -> OracleResult<
     .parse(input)
 }
 
+/// Parse the full, all-consuming single-sentence compound:
+///
+/// "<battlefield subjects> and <type> cards you own that aren't on the
+/// battlefield are <subtype>s in addition to their other types."
+///
+/// CR 611.3a + CR 613.1d: one static ability with one dynamic affected set and
+/// one Layer 4 type addition, so it lowers to ONE `StaticDefinition`. Only
+/// subtype additions are accepted. Any other predicate declines the whole line,
+/// because no printed card pairs one with this subject and granted abilities are
+/// not maintained on cards outside the battlefield.
+pub(crate) fn parse_compound_owned_card_type_static(
+    text: &str,
+    lower: &str,
+) -> Option<StaticDefinition> {
+    let ((affected, modifications), _) = nom_on_lower(text, lower, |input| {
+        all_consuming(parse_compound_owned_card_type_sentence).parse(input)
+    })?;
+    Some(
+        StaticDefinition::continuous()
+            .affected(affected)
+            .modifications(modifications)
+            .description(text.to_string()),
+    )
+}
+
+/// Line-routing detector for [`parse_compound_owned_card_type_static`]. It runs
+/// the same all-consuming grammar, so it never claims a line the parser rejects.
+pub(crate) fn is_compound_owned_card_type_static(lower: &str) -> bool {
+    all_consuming(parse_compound_owned_card_type_sentence)
+        .parse(lower)
+        .is_ok()
+}
+
+/// CR 205.1b: "in addition to their other types" keeps every existing type.
+/// CR 205.3i: Desert is a land type, so the added word is a subtype.
+fn parse_compound_owned_card_type_sentence(
+    input: &str,
+) -> OracleResult<'_, (TargetFilter, Vec<ContinuousModification>)> {
+    let (input, battlefield_filters) =
+        separated_list1(tag(" and "), parse_battlefield_subject).parse(input)?;
+    let (input, _) = tag(" and ").parse(input)?;
+    let (input, card_type) = nom_target::parse_type_filter_word(input)?;
+    let (input, _) = tag(" cards you own that aren't on the battlefield").parse(input)?;
+    let (input, _) = tag(" are ").parse(input)?;
+    let (input, modifications) = parse_additive_subtype_change(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+
+    let affected = TargetFilter::Or {
+        filters: vec![
+            union_filters(battlefield_filters),
+            owned_card_filter(TypedFilter::new(card_type)),
+        ],
+    };
+    Ok((input, (affected, modifications)))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedSameIsTrue {
     affected: TargetFilter,
@@ -95,7 +154,7 @@ fn parse_sentence(input: &str) -> OracleResult<'_, ParsedSameIsTrue> {
 
     let battlefield = union_filters(battlefield_filters);
     let spells = controlled_spell_filter(scope);
-    let cards = owned_card_filter(scope);
+    let cards = owned_card_filter(continuation_typed_filter(scope));
 
     Ok((
         input,
@@ -259,24 +318,10 @@ fn controlled_spell_filter(scope: ContinuationScope) -> TargetFilter {
     TargetFilter::Typed(typed)
 }
 
-fn owned_card_filter(scope: ContinuationScope) -> TargetFilter {
-    let typed = continuation_typed_filter(scope).properties(vec![
-        FilterProp::Owned {
-            controller: ControllerRef::You,
-        },
-        FilterProp::RepresentedByCard,
-        FilterProp::InAnyZone {
-            zones: vec![
-                Zone::Library,
-                Zone::Hand,
-                Zone::Graveyard,
-                Zone::Stack,
-                Zone::Exile,
-                Zone::Command,
-            ],
-        },
-    ]);
-    TargetFilter::Typed(typed)
+/// "cards you own that aren't on the battlefield", for the given card type. The
+/// population comes from [`super::shared::owned_off_battlefield_card_properties`].
+fn owned_card_filter(typed: TypedFilter) -> TargetFilter {
+    TargetFilter::Typed(typed.properties(super::shared::owned_off_battlefield_card_properties()))
 }
 
 fn continuation_typed_filter(scope: ContinuationScope) -> TypedFilter {

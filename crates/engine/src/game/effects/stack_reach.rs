@@ -710,7 +710,7 @@ fn replacement_may_come_to_apply(
 
 /// `child` holding the targets it resolves with when the chain resolver reaches
 /// it after `parent`, or `None` where they are set during the resolution.
-fn handed_child<'c>(
+pub(super) fn handed_child<'c>(
     parent: &ResolvedAbility,
     child: &'c ResolvedAbility,
 ) -> Option<Cow<'c, ResolvedAbility>> {

@@ -5,9 +5,13 @@ use super::anthem::{rewrite_self_pronoun_subject, PrintedSubject};
 use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
-use crate::parser::oracle_target::{filter_prop_names_non_battlefield_zone, is_object_host_filter};
+use crate::parser::oracle_target::{
+    attachment_kinds_filter_prop, filter_prop_names_non_battlefield_zone, is_object_host_filter,
+    parse_attachment_kind_disjunction,
+};
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
 use crate::types::ability::{BlockPairDirection, PlayerScope};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
@@ -2842,46 +2846,113 @@ fn type_grant_and_ability_cost_halves(
     Some(vec![grant_def, cost_def])
 }
 
-/// Split "<subject> costs <…> to cast and can be cast as though it had flash"
-/// into the cast-cost clause (through "to cast") and the lowercase subject.
-fn parse_cost_and_flash_clauses(input: &str) -> OracleResult<'_, (&str, &str)> {
-    let (rest, (cast_clause, (subject, _, _, _))) = nom::combinator::consumed((
-        take_until(" costs "),
-        tag(" costs "),
-        take_until(" to cast and can be cast as though it had flash"),
-        tag(" to cast"),
+/// The second predicate of a "<spells> cost(s) <…> to cast and <…>" static.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpellCostRider {
+    /// CR 601.3b: "… and can be cast as though it had flash".
+    CastWithFlash,
+    /// CR 101.2: "… and can't be countered".
+    CantBeCountered,
+}
+
+/// Split "<subject> cost(s) <…> to cast and <rider>" into the cast-cost clause
+/// (through "to cast"), the lowercase subject, and the rider.
+fn parse_cost_and_rider_clauses(input: &str) -> OracleResult<'_, (&str, &str, SpellCostRider)> {
+    let (rest, (cast_clause, (subject, _))) = nom::combinator::consumed((
+        alt((
+            terminated(take_until(" costs "), tag(" costs ")),
+            terminated(take_until(" cost "), tag(" cost ")),
+        )),
+        (take_until(" to cast and "), tag(" to cast")),
     ))
     .parse(input)?;
-    let (rest, _) = (
-        tag(" and can be cast as though it had flash"),
+    let (rest, (_, rider, _, _)) = (
+        tag(" and "),
+        alt((
+            value(
+                SpellCostRider::CastWithFlash,
+                tag("can be cast as though it had flash"),
+            ),
+            value(SpellCostRider::CantBeCountered, tag("can't be countered")),
+        )),
         opt(tag(".")),
         eof,
     )
         .parse(rest)?;
-    Ok((rest, (cast_clause, subject)))
+    Ok((rest, (cast_clause, subject, rider)))
 }
 
-/// CR 601.2f + CR 601.3b + CR 611.3a: Radagast of Rhosgobel — "The first
-/// creature spell you cast each turn costs {2} less to cast and can be cast as
-/// though it had flash." One shared nth-qualified subject yields a `ModifyCost`
-/// static and a gated `CastWithFlash` static.
-fn parse_nth_spell_cost_and_flash(text: &str) -> Option<Vec<StaticDefinition>> {
-    let lower = text.to_lowercase();
-    let tp = TextPair::new(text, &lower);
-    let (_, (cast_clause, subject)) = parse_cost_and_flash_clauses(tp.lower).ok()?;
-    let (cast_tp, _) = tp.split_at(cast_clause.len());
-    let mut cost = parse_static_line(cast_tp.original)?;
-    if !matches!(cost.mode, StaticMode::ModifyCost { .. }) {
+/// CR 101.2 + CR 611.3a: the "can't be countered" static over the same spells
+/// the cost half discounts. The subject is read once, by the cost half, and
+/// restated here as a filter over spells on the stack. CR 707.10: a copy isn't
+/// cast, so "spells you cast" is bound to the caster, not the controller.
+///
+/// Declines a self-spell (CR 113.6g: it functions on the stack), a gated cost
+/// half (an nth-spell gate reads a pre-cast count), and a named origin zone
+/// (false for an object on the stack). "From anywhere other than your hand"
+/// is not declined; no printed card joins it to this rider.
+fn cant_be_countered_for_cost_subject(cost: &StaticDefinition) -> Option<StaticDefinition> {
+    let StaticMode::ModifyCost { spell_filter, .. } = &cost.mode else {
+        return None;
+    };
+    if matches!(cost.affected, Some(TargetFilter::SelfRef))
+        || cost.condition.is_some()
+        || spell_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.extract_zones().is_empty())
+    {
         return None;
     }
-    let flash = super::keyword_grant::nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithFlash,
-        None,
-        text,
-    )?;
-    cost.description = Some(text.to_string());
-    Some(vec![cost, flash])
+    let caster = match cost_modifier_caster_scope(cost.affected.as_ref()) {
+        CostModifierCasterScope::You => Some(ControllerRef::You),
+        CostModifierCasterScope::Opponent => Some(ControllerRef::Opponent),
+        CostModifierCasterScope::Any => None,
+    };
+    let mut filters = vec![TargetFilter::StackSpell];
+    filters.extend(spell_filter.clone());
+    filters.extend(caster.map(|caster| {
+        TargetFilter::Typed(
+            TypedFilter::card().properties(vec![FilterProp::CastThisTurn { caster }]),
+        )
+    }));
+    Some(StaticDefinition::new(StaticMode::CantBeCountered).affected(TargetFilter::And { filters }))
+}
+
+/// CR 601.2f + CR 604.1 + CR 611.3a: one shared spell subject yields a
+/// `ModifyCost` static and a second static for the joined predicate:
+/// Radagast of Rhosgobel's nth-qualified `CastWithFlash` grant (CR 601.3b), or
+/// `CantBeCountered` (Thryx, the Sudden Storm; Cunning Nightbonder).
+///
+/// A recognized "can't be countered" rider whose halves don't both type yields
+/// NO statics, so the line stays an honest gap rather than falling to the
+/// single-return "can't be countered" arm with the discount dropped.
+fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (_, (cast_clause, subject, rider)) = parse_cost_and_rider_clauses(tp.lower).ok()?;
+    let (cast_tp, _) = tp.split_at(cast_clause.len());
+    let cost = parse_static_line(cast_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::ModifyCost { .. }));
+    let second = match rider {
+        SpellCostRider::CastWithFlash => super::keyword_grant::nth_qualified_spell_grant(
+            subject,
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        ),
+        SpellCostRider::CantBeCountered => {
+            cost.as_ref().and_then(cant_be_countered_for_cost_subject)
+        }
+    };
+    let defs = cost.zip(second).map(|(mut cost, mut second)| {
+        cost.description = Some(text.to_string());
+        second.description = Some(text.to_string());
+        vec![cost, second]
+    });
+    match rider {
+        SpellCostRider::CastWithFlash => defs,
+        SpellCostRider::CantBeCountered => Some(defs.unwrap_or_default()),
+    }
 }
 
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
@@ -3015,9 +3086,10 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
-    // Must precede the single-return fallback, which keeps the cost half and
-    // drops the "and can be cast as though it had flash" grant (Radagast).
-    if let Some(defs) = parse_nth_spell_cost_and_flash(&stripped) {
+    // Must precede the single-return fallback, which keeps only one of the two
+    // predicates: the cost half, losing the flash grant (Radagast), or "can't
+    // be countered", losing the discount (Thryx, Cunning Nightbonder).
+    if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
         return defs;
     }
 
@@ -3796,7 +3868,8 @@ pub(crate) fn parse_static_condition(text: &str) -> Option<StaticCondition> {
 }
 
 pub(crate) fn parse_attached_static_condition(text: &str) -> Option<StaticCondition> {
-    parse_static_condition(text).map(rebind_source_object_quantities_to_recipient)
+    parse_static_condition(text)
+        .map(|condition| rebind_source_object_quantities_to_recipient(condition, text))
 }
 
 /// CR 611.3a + CR 702.16: Parse a multi-clause conditional protection grant —
@@ -3881,8 +3954,20 @@ fn conditional_protection_clause(input: &str) -> OracleResult<'_, ConditionalPro
     }
 }
 
+/// CR 611.3a: rebinds an attached static's source-referential reads to the
+/// attached host. `condition_text` is the clause `condition` was parsed from; it
+/// decides which object holds any counters the condition asks about.
 pub(crate) fn rebind_source_object_quantities_to_recipient(
     condition: StaticCondition,
+    condition_text: &str,
+) -> StaticCondition {
+    let counter_holder = nom_condition::attached_counter_holder(&condition_text.to_lowercase());
+    rebind_source_object_to_recipient(condition, counter_holder)
+}
+
+fn rebind_source_object_to_recipient(
+    condition: StaticCondition,
+    counter_holder: ObjectScope,
 ) -> StaticCondition {
     match condition {
         StaticCondition::QuantityComparison {
@@ -3903,23 +3988,28 @@ pub(crate) fn rebind_source_object_quantities_to_recipient(
         StaticCondition::And { conditions } => StaticCondition::And {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Or { conditions } => StaticCondition::Or {
             conditions: conditions
                 .into_iter()
-                .map(rebind_source_object_quantities_to_recipient)
+                .map(|condition| rebind_source_object_to_recipient(condition, counter_holder))
                 .collect(),
         },
         StaticCondition::Not { condition } => StaticCondition::Not {
-            condition: Box::new(rebind_source_object_quantities_to_recipient(*condition)),
+            condition: Box::new(rebind_source_object_to_recipient(
+                *condition,
+                counter_holder,
+            )),
         },
+        // CR 122.1 + CR 700.7: counters on "this Equipment" / "this Aura" stay
+        // on the source.
         StaticCondition::HasCounters {
             counters,
             minimum,
             maximum,
-        } => StaticCondition::RecipientHasCounters {
+        } if counter_holder != ObjectScope::Source => StaticCondition::RecipientHasCounters {
             counters,
             minimum,
             maximum,
@@ -5476,23 +5566,8 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
         return Some(filter);
     }
 
-    // NOTE: deliberately NOT wiring `parse_owned_off_battlefield_subject_filter`
-    // in here as a general fallback. It's safe under
-    // `parse_spells_have_keyword`'s `CastWithKeyword` mode (casting is checked
-    // directly against the zone a card sits in, so an off-battlefield filter is
-    // meaningful there), but every OTHER caller of this function feeds a
-    // `Continuous` static whose modifications apply through the Layer system —
-    // which only iterates battlefield objects. `game/off_zone_characteristics.rs`
-    // is the sole off-battlefield continuous-effect path, and its
-    // `supports_off_zone_keyword_query` allowlist is keyword-only (`AddKeyword`
-    // and its siblings) — it has no notion of `AddSubtype`/`AddType`/etc. Folding
-    // an off-battlefield conjunct into a general filter here would let a
-    // type-changing static (e.g. Dune Chanter's "land cards you own that aren't
-    // on the battlefield are Deserts...") claim an `affected` scope the engine
-    // cannot actually realize, which is worse than leaving the line
-    // `Unimplemented` — it would silently under-deliver while looking parsed.
-    // Revisit once an off-zone characteristics path exists for non-keyword
-    // modifications.
+    // `parse_owned_off_battlefield_subject_filter` is deliberately not wired in here; its doc
+    // comment says why.
 
     let (filter, rest) = parse_type_phrase_folding(trimmed);
     if rest.trim().is_empty() {
@@ -5510,26 +5585,37 @@ pub(crate) fn parse_continuous_subject_filter(subject: &str) -> Option<TargetFil
     parse_rule_static_subject_filter(trimmed)
 }
 
-/// CR 109.4 + CR 109.5: "`<type>` cards you own that aren't on the battlefield"
-/// — an off-battlefield-scoped subject naming cards by ownership rather than
-/// control, since CR 109.4 objects that are neither on the stack nor the
-/// battlefield have no controller, so CR 109.5 falls back to reading "you"/
-/// "your" as the object's owner instead. Resolves the leading type phrase and
-/// attaches `ControllerRef::You` (read as "owned by you" off the battlefield)
-/// plus `FilterProp::InAnyZone` over every non-battlefield, non-stack zone this
-/// class of card names (hand/graveyard/exile/command — no printed card in this
-/// shape also reaches into the hidden library zone).
+/// CR 108.2 + CR 108.3 + CR 400.1: "cards you own that aren't on the battlefield" — cards, not
+/// tokens or copies, owned by the ability's controller (CR 109.5), in every zone but the
+/// battlefield. A spell is a card on the stack (CR 112.1).
+pub(crate) fn owned_off_battlefield_card_properties() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::RepresentedByCard,
+        FilterProp::InAnyZone {
+            zones: vec![
+                Zone::Library,
+                Zone::Hand,
+                Zone::Graveyard,
+                Zone::Stack,
+                Zone::Exile,
+                Zone::Command,
+            ],
+        },
+    ]
+}
+
+/// CR 108.2 + CR 108.3 + CR 400.1: parses `<type phrase>` + "cards you own that aren't on the
+/// battlefield" (Teferi, Mage of Zhalfir). The population comes from
+/// [`owned_off_battlefield_card_properties`]; `CastWithKeyword` checks it against the zone the
+/// card is cast from.
 ///
-/// Extracted from [`super::keyword_grant::parse_spells_have_keyword`]'s Pattern
-/// 2 (Leyline of Anticipation: "Creature cards you own that aren't on the
-/// battlefield have flash.") as a standalone, fully-anchored subject parser —
-/// still used only by that caller today. `CastWithKeyword` statics are checked
-/// directly against a card's actual zone (casting inherently happens from
-/// off-battlefield zones), so this filter's off-battlefield scope is realized
-/// there; `Continuous`-mode statics are not (see the caller-side note in
-/// [`parse_continuous_subject_filter`]), so do NOT wire this into that
-/// function's general dispatch chain until an off-zone characteristics path
-/// exists for non-keyword modifications.
+/// Do not wire this into [`parse_continuous_subject_filter`] as a general fallback. Its callers
+/// pair the subject with any continuous modification, and granted abilities are not maintained on
+/// cards outside the battlefield. Dune Chanter's compound land type change goes through
+/// `parse_compound_owned_card_type_static`, which accepts only a subtype addition.
 ///
 /// All-consuming: the ENTIRE (trimmed, period-stripped) subject must be exactly
 /// `<type phrase>` + `"cards you own that aren't on the battlefield"`, with
@@ -5552,22 +5638,13 @@ pub(crate) fn parse_owned_off_battlefield_subject_filter(subject: &str) -> Optio
     if !rest.trim().is_empty() {
         return None;
     }
-    // A bare, untyped "cards you own that aren't on the battlefield" (empty
-    // type_part) doesn't resolve to a `Typed` filter — pass it through unscoped
-    // rather than force a controller/zone property onto a non-Typed variant.
-    // No printed card in this class omits the type qualifier, so this arm is
-    // unreached in practice; kept to preserve the pre-extraction behavior of
-    // `parse_spells_have_keyword`'s Pattern 2 exactly.
-    match base_filter {
-        TargetFilter::Typed(mut typed) => {
-            typed = typed.controller(ControllerRef::You);
-            typed.properties.push(FilterProp::InAnyZone {
-                zones: vec![Zone::Hand, Zone::Graveyard, Zone::Exile, Zone::Command],
-            });
-            Some(TargetFilter::Typed(typed))
-        }
-        other => Some(other),
-    }
+    let TargetFilter::Typed(mut typed) = base_filter else {
+        return None;
+    };
+    typed
+        .properties
+        .extend(owned_off_battlefield_card_properties());
+    Some(TargetFilter::Typed(typed))
 }
 
 /// CR 109.5: Keep the subject descriptor paired with its "you control" suffix
@@ -5820,15 +5897,14 @@ pub(crate) fn strip_with_qualifier_prefix(text: &str) -> Option<(Vec<FilterProp>
 pub(crate) fn parse_modified_creature_subject_filter(subject: &str) -> Option<TargetFilter> {
     let lower = subject.to_lowercase();
     let tp = TextPair::new(subject, &lower);
+    // CR 301.5f: the singular "equipped creature" refers to this source's host.
     if tp.lower == "equipped creature" {
         return Some(TargetFilter::Typed(
             TypedFilter::creature().properties(vec![FilterProp::EquippedBy]),
         ));
     }
-    if tp.lower == "equipped creatures you control" {
-        return Some(attachment_creatures_you_control_filter(
-            AttachmentKind::Equipment,
-        ));
+    if let Some(filter) = parse_controlled_attachment_subject(tp.lower) {
+        return Some(filter);
     }
 
     let controlled_patterns = [
@@ -5941,35 +6017,37 @@ pub(crate) fn parse_creatures_you_control_that_clause<'a>(
     ))
 }
 
-pub(crate) fn parse_attachment_creatures_you_control_descriptor(
-    descriptor: &str,
-) -> Option<TargetFilter> {
-    // CR 303.4b + CR 301.5a: plural/global "enchanted/equipped creatures you
-    // control" is not source-relative. It means creatures with a qualifying
-    // Aura/Equipment attached, unlike Aura/Equipment text such as "Enchanted
-    // creature gets ..." where `EnchantedBy`/`EquippedBy` intentionally points
-    // at the static ability's source.
-    let kind = if descriptor.eq_ignore_ascii_case("enchanted") {
-        AttachmentKind::Aura
-    } else if descriptor.eq_ignore_ascii_case("equipped") {
-        AttachmentKind::Equipment
-    } else {
-        return None;
-    };
+/// CR 301.5a + CR 303.4b: "equipped" and "enchanted" qualify the creature
+/// noun by the presence of an Equipment or Aura attached to it.
+fn parse_controlled_attachment_subject(lower: &str) -> Option<TargetFilter> {
+    let adjective = nom::combinator::verify(
+        parse_attachment_kind_disjunction,
+        |kinds: &[AttachmentKind]| kinds.len() == 1,
+    );
+    let noun = alt((
+        value(TypedFilter::creature(), tag("creatures")),
+        map_opt(nom_target::parse_type_filter_word, |ty| {
+            let TypeFilter::Subtype(name) = ty else {
+                return None;
+            };
+            // CR 205.3m: a creature type further restricts the eligible hosts.
+            crate::types::text_grammar::is_creature_subtype(&name)
+                .then(|| TypedFilter::creature().subtype(name))
+        }),
+    ));
+    let (_, (kinds, base)) = all_consuming((
+        terminated(adjective, space1),
+        terminated(noun, tag(" you control")),
+    ))
+    .parse(lower)
+    .ok()?;
 
-    Some(attachment_creatures_you_control_filter(kind))
-}
-
-pub(crate) fn attachment_creatures_you_control_filter(kind: AttachmentKind) -> TargetFilter {
-    TargetFilter::Typed(
-        TypedFilter::creature()
-            .controller(ControllerRef::You)
-            .properties(vec![FilterProp::HasAttachment {
-                kind,
-                controller: None,
-                exclude_source: crate::types::ability::SourceExclusion::Include,
-            }]),
-    )
+    // CR 109.5 + CR 301.5d + CR 303.4e: "you control" scopes the creature.
+    // The attachment can have a different controller.
+    Some(TargetFilter::Typed(
+        base.controller(ControllerRef::You)
+            .properties(vec![attachment_kinds_filter_prop(kinds, None)]),
+    ))
 }
 
 /// CR 903.3d: Parse "commander(s) [you control | your opponents control]"

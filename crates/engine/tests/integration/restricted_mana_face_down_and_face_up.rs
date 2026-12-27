@@ -47,7 +47,8 @@
 
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
-    ManaPool, ManaRestriction, ManaType, ManaUnit, PaymentContext, SpecialAction, SpellMeta,
+    CostXSymbol, ManaPool, ManaRestriction, ManaType, ManaUnit, PaymentContext, SpecialAction,
+    SpellMeta,
 };
 
 fn spell(types: &[&str], is_face_down: bool) -> SpellMeta {
@@ -104,7 +105,10 @@ fn face_down_spell_mana_rejects_every_production_context() {
     assert!(
         pool.spend_for(
             ManaType::Red,
-            &PaymentContext::SpecialAction(SpecialAction::UnlockDoor)
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::UnlockDoor,
+                cost_x: CostXSymbol::Absent
+            }
         )
         .is_none(),
         "face-down-only mana must not pay a door-unlock special action"
@@ -211,7 +215,10 @@ fn creeping_peeper_mana_pays_door_unlock_special_action() {
     ));
     let spent = pool.spend_for(
         ManaType::Blue,
-        &PaymentContext::SpecialAction(SpecialAction::UnlockDoor),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),
@@ -264,7 +271,10 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
     assert!(
         pool.spend_for(
             ManaType::Green,
-            &PaymentContext::SpecialAction(SpecialAction::UnlockDoor)
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::UnlockDoor,
+                cost_x: CostXSymbol::Absent
+            }
         )
         .is_none(),
         "turn-face-up mana must not pay a door unlock"
@@ -277,7 +287,10 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
     let mut pool = make_pool();
     let spent = pool.spend_for(
         ManaType::Green,
-        &PaymentContext::SpecialAction(SpecialAction::TurnFaceUp),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),
@@ -287,8 +300,12 @@ fn overgrown_zealot_turn_face_up_mana_rejects_every_live_context() {
 
     // The gate also accepts the matching context at the restriction level.
     assert!(
-        ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp)
-            .allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp))
+        ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp).allows(
+            &PaymentContext::SpecialAction {
+                action: SpecialAction::TurnFaceUp,
+                cost_x: CostXSymbol::Absent
+            }
+        )
     );
 }
 
@@ -342,7 +359,10 @@ fn tin_street_gossip_disjunction_consumes_for_turn_face_up_not_cast() {
     let mut pool = make_pool();
     let spent = pool.spend_for(
         ManaType::Red,
-        &PaymentContext::SpecialAction(SpecialAction::TurnFaceUp),
+        &PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent,
+        },
     );
     assert!(
         spent.is_some(),

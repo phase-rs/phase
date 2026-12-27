@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -27,13 +27,11 @@ const CARD = gameObjectFactory.creature().inHand().named("Grizzly Bears").withId
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real full-screen hand drawer under Priority, with one unplayable card in hand.
 describe("MobileHandDrawer global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -51,9 +49,7 @@ describe("MobileHandDrawer global activation boundary", () => {
         .withPlayers({ id: 0, hand: [CARD.id] }, 1)
         .withObjects(CARD)
         .priority(0)
-        .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} }),
-      storeDispatch,
-    );
+        .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} }));
     renderWithShortcuts(<MobileHandDrawer />);
     screen.getByRole("button", { name: "Outside shortcuts" }).focus();
     act(() => useUiStore.setState({ mobileHandOpen: true }));
@@ -91,7 +87,6 @@ describe("MobileHandDrawer global activation boundary", () => {
     expect(useUiStore.getState().mobileHandOpen).toBe(false);
     expect(screen.getByRole("button", { name: "Outside shortcuts" })).toHaveFocus();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["{Enter}", " "])("inspects the focused hand card on %s", async (key) => {
@@ -103,7 +98,6 @@ describe("MobileHandDrawer global activation boundary", () => {
 
     expect(useUiStore.getState().inspectedObjectId).toBe(CARD.id);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("wraps Tab and Shift+Tab inside the drawer", async () => {

@@ -6,8 +6,10 @@
 //! CR 702.171c (the creatures that saddled the permanent), CR 601.2c (backing
 //! out of a mid-selection choice restores priority with no state to undo).
 
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
+use engine::types::identifiers::ObjectIncarnationRef;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 use engine::types::statics::{CrewAction, CrewContributionKind, StaticMode};
@@ -52,12 +54,13 @@ fn saddled_by_records_payers_and_clears_at_end_of_turn() {
     // Resolve the Saddle stack entry through the real pipeline.
     runner.advance_until_stack_empty();
 
+    let rider_ref = ObjectIncarnationRef::from_object(&runner.state().objects[&rider]);
     let m = runner.state().objects.get(&mount).unwrap();
     assert!(m.is_saddled, "Mount must be saddled after resolution");
     // CR 702.171c: the saddling creature is recorded.
     assert_eq!(
         m.saddled_by,
-        vec![rider],
+        vec![rider_ref],
         "saddled_by must record the creatures that saddled the Mount"
     );
 
@@ -77,10 +80,11 @@ fn saddled_by_records_payers_and_clears_at_end_of_turn() {
         .expect("announcing the second saddle should succeed");
     runner.advance_until_stack_empty();
 
+    let second_ref = ObjectIncarnationRef::from_object(&runner.state().objects[&second_rider]);
     let m = runner.state().objects.get(&mount).unwrap();
     assert_eq!(
         m.saddled_by,
-        vec![rider, second_rider],
+        vec![rider_ref, second_ref],
         "saddled_by must accumulate creatures across same-turn Saddle activations"
     );
 

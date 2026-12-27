@@ -199,7 +199,8 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
 }
 
 fn attack_with(runner: &mut GameRunner, attacker: ObjectId) {
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(attacker, AttackTarget::Player(P1))],
@@ -1289,6 +1290,7 @@ fn a_declined_gate_that_would_repeat_its_later_instructions_resolves_nothing_aft
         ("counted unless", |gate| {
             gate.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
             gate.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: QuantityExpr::Fixed { value: 1 },
                 },

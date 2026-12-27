@@ -1,6 +1,7 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 
+import { dispatchAction } from "../game/dispatch";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { clearGameStrict, needsDiscard, markConceded } from "../services/gamePersistence";
 import { useAppNotificationStore } from "../stores/appToastStore";
@@ -170,9 +171,7 @@ export function useConcedeHandler({
     const current = owner.current;
     const mode = useGameStore.getState().gameMode;
     leaving.add(gameId);
-    void useGameStore
-      .getState()
-      .dispatch({ type: "Concede", data: { player_id: getPlayerId() } })
+    void dispatchAction({ type: "Concede", data: { player_id: getPlayerId() } })
       .catch((err) => {
         // The decision to leave still applies if dispatch failed.
         console.error("[useConcedeHandler] concede dispatch failed:", err);

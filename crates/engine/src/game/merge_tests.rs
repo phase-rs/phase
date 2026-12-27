@@ -2097,7 +2097,7 @@ pub(crate) mod finding {
             .get_mut(&d.set)
             .and_then(|origins| origins.get_mut(&d.host))
             .expect("the host has a recorded origin")
-            .departed_from = Zone::Graveyard;
+            .departed_from = Some(Zone::Graveyard);
         assert!(!finds(&d, &reader, None));
     }
 
@@ -2117,7 +2117,7 @@ pub(crate) mod finding {
             .get_mut(&d.set)
             .and_then(|origins| origins.get_mut(&d.host))
             .expect("the host has a recorded origin")
-            .departed_from = Zone::Graveyard;
+            .departed_from = Some(Zone::Graveyard);
         assert_eq!(
             tracked_set_found_objects(&d.state, d.set, Some(&reader), None),
             vec![d.host]

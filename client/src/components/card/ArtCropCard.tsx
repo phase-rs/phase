@@ -1,4 +1,4 @@
-import { artCropHeaderHeight } from "./artCropGeometry.ts";
+import { ART_CROP_PT_INNER_PADDING, ART_CROP_PT_NUMBER_SIZE, ART_CROP_PT_OUTER_PADDING, ART_CROP_PT_OVERHANG, artCropHeaderHeight } from "./artCropGeometry.ts";
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { memo, useMemo, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
@@ -13,17 +13,20 @@ import { cardImageLookup, tokenFiltersForObject } from "../../services/cardImage
 import { faceDownMarkerName, faceDownMarkerRef } from "./faceDownMarker.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace, toRoman } from "../../viewmodel/cardProps.ts";
+import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../viewmodel/cardProps.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
+import { tileFaceOf, useTileFace } from "./useTileFace.ts";
 
 interface ArtCropCardProps {
   objectId: number;
   foilHidden?: boolean;
+  /** The board tile: it marks the face it has painted, for a card turning over. */
+  keepsFace?: boolean;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -32,7 +35,14 @@ const PT_COLORS: Record<PTColor, string> = {
   white: "text-[#111]",
 };
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
+// eslint-disable-next-line react-refresh/only-export-components -- Shared with the battlefield status lane.
+export function artCropNameFontSize(isCompactHeight: boolean): string {
+  return isCompactHeight
+    ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
+    : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))";
+}
+
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, keepsFace = false }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -62,7 +72,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src, isLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -88,10 +98,18 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     };
   }, [obj, controllerIdentity]);
 
-  if (!obj) return null;
-
   // A face-down tile without a marker is its back; anything else is its art once that has a source.
   const artSrc = renderCardBack && !faceDownMarker ? null : src;
+  const tileFace = useTileFace(
+    keepsFace && obj ? tileFaceOf(obj) : undefined,
+    artSrc,
+    undefined,
+    obj !== undefined && !artSrc && (renderCardBack || !isLoading),
+    advanceFailedSource,
+  );
+
+  if (!obj) return null;
+
   // CR 712 vs CR 710: `back_face != null` is NOT "has a second face" — a
   // Kamigawa flip card stores its alternative half in the same slot and has no
   // face 1 to inspect. Use the engine-provided layout discriminant.
@@ -121,33 +139,29 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     height: headerHeight,
     paddingInline: headerInlinePadding,
   } as CSSProperties;
-  const headerTextStyle = {
-    fontSize: isCompactHeight
-      ? "clamp(6.5px, calc(var(--art-crop-h) * 0.105), 8px)"
-      : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))",
-  } as CSSProperties;
+  const headerTextStyle = { fontSize: artCropNameFontSize(isCompactHeight) };
   const counterStyle = {
     width: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
     height: "clamp(13px, calc(var(--art-crop-w) * 0.24), calc(20px * var(--screen-scale)))",
     fontSize: "clamp(6.5px, calc(var(--art-crop-h) * 0.085), calc(9px * var(--screen-scale)))",
   } as CSSProperties;
   const ptOuterStyle = {
-    padding: "clamp(1px, calc(var(--art-crop-h) * 0.018), calc(2px * var(--screen-scale)))",
+    padding: ART_CROP_PT_OUTER_PADDING,
   } as CSSProperties;
   const ptInnerStyle = {
     minWidth: "clamp(1.55rem, calc(var(--art-crop-w) * 0.42), calc(2.75rem * var(--screen-scale)))",
     paddingInline: "clamp(4px, calc(var(--art-crop-w) * 0.075), calc(8px * var(--screen-scale)))",
-    paddingBlock: "clamp(0px, calc(var(--art-crop-h) * 0.012), calc(1px * var(--screen-scale)))",
+    paddingBlock: ART_CROP_PT_INNER_PADDING,
   } as CSSProperties;
   const ptNumStyle = {
-    fontSize: "clamp(9px, calc(var(--art-crop-h) * 0.145), calc(14px * var(--screen-scale)))",
+    fontSize: ART_CROP_PT_NUMBER_SIZE,
   } as CSSProperties;
   const ptSlashStyle = {
     fontSize: "clamp(8px, calc(var(--art-crop-h) * 0.13), calc(13px * var(--screen-scale)))",
   } as CSSProperties;
 
   return (
-    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
+    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }} data-painted-face={tileFace.painted}>
 
       {/* 1. OUTER BLACK BORDER */}
       <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] border border-black">
@@ -206,8 +220,10 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
                   src={artSrc}
                   alt={cardName}
                   draggable={false}
+                  onLoad={tileFace.onLoad}
                   onError={() => advanceFailedSource?.(artSrc)}
                   className="absolute inset-0 w-full h-full object-cover"
+                  style={tileFace.hidePicture ? { opacity: 0 } : undefined}
                 />
               )}
 
@@ -258,20 +274,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
         </div>
       </div>
 
-      {/* 5a. CLASS LEVEL BADGE (CR 716) — gold-leaf bookmark */}
-      {obj.class_level != null && (
-        <div className="game-scaled-chrome absolute -bottom-[3px] -left-[3px] z-20 flex items-center justify-center">
-          <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-[inset_0_1px_1px_rgba(255,255,255,0.15),0_2px_4px_rgba(0,0,0,0.8)] clip-bookmark">
-            <span className="font-serif font-bold text-amber-300 text-[10px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
-              {toRoman(obj.class_level)}
-            </span>
-          </div>
-        </div>
-      )}
-
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
-        <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
+        <div data-card-devotion="" className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
           <div className="w-[18px] h-[18px] rounded-[2px] bg-gradient-to-br from-[#f2cc59] to-[#c78b1e] border border-[#4a350d] flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),inset_0_-1px_1px_rgba(0,0,0,0.3),0_2px_4px_rgba(0,0,0,0.8)]">
              <span className="font-bold text-[#1a1304] text-[12px] leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.3)] mt-[1px]">
                {devotionValue}
@@ -282,7 +287,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 6. P/T BOX */}
       {ptDisplay && (
-        <div data-card-label="power" className="absolute -bottom-[3px] -right-[3px] z-20">
+        <div data-card-label="power" data-permanent-pt="" className="permanent-pt-anchor absolute -right-[3px] z-20" style={{ bottom: -ART_CROP_PT_OVERHANG }}>
           <div
             className="rounded-[6px] bg-gradient-to-b from-[#e2e4e6] to-[#888c91] shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),inset_0_-1px_1px_rgba(0,0,0,0.5),0_2px_4px_rgba(0,0,0,0.8)] border border-black/80"
             style={ptOuterStyle}

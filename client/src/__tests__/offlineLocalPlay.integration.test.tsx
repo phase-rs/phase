@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import "fake-indexeddb/auto";
 import { Outlet } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { disposeConnectivity, initializeConnectivity, useConnectivityStore } from "../stores/connectivityStore";
 import { useCardImage } from "../hooks/useCardImage";
@@ -467,6 +467,12 @@ function ledgerSnapshot() {
 
 let originalServiceWorkerDescriptor: PropertyDescriptor | undefined;
 let pwaServiceWorkerProfileActive = false;
+
+// The app loads the deck builder lazily. The first load is slow, more than the
+// 1 s a findByRole waits on a busy machine, so pay it here, outside any test.
+beforeAll(async () => {
+  await import("../pages/DeckBuilderPage");
+}, 120_000);
 
 beforeEach(async () => {
   vi.useFakeTimers();

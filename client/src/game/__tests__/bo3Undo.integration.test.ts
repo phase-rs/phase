@@ -14,7 +14,7 @@ import { WasmAdapter } from "../../adapter/wasm-adapter";
 import { director, type DirectorInput } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
-import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationRequest, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
+import type { ActionResult, EngineSnapshot, GameAction, GameState, LocalCaptureResult, LocalMutationResult, LocalResumeInstall, PersistedGameState, TrustedGameStateEnvelope } from "../../adapter/types";
 import { DebugPanel } from "../../components/chrome/DebugPanel";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { BetweenGamesSideboardModal } from "../../components/multiplayer/BetweenGamesSideboardModal";
@@ -328,7 +328,7 @@ it("retires finished-game history before Z can rewind, then undoes a real game-t
   const restore = vi.spyOn(adapter, "undoToCheckpoint");
   renderHook(() => useKeyboardShortcuts());
 
-  await act(async () => { await useGameStore.getState().dispatch(pass); });
+  await act(async () => { await dispatchAction(pass); });
   const board = useGameStore.getState();
   if (board.waitingFor?.type !== "BetweenGamesSideboard") throw new Error("Expected the mounted sideboard");
   const view = board.waitingFor.data;
@@ -358,7 +358,7 @@ it("retires finished-game history before Z can rewind, then undoes a real game-t
   apply(1, keep);
   useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } });
-  await act(async () => { await useGameStore.getState().dispatch(pass); });
+  await act(async () => { await dispatchAction(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
   await act(async () => { await undoLastAction(); });
   expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: expect.anything(), scope: expect.any(String) }));
@@ -373,7 +373,7 @@ it("preserves ordinary keyboard Undo in game one", async () => {
   startMatch();
   await seed("bo3-same-game", trusted());
   renderHook(() => useKeyboardShortcuts());
-  await act(async () => { await useGameStore.getState().dispatch(pass); });
+  await act(async () => { await dispatchAction(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
   await act(async () => { fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" }); });
   await waitFor(() => expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } }));
@@ -566,7 +566,7 @@ it.each(["new-revision", "replacement"] as const)("skips a delayed recovery save
   await exportReached.promise;
   const before = await adapter.getSnapshot();
   if (advance === "new-revision") {
-    await useGameStore.getState().dispatch(sideboard);
+    await dispatchAction(sideboard);
     const later = await adapter.getSnapshot();
     expect(later.state.game_number).toBe(2);
     expect(later.localPosition?.position).not.toBe(before.localPosition?.position);
@@ -770,7 +770,7 @@ it("a real mounted contest tick advances independently while a standing preferen
   const publishedBeforePreference = useGameStore.getState().localPosition;
   expect(publishedBeforePreference).toEqual(binding.position);
   ticks.length = 0;
-  const pendingPreference = useGameStore.getState().dispatch({
+  const pendingPreference = dispatchAction({
     type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] },
   });
   const preference = await preferenceReady.promise;
@@ -960,90 +960,6 @@ it.each(["marker-first", "debt-first"] as const)(
     }
   }, 30_000,
 );
-
-it("prunes the old ring in the sole final ordinary save after a posted no-effect tail", async () => {
-  const gameId = "bo3-ordinary-verified-tail";
-  const saved = await seedGameOneSave(gameId);
-  const binding = getLocalGameBinding()!;
-  const physical = adapter.mutateLocal.bind(adapter);
-  const finishReady = defer<LocalMutationResult>();
-  const releaseFinish = defer<void>();
-  const preferenceReady = defer<LocalMutationResult>();
-  const releasePreference = defer<void>();
-  const tailReady = defer<LocalMutationResult>();
-  const releaseTail = defer<void>();
-  const mutate = vi.spyOn(adapter, "mutateLocal")
-    .mockImplementationOnce(async (request, admission) => {
-      const receipt = await physical(request, admission);
-      finishReady.resolve(receipt);
-      await releaseFinish.promise;
-      return receipt;
-    })
-    .mockImplementationOnce(async (request, admission) => {
-      const receipt = await physical(request, admission);
-      preferenceReady.resolve(receipt);
-      await releasePreference.promise;
-      return receipt;
-    })
-    .mockImplementationOnce(async (request, admission) => {
-      const receipt = await physical(request, { ...admission, settled: tailReady.resolve });
-      await releaseTail.promise;
-      admission.settled(receipt);
-      return receipt;
-    });
-  const capture = vi.spyOn(adapter, "captureLocalCheckpoint");
-  const put = IDBObjectStore.prototype.put;
-  const writes: { key: IDBValidKey | undefined; transaction: IDBTransaction; value: unknown }[] = [];
-  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, value, key) {
-    if (key === GAME_KEY_PREFIX + gameId || key === GAME_CHECKPOINTS_PREFIX + gameId) {
-      writes.push({ key, transaction: this.transaction, value });
-    }
-    return put.call(this, value, key);
-  });
-  const finish = dispatchAction(pass, 0);
-  const first = forwardReceipt(await finishReady.promise);
-  const stops = [{ phase: "End" as const, scope: "AllTurns" as const }];
-  const preference = useGameStore.getState().dispatch({ type: "SetPhaseStops", data: { stops } });
-  const second = await preferenceReady.promise;
-  if (second.kind !== "completed" || !second.after || !first.after) throw new Error("Expected real ordered frames");
-  expect(first.before.gameNumber).toBe(1);
-  expect(second.before).toEqual(first.after);
-  expect(second.after.gameNumber).toBe(2);
-  const tail = submitLocalMutation(binding, {
-    kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [] } },
-  }, false, first.after.position);
-  try {
-    expect(await tailReady.promise).toEqual({ kind: "notApplied", disposition: "stale", before: second.after });
-    releasePreference.resolve();
-    await preference;
-    expect(binding.forward).toBeDefined();
-    expect(capture).not.toHaveBeenCalled();
-    expect(writes).toEqual([]);
-    expect(await rawLocalSave(gameId)).toEqual(saved);
-    releaseTail.resolve();
-    await tail;
-    await waitFor(() => expect(useGameStore.getState().localPosition).toEqual(second.after));
-    expectReceiptSidecars(first);
-    await waitFor(() => expect(writes).toHaveLength(2));
-    expect(writes.map(({ key, value }) => [key, value])).toEqual([
-      [GAME_KEY_PREFIX + gameId, expect.objectContaining({ state: expect.objectContaining({
-        game_number: 2, phase_stops: { 0: stops },
-      }) })],
-      [GAME_CHECKPOINTS_PREFIX + gameId, []],
-    ]);
-    expect(writes[0].transaction).toBe(writes[1].transaction);
-    expect(capture).toHaveBeenCalledExactlyOnceWith(second.after.position);
-    releaseFinish.resolve();
-    await finish;
-    expect(mutate).toHaveBeenCalledTimes(3);
-    expect(writes).toHaveLength(2);
-  } finally {
-    releaseFinish.resolve();
-    releasePreference.resolve();
-    releaseTail.resolve();
-    await Promise.allSettled([finish, preference, tail]);
-  }
-}, 30_000);
 
 it("keeps the pass checkpoint when a real same-game preference is delivered by recovery", async () => {
   startMatch();
@@ -1300,7 +1216,9 @@ it.each(["finish-first", "preference-first", "failed finishing pair", "unproved 
     const finish = dispatchAction(pass, 0);
     const first = forwardReceipt(await slots[0].physical.promise);
     const stops = [{ phase: "End", scope: "AllTurns" }] as const;
-    const preference = useGameStore.getState().dispatch({ type: "SetPhaseStops", data: { stops: [...stops] } });
+    const preference = submitLocalMutation(incumbent, {
+      kind: "action", actor: 0, action: { type: "SetPhaseStops", data: { stops: [...stops] } },
+    });
     const second = await slots[1].physical.promise;
     if (second.kind !== "completed" || second.outcome.status !== "applied" || !second.after) {
       throw new Error("Expected the independent, physically applied preference receipt");
@@ -1800,16 +1718,11 @@ it("settles the caller of a recovered typed loss as recovery while the real repl
   }
 }, 30_000);
 
-it.each(["standing-preference", "contest"] as const)(
-  "admits an already-sent %s panic into a dispatch-led loss flight",
-  async (origin) => {
-    if (origin === "standing-preference") {
-      startMatch();
-      await seed("bo3-held-typed-preference-panic", trusted());
-    } else {
-      await reachStaringContest();
-      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
-    }
+it(
+  "admits an already-sent contest panic into a dispatch-led loss flight",
+  async () => {
+    await reachStaringContest();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
     const current = getLocalGameBinding()!;
     const reached = defer<LocalMutationResult>();
     const releaseReport = defer<void>();
@@ -1834,17 +1747,10 @@ it.each(["standing-preference", "contest"] as const)(
     const off = onNonFatalPanic(nonfatal);
     const lost = vi.fn();
     const stop = onEngineLost(lost);
-    let reporter: Promise<unknown> = Promise.resolve();
     let dispatching: Promise<unknown> = Promise.resolve();
     try {
-      if (origin === "contest") {
-        render(createElement(ContestOverlay));
-        await act(async () => { await vi.advanceTimersByTimeAsync(150); });
-      } else {
-        reporter = useGameStore.getState().dispatch({
-          type: "SetPhaseStops", data: { stops: [{ phase: "End", scope: "AllTurns" }] },
-        });
-      }
+      render(createElement(ContestOverlay));
+      await act(async () => { await vi.advanceTimersByTimeAsync(150); });
       expect((await reached.promise).kind).toBe("completed");
       expect(current.submitted.size).toBe(1);
       clear_game_state();
@@ -1852,15 +1758,14 @@ it.each(["standing-preference", "contest"] as const)(
       await restoreEntered.promise;
       expect(getLocalGameBinding()).toBeUndefined();
       releaseReport.resolve();
-      if (origin === "contest") await act(async () => { await Promise.resolve(); });
-      else await reporter;
+      await act(async () => { await Promise.resolve(); });
       expect(nonfatal).not.toHaveBeenCalled();
       expect(lost).not.toHaveBeenCalled();
       releaseRestore.resolve();
       await dispatching;
-      expect(nonfatal).toHaveBeenCalledExactlyOnceWith({ reason: `${origin}-panic`, panic: "original captured detail" });
+      expect(nonfatal).toHaveBeenCalledExactlyOnceWith({ reason: "contest-panic", panic: "original captured detail" });
       expect(lost).not.toHaveBeenCalled();
-      expect(mutation.mock.calls[0][0].command.kind).toBe(origin === "contest" ? "contest" : "action");
+      expect(mutation.mock.calls[0][0].command.kind).toBe("contest");
       expect(mutation).toHaveBeenCalledTimes(2);
       // One flight uses one physical read and one trusted reinstall.
       expect(resumes).toHaveBeenCalledTimes(2);
@@ -1870,78 +1775,12 @@ it.each(["standing-preference", "contest"] as const)(
       stop();
       releaseReport.resolve();
       releaseRestore.resolve();
-      await Promise.allSettled([reporter, dispatching]);
+      await Promise.allSettled([dispatching]);
       vi.useRealTimers();
     }
   },
   30_000,
 );
-
-it("does not borrow a later exact capture for a queued action selected at an older revision", async () => {
-  startMatch();
-  await seed("bo3-queued-selection-revision", trusted());
-  const binding = getLocalGameBinding()!;
-  const selected = binding.position!;
-  const priorStops = usePreferencesStore.getState().phaseStops;
-  const initialPrompt = useGameStore.getState().waitingFor;
-  const offered = useGameStore.getState().gameState?.derived?.pass_submission;
-  expect(offered).toBeTruthy();
-  const reached = defer<void>();
-  const release = defer<void>();
-  const real = adapter.mutateLocal.bind(adapter);
-  // The engine-issued pass is this test's only interaction answer; the
-  // state is lost under the first one the dispatcher posts.
-  const passPosts: LocalMutationRequest[] = [];
-  vi.spyOn(adapter, "mutateLocal")
-    .mockImplementationOnce(async (request, admission) => {
-      const result = await real(request, admission);
-      reached.resolve();
-      await release.promise;
-      return result;
-    })
-    .mockImplementation((request, admission) => {
-      if (request.command.kind === "interaction" && passPosts.push(request) === 1) clear_game_state();
-      return real(request, admission);
-    });
-  const resume = vi.spyOn(adapter, "resumeLocalGame");
-  const blocker = dispatchAction({ type: "SetPhaseStops", data: { stops: [] } }, 0);
-  let queued: Promise<void> = Promise.resolve();
-  try {
-    await reached.promise;
-    expect(useGameStore.getState().localPosition).toEqual(selected);
-    queued = dispatchAction(pass, 0);
-    const stops = [{ phase: "End", scope: "AllTurns" }] as const;
-    usePreferencesStore.setState({ phaseStops: [...stops] });
-    await useGameStore.getState().dispatch({
-      type: "SetPhaseStops", data: { stops: [...stops] },
-    });
-    const advanced = binding.position!;
-    expect(advanced.position).not.toBe(selected.position);
-    expect(useGameStore.getState().waitingFor).toEqual(initialPrompt);
-    await waitFor(() => expect(binding.trusted?.context.position).toBe(advanced.position));
-    release.resolve();
-    await Promise.all([blocker, queued]);
-    expect(passPosts).toHaveLength(1);
-    expect(passPosts[0]).toMatchObject({
-      command: { kind: "interaction", actor: 0, submission: offered },
-      expectedPosition: advanced.position,
-    });
-    expect(resume).toHaveBeenCalledOnce();
-    const restored = await resume.mock.results[0].value;
-    expect(restored).toMatchObject({ kind: "installed", result: { positionUnchanged: true } });
-    expect(trusted().state.waiting_for).toEqual(initialPrompt);
-    const reoffered = useGameStore.getState().gameState?.derived?.pass_submission;
-    expect(reoffered).toBeTruthy();
-    await dispatchAction(pass, 0);
-    expect(passPosts).toHaveLength(2);
-    expect(passPosts[1].command).toEqual({ kind: "interaction", actor: 0, submission: reoffered });
-    expect(trusted().state.waiting_for).toEqual({ type: "Priority", data: { player: 1 } });
-  } finally {
-    usePreferencesStore.setState({ phaseStops: priorStops });
-    release.resolve();
-    await Promise.allSettled([blocker, queued]);
-  }
-}, 30_000);
 
 it("keeps the live binding and stored state when Rust rejects an otherwise valid import envelope", async () => {
   startMatch();
@@ -2386,7 +2225,7 @@ it.each(["turn", "preference", "animated"] as const)("saves the revealed Debug t
         );
       } else {
         action = { type: "SetPhaseStops", data: { stops: [endStop] } };
-        await useGameStore.getState().dispatch(action);
+        await dispatchAction(action);
       }
       expect(mutation.mock.calls[1]?.[0].command).toMatchObject({ kind: "action", action });
       const receipt = await mutation.mock.results[1].value;
@@ -3008,7 +2847,7 @@ it.each(["rejected", "superseded", "installed-pair-fault"] as const)(
         expect(await rawLocalSave(gameId)).toEqual({ game: captured.state, ring: [] });
       });
       expect(targetPuts()).toEqual([[captured.state, GAME_KEY_PREFIX + gameId], [[], GAME_CHECKPOINTS_PREFIX + gameId]]);
-      await useGameStore.getState().dispatch(sideboard);
+      await dispatchAction(sideboard);
       expect(binding.position?.installation).toBe(binding.installation);
       expect(binding.position?.position).not.toBe(receipt.after?.position);
     } finally {

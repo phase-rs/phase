@@ -79,12 +79,14 @@ pub(crate) mod engine_stack;
 pub mod end_continuous_effect;
 pub(crate) mod exert;
 pub(crate) mod exile_links;
+pub(crate) mod exile_window_memo;
 pub mod extremum;
 pub mod filter;
 // CR 710: Kamigawa flip cards (flipping, alternative-face application).
 pub mod flip;
 pub mod functioning_abilities;
 pub mod game_object;
+mod game_record;
 pub mod gap_analysis;
 pub mod haunt;
 pub mod interaction;
@@ -235,6 +237,7 @@ pub mod turns;
 pub mod un_actions;
 pub mod visibility;
 pub(crate) mod wish_scope;
+pub(crate) mod x_funding;
 pub mod zone_pipeline;
 // Zone-mutation primitives. Production code outside the engine crate must go
 // through zone_pipeline::move_object — the module is only public to test

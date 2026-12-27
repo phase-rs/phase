@@ -9,7 +9,8 @@
 use super::stack_awareness::StackForecast;
 use engine::game::object_reads::Reader;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, ContinuousModification, ControllerRef, Effect,
+    filter_prop_grammar_any, AbilityCost, AbilityDefinition, Comparator, ContinuousModification,
+    ControllerRef, Effect, FilterGrammarNode, FilterProp, QuantityExpr, QuantityRef,
     StaticDefinition, TargetFilter,
 };
 use engine::types::game_state::GameState;
@@ -870,6 +871,8 @@ fn stack_payoff_for_opportunity(
                 }
 
                 if let Some(filter) = harmful_mass_filter(&ability.effect) {
+                    let mut filter = filter.clone();
+                    relax_unchosen_number(&mut filter);
                     let ctx = FilterContext::from_source_with_controller(
                         entry.source_id,
                         entry.controller,
@@ -880,7 +883,7 @@ fn stack_payoff_for_opportunity(
                             *recipient_id,
                             &opportunity.grant,
                             Some(entry.controller),
-                        ) || !matches_target_filter(state, *recipient_id, filter, &ctx)
+                        ) || !matches_target_filter(state, *recipient_id, &filter, &ctx)
                         {
                             continue;
                         }
@@ -1086,6 +1089,46 @@ fn harmful_mass_filter(effect: &Effect) -> Option<&TargetFilter> {
         } => Some(target),
         _ => None,
     }
+}
+
+/// Relaxes `filter`'s comparisons with a number that a player chooses. The choice is made
+/// while the spell or ability resolves (CR 608.2d), so nothing waiting on the stack has a
+/// number yet, and one still on a player is left from an earlier resolution. A chosen number
+/// is never negative (CR 107.1b), so "power greater than or equal to" it still rules out a
+/// creature with power below 0. Until the number is chosen, the AI lets any other such
+/// comparison rule nothing out.
+fn relax_unchosen_number(filter: &mut TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => typed.properties.retain_mut(|prop| {
+            if let FilterProp::PtComparison {
+                comparator: Comparator::GE | Comparator::GT,
+                value:
+                    value @ QuantityExpr::Ref {
+                        qty: QuantityRef::PlayerChosenNumber { .. },
+                    },
+                ..
+            } = prop
+            {
+                *value = QuantityExpr::Fixed { value: 0 };
+            }
+            !filter_prop_grammar_any(prop, &compares_with_chosen_number)
+        }),
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter_mut().for_each(relax_unchosen_number)
+        }
+        _ => {}
+    }
+}
+
+fn compares_with_chosen_number(node: FilterGrammarNode<'_>) -> bool {
+    matches!(
+        node,
+        FilterGrammarNode::Prop(
+            FilterProp::PtComparison { value, .. }
+                | FilterProp::Cmc { value, .. }
+                | FilterProp::Counters { count: value, .. },
+        ) if value.any_ref(&mut |qty| matches!(qty, QuantityRef::PlayerChosenNumber { .. }))
+    )
 }
 
 fn grant_answers_mass_effect(
@@ -3257,5 +3300,57 @@ mod tests {
             self_protection_effect_payoff(&mut StackForecast::new(state), P0, recipient, &effect)
         });
         assert_eq!((spell_payoffs, combat_payoffs), ([None; 2], [None; 2]));
+    }
+
+    /// Only a comparison with a number still to be chosen is relaxed: power "or greater" keeps
+    /// the lowest number there is, and the others go. The parser reads one for Expel
+    /// the Interlopers alone, so this filter is built by hand, after Void's "all artifacts and
+    /// creatures with mana value equal to that number".
+    #[test]
+    fn only_comparisons_with_an_unchosen_number_are_relaxed() {
+        use engine::types::ability::{PlayerScope, PtStat, PtValueScope, TypeFilter};
+        use engine::types::counter::CounterMatch;
+
+        let comparisons = |value: QuantityExpr| {
+            [
+                FilterProp::PtComparison {
+                    stat: PtStat::Power,
+                    scope: PtValueScope::Current,
+                    comparator: Comparator::GE,
+                    value: value.clone(),
+                },
+                FilterProp::Cmc {
+                    comparator: Comparator::EQ,
+                    value: value.clone(),
+                },
+                FilterProp::Counters {
+                    counters: CounterMatch::Any,
+                    comparator: Comparator::GE,
+                    count: value,
+                },
+            ]
+        };
+        let unchosen = comparisons(QuantityExpr::Ref {
+            qty: QuantityRef::PlayerChosenNumber {
+                player: PlayerScope::Controller,
+            },
+        });
+        let printed = comparisons(QuantityExpr::Fixed { value: 4 });
+        let artifacts_and_creatures = |properties: &[FilterProp]| TargetFilter::Or {
+            filters: [TypeFilter::Artifact, TypeFilter::Creature]
+                .map(|kind| {
+                    TargetFilter::Typed(TypedFilter::new(kind).properties(properties.to_vec()))
+                })
+                .to_vec(),
+        };
+
+        let [lowest_power, ..] = comparisons(QuantityExpr::Fixed { value: 0 });
+
+        let mut filter = artifacts_and_creatures(&[unchosen, printed.clone()].concat());
+        relax_unchosen_number(&mut filter);
+        assert_eq!(
+            filter,
+            artifacts_and_creatures(&[&[lowest_power][..], &printed].concat())
+        );
     }
 }

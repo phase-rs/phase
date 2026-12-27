@@ -1048,6 +1048,9 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// CR 110.2a: the player instructed to put an object onto the battlefield
+    /// when no control clause is printed. None keeps each object's owner.
+    pub instructed_entry_controller: Option<ControllerRef>,
     /// Trigger-established scope for “that opponent” controller phrases.
     pub relative_opponent_scope: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
@@ -1151,6 +1154,10 @@ pub struct ParseContext {
     /// printed abilities (CR 607.2d). Mirrors `chosen_player_count` as a
     /// parse-time accumulator (not serialized).
     pub pending_choice_type: Option<crate::types::ability::ChoiceType>,
+    /// The number an earlier instruction of this chain had the ability's controller choose, as
+    /// the reference that reads it. `None` when there was no such choice or somebody else made
+    /// it. Set for each chunk by `chain_chosen_number_antecedent`; parse-time only.
+    pub chosen_number_antecedent: Option<QuantityRef>,
     /// CR 101.4b + CR 608.2c: domain of the immediately preceding table-wide choice.
     pub preceding_table_choice: Option<crate::types::ability::ChoiceType>,
     /// CR 201.4a + CR 608.2c: the characteristic printed on the most recent
@@ -1585,6 +1592,7 @@ pub struct ParseContext {
     /// cast permission. Mirrors `chain_prior_publishers`' same-chain
     /// scan, but for the hand-reveal producer shape. `None` when no such
     /// producer exists in this chain, or during standalone clause parsing.
+    /// A later "from it" reads the revealed hand's owner through it too.
     pub chain_prior_hand_reveal_target: Option<TargetFilter>,
     /// CR 608.2c: The object POPULATION established by a mass ("each …") effect in
     /// an earlier clause of this same chain — Ardbert, Warrior of Darkness:
@@ -1714,6 +1722,13 @@ pub struct ParseContext {
 }
 
 impl ParseContext {
+    pub(crate) fn entry_controller_for(&self, destination: Zone) -> Option<ControllerRef> {
+        self.instructed_entry_controller
+            .as_ref()
+            .filter(|_| destination == Zone::Battlefield)
+            .cloned()
+    }
+
     /// CR 110.1 + CR 701.41a: is the object whose text is being parsed an
     /// instant or sorcery — i.e. NOT a permanent card? A permanent is a card on
     /// the battlefield (CR 110.1), and instants and sorceries are the card types
@@ -1803,9 +1818,10 @@ impl ParseContext {
         })
     }
 
-    /// CR 608.2c: carry the caller's player antecedents and the proven singular
-    /// event subject for characteristic comparisons. Do not carry the
-    /// caller's general object anaphors or other mutable clause state.
+    /// CR 608.2c: carry the caller's player antecedents, the number its controller
+    /// chose, and the proven singular event subject for characteristic
+    /// comparisons. Do not carry the caller's general object anaphors or other
+    /// mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             life_gain_player: self.life_gain_player.clone(),
@@ -1816,6 +1832,7 @@ impl ParseContext {
             trigger_condition_scope: self.trigger_condition_scope,
             departure_subject_noun: self.departure_subject_noun(),
             demonstrative_object_ref: self.event_mana_value_pin().map(|pin| Box::new(pin.clone())),
+            chosen_number_antecedent: self.chosen_number_antecedent.clone(),
             ..Self::default()
         }
     }
@@ -1871,6 +1888,7 @@ impl ParseContext {
     /// and therefore keeps that authority (see [`TriggerZoneChangeProvenance`]).
     pub fn clone_for_independent_body(&self) -> Self {
         Self {
+            instructed_entry_controller: None,
             life_gain_player: None,
             trigger_zone_change: TriggerZoneChangeProvenance::none(),
             // CR 603.12: the independent body's trigger event is not the
@@ -1902,6 +1920,7 @@ impl ParseContext {
     /// in the body. In place rather than a clone: the delayed body is parsed on
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
+        self.instructed_entry_controller = None;
         self.life_gain_player = None;
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;

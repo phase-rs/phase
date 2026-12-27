@@ -22,6 +22,7 @@ use crate::parser::oracle_ir::diagnostic::{
 };
 use crate::parser::oracle_util::{apply_bracket_mode, normalize_card_name_refs, BracketMode};
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
 use crate::types::ability::{
     filter_contains_filter_prop, AttackDefenderMatch, CombatDamageScope, TurnWindow,
@@ -33,19 +34,19 @@ use crate::types::ability::{
     ChoiceAssignmentSide, ChoiceType, CoAttackerScope, CoinFlipResult, CoinFlipRun,
     CombatHistoryScope, CommanderOwnership, Comparator, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountScope, CounterKindChooser, CounterKindDomain,
-    CounterSourceRider, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
-    DelayedTriggerLifetime, DieRollModifier, DoublePTMode, Duration, EachDamageRecipient, Effect,
-    EffectOutcomeSignal, EffectScope, FilterProp, ForEachCategoryAction, GameRestriction,
-    LetterQuery, LibraryPosition, LibraryShuffleMode, ManaProduction, NameStickerSet,
-    NumberQuality, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
-    ObjectSelectionEligibility, Parity, ParsedCondition, PerpetualModification, PlayerFilter,
-    PlayerRelation, PlayerScope, PreventionApplicationScope, ProhibitedActivity,
-    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
-    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
-    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneChangeOccurrence, ZoneRef,
+    CounterSourceRider, CrewRelation, DamageAssignmentBasis, DamageSource, DelayedTriggerCondition,
+    DelayedTriggerLifetime, DieResultTally, DieRollModifier, DoublePTMode, Duration,
+    EachDamageRecipient, Effect, EffectOutcomeSignal, EffectScope, FilterProp,
+    ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
+    ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
+    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
+    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
+    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::ability::{
     CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
@@ -1421,6 +1422,7 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 match chosen_by {
                     ChosenColorBy::Source => "chosen color",
                     ChosenColorBy::ObjectController => "color chosen by object controller",
+                    ChosenColorBy::SourceLinked => "linked chosen color",
                 }
                 .into(),
             ),
@@ -2197,7 +2199,17 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             format!("# of counter kinds among {}", fmt_target(filter))
         }
         QuantityRef::VoteCount { choice_index } => format!("# of votes for choice {choice_index}"),
-        QuantityRef::DieResultCount { filter } => format!("# of die results matching {filter:?}"),
+        QuantityRef::DieResultCount { filter, tally } => {
+            let noun = match tally {
+                DieResultTally::EveryResult => "die results",
+                DieResultTally::DifferentResults => "different die results",
+            };
+            match filter {
+                Some(filter) => format!("# of {noun} matching {filter:?}"),
+                None => format!("# of {noun}"),
+            }
+        }
+        QuantityRef::CoinFlipCount { filter } => format!("# of coin flips matching {filter:?}"),
         QuantityRef::InstructionResultAmount { producer } => {
             format!("instruction result amount {producer:?}")
         }
@@ -2444,16 +2456,19 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             }
         }
         QuantityRef::ConvokedCreatureCount => "creatures that convoked this spell".into(),
+        QuantityRef::CrewHistoryCount { relation } => match relation {
+            CrewRelation::CrewedSource => "creatures that crewed it this turn".into(),
+            CrewRelation::CrewedBySource => "Vehicles it crewed this turn".into(),
+        },
         QuantityRef::TimesCostPaidThisResolution => {
             "times the repeated optional cost was paid this resolution".into()
         }
         QuantityRef::ManaSpentToCast { scope, metric } => match metric {
-            // CR 106.3: the per-color leaf names a concrete color, so render it
-            // in words. The other three metrics keep their existing `{metric:?}`
-            // rendering byte-identically.
             crate::types::ability::CastManaSpentMetric::OfColor { color } => format!(
                 "mana spent to cast ({scope:?}, {} mana)",
-                fmt_mana_color_full(color)
+                crate::game::mana_sources::mana_type_to_color(*color)
+                    .as_ref()
+                    .map_or("Colorless", fmt_mana_color_full)
             ),
             crate::types::ability::CastManaSpentMetric::Total
             | crate::types::ability::CastManaSpentMetric::DistinctColors
@@ -5331,8 +5346,12 @@ fn trigger_details(trig: &TriggerDefinition) -> Vec<(String, String)> {
     if let Some(ordinal) = trig.attack_declaration_ordinal {
         d.push(("attack declaration ordinal".into(), ordinal.to_string()));
     }
-    if trig.zone_change_occurrence == Some(ZoneChangeOccurrence::FirstEachTurn) {
-        d.push(("zone change occurrence".into(), "first each turn".into()));
+    if trig.event_occurrence == Some(EventOccurrence::FirstEachTurn) {
+        let label = match trig.mode {
+            TriggerMode::LifeGained | TriggerMode::LifeLost => "life change occurrence",
+            _ => "zone change occurrence",
+        };
+        d.push((label.into(), "first each turn".into()));
     }
     // CR 509.3e: the blocker-count threshold decides whether a becomes-blocked
     // trigger fires at all, so it belongs in the parse-diff signature.
@@ -5678,6 +5697,7 @@ fn fmt_trigger_condition(
         TC::ControlsNone { filter } => format!("you control no {}", fmt_target(filter)),
         TC::AttackedThisTurn => "attacked this turn".into(),
         TC::SourceAttackedThisCombat => "source attacked this combat".into(),
+        TC::SourceBlockedThisCombat => "source blocked this combat".into(),
         TC::FirstCombatPhaseOfTurn => "first combat phase of the turn".into(),
         TC::CastSpellThisTurn { filter } => match filter {
             Some(f) => format!("cast a {} spell this turn", fmt_target(f)),
@@ -12551,6 +12571,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::DuringPlayersTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::ChoseOtherRingBearer
         | TriggerCondition::ChoseRingBearer
         | TriggerCondition::EchoDue
@@ -12797,6 +12818,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { .. }
         | QuantityRef::TimesCostPaidThisResolution
         | QuantityRef::ManaSpentToCast { .. }
         | QuantityRef::ColorsInCommandersColorIdentity
@@ -12805,6 +12827,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::DistinctColorsAmong { .. }
         | QuantityRef::DistinctCounterKindsAmong { .. }
         | QuantityRef::DieResultCount { .. }
+        | QuantityRef::CoinFlipCount { .. }
         | QuantityRef::VoteCount { .. } => Handled,
     }
 }
@@ -13299,6 +13322,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::DistinctCounterKindsAmong { .. } => ("DistinctCounterKindsAmong", Handled),
         QuantityRef::VoteCount { .. } => ("VoteCount", Handled),
         QuantityRef::DieResultCount { .. } => ("DieResultCount", Handled),
+        QuantityRef::CoinFlipCount { .. } => ("CoinFlipCount", Handled),
         QuantityRef::PreviousEffectAmount { .. } => ("PreviousEffectAmount", Handled),
         QuantityRef::InstructionResultAmount { .. } => ("InstructionResultAmount", Handled),
         QuantityRef::PreviousEffectCount => ("PreviousEffectCount", Handled),
@@ -13388,7 +13412,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
             ..
         } => ("DamageDealtLastTurn", Handled),
-        // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
+        // CR 500 + CR 805.4: the player's or shared-turn team's turn count. Resolver (game/quantity.rs)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
         QuantityRef::TurnsTaken => ("TurnsTaken", Handled),
@@ -13422,6 +13446,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             ("AdditionalCostPaymentCountFor", Handled)
         }
         QuantityRef::ConvokedCreatureCount => ("ConvokedCreatureCount", Handled),
+        QuantityRef::CrewHistoryCount { .. } => ("CrewHistoryCount", Handled),
         QuantityRef::TimesCostPaidThisResolution => ("TimesCostPaidThisResolution", Handled),
         QuantityRef::ManaSpentToCast { .. } => ("ManaSpentToCast", Handled),
         QuantityRef::EventContextSourceCostX => ("EventContextSourceCostX", Handled),
@@ -16867,6 +16892,36 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 #[cfg(test)]
 mod tests {
     #[test]
+    fn named_mana_spent_metric_round_trips_and_renders() {
+        use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
+        use crate::types::mana::ManaType;
+
+        for (color, name) in [
+            (ManaType::White, "White"),
+            (ManaType::Blue, "Blue"),
+            (ManaType::Black, "Black"),
+            (ManaType::Red, "Red"),
+            (ManaType::Green, "Green"),
+            (ManaType::Colorless, "Colorless"),
+        ] {
+            let wire = serde_json::json!({"type": "OfColor", "color": name});
+            let metric = CastManaSpentMetric::OfColor { color };
+            assert_eq!(serde_json::to_value(&metric).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<CastManaSpentMetric>(wire).unwrap(),
+                metric
+            );
+            assert_eq!(
+                fmt_quantity_ref(&QuantityRef::ManaSpentToCast {
+                    scope: CastManaObjectScope::SelfObject,
+                    metric,
+                }),
+                format!("mana spent to cast (SelfObject, {name} mana)")
+            );
+        }
+    }
+
+    #[test]
     fn library_arrangement_details_report_count_and_holder() {
         let details = effect_details(&Effect::ArrangeLibraryTop {
             count: QuantityExpr::Fixed { value: 5 },
@@ -17454,6 +17509,7 @@ mod tests {
         ];
         let mut paying = allowlisted();
         paying.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         });
@@ -17550,6 +17606,7 @@ mod tests {
             )
         };
         let rider = || UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::Tap,
             payer: TargetFilter::ScopedPlayer,
         };
@@ -22378,6 +22435,187 @@ mod tests {
                 result.gap_details
             );
         }
+    }
+
+    /// CR 702.29e: Sojourner's Companion, built through the production
+    /// MTGJSON→face path, is audited by `audit_semantic` with no finding and reads
+    /// supported with no gap in the coverage report. The in-tree counterpart of
+    /// `cargo semantic-audit` and of the card's `cargo coverage` row.
+    #[test]
+    fn sojourners_companion_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Sojourner's Companion";
+        const ORACLE: &str = "Affinity for artifacts\nArtifact landcycling {2} ({2}, Discard this card: Search your library for an artifact land card, reveal it, put it into your hand, then shuffle.)";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{7}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: Some("4".to_string()),
+            toughness: Some("4".to_string()),
+            loyalty: None,
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Artifact Creature — Salamander".to_string()),
+            types: vec!["Artifact".to_string(), "Creature".to_string()],
+            subtypes: vec!["Salamander".to_string()],
+            supertypes: vec![],
+            keywords: Some(vec![
+                "Affinity".to_string(),
+                "Cycling".to_string(),
+                "Landcycling".to_string(),
+                "Typecycling".to_string(),
+            ]),
+            side: None,
+            face_name: None,
+            mana_value: 7.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("sojourners-companion-oracle".to_string()),
+                scryfall_id: Some("sojourners-companion-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // The audit is live for this face. The appended line is synthetic, not card
+        // text: Sojourner's Companion prints only the two lines above, so no printed
+        // line can show the audit reporting a drop. It is the only silent drop, so
+        // the card's own two lines are covered.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach-guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
+    }
+
+    /// CR 109.2a + CR 122.2: Karn, Scion of Urza, built through the production
+    /// MTGJSON→face path, parses "[−1]: Put a card you own with a silver counter on
+    /// it from exile into your hand." with the counter as a qualifier only, reads
+    /// supported with no gap, and is audited by `audit_semantic` with no finding.
+    /// The in-tree counterpart of the card's `cargo coverage` row and of
+    /// `cargo semantic-audit`.
+    #[test]
+    fn karn_scion_of_urza_is_supported_and_clean_in_the_semantic_audit() {
+        const NAME: &str = "Karn, Scion of Urza";
+        const ORACLE: &str = "[+1]: Reveal the top two cards of your library. An opponent chooses one of them. Put that card into your hand and exile the other with a silver counter on it.\n[−1]: Put a card you own with a silver counter on it from exile into your hand.\n[−2]: Create a 0/0 colorless Construct artifact creature token with \"This token gets +1/+1 for each artifact you control.\"";
+
+        let card = AtomicCard {
+            name: NAME.to_string(),
+            mana_cost: Some("{4}".to_string()),
+            colors: vec![],
+            color_identity: vec![],
+            power: None,
+            toughness: None,
+            loyalty: Some("5".to_string()),
+            defense: None,
+            text: Some(ORACLE.to_string()),
+            layout: "normal".to_string(),
+            type_line: Some("Legendary Planeswalker — Karn".to_string()),
+            types: vec!["Planeswalker".to_string()],
+            subtypes: vec!["Karn".to_string()],
+            supertypes: vec!["Legendary".to_string()],
+            keywords: None,
+            side: None,
+            face_name: None,
+            mana_value: 4.0,
+            legalities: Default::default(),
+            leadership_skills: None,
+            printings: Vec::new(),
+            rulings: Vec::new(),
+            is_game_changer: false,
+            identifiers: AtomicIdentifiers {
+                scryfall_oracle_id: Some("karn-scion-of-urza-oracle".to_string()),
+                scryfall_id: Some("karn-scion-of-urza-face".to_string()),
+            },
+            foreign_data: Vec::new(),
+            related_cards: crate::database::mtgjson::SetRelatedCards::default(),
+        };
+        let face = build_oracle_face(&card, None);
+
+        // Reach guard: three loyalty abilities; the −1 moves a card from exile to
+        // hand, keeps the silver-counter qualifier on its filter, and gives the
+        // moved card nothing.
+        let [_, minus_one, _] = face.abilities.as_slice() else {
+            panic!("expected three abilities, got {:#?}", face.abilities);
+        };
+        let Effect::ChangeZone {
+            origin: Some(Zone::Exile),
+            destination: Zone::Hand,
+            target: TargetFilter::Typed(filter),
+            enter_with_counters,
+            ..
+        } = &*minus_one.effect
+        else {
+            panic!(
+                "expected the exile-to-hand put, got {:#?}",
+                minus_one.effect
+            );
+        };
+        assert!(
+            filter.properties.iter().any(|prop| matches!(
+                prop,
+                FilterProp::Counters {
+                    counters: crate::types::counter::CounterMatch::OfType(
+                        crate::types::counter::CounterType::Generic(name),
+                    ),
+                    ..
+                } if name == "silver"
+            )),
+            "{:?}",
+            filter.properties
+        );
+        assert!(enter_with_counters.is_empty(), "{enter_with_counters:?}");
+
+        // The audit is live for this face: the appended line is synthetic, not
+        // card text, and is the only silent drop.
+        let control = format!("{ORACLE}\nThis long line was silently dropped by the parser.");
+        let silent_drops: Vec<_> = audit_card_lines(&control, &face)
+            .into_iter()
+            .filter(|finding| matches!(finding, SemanticFinding::SilentDrop { .. }))
+            .collect();
+        assert_eq!(silent_drops.len(), 1, "the audit is live: {silent_drops:?}");
+
+        let coverage = coverage_result_for_face(face.clone());
+        assert_eq!(coverage.oracle_text.as_deref(), Some(ORACLE));
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+
+        let mut export = serde_json::Map::new();
+        export.insert(
+            NAME.to_lowercase(),
+            serde_json::to_value(face).expect("test face should serialize"),
+        );
+        let db = CardDatabase::from_json_str(&serde_json::Value::Object(export).to_string())
+            .expect("test export should deserialize");
+        let audit = audit_semantic(&db);
+        // Reach guard: the card is supported, so the audit read it.
+        assert_eq!(audit.total_supported_audited, 1);
+        assert!(audit.flagged_cards.is_empty(), "{:?}", audit.flagged_cards);
     }
 
     /// CR 603.8: a state trigger has no triggering event, so its `EventTime`

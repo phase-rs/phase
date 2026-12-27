@@ -1,15 +1,18 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { cancelFrame, frame, frameData, MotionGlobalConfig } from "framer-motion";
+import { cancelFrame, frame, frameData, MotionGlobalConfig, visualElementStore } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, GameObject, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
+import type { AttackTarget, GameObject, Keyword, ObjectCounterDisplay, PlayerId } from "../../../adapter/types.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
+import { keywordMarkerOrigins, wardTwo } from "../../../test/fixtures/keywordMarkerOrigins";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { PermanentStatuses } from "../../board/PermanentStatuses.tsx";
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
@@ -591,6 +594,311 @@ describe("CardPreview chosen attributes", () => {
     }
   });
 
+  it("keeps the mouse zoom at full size when switching on the first settled frame", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      // The zoom is already in place vertically, so its entrance settles when scale does.
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, window.innerHeight - 168, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const advance = () => { frameData.timestamp += 1000 / 60; };
+    const transforms: string[] = [];
+    let grew = false;
+    let switched = false;
+    const sample = () => {
+      const transform = zoom.style.transform;
+      if (switched) {
+        transforms.push(transform);
+        if (transforms.length === 45) {
+          cancelFrame(sample);
+          cancelFrame(advance);
+        }
+      } else if (transform.includes("scale(")) {
+        grew = true;
+      } else if (grew && transform === "none") {
+        switched = true;
+        // Update in this postRender callback, before the frame's completion microtasks.
+        act(() => rerender(preview(1)));
+      }
+    };
+    try {
+      frame.setup(advance, true);
+      frame.postRender(sample, true);
+      await waitFor(() => expect(transforms).toHaveLength(45), { timeout: 3000 });
+      expect(container.querySelector("[data-card-preview]")).toBe(zoom);
+      expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+      expect(transforms.some((transform) => transform.includes("translateX("))).toBe(true);
+      expect(transforms.at(-1)).toBe("none");
+      expect(transforms.filter((transform) => transform.includes("scale("))).toEqual([]);
+    } finally {
+      cancelFrame(sample);
+      cancelFrame(advance);
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
+  it("keeps the mouse zoom on the card it turns back to when the previous glide finishes in that frame", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(700 + 150 * index, 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const painted = () => Number.parseFloat(zoom.style.left)
+      + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const first = painted();
+
+      rerender(preview(1));
+      await nextPaint();
+      await nextPaint();
+      expect(painted()).toBeLessThan(first + 150);
+
+      // The rightward spring finishes in update. Move left before that frame
+      // paints and before Motion runs the completion microtask for the old x.
+      frame.preRender(() => { act(() => rerender(preview(0))); });
+      await nextPaint(1000);
+      expect(Number.parseFloat(zoom.style.left)).toBe(first);
+      expect(painted()).toBeCloseTo(first + 150, 0);
+
+      // Return after Motion has read any queued spring's start, before it ticks.
+      frame.preUpdate(() => { act(() => rerender(preview(1))); });
+      const returned: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        await nextPaint();
+        returned.push(painted());
+      }
+      await nextPaint(1000);
+      expect(returned).toEqual(Array<number>(6).fill(first + 150));
+      expect(zoom.querySelector('[alt="Card 202"]')).not.toBeNull();
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
+  function renderMouseZoomGlide() {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202, 203].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 204 }),
+      spellCosts: {},
+    });
+    const sourceLeft = [700, 850, 900];
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(sourceLeft[index], 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const { container, rerender } = render(preview(0));
+    const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    return { zoom, nextPaint, showCard: (index: number) => rerender(preview(index)) };
+  }
+
+  it("carries the moving hand zoom's horizontal speed to a new card and settles there", async () => {
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const { zoom, nextPaint, showCard } = renderMouseZoomGlide();
+      const painted = () => Number.parseFloat(zoom.style.left)
+        + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+      const earlySteps = async () => {
+        // Give Motion a frame to resolve the new spring's keyframes.
+        await nextPaint(1);
+        const positions = [painted()];
+        for (let i = 0; i < 3; i++) {
+          await nextPaint(1);
+          positions.push(painted());
+        }
+        return positions.slice(1).map((x, i) => x - positions[i]);
+      };
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const first = painted();
+      const destination = first + 200;
+
+      showCard(1);
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(24);
+      await nextPaint(24);
+      const previous = painted();
+      await nextPaint(1);
+      const beforeSwitch = painted();
+      const stepBefore = beforeSwitch - previous;
+      expect(beforeSwitch).toBeLessThan(first + 150);
+      expect(stepBefore, "the zoom is already moving right").toBeGreaterThan(0.5);
+
+      // The third card starts its glide in postRender while its hold is still
+      // queued for the next update. Let that update pass before restarting again.
+      frame.preRender(() => { act(() => showCard(2)); });
+      await nextPaint(1);
+      expect(Number.parseFloat(zoom.style.left)).toBeCloseTo(destination, 1);
+      expect(painted(), "the switch frame continues along the old glide").toBeCloseTo(beforeSwitch + stepBefore, 0);
+
+      // Over these first milliseconds the new spring still travels close to
+      // the old speed. Starting from rest would barely move in that time.
+      const steps = await earlySteps();
+      expect(Math.min(...steps), "the retarget keeps its horizontal speed").toBeGreaterThan(stepBefore * 0.75);
+      expect(Math.max(...steps)).toBeLessThan(stepBefore * 1.25);
+
+      // Changing speed restarts the spring at the same destination while it is
+      // still moving. This restart takes its speed from the live spring.
+      const offset = visualElementStore.get(zoom)!.getValue("x")!;
+      const retargetSpring = offset.animation;
+      expect(retargetSpring).toBeDefined();
+      const beforeSpeedChange = painted();
+      expect(beforeSpeedChange).toBeLessThan(destination);
+      act(() => usePreferencesStore.getState().setAnimationSpeedMultiplier(2));
+      await nextPaint(1);
+      const stepAtSpeedChange = painted() - beforeSpeedChange;
+      expect(stepAtSpeedChange, "the zoom is still moving when the speed changes").toBeGreaterThan(0.5);
+      expect(Number.parseFloat(zoom.style.left)).toBeCloseTo(destination, 1);
+      expect(offset.animation).toBeDefined();
+      expect(offset.animation).not.toBe(retargetSpring);
+
+      const restartedSteps = await earlySteps();
+      expect(Math.min(...restartedSteps), "the speed change keeps its horizontal speed").toBeGreaterThan(stepAtSpeedChange * 0.75);
+      expect(Math.max(...restartedSteps)).toBeLessThan(stepAtSpeedChange * 1.25);
+
+      await nextPaint(2000);
+      expect(painted(), "the restarted glide reaches the third card").toBeCloseTo(destination, 1);
+      expect(zoom.style.transform).toBe("none");
+      expect(zoom.querySelector('[alt="Card 203"]')).not.toBeNull();
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
+  it("stops a detached hand zoom spring when dismissal takes over", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
+    const cards = [201, 202].map((id) => battlefieldObject({ id, zone: "Hand", name: `Card ${id}` }));
+    useGameStore.setState({
+      gameState: buildGameState({ objects: buildObjectMap(...cards), next_object_id: 203 }),
+      spellCosts: {},
+    });
+    const sourceLeft = [700, 850];
+    cards.forEach((card, index) => {
+      const source = document.createElement("div");
+      source.dataset.handCard = "";
+      source.dataset.objectId = String(card.id);
+      source.getBoundingClientRect = () => new DOMRect(sourceLeft[index], 580, 120, 168);
+      source.matches = (selector) => selector === ":hover";
+      document.body.append(source);
+    });
+    const preview = (index: number) => (
+      <CardPreview cardName={cards[index].name} objectId={cards[index].id} handSourceObjectId={cards[index].id} />
+    );
+    const nextPaint = (elapsed = 16) => new Promise<void>((resolve) => {
+      frame.setup(() => { frameData.timestamp += elapsed; });
+      frame.postRender(() => resolve());
+    });
+    const manualTiming = MotionGlobalConfig.useManualTiming;
+    MotionGlobalConfig.useManualTiming = true;
+    try {
+      const { container, rerender } = render(preview(0));
+      const zoom = container.querySelector<HTMLElement>("[data-card-preview]")!;
+      const offset = visualElementStore.get(zoom)!.getValue("x")!;
+      const painted = () => Number.parseFloat(zoom.style.left)
+        + Number.parseFloat(/translateX\(([-\d.]+)px\)/.exec(zoom.style.transform)?.[1] ?? "0");
+      await nextPaint();
+      await nextPaint();
+      await nextPaint(1000);
+      expect(zoom.style.transform).toBe("none");
+      const first = painted();
+
+      rerender(preview(1));
+      await nextPaint();
+      await nextPaint();
+      let detached: typeof offset.animation;
+      frame.preRender(() => {
+        act(() => rerender(preview(0)));
+        // The new spring exists in postRender, before the old one's completion
+        // microtask clears the MotionValue's reference to it.
+        frame.postRender(() => { detached = offset.animation; });
+      });
+      await nextPaint(1000);
+      expect(detached).toBeDefined();
+      expect(offset.animation).toBeUndefined();
+      const from = painted();
+      expect(from).toBeCloseTo(first + 150, 0);
+
+      // Move the live source so the exit travels right while the abandoned
+      // spring would head left. Dismiss before that spring can tick.
+      sourceLeft[0] += 270;
+      const stop = vi.spyOn(detached!, "stop");
+      try {
+        rerender(<CardPreview cardName={null} />);
+        expect(stop).toHaveBeenCalled();
+      } finally {
+        stop.mockRestore();
+      }
+      expect(zoom).toBeInTheDocument();
+      expect(Number.parseFloat(zoom.style.left) + offset.get()).toBeCloseTo(from, 0);
+
+      await nextPaint();
+      await nextPaint(90);
+      expect(zoom.style.transform).toContain("scale(");
+      expect(painted()).toBeGreaterThan(from);
+      expect(painted()).toBeLessThan(first + 270);
+
+      await nextPaint(1000);
+      await waitFor(() => expect(container.querySelector("[data-card-preview]")).toBeNull());
+    } finally {
+      MotionGlobalConfig.useManualTiming = manualTiming;
+    }
+  });
+
   it.each(["from an upright card to a sideways one", "from a sideways card to an upright one"] as const)("keeps the middle of the mouse's zoom where it was in the first frame %s", async (way) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1600 });
     const cards = [[211, "Mountain"], [212, "Bottomless Pool // Locker Room"]].map(([id, name]) => battlefieldObject({
@@ -874,20 +1182,106 @@ describe("CardPreview chosen attributes", () => {
   });
 
   it("renders keyword reminder tooltips for battlefield permanents", () => {
-    const object = battlefieldObject({
-      keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-      base_keywords: ["Flying", { Ward: { type: "Mana", data: { type: "Cost", shards: [], generic: 2 } } }],
-    });
-    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Adrix and Nev, Twincasters")
+      .params({ keywords: ["Flying", wardTwo], base_keywords: [wardTwo] }).build();
+    useGameStore.setState({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [
+        { keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } },
+        { keyword: wardTwo, origin: { kind: "printed" } },
+      ] }),
+    }), spellCosts: {} });
     useUiStore.setState({ inspectedObjectId: object.id, altHeld: false });
 
-    render(<CardPreview cardName="Pithing Needle" position={{ x: 20, y: 20 }} />);
+    render(<CardPreview cardName={object.name} position={{ x: 20, y: 20 }} />);
 
     expect(screen.getByText("Flying")).toBeInTheDocument();
     expect(screen.getByText("Ward").closest("[aria-describedby]")).not.toBeNull();
     expect(screen.getAllByAltText("2").length).toBeGreaterThan(0);
     expect(screen.getByText(/creatures with flying or reach/)).toBeInTheDocument();
     expect(screen.getByText(/ward cost/)).toBeInTheDocument();
+  });
+
+  it.each(keywordMarkerOrigins)("renders $row.origin.kind origin in the preview for $card", ({ card, row, detail, cause, label }) => {
+    const object = gameObjectFactory.creature().onBattlefield().named(cause ? "" : card)
+      .params({ keywords: [row.keyword], face_down: !!cause, face_down_cause: cause }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [row] }),
+    }) });
+    const { container } = render(<CardPreview cardName={cause ? "Face-down card" : card}
+      objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    const keywordLabel = screen.getByText(row.keyword === wardTwo ? "Ward" : label);
+    expect(keywordLabel).toBeInTheDocument();
+    expect(keywordLabel.closest("[aria-describedby]")).toHaveClass(
+      row.origin.kind === "printed" || row.origin.kind === "unknown" ? "text-white" : "text-indigo-300",
+    );
+    if (detail) expect(screen.getByText(detail)).toBeInTheDocument();
+    else expect(container).not.toHaveTextContent(/\(from|Printed|Granted/);
+  });
+
+  it("combines both battlefield keyword maps in combat-first display order", () => {
+    const object = gameObjectFactory.creature(1, 4).onBattlefield().named("Mizzium Meddler")
+      .params({ keywords: ["Flash", "Flying", "Lifelink"] }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews(
+        { [object.id]: [{ keyword: "Flying", origin: { kind: "granted", source_name: "Jump" } }] },
+        { [object.id]: [{ keyword: "Flash", origin: { kind: "printed" } }] },
+      ),
+    }) });
+    render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
+    const flying = screen.getByText("Flying");
+    const flash = screen.getByText("Flash");
+    expect(flying.compareDocumentPosition(flash) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("(from Jump)")).toBeInTheDocument();
+    expect(screen.queryByText("Lifelink")).not.toBeInTheDocument();
+  });
+
+  it("places a keyword marker before each preview keyword without changing its accessible text", () => {
+    const protection: Keyword = { Protection: { Color: "Red" } };
+    // 3/3: Always Watching gives the 2/2 Knight +1/+1 and vigilance.
+    const object = gameObjectFactory.creature(3, 3).onBattlefield().named("Silver Knight")
+      .params({ keywords: ["FirstStrike", protection, "Vigilance"], base_keywords: ["FirstStrike", protection], base_power: 2, base_toughness: 2 }).build();
+    setGameStoreForTest({ gameState: gameStateFactory.withObjects(object).build({
+      derived: buildKeywordViews({ [object.id]: [
+        { keyword: "FirstStrike", origin: { kind: "printed" } },
+        { keyword: protection, origin: { kind: "printed" } },
+        { keyword: "Vigilance", origin: { kind: "granted", source_name: "Always Watching" } },
+      ] }),
+    }) });
+    render(<CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />);
+
+    for (const [text, shape] of [
+      ["First Strike", "circle"],
+      ["Protection from red", "circle"],
+      ["Vigilance", "diamond"],
+    ] as const) {
+      const label = screen.getByText(text);
+      const holder = label.parentElement!;
+      const marker = holder.querySelector("[data-keyword-icon]")!;
+      expect(holder.textContent).toBe(text);
+      expect(marker).toHaveAttribute("aria-hidden", "true");
+      expect(marker.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(holder.querySelector("[data-marker-shape]")).toHaveAttribute("data-marker-shape", shape);
+      expect(holder.querySelector("[aria-hidden='true']")?.contains(marker)).toBe(true);
+    }
+  });
+
+  it("keeps the raw level of a cloaked Barbarian Class off the board and preview", () => {
+    const object = gameObjectFactory.creature(2, 2).onBattlefield().named("Barbarian Class")
+      .params({ class_level: 1, face_down: true, face_down_cause: "Cloak" }).build();
+    const state = gameStateFactory.withObjects(object).build({
+      derived: { battlefield_statuses: { [object.id]: [{ kind: "class_level", level: 2 }] } },
+    });
+    setGameStoreForTest({ gameState: state });
+    const { container } = render(<>
+      <PermanentStatuses object={object} />
+      <CardPreview cardName={object.name} objectId={object.id} position={{ x: 20, y: 20 }} />
+    </>);
+    expect(screen.getByRole("button", { name: "Statuses of Face-down card" })).toHaveTextContent("Class level 2");
+    expect(container.querySelector(".clip-bookmark")).toHaveTextContent("II");
+    act(() => useGameStore.setState({ gameState: { ...state, derived: {} } }));
+    expect(screen.queryByRole("button", { name: "Statuses of Face-down card" })).not.toBeInTheDocument();
+    expect(container.querySelector(".clip-bookmark")).toBeNull();
   });
 
   it("renders mana symbols in battlefield preview ability text", () => {
@@ -1885,6 +2279,138 @@ it.each(["modal", "compact"] as const)("paints the admitted face in the mobile %
   } finally {
     mock.mockImplementation(previous);
   }
+});
+
+describe("battlefield preview scrolling", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("pages only overflowing info and keeps wheel input on the inspected permanent", () => {
+    // The test DOM has no layout. Trigger the same observation as a window resize.
+    let measure: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container, unmount } = render(
+      <>
+        <div data-permanent-card={object.id} />
+        <div role="region" tabIndex={0} aria-label="Game log" className="overflow-y-auto" />
+        <div role="dialog" tabIndex={-1}><div data-permanent-card={object.id} /></div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <div style={{ overflowY: "auto" }}><button>Log filter</button></div>
+        <input />
+        <CardPreview cardName={object.name} objectId={object.id} dockSide />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    expect(info).toBeInTheDocument();
+    Object.defineProperties(info, {
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 350 },
+    });
+    const resize = (height: number) => {
+      Object.defineProperty(info.parentElement, "clientHeight", { value: height, configurable: true });
+      act(() => measure());
+    };
+    resize(120);
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+    const page = (key: string) => fireEvent.keyDown(window, { key, shiftKey: true });
+    expect(page("PageDown")).toBe(false);
+    expect(info.scrollTop).toBeGreaterThan(0);
+    expect(info.scrollTop).toBeLessThanOrEqual(100);
+    expect(page("PageUp")).toBe(false);
+    expect(info.scrollTop).toBe(0);
+    const log = screen.getByRole("region", { name: "Game log" });
+    const filter = screen.getByRole("button", { name: "Log filter" });
+    Object.defineProperty(filter.parentElement, "scrollHeight", { value: 200 });
+    const drawer = screen.getByRole("dialog");
+    for (const control of [log, filter, screen.getByRole("button", { name: "Concede" }), drawer]) {
+      act(() => control.focus());
+      expect(fireEvent.keyDown(control, { key: "PageDown" })).toBe(true);
+      expect(fireEvent.keyDown(control, { key: "PageUp" })).toBe(true);
+      expect(info.scrollTop).toBe(0);
+      expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    }
+    act(() => drawer.blur());
+    expect(screen.getByText("PgUp / PgDn")).toBeVisible();
+    expect(fireEvent.keyDown(screen.getByRole("textbox"), { key: "PageDown" })).toBe(true);
+    expect(fireEvent.keyDown(window, { key: "PageDown", ctrlKey: true })).toBe(true);
+    const wheel = (target: Element) => fireEvent.wheel(target, { deltaY: 40, cancelable: true });
+    expect(wheel(document.body)).toBe(true);
+    expect(wheel(drawer.querySelector("[data-permanent-card]")!)).toBe(true);
+    expect(info.scrollTop).toBe(0);
+    const source = container.querySelector("[data-permanent-card]")!;
+    expect(wheel(source)).toBe(false);
+    expect(info.scrollTop).toBe(40);
+    expect(wheel(info)).toBe(false);
+    expect(info.scrollTop).toBe(80);
+    resize(350);
+    expect(screen.queryByText("PgUp / PgDn")).toBeNull();
+    expect(page("PageDown")).toBe(true);
+    expect(wheel(source)).toBe(true);
+    resize(120);
+    unmount();
+    expect(page("PageUp")).toBe(true);
+  });
+
+  it("pages from the dialog whose card opened the preview unless its focused part scrolls", () => {
+    const measures: Array<() => void> = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measures.push(callback); }
+      observe() {}
+      disconnect() {}
+    });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
+    const object = battlefieldObject();
+    useGameStore.setState({ gameState: gameStateWithObject(object) });
+    const { container } = render(
+      <>
+        {/* A dialog that contains focus stops key events at its own edge. */}
+        <div role="dialog" tabIndex={-1} onKeyDown={(event) => event.stopPropagation()}>
+          <button>Decline</button>
+          <div style={{ overflowY: "auto" }}><button data-card-hover="">Card</button></div>
+        </div>
+        <div role="alertdialog"><button>Concede</button></div>
+        <CardPreview cardName={object.name} objectId={object.id} />
+      </>,
+    );
+    const info = container.querySelector<HTMLElement>("[data-preview-info]")!;
+    Object.defineProperties(info, { clientHeight: { value: 100 }, scrollHeight: { value: 350 } });
+    Object.defineProperty(info.parentElement, "clientHeight", { value: 120 });
+    act(() => measures.forEach((measure) => measure()));
+    const dialog = screen.getByRole("dialog");
+    const card = screen.getByRole("button", { name: "Card" });
+    const press = (control: HTMLElement) => {
+      act(() => { control.blur(); control.focus(); });
+      info.scrollTop = 0;
+      fireEvent.keyDown(control, { key: "PageDown" });
+      return { paged: info.scrollTop > 0, hint: screen.queryByText("PgUp / PgDn") != null };
+    };
+    // The pointer is on a battlefield card: the dialog keeps its keys.
+    expect(press(dialog)).toEqual({ paged: false, hint: false });
+
+    // jsdom has no pointer, so answer the browser's hover test for it.
+    const query = document.querySelector.bind(document);
+    let hovered: Element = card;
+    const hover = vi.spyOn(document, "querySelector").mockImplementation((selector: string) =>
+      selector === "[data-card-hover]:hover" ? hovered : query(selector));
+    const pages = { paged: true, hint: true };
+    expect(press(dialog)).toEqual(pages);
+    expect(press(screen.getByRole("button", { name: "Decline" }))).toEqual(pages);
+    // Another dialog, and a part of this one that scrolls, still own the keys.
+    expect(press(screen.getByRole("button", { name: "Concede" }))).toEqual({ paged: false, hint: false });
+    expect(press(card)).toEqual(pages);
+    Object.defineProperty(card.parentElement, "scrollHeight", { value: 200 });
+    expect(press(card)).toEqual({ paged: false, hint: false });
+    // Moving onto the info itself doesn't hand the keys back.
+    hovered = info;
+    expect(press(dialog)).toEqual(pages);
+    hover.mockRestore();
+  });
 });
 
 describe("responsive preview ceiling", () => {

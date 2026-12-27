@@ -74,7 +74,10 @@
     "label": "Combo-Detektor (experimentell)",
     "title": "Unendliche Schleifen erkennen: Pflichtschleifen automatisch beenden, Abkürzungen für Schleifen anbieten, die ein Spieler steuert, und ∞-Ressourcen anzeigen (standardmäßig aus)",
     "off": "Aus",
-    "interactive": "Interaktiv"
+    "interactive": "Interaktiv",
+    "tournament": "Turnier",
+    "interactiveTitle": "Pflichtschleifen enden automatisch; für Schleifen, die ein Spieler steuert, werden Abkürzungen angeboten.",
+    "tournamentTitle": "Halte Strg (⌘ auf dem Mac) vom ersten Spielzug deiner Schleife gedrückt, bis ihr letzter Schritt verrechnet ist; dir werden nur Schleifen angeboten, die du währenddessen spielst. Pflichtschleifen enden nur dann automatisch, wenn gerade ein Spieler die Taste hält. Ein KI-Spieler hält sie während jedes seiner eigenen Züge."
   },
   "gameMenu": {
     "sections": {

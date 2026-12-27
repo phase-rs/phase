@@ -2193,15 +2193,14 @@ fn target_creatures_owner_reveals_their_hand_even_when_stolen() {
 }
 
 /// CR 608.2c + CR 109.4 + CR 701.20a: Denied! (verbatim) targeting an
-/// opponent's spell reveals that spell's controller's hand. The counter clause
-/// is a separate, unsupported gap and is deliberately NOT asserted here.
+/// opponent's spell reveals that spell's controller's hand. The stack
+/// and counter outcomes are covered in reveal_chosen_name.
 #[test]
 fn denied_reveals_target_spells_controllers_hand() {
     let (scenario, denied, _p0_card, p1_card) = possessive_reveal_scenario(DENIED, "Denied!");
     let mut runner = scenario.build();
     // CR 201.4: the chosen name must be a real card name; seed the name pool
-    // (mirrors `anointed_peacekeeper_chosen_opponent`). What the counter
-    // clause does with this name is out of scope here (unsupported gap).
+    // (mirrors `anointed_peacekeeper_chosen_opponent`).
     runner.state_mut().all_card_names = std::sync::Arc::from(["Lightning Bolt".to_string()]);
 
     // An opponent's instant on the stack (mirrors `counter_spell_zone_redirect`).

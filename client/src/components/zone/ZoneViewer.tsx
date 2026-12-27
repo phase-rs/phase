@@ -91,14 +91,13 @@ export function ZoneViewer({
   const objects = useGameStore((s) => s.gameState?.objects);
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
   const debugInteractionMode = useUiStore((s) => s.debugInteractionMode);
   const debugMenuAnchorRef = useRef<HTMLElement | null>(null);
-  const dispatchAction = useGameDispatch();
   const canActForWaitingState = useCanActForWaitingState();
   const viewerId = usePlayerId();
   const zoneIds = useMemo(
@@ -324,12 +323,12 @@ export function ZoneViewer({
                   onDelve={() => {
                     const auto = resolveSingleActionDispatch(delveActions, obj);
                     if (auto) {
-                      dispatchAction(auto);
+                      dispatch(auto);
                     } else {
                       setPendingAbilityChoice({ objectId: obj.id, actions: delveActions });
                     }
                   }}
-                  onTarget={() => dispatchAction({ type: "ChooseTarget", data: { target: { Object: obj.id } } })}
+                  onTarget={() => dispatch({ type: "ChooseTarget", data: { target: { Object: obj.id } } })}
                   onCast={() => handleCast(obj, castActions)}
                 />
               );

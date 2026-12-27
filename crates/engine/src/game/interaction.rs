@@ -162,7 +162,8 @@ enum HumanResponseModel {
     AmountAssignments,
     DamageAssignments,
     TriggerOrder,
-    CoinFlipSequence,
+    CoinKeepGroups,
+    DieIgnoreSequence,
     TargetSequence,
     CategorySelection,
     CombatRelations(CombatRelationAction),
@@ -205,11 +206,10 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         }
         WaitingFor::LibraryTopArrangement { .. } => HumanResponseModel::LibraryTopArrangement,
         WaitingFor::OrderTriggers { .. } => HumanResponseModel::TriggerOrder,
-        // CR 705.1 / CR 706.6: both are "pick exactly K of N" sequences; the
-        // materializer forks on the variant to produce the right action.
-        WaitingFor::CoinFlipKeepChoice { .. } | WaitingFor::DieKeepChoice { .. } => {
-            HumanResponseModel::CoinFlipSequence
-        }
+        // CR 705.1: keep one coin of each flip's set. CR 706.6: ignore exactly K of
+        // the tied-lowest rolls.
+        WaitingFor::CoinFlipKeepChoice { .. } => HumanResponseModel::CoinKeepGroups,
+        WaitingFor::DieKeepChoice { .. } => HumanResponseModel::DieIgnoreSequence,
         WaitingFor::ChooseXValue { .. } => {
             HumanResponseModel::NumberRange(NumberResponseAction::ChooseX)
         }
@@ -1092,8 +1092,8 @@ pub(crate) enum InteractionContinuity {
     /// [`standing_preference_continuity`]).
     Fresh,
     /// Same Priority window, ids rotate (legal-action indices may move, CR 402.3 hand order):
-    /// rebound, no new window. A declaration prompt names objects, not hand positions, so a hand
-    /// reorder there is `Preserve` (see [`same_window_continuity`]).
+    /// rebound, no new window. A declaration or coin keep prompt doesn't name hand positions, so
+    /// a hand reorder there is `Preserve` (see [`same_window_continuity`]).
     SameWindow,
     /// Same window, same ids: the open interaction stands.
     Preserve,
@@ -1129,6 +1129,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::SetMayTriggerAutoChoice
         | GameActionKind::SetReplacementAutoChoice
         | GameActionKind::SetTriggerOrderTemplate
+        | GameActionKind::SetLoopRecordingKey
         | GameActionKind::GrantDebugPermission
         | GameActionKind::RevokeDebugPermission => KindContinuity::Preserve,
         // CR 402.3: hand order is the player's to rearrange; the window is the same but
@@ -1293,14 +1294,15 @@ fn un_action_continuity(state: &GameState, action: &UnAction) -> InteractionCont
 }
 
 /// CR 402.3: a hand reorder rotates the ids where the decision's choices index into hand order
-/// (a Priority window's legal-action list, a discard choice). A declaration names objects, not
-/// hand positions, so the decision stands exactly as it was and keeps its ids: a partial
-/// answer staged against it (the declare-blockers draft) survives a reorder by either seat.
+/// (a Priority window's legal-action list, a discard choice). A declaration names objects and a
+/// coin keep choice names flipped coins, not hand positions, so the decision stands exactly as
+/// it was and keeps its ids: a partial answer staged against it (the declare-blockers draft, the
+/// coins picked so far) survives a reorder by either seat.
 fn same_window_continuity(waiting_for: &WaitingFor) -> InteractionContinuity {
     match waiting_for {
-        WaitingFor::DeclareAttackers { .. } | WaitingFor::DeclareBlockers { .. } => {
-            InteractionContinuity::Preserve
-        }
+        WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. } => InteractionContinuity::Preserve,
         _ => InteractionContinuity::SameWindow,
     }
 }
@@ -1490,43 +1492,30 @@ struct TriggerOrderProjection {
     count: usize,
 }
 
-/// The "pick exactly K distinct items out of N" presentation shape shared by
-/// CR 705.1 coin-flip keep choices and CR 706.6 die-roll ignore choices. The two
-/// rules differ in what a picked item MEANS — a flip kept vs. a roll ignored —
-/// which is resolved by the materializer's action type, not here.
+/// CR 705.1 + CR 614.1a: a Krark's Thumb keep choice, one coin of each flip's set.
+/// Candidates are the coins of every set in flip order.
 #[derive(Debug, Clone)]
-struct CoinFlipProjection {
-    candidate_count: usize,
-    /// How many choice-ids the client must submit. For `CoinFlipKeepChoice`
-    /// this is `keep_count` (CR 705.1 — flips KEPT); for `DieKeepChoice` it is
-    /// `ignore_count` (CR 706.6 — rolls IGNORED).
-    pick_count: usize,
-    /// CR 706.6: indices the player may legally pick. `None` = every index is
-    /// legal (coin flip). `Some(set)` = only these — for "ignore the lowest
-    /// roll", only the rolls tied for the lowest natural. Without this the
-    /// Sequence spec would not constrain submissions and a client could ignore a
-    /// non-lowest roll.
-    selectable_indices: Option<Vec<usize>>,
+struct CoinKeepProjection {
+    /// One group per set, exactly one coin each.
+    groups: Vec<InteractionGroupConstraint>,
+    candidates: Vec<CoinKeepCandidate>,
 }
 
-impl CoinFlipProjection {
-    /// The candidate indices, in presentation order, that the client may pick.
-    fn selectable(&self) -> Vec<usize> {
-        match &self.selectable_indices {
-            Some(indices) => indices.clone(),
-            None => (0..self.candidate_count).collect(),
-        }
-    }
+#[derive(Debug, Clone, Copy)]
+struct CoinKeepCandidate {
+    set: usize,
+    /// The coin's position in its set.
+    index: usize,
+}
 
-    /// The choice-id tag: CR 705.1 flips and CR 706.6 rolls mint distinct ids so
-    /// a stale id from one prompt cannot be replayed against the other.
-    fn tag(&self) -> char {
-        if self.selectable_indices.is_some() {
-            'd'
-        } else {
-            'f'
-        }
-    }
+/// CR 706.6: ignore exactly `pick_count` of the rolls in `selectable_indices`.
+#[derive(Debug, Clone)]
+struct DieIgnoreProjection {
+    pick_count: usize,
+    /// The indices the player may legally pick: for "ignore the lowest roll", only the
+    /// rolls tied for the lowest natural. Without this the Sequence spec would not
+    /// constrain submissions and a client could ignore a non-lowest roll.
+    selectable_indices: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1583,12 +1572,20 @@ struct DamageAssignmentProjection {
     has_controller_target: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum TargetSequenceAction {
     ChooseTarget,
     SelectObjects,
     SelectTargets,
     Retarget,
+    /// CR 115.7b: the pick names the announced target that changes to
+    /// `new_target`. Candidate `i` is the target at `positions[i]` of the
+    /// `target_count` announced ones.
+    ReplaceOneTarget {
+        new_target: TargetRef,
+        positions: Vec<usize>,
+        target_count: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -1916,11 +1913,7 @@ fn target_sequence_projection(
             legal_new_targets,
             ..
         } => {
-            let keep = match scope {
-                crate::types::game_state::RetargetScope::All => current_targets.clone(),
-                _ => Vec::new(),
-            };
-            let (candidates, count) = match scope {
+            let (candidates, count, keep, action) = match scope {
                 // CR 115.7a + INVARIANT SC (phase-rs/phase#8355 round-8 review
                 // finding MED-2): admission for a `Single` submission is
                 // `slot_pools[0]` (`engine::apply_retarget`'s `pool_for(0)`),
@@ -1930,18 +1923,45 @@ fn target_sequence_projection(
                 // empty is the deliberate outer-empty compat fallback
                 // (INVARIANT SC), where the union already equals the sole
                 // position's real pool.
-                crate::types::game_state::RetargetScope::Single => (
+                crate::types::game_state::RetargetScope::Single
+                | crate::types::game_state::RetargetScope::OneOf => (
                     slot_pools
                         .first()
                         .cloned()
                         .unwrap_or_else(|| legal_new_targets.clone()),
                     1,
+                    Vec::new(),
+                    TargetSequenceAction::Retarget,
                 ),
-                crate::types::game_state::RetargetScope::All => {
-                    (legal_new_targets.clone(), current_targets.len())
-                }
-                crate::types::game_state::RetargetScope::ForcedTo(target) => {
-                    (vec![target.clone()], 1)
+                crate::types::game_state::RetargetScope::All => (
+                    legal_new_targets.clone(),
+                    current_targets.len(),
+                    current_targets.clone(),
+                    TargetSequenceAction::Retarget,
+                ),
+                // CR 115.7b: the new target is known; the pick is the announced
+                // target that changes to it.
+                crate::types::game_state::RetargetScope::ForcedTo(new_target) => {
+                    let (positions, candidates) = current_targets
+                        .iter()
+                        .enumerate()
+                        .filter(|(position, _)| {
+                            slot_pools
+                                .get(*position)
+                                .is_some_and(|pool| pool.contains(new_target))
+                        })
+                        .map(|(position, target)| (position, target.clone()))
+                        .unzip();
+                    (
+                        candidates,
+                        1,
+                        Vec::new(),
+                        TargetSequenceAction::ReplaceOneTarget {
+                            new_target: new_target.clone(),
+                            positions,
+                            target_count: current_targets.len(),
+                        },
+                    )
                 }
             };
             TargetSequenceProjection {
@@ -1949,7 +1969,7 @@ fn target_sequence_projection(
                 min: count,
                 max: count,
                 unique: false,
-                action: TargetSequenceAction::Retarget,
+                action,
                 keep,
                 // CR 115.7: retargeting changes an existing spell's targets. The
                 // intent belongs to that spell, not to this choice, and this
@@ -2619,14 +2639,10 @@ fn mana_payment_direct_actions(
     player: PlayerId,
     convoke_mode: Option<ConvokeMode>,
 ) -> Result<Vec<GameAction>, InteractionReasonCode> {
-    let has_delve = state.pending_cast.as_ref().is_some_and(|pending| {
-        super::casting::spell_has_delve_payment_for(
-            state,
-            player,
-            pending.object_id,
-            pending.casting_variant == CastingVariant::Fuse,
-        )
-    });
+    let has_delve = state
+        .pending_cast
+        .as_ref()
+        .is_some_and(|pending| super::casting::pending_has_delve_payment(state, player, pending));
     let activation_upper_bound = state
         .battlefield
         .iter()
@@ -3285,51 +3301,59 @@ fn trigger_order_projection(
     }))
 }
 
-fn coin_flip_projection(
+fn coin_keep_projection(
     waiting_for: &WaitingFor,
-) -> Result<Option<CoinFlipProjection>, InteractionReasonCode> {
-    let projection = match waiting_for {
-        // CR 705.1: keep K of N flips; every flip is a legal keep.
-        WaitingFor::CoinFlipKeepChoice {
-            results,
-            keep_count,
-            ..
-        } => {
-            if results.len() > MAX_INTERACTION_LIST_LEN || *keep_count > results.len() {
-                return Err(InteractionReasonCode::PayloadTooLarge);
-            }
-            CoinFlipProjection {
-                candidate_count: results.len(),
-                pick_count: *keep_count,
-                selectable_indices: None,
-            }
-        }
-        // CR 706.6: ignore K of N rolls, but only from the tied-lowest set the
-        // engine already narrowed — the client must not decide which roll is
-        // lowest.
-        WaitingFor::DieKeepChoice {
-            results,
-            ignorable_indices,
-            ignore_count,
-            ..
-        } => {
-            if results.len() > MAX_INTERACTION_LIST_LEN
-                || *ignore_count > ignorable_indices.len()
-                || ignorable_indices
-                    .iter()
-                    .any(|index| *index >= results.len())
-            {
-                return Err(InteractionReasonCode::PayloadTooLarge);
-            }
-            CoinFlipProjection {
-                candidate_count: results.len(),
-                pick_count: *ignore_count,
-                selectable_indices: Some(ignorable_indices.clone()),
-            }
-        }
-        _ => return Ok(None),
+) -> Result<Option<CoinKeepProjection>, InteractionReasonCode> {
+    let WaitingFor::CoinFlipKeepChoice { sets, .. } = waiting_for else {
+        return Ok(None);
     };
-    Ok(Some(projection))
+    if sets.iter().map(Vec::len).sum::<usize>() > MAX_INTERACTION_LIST_LEN {
+        return Err(InteractionReasonCode::PayloadTooLarge);
+    }
+    Ok(Some(CoinKeepProjection {
+        groups: (0..sets.len())
+            .map(|set| InteractionGroupConstraint {
+                group: set as u32,
+                min: 1,
+                max: 1,
+            })
+            .collect(),
+        candidates: sets
+            .iter()
+            .enumerate()
+            .flat_map(|(set, coins)| {
+                (0..coins.len()).map(move |index| CoinKeepCandidate { set, index })
+            })
+            .collect(),
+    }))
+}
+
+fn die_ignore_projection(
+    waiting_for: &WaitingFor,
+) -> Result<Option<DieIgnoreProjection>, InteractionReasonCode> {
+    // CR 706.6: ignore K of N rolls, but only from the tied-lowest set the engine
+    // already narrowed — the client must not decide which roll is lowest.
+    let WaitingFor::DieKeepChoice {
+        results,
+        ignorable_indices,
+        ignore_count,
+        ..
+    } = waiting_for
+    else {
+        return Ok(None);
+    };
+    if results.len() > MAX_INTERACTION_LIST_LEN
+        || *ignore_count > ignorable_indices.len()
+        || ignorable_indices
+            .iter()
+            .any(|index| *index >= results.len())
+    {
+        return Err(InteractionReasonCode::PayloadTooLarge);
+    }
+    Ok(Some(DieIgnoreProjection {
+        pick_count: *ignore_count,
+        selectable_indices: ignorable_indices.clone(),
+    }))
 }
 
 fn number_projection(waiting_for: &WaitingFor) -> Option<NumberProjection> {
@@ -6996,8 +7020,12 @@ fn project_action_payload(
             }
         }
         GameAction::SelectCoinFlips { keep_indices } => {
-            for index in keep_indices {
-                push_value_surface(surfaces, InteractionRoleCode::CoinFlipIndex, index);
+            for (set, index) in keep_indices.iter().enumerate() {
+                push_value_surface(
+                    surfaces,
+                    SurfaceRole::indexed(InteractionRoleCode::CoinFlipIndex, set),
+                    index,
+                );
             }
         }
         // CR 706.6: the ignored roll indices. Reuses the flip-index role — the
@@ -7396,7 +7424,8 @@ fn project_action_payload(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
-        | GameAction::SetTriggerOrderTemplate { .. } => {}
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. } => {}
         GameAction::AssignCombatDamage {
             assignments,
             trample_damage,
@@ -7900,6 +7929,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::SetTriggerOrderTemplate { .. } => {
             InteractionActionCode::SetTriggerOrderTemplate
         }
+        GameAction::SetLoopRecordingKey { .. } => InteractionActionCode::SetLoopRecordingKey,
         GameAction::AssignCombatDamage { .. } => InteractionActionCode::AssignCombatDamage,
         GameAction::AssignBlockerDamage { .. } => InteractionActionCode::AssignBlockerDamage,
         GameAction::DistributeAmong { .. } => InteractionActionCode::DistributeAmong,
@@ -8379,29 +8409,59 @@ fn trigger_order_choices(
         .collect()
 }
 
-fn coin_flip_choices(
+/// Each coin names its set (the surface's `index`) and its position in it (`value`), as
+/// the submitted `SelectCoinFlips` does. The choice-id tag differs from the one CR 706.6
+/// rolls use, so a stale id from one prompt cannot be replayed against the other.
+fn coin_keep_choices(
     interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
+    projection: &CoinKeepProjection,
 ) -> Vec<InteractionChoice> {
-    let tag = projection.tag();
     projection
-        .selectable()
-        .into_iter()
-        .map(|index| InteractionChoice {
-            id: interaction_choice_id(interaction_id, tag, index),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Candidate,
-                },
-                InteractionPresentationSurface::Value {
-                    role: InteractionRoleCode::CoinFlipIndex,
-                    index: Some(index as u32),
-                    value: index.to_string(),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(position, coin)| {
+            pick_choice(
+                interaction_choice_id(interaction_id, 'f', position),
+                coin.set,
+                coin.index,
+            )
         })
         .collect()
+}
+
+fn die_ignore_choices(
+    interaction_id: &InteractionId,
+    projection: &DieIgnoreProjection,
+) -> Vec<InteractionChoice> {
+    projection
+        .selectable_indices
+        .iter()
+        .map(|&index| {
+            pick_choice(
+                interaction_choice_id(interaction_id, 'd', index),
+                index,
+                index,
+            )
+        })
+        .collect()
+}
+
+fn pick_choice(id: InteractionChoiceId, index: usize, value: usize) -> InteractionChoice {
+    InteractionChoice {
+        id,
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Candidate,
+            },
+            InteractionPresentationSurface::Value {
+                role: InteractionRoleCode::CoinFlipIndex,
+                index: Some(index as u32),
+                value: value.to_string(),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
 }
 
 fn target_sequence_choices(
@@ -9246,14 +9306,46 @@ fn opportunity_for_slot(
                 InteractionAvailability::InputRequired,
             )
         }
-        HumanResponseModel::CoinFlipSequence => {
-            let projection = match coin_flip_projection(&filtered_state.waiting_for) {
+        HumanResponseModel::CoinKeepGroups => {
+            let projection = match coin_keep_projection(&filtered_state.waiting_for) {
                 Ok(Some(projection)) => projection,
-                Ok(None) => unreachable!("coin-flip model requires coin-flip projection"),
+                Ok(None) => unreachable!("coin-keep model requires coin-keep projection"),
+                Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
+            };
+            let required = projection.groups.len() as u32;
+            (
+                InteractionOpportunity {
+                    interaction_id: slot.interaction_id.clone(),
+                    response: InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::GroupedSequence {
+                            groups: projection.groups.clone(),
+                            unique: true,
+                            confirm: ConfirmSemantics::Explicit,
+                        },
+                        candidates: coin_keep_choices(&slot.interaction_id, &projection),
+                    },
+                    surfaces: vec![InteractionPresentationSurface::Summary {
+                        code: InteractionSummaryCode::Decision,
+                    }],
+                    progress: InteractionProgress {
+                        selected: 0,
+                        minimum: required,
+                        maximum: Some(required),
+                        aggregate: None,
+                        confirmable: required == 0,
+                    },
+                },
+                InteractionAvailability::InputRequired,
+            )
+        }
+        HumanResponseModel::DieIgnoreSequence => {
+            let projection = match die_ignore_projection(&filtered_state.waiting_for) {
+                Ok(Some(projection)) => projection,
+                Ok(None) => unreachable!("die-ignore model requires die-ignore projection"),
                 Err(_) => return payload_too_large_opportunity(&slot.interaction_id),
             };
             let pick_count = projection.pick_count as u32;
-            let selectable_count = projection.selectable().len();
+            let selectable_count = projection.selectable_indices.len();
             (
                 InteractionOpportunity {
                     interaction_id: slot.interaction_id.clone(),
@@ -9267,7 +9359,7 @@ fn opportunity_for_slot(
                             escape: None,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: coin_flip_choices(&slot.interaction_id, &projection),
+                        candidates: die_ignore_choices(&slot.interaction_id, &projection),
                     },
                     surfaces: vec![InteractionPresentationSurface::Summary {
                         code: InteractionSummaryCode::Decision,
@@ -10523,7 +10615,8 @@ fn attachment_fans_for_slot(
         | HumanResponseModel::AmountAssignments
         | HumanResponseModel::DamageAssignments
         | HumanResponseModel::TriggerOrder
-        | HumanResponseModel::CoinFlipSequence
+        | HumanResponseModel::CoinKeepGroups
+        | HumanResponseModel::DieIgnoreSequence
         | HumanResponseModel::CategorySelection
         | HumanResponseModel::CombatRelations(_)
         | HumanResponseModel::ManaGroups(_)
@@ -11327,81 +11420,89 @@ fn materialize_trigger_order_response(
     ))
 }
 
-/// Resolve submitted choice-ids back to candidate indices, shared by the CR
-/// 705.1 keep and CR 706.6 ignore materializers.
-///
-/// Ids are matched only against `projection.selectable()`, so a die-roll
-/// submission naming a roll that is not tied for the lowest yields
-/// `UnknownChoice` rather than being silently accepted, and the per-rule tag
-/// makes a coin-flip id unusable on a die prompt.
-fn resolve_pick_indices(
+/// CR 705.1 + CR 614.1a: materialize a Krark's Thumb keep choice: exactly one coin of
+/// each set, in any submission order.
+fn materialize_coin_keep_response(
     interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
+    projection: &CoinKeepProjection,
     response: &InteractionResponse,
-) -> Result<Vec<usize>, InteractionReasonCode> {
+) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
+    let InteractionResponse::Sequence { choice_ids } = response else {
+        return Err(InteractionReasonCode::MalformedResponse);
+    };
+    if choice_ids.len() != projection.groups.len() {
+        return Err(InteractionReasonCode::ConstraintUnsatisfied);
+    }
+    // Indexed once: a batch may hold thousands of coins.
+    let coins: HashMap<InteractionChoiceId, CoinKeepCandidate> = projection
+        .candidates
+        .iter()
+        .enumerate()
+        .map(|(position, coin)| (interaction_choice_id(interaction_id, 'f', position), *coin))
+        .collect();
+    let mut kept = vec![None; projection.groups.len()];
+    for choice_id in choice_ids {
+        let coin = coins
+            .get(choice_id)
+            .ok_or(InteractionReasonCode::UnknownChoice)?;
+        if kept[coin.set].replace(coin.index).is_some() {
+            return Err(InteractionReasonCode::ConstraintUnsatisfied);
+        }
+    }
+    let keep_indices = kept
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
+    let progress = pick_progress(keep_indices.len());
+    Ok((GameAction::SelectCoinFlips { keep_indices }, progress))
+}
+
+fn pick_progress(picks: usize) -> InteractionProgress {
+    InteractionProgress {
+        selected: picks as u32,
+        minimum: picks as u32,
+        maximum: Some(picks as u32),
+        aggregate: None,
+        confirmable: true,
+    }
+}
+
+/// CR 706.6: materialize a die-roll ignore choice. `SelectDieRolls` names the rolls
+/// IGNORED, where `SelectCoinFlips` names the coins KEPT.
+///
+/// Ids are matched only against `projection.selectable_indices`, so a submission naming
+/// a roll that is not tied for the lowest yields `UnknownChoice` rather than being
+/// silently accepted.
+fn materialize_die_ignore_response(
+    interaction_id: &InteractionId,
+    projection: &DieIgnoreProjection,
+    response: &InteractionResponse,
+) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
     let InteractionResponse::Sequence { choice_ids } = response else {
         return Err(InteractionReasonCode::MalformedResponse);
     };
     if choice_ids.len() != projection.pick_count {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let selectable = projection.selectable();
-    let tag = projection.tag();
     let mut seen = HashSet::with_capacity(choice_ids.len());
-    choice_ids
+    let ignore_indices = choice_ids
         .iter()
         .map(|choice_id| {
-            let index = selectable
+            let index = projection
+                .selectable_indices
                 .iter()
                 .copied()
-                .find(|index| interaction_choice_id(interaction_id, tag, *index) == *choice_id)
+                .find(|index| interaction_choice_id(interaction_id, 'd', *index) == *choice_id)
                 .ok_or(InteractionReasonCode::UnknownChoice)?;
             if !seen.insert(index) {
                 return Err(InteractionReasonCode::ConstraintUnsatisfied);
             }
             Ok(index)
         })
-        .collect()
-}
-
-fn pick_progress(projection: &CoinFlipProjection) -> InteractionProgress {
-    InteractionProgress {
-        selected: projection.pick_count as u32,
-        minimum: projection.pick_count as u32,
-        maximum: Some(projection.pick_count as u32),
-        aggregate: None,
-        confirmable: true,
-    }
-}
-
-fn materialize_coin_flip_response(
-    interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
-    response: &InteractionResponse,
-) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
-    let keep_indices = resolve_pick_indices(interaction_id, projection, response)?;
-    Ok((
-        GameAction::SelectCoinFlips { keep_indices },
-        pick_progress(projection),
-    ))
-}
-
-/// CR 706.6: materialize a die-roll ignore choice.
-///
-/// Structurally identical to the CR 705.1 keep response, but produces a
-/// different `GameAction`: `SelectCoinFlips` names the flips KEPT while
-/// `SelectDieRolls` names the rolls IGNORED. Same presentation shape, opposite
-/// meaning — which is why the dispatch below keys on the `WaitingFor` variant
-/// rather than on the shared `HumanResponseModel`.
-fn materialize_die_roll_response(
-    interaction_id: &InteractionId,
-    projection: &CoinFlipProjection,
-    response: &InteractionResponse,
-) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
-    let ignore_indices = resolve_pick_indices(interaction_id, projection, response)?;
+        .collect::<Result<Vec<_>, _>>()?;
     Ok((
         GameAction::SelectDieRolls { ignore_indices },
-        pick_progress(projection),
+        pick_progress(projection.pick_count),
     ))
 }
 
@@ -11446,7 +11547,7 @@ fn materialize_target_sequence_response(
     {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let action = match projection.action {
+    let action = match &projection.action {
         TargetSequenceAction::ChooseTarget => match targets.as_slice() {
             [] => GameAction::ChooseTarget { target: None },
             [target] => GameAction::ChooseTarget {
@@ -11465,6 +11566,29 @@ fn materialize_target_sequence_response(
         },
         TargetSequenceAction::SelectTargets => GameAction::SelectTargets { targets },
         TargetSequenceAction::Retarget => GameAction::RetargetSpell { new_targets: picks },
+        TargetSequenceAction::ReplaceOneTarget {
+            new_target,
+            positions,
+            target_count,
+        } => {
+            // Two positions can hold the same target, so the choice id and not
+            // the target says which one changes.
+            let position = positions
+                .iter()
+                .enumerate()
+                .find(|(index, _)| {
+                    choice_ids.first() == Some(&interaction_choice_id(interaction_id, 't', *index))
+                })
+                .map(|(_, position)| *position)
+                .ok_or(InteractionReasonCode::UnknownChoice)?;
+            GameAction::RetargetSpell {
+                new_targets: crate::game::effects::change_targets::one_new_target(
+                    *target_count,
+                    position,
+                    new_target,
+                ),
+            }
+        }
     };
     Ok((
         action,
@@ -12856,18 +12980,15 @@ fn materialize_response(
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
             return materialize_trigger_order_response(interaction_id, &projection, response);
         }
-        HumanResponseModel::CoinFlipSequence => {
-            let projection = coin_flip_projection(&filtered_state.waiting_for)?
+        HumanResponseModel::CoinKeepGroups => {
+            let projection = coin_keep_projection(&filtered_state.waiting_for)?
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
-            // Dispatch on the STATE, not the model: `CoinFlipSequence` names a
-            // presentation shape shared by two rules (CR 705.1 keep / CR 706.6
-            // ignore), and each produces a DIFFERENT `GameAction`.
-            return match &filtered_state.waiting_for {
-                WaitingFor::DieKeepChoice { .. } => {
-                    materialize_die_roll_response(interaction_id, &projection, response)
-                }
-                _ => materialize_coin_flip_response(interaction_id, &projection, response),
-            };
+            return materialize_coin_keep_response(interaction_id, &projection, response);
+        }
+        HumanResponseModel::DieIgnoreSequence => {
+            let projection = die_ignore_projection(&filtered_state.waiting_for)?
+                .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            return materialize_die_ignore_response(interaction_id, &projection, response);
         }
         HumanResponseModel::TargetSequence => {
             let projection = target_sequence_projection(&filtered_state.waiting_for)?
@@ -13790,6 +13911,45 @@ mod tests {
         );
     }
 
+    /// CR 115.7b: "change a target ... to this creature" offers the announced
+    /// targets that can change, and the pick is answered by position, so two
+    /// positions with the same target stay apart. The middle one can't change.
+    #[test]
+    fn retarget_choice_named_target_projection_answers_the_picked_position() {
+        let named = TargetRef::Object(ObjectId(9));
+        let shared = TargetRef::Object(ObjectId(1));
+        let other = TargetRef::Object(ObjectId(2));
+        let pool = vec![named.clone()];
+        let waiting = WaitingFor::RetargetChoice {
+            keep_is_distinct: Vec::new(),
+            player: PlayerId(0),
+            stack_entry_index: 0,
+            stack_entry_id: None,
+            scope: crate::types::game_state::RetargetScope::ForcedTo(named.clone()),
+            current_targets: vec![shared.clone(), other, shared.clone()],
+            slots: vec![],
+            slot_pools: vec![pool.clone(), vec![], pool.clone()],
+            legal_new_targets: pool,
+        };
+        let projection = target_sequence_projection(&waiting)
+            .expect("projection must succeed")
+            .expect("RetargetChoice is a target sequence");
+        assert_eq!(projection.candidates, vec![shared.clone(), shared]);
+        assert_eq!((projection.min, projection.max), (1, 1));
+        let id = InteractionId("1".to_string());
+        for (pick, new_targets) in [
+            (0, vec![Some(named.clone()), None, None]),
+            (1, vec![None, None, Some(named)]),
+        ] {
+            let response = InteractionResponse::Sequence {
+                choice_ids: vec![interaction_choice_id(&id, 't', pick)],
+            };
+            let (action, _) = materialize_target_sequence_response(&id, &projection, &response)
+                .expect("a replaceable target");
+            assert_eq!(action, GameAction::RetargetSpell { new_targets });
+        }
+    }
+
     /// F4 — the preview is budgeted like every other outbound list on the shortcut spec, at
     /// all THREE of the levels it now has: the count-keyed element list, each element's
     /// entries, and each element's allocation.
@@ -14179,6 +14339,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -14437,6 +14600,7 @@ mod continuity_tests {
             | GameActionKind::SetMayTriggerAutoChoice
             | GameActionKind::SetReplacementAutoChoice
             | GameActionKind::SetTriggerOrderTemplate
+            | GameActionKind::SetLoopRecordingKey
             | GameActionKind::GrantDebugPermission
             | GameActionKind::RevokeDebugPermission => Expected::Preserve,
             GameActionKind::ReorderHand => Expected::SameWindow,
@@ -14630,6 +14794,11 @@ mod continuity_tests {
             GameAction::SetReplacementAutoChoice { selector: None },
             GameAction::SetTriggerOrderTemplate {
                 op: TriggerOrderTemplateOp::ClearAll,
+            },
+            GameAction::SetLoopRecordingKey {
+                key: crate::types::game_state::LoopRecordingKey::Held {
+                    scope: crate::types::phase::PhaseStopScope::AllTurns,
+                },
             },
             GameAction::GrantDebugPermission {
                 player_id: PlayerId(1),

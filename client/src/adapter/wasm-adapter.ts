@@ -224,6 +224,32 @@ function withDeadline<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
  */
 let sharedAdapter: WasmAdapter | null = null;
 
+type CardDbReadyListener = () => void;
+const sharedCardDbReadyListeners = new Set<CardDbReadyListener>();
+
+function notifySharedCardDbReady(): void {
+  if (sharedCardDbReadyListeners.size === 0) return;
+  for (const listener of [...sharedCardDbReadyListeners]) {
+    try {
+      listener();
+    } catch (err) {
+      console.warn("Shared card-DB ready listener failed:", err);
+    }
+  }
+}
+
+/**
+ * Subscribe to the shared WasmAdapter's card database transitioning to loaded.
+ * Fires whenever the active shared adapter finishes loading its card database
+ * (including after an earlier failed load or after disposal and recreation).
+ */
+export function subscribeSharedCardDbReady(listener: CardDbReadyListener): () => void {
+  sharedCardDbReadyListeners.add(listener);
+  return () => {
+    sharedCardDbReadyListeners.delete(listener);
+  };
+}
+
 /** Opaque caller-held identity for a main-thread multiplayer host lease. */
 export type HostSessionOwner = symbol;
 
@@ -507,6 +533,7 @@ export class WasmAdapter
   private ensureCardDb(): Promise<void> {
     if (this.cardDbLoaded) return Promise.resolve();
     if (this.cardDbPromise) return this.cardDbPromise;
+    let becameReady = false;
     const pending = (async () => {
       try {
         if (this.engine) {
@@ -516,7 +543,9 @@ export class WasmAdapter
           const count = await this.fallback.ensureCardDatabase();
           console.log(`Card database loaded: ${count} cards`);
         }
+        if (this.disposed) return;
         this.cardDbLoaded = true;
+        becameReady = true;
         if (this.engine && this.aiPool && !this.aiPool.isCardDbLoaded) {
           await this.ensureAiPool();
         }
@@ -531,6 +560,9 @@ export class WasmAdapter
     // short-circuits on the `cardDbLoaded` latch above and never re-enters.
     this.cardDbPromise = pending.finally(() => {
       this.cardDbPromise = null;
+      if (becameReady && !this.disposed && sharedAdapter === this) {
+        notifySharedCardDbReady();
+      }
     });
     return this.cardDbPromise;
   }
@@ -903,6 +935,16 @@ export class WasmAdapter
       }
       if (this.engine) return await this.engine.getAiActionProposal(difficulty, playerId);
       return await this.fallback!.getAiActionProposal(difficulty, playerId);
+    } catch (err) {
+      throw await classifyEngineErrorAsync(err, this.takePanic);
+    }
+  }
+
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    this.assertInitialized("getAiLoopKeyProposal");
+    try {
+      if (this.engine) return await this.engine.getAiLoopKeyProposal(seats);
+      return await this.fallback!.getAiLoopKeyProposal(seats);
     } catch (err) {
       throw await classifyEngineErrorAsync(err, this.takePanic);
     }
@@ -2025,6 +2067,7 @@ interface MainThreadFallback {
   ): Promise<ViewerTransitionSnapshot>;
   getAiActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
   getAiTacticalActionProposal(difficulty: string, playerId: number): Promise<AiActionProposal | null>;
+  getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null>;
   getAiActionProposalWithDiagnostics(
     difficulty: string,
     playerId: number,
@@ -2308,6 +2351,9 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     getAiTacticalActionProposal: (difficulty: string, playerId: number) =>
       enqueue(() => (wasm.get_ai_tactical_action_proposal(difficulty, playerId) ?? null) as AiActionProposal | null),
+
+    getAiLoopKeyProposal: (seats: readonly number[]) =>
+      enqueue(() => (wasm.get_ai_loop_key_proposal(Uint8Array.from(seats)) ?? null) as AiActionProposal | null),
 
     buildLlmDecisionRequest: (
       difficulty: string,

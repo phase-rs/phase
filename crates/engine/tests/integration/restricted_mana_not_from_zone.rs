@@ -21,8 +21,8 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::mana::{
-    ActivationManaColorConstraint, ManaCost, ManaPool, ManaRestriction, ManaType, ManaUnit,
-    PaymentContext, SpecialAction, SpellMeta, ZoneSpend, ZoneSpendPolarity,
+    ActivationManaColorConstraint, CostXSymbol, ManaCost, ManaPool, ManaRestriction, ManaType,
+    ManaUnit, PaymentContext, SpecialAction, SpellMeta, ZoneSpend, ZoneSpendPolarity,
 };
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -195,8 +195,14 @@ fn karolina_restriction_is_a_narrow_cast_prohibition() {
     ] {
         let mut pool = make_pool();
         assert!(
-            pool.spend_for(ManaType::White, &PaymentContext::SpecialAction(action))
-                .is_some(),
+            pool.spend_for(
+                ManaType::White,
+                &PaymentContext::SpecialAction {
+                    action,
+                    cost_x: CostXSymbol::Absent
+                }
+            )
+            .is_some(),
             "Karolina's prohibition must not reject {action:?}"
         );
     }

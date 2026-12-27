@@ -81,22 +81,36 @@ pub(crate) fn blightable_creatures(
     })
 }
 
-/// The live creatures that can receive a Blight payment.
+/// The live creatures that can receive a Blight payment. For a positive count
+/// each candidate copies the state, so they are found one at a time.
+fn blight_recipients(
+    state: &GameState,
+    player: PlayerId,
+    count: u32,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    blightable_creatures(state, player, count).filter(move |id| {
+        let object = &state.objects[id];
+        crate::game::effects::counters::preview_counter_addition(
+            state,
+            player,
+            crate::types::identifiers::ObjectIncarnationRef::from_object(object),
+            CounterType::Minus1Minus1,
+            count,
+            crate::types::proposed_event::CounterCause::Other,
+        )
+        .is_some_and(|preview| !preview.is_prohibited())
+    })
+}
+
+/// Every live creature that can receive a Blight payment.
 pub fn eligible_blight_creatures(state: &GameState, player: PlayerId, count: u32) -> Vec<ObjectId> {
-    blightable_creatures(state, player, count)
-        .filter(|id| {
-            let object = &state.objects[id];
-            crate::game::effects::counters::preview_counter_addition(
-                state,
-                player,
-                crate::types::identifiers::ObjectIncarnationRef::from_object(object),
-                CounterType::Minus1Minus1,
-                count,
-                crate::types::proposed_event::CounterCause::Other,
-            )
-            .is_some_and(|preview| !preview.is_prohibited())
-        })
-        .collect()
+    blight_recipients(state, player, count).collect()
+}
+
+/// CR 701.68b: whether some creature can receive a Blight payment. Stops at the
+/// first one.
+pub(crate) fn can_pay_blight(state: &GameState, player: PlayerId, count: u32) -> bool {
+    blight_recipients(state, player, count).next().is_some()
 }
 
 /// CR 101.4 + CR 608.2c + CR 701.68b: the generic gate's judge of an optional blight, asked

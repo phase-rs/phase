@@ -13,17 +13,18 @@ import { DialogHost } from "../DialogHost";
 import type { ChoicePresentation, DamageRow, ReplacementChoiceKind, WaitingFor } from "../../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../../hooks/usePlayerId";
 import { useUiStore } from "../../../stores/uiStore";
-import { useGameStore, type GameStore } from "../../../stores/gameStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ReplacementModal } from "../ReplacementModal.tsx";
 
-const dispatchMock = vi.fn<GameStore["dispatch"]>().mockResolvedValue([]);
+const dispatchMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const submit = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../game/dispatch.ts")>(),
+  dispatchAction: dispatchMock,
   dispatchInteraction: submit,
 }));
 
@@ -47,7 +48,7 @@ function prompt(kind: ReplacementChoiceKind = { type: "Order" }, available = tru
 }
 
 function seed(waitingFor: WaitingFor) {
-  act(() => useGameStore.setState({ waitingFor, dispatch: dispatchMock }));
+  act(() => useGameStore.setState({ waitingFor }));
 }
 
 beforeEach(() => {
@@ -114,7 +115,7 @@ function seedBatch(viewerInteraction: ViewerInteraction | null) {
         },
       ],
     }).build();
-  setGameStoreForTest({ gameState, viewerInteraction, dispatch: dispatchMock });
+  setGameStoreForTest({ gameState, viewerInteraction });
 }
 
 describe("simultaneous damage replacements", () => {
@@ -368,7 +369,7 @@ function payment(presentation: ChoicePresentation, submitter = 0) {
       })),
     }).build();
   gameState.derived = { choice_presentation: presentation, unique_authorized_submitter: submitter };
-  setGameStoreForTest({ gameState, dispatch: dispatchMock });
+  setGameStoreForTest({ gameState });
 }
 
 describe("entry payments", () => {
@@ -427,7 +428,7 @@ describe("entry payments", () => {
     const refresh = (id: string) => {
       const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 }).build();
       gameState.derived = { waiting_for_identity: "same-content" };
-      setGameStoreForTest({ gameState, viewerInteraction: batchOffer(id), waitingFor: prompt(), dispatch: dispatchMock });
+      setGameStoreForTest({ gameState, viewerInteraction: batchOffer(id), waitingFor: prompt() });
     };
     refresh("first");
     render(<ReplacementModal />);

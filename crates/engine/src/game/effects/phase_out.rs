@@ -319,7 +319,8 @@ fn player_role_excludes_object_sweep(
 
 /// Resolve the target object set for a `PhaseOut` effect. Explicit
 /// `ability.targets` (from the targeting phase) take precedence; mass filters
-/// (e.g., `Typed Permanent / You`) are expanded against the battlefield.
+/// (e.g., `Typed Permanent / You`) are expanded against the battlefield. A
+/// declined optional target slot yields no objects.
 pub(super) fn collect_object_targets(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -470,6 +471,20 @@ pub(super) fn collect_object_targets(
         return Vec::new();
     }
 
+    // CR 115.6 + CR 601.2c: "up to one target creature phases out" (Talon Gates of
+    // Madara) lets its controller choose zero targets, and then it affects nothing.
+    // Only a node that announced its own object slot is declined here: a mass
+    // population ("All permanents you control phase out", Teferi's Protection)
+    // announces none and still expands below.
+    if ability.targeting_is_optional()
+        && crate::game::ability_utils::node_has_stack_target_declaration_matching(
+            ability,
+            &|role| role == target,
+        )
+    {
+        return Vec::new();
+    }
+
     // CR 400.7: a self-reference cannot phase out a later same-ID incarnation.
     // Explicit targets retain precedence; other filters retain their mass lookup.
     if matches!(target, TargetFilter::SelfRef) && !ability.self_ref_is_current(state) {
@@ -547,7 +562,7 @@ mod tests {
     use crate::game::combat::AttackTarget;
     use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::zones::create_object;
-    use crate::types::ability::{ControllerRef, TypedFilter};
+    use crate::types::ability::{ControllerRef, MultiTargetSpec, QuantityExpr, TypedFilter};
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
@@ -616,6 +631,64 @@ mod tests {
             vec![chosen],
             "standalone explicit-target precedence is unchanged"
         );
+    }
+
+    /// CR 115.6 + CR 601.2c: "up to one target creature phases out" (Talon Gates
+    /// of Madara) with no target chosen collects nothing, under either encoding
+    /// that `targeting_is_optional` reads. The `optional_targeting` leg is
+    /// synthetic: no phase-out card is known to lower to it, and Talon Gates of
+    /// Madara is the nearest printed card.
+    #[test]
+    fn declined_optional_target_collects_nothing() {
+        let mut state = GameState::new_two_player(42);
+        let source = add_creature(&mut state, PlayerId(0), "Source");
+        let mine = add_creature(&mut state, PlayerId(0), "Mine");
+        let theirs = add_creature(&mut state, PlayerId(1), "Theirs");
+        let phase_out = |target: &TargetFilter, targets| {
+            ResolvedAbility::new(
+                Effect::PhaseOut {
+                    target: target.clone(),
+                },
+                targets,
+                source,
+                PlayerId(0),
+            )
+        };
+
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        for targets in [vec![], vec![TargetRef::Object(theirs)]] {
+            let expected: Vec<ObjectId> = targets
+                .iter()
+                .filter_map(|target| match target {
+                    TargetRef::Object(id) => Some(*id),
+                    TargetRef::Player(_) => None,
+                })
+                .collect();
+            let mut up_to_one = phase_out(&creature, targets.clone());
+            up_to_one.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
+            let mut optional = phase_out(&creature, targets);
+            optional.optional_targeting = true;
+            for ability in [up_to_one, optional] {
+                assert_eq!(
+                    collect_object_targets(&state, &ability, &creature),
+                    expected
+                );
+            }
+        }
+
+        // Positive control: "All permanents you control phase out" (Teferi's
+        // Protection) announces no target and still collects that population.
+        let already_out = add_creature(&mut state, PlayerId(0), "Already out");
+        phase_out_object(
+            &mut state,
+            already_out,
+            PhaseOutCause::Directly,
+            &mut Vec::new(),
+        );
+        let yours = TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
+        let mut collected = collect_object_targets(&state, &phase_out(&yours, vec![]), &yours);
+        collected.sort();
+        assert_eq!(collected, vec![source, mine]);
     }
 
     // Synthetic consumer contract: no printed Oracle producer is known for

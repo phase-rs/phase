@@ -76,7 +76,7 @@ function successfulSendFor(adapter: EngineAdapter, generation: number, claim: nu
 }
 
 /** Whether the engine takes a preference action from this client right now. */
-function preferencesCanBeSent(): boolean {
+export function preferencesCanBeSent(): boolean {
   const game = useGameStore.getState();
   const { adapter, gameState, gameMode, pendingUndoId } = game;
   if (!adapter || !gameState || isEngineRecovering(game)) return false;

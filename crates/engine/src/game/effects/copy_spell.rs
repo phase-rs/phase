@@ -131,9 +131,23 @@ fn prepare_from_source(
     // CR 608.2h: once the copy source has departed the stack, its object is the
     // departed record's — never a live object that merely reuses the same
     // storage id (a later recast).
+    // CR 707.10 + CR 707.2: a live spell another effect made a copy is copied with
+    // those values. A departed one had them materialized when it was recorded.
+    let live_as_copy: Option<GameObject> = top_entry
+        .departed_object
+        .is_none()
+        .then(|| state.objects.get(&top_entry.entry.id))
+        .flatten()
+        .filter(|object| object.layer1_copy_effect.is_some())
+        .map(|object| {
+            let mut object = object.clone();
+            materialize_spell_copy_values(state, &mut object);
+            object
+        });
     let source_object: Option<&GameObject> = top_entry
         .departed_object
         .as_deref()
+        .or(live_as_copy.as_ref())
         .or_else(|| state.objects.get(&top_entry.entry.id));
 
     if stack_entry_cant_be_copied(state, &top_entry.entry, source_object) {
@@ -145,6 +159,11 @@ fn prepare_from_source(
     // copy this spell"): the targeted player. CR 702.144a (Demonstrate): the
     // `copier` override routes the copy to a player relative to the controller.
     let copy_controller = resolve_copy_controller(state, ability);
+    // CR 800.4b + CR 800.4d: nothing is put onto the stack under the control of
+    // a player who has left the game, and the copy they would own isn't created.
+    if !crate::game::players::is_alive(state, copy_controller) {
+        return Ok(None);
+    }
 
     let (additional_modifications, starting_loyalty_from_casualty_sacrifice) = match &ability.effect
     {
@@ -401,6 +420,30 @@ fn prepare_from_source(
             .get(&top_entry.entry.id)
             .cloned(),
     }))
+}
+
+/// CR 707.2 + CR 707.3 + CR 707.10: make a detached spell object's base the
+/// copiable values it has as a copy (Kallist Rhoka's spell after the swap). A copy
+/// of that spell, and its last-known record, must not fall back to the printed
+/// card: neither is named by the effect that made the original a copy. A spell
+/// that is no copy is left alone.
+pub(crate) fn materialize_spell_copy_values(state: &GameState, spell: &mut GameObject) {
+    // CR 708.2: a face-down spell's characteristics come from its face-down
+    // state, which the spell-copy path reads itself.
+    if spell.face_down || spell.layer1_copy_effect.is_none() {
+        return;
+    }
+    let Some(values) = crate::game::layers::compute_current_copiable_values(state, spell.id) else {
+        return;
+    };
+    let display = spell.display_identity();
+    spell.install_display_identity_as_base(&display);
+    // CR 707.2: the printed card's other face isn't part of what was copied.
+    spell.back_face = None;
+    spell.modal_back_face = false;
+    spell.transformed = false;
+    crate::game::printed_cards::install_copiable_values_as_base(spell, &values);
+    spell.layer1_copy_effect = None;
 }
 
 pub(super) fn may_retarget(ability: &ResolvedAbility) -> bool {
@@ -1233,10 +1276,10 @@ fn set_copied_kind_controller(kind: &mut StackEntryKind, controller: PlayerId) {
             ..
         }
         | StackEntryKind::ActivatedAbility { ability, .. } => {
-            set_resolved_controller_recursive(ability, controller);
+            ability.set_ability_controller_recursive(controller);
         }
         StackEntryKind::TriggeredAbility { ability, .. } => {
-            set_resolved_controller_recursive(ability, controller);
+            ability.set_ability_controller_recursive(controller);
         }
         StackEntryKind::Spell { ability: None, .. }
         | StackEntryKind::KeywordAction { .. }
@@ -1245,18 +1288,10 @@ fn set_copied_kind_controller(kind: &mut StackEntryKind, controller: PlayerId) {
     }
 }
 
-fn set_resolved_controller_recursive(ability: &mut ResolvedAbility, controller: PlayerId) {
-    ability.context.resolving_controller = None;
-    ability.controller = controller;
-    for (_, child) in ability.child_links_mut() {
-        set_resolved_controller_recursive(child, controller);
-    }
-}
-
 /// CR 707.10b: A copy is a new object; rewrite `source_id` on every link of
 /// the resolved ability chain (the top-level effect plus its `sub_ability` /
 /// `else_ability` descendants) so a `SelfRef` anywhere in the chain resolves
-/// to the copy. Mirrors `set_resolved_controller_recursive`. Without this, the
+/// to the copy. Mirrors `ResolvedAbility::set_ability_controller_recursive`. Without this, the
 /// Chain cycle's nested optional `CopySpell` would keep the original spell's
 /// `source_id` and a second-generation copy could not find its source.
 pub(crate) fn set_resolved_source_recursive(ability: &mut ResolvedAbility, source_id: ObjectId) {

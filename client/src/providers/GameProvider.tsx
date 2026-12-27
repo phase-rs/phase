@@ -56,6 +56,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { useLoopRecordingKey } from "../hooks/useLoopRecordingKey";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
@@ -116,6 +117,7 @@ import {
   useGameStore,
   type LocalGameSetup,
 } from "../stores/gameStore";
+import { presentTerminalResult } from "../stores/terminalResult";
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
@@ -947,6 +949,8 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
+  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
   // cause the game setup effect to re-run.
@@ -977,7 +981,7 @@ export function GameProvider({
     // cleanup have to share an effect. This is a deliberate re-division of the
     // name/avatar authority `setupDraftMatchAvatars` holds for 1v1 pod matches,
     // not the repair of an oversight: the modes above take their names from a
-    // LOBBY (hence `preservePlayerNames`), and a 1v1 pod match has neither a
+    // LOBBY or the server (hence `preservePlayerNames`), and a 1v1 pod match has neither a
     // lobby nor more than two seats. An N-seat Commander game has no lobby names
     // either — it has commanders, which is exactly what `setupCommanderAvatars`
     // already derives an N-player identity map from.
@@ -1076,6 +1080,9 @@ export function GameProvider({
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
+    // Names are not kept per game. A waiting room gets its own only with
+    // GameStarted, and must not show the last game's until then.
+    if (isOnline) useMultiplayerStore.setState({ playerNames: new Map(), opponentDisplayName: null });
     const hasSession = loadWsSession() !== null;
     const isReconnect = isOnline && !joinCode && hasSession;
 
@@ -2541,10 +2548,7 @@ export function GameProvider({
               if (nativeSessionLive) onWsEventRef.current?.(event);
             }
             if (event.type === "terminalDelivery") {
-              useGameStore.setState({
-                waitingFor: { type: "GameOver", data: { winner: event.delivery.display.winner } },
-                ...(event.delivery.finalView ? { gameState: event.delivery.finalView } : {}),
-              });
+              presentTerminalResult(event.delivery.display.winner, event.delivery.finalView);
               controller?.dispose();
               controller = null;
               if (nativeSessionLive) onWsEventRef.current?.(event);

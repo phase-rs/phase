@@ -465,9 +465,14 @@ describe("AttachmentFan mode 2 — the permanent's own legal actions", () => {
     expect(isSelectable("Swiftfoot Boots")).toBe(true);
   });
 
-  it.each(["stale", "applied"] as const)(
-    "reports a %s same-session snapshot through the real dispatcher and preserves the fan contract",
-    async (status) => {
+  it.each([
+    ["stale", undefined],
+    ["stale", "advanced"],
+    ["applied", undefined],
+    ["applied", "advanced"],
+  ] as const)(
+    "reports a %s same-session snapshot (delivery %s) through the real dispatcher and preserves the fan contract",
+    async (status, delivery) => {
       useGameStore.getState().reset();
       vi.mocked(dispatchInteraction).mockImplementation(actualDispatch.dispatchInteraction);
       const oldSnapshot: EngineSnapshot = {
@@ -478,6 +483,7 @@ describe("AttachmentFan mode 2 — the permanent's own legal actions", () => {
         seq: nextSnapshotSeq(),
       };
       const result: SubmitResult = {
+        ...(delivery ? { delivery } : {}),
         events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1 } }],
         log_entries: [{
           seq: 99,
@@ -542,7 +548,8 @@ describe("AttachmentFan mode 2 — the permanent's own legal actions", () => {
       expect(useGameStore.getState().gameSessionGeneration).toBe(generation);
       expect(useGameStore.getState().events).toEqual(result.events);
       expect(useGameStore.getState().eventHistory).toEqual(result.events);
-      expect(useGameStore.getState().logHistory).toEqual([{ ...result.log_entries![0], seq: 0 }]);
+      expect(useGameStore.getState().logHistory.filter((entry) => entry.category !== "Debug"))
+        .toEqual([{ ...result.log_entries![0], seq: 0 }]);
 
       if (status === "stale") {
         expect(useUiStore.getState().attachmentFanHostId).toBe(HOST_ID);

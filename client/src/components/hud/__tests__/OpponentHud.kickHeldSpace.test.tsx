@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -19,16 +19,14 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // The Kick control is a span with its own keydown handler, nested in an
 // opponent's tab: a Space held on the tab and Tabbed onto it must not reach it.
 describe("OpponentHud Kick under a held Space", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
     useMultiplayerStore.setState({ activePlayerId: 0, isSpectator: false });
     useUiStore.setState({ focusedOpponent: 1 });
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1, 2).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1, 2).priority(0).build());
   });
 
   afterEach(() => {
@@ -55,7 +53,6 @@ describe("OpponentHud Kick under a held Space", () => {
 
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("leaves the confirmation closed until a fresh Space", async () => {
@@ -77,6 +74,5 @@ describe("OpponentHud Kick under a held Space", () => {
     await act(() => new Promise<number>(requestAnimationFrame));
     expect(screen.getByRole("alertdialog")).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 });

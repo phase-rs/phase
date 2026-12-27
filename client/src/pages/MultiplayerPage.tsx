@@ -41,6 +41,7 @@ import { evaluateDeckCompatibility } from "../services/deckCompatibility";
 import type { ParsedDeck } from "../services/deckParser";
 import { captureLaunchDeck, submitParsedDeck, type LaunchDeckSnapshot } from "../services/deckSubmission";
 import { launchAiGame } from "../services/aiGameLaunch";
+import { loopDetectionModeToQuery } from "../game/loopDetectionMode";
 import { bracketToEngineTier } from "../types/bracketEstimate";
 import type { ActionableBotLink, BotLink, HostSeed, LiveCheck, MultiplayerView } from "./multiplayerPageState";
 import {
@@ -723,10 +724,12 @@ function MultiplayerPageContent({
           clearWsSession();
           const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
+          const loopMode = loopDetectionModeToQuery(action.settings.loopDetection);
+          const loopParam = loopMode ? `&loop=${loopMode}` : "";
           launchAiGame(navigate, {
             formatConfig: action.settings.formatConfig,
             resume: { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined },
-            query: `difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
+            query: `difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}${loopParam}`,
             launchDeck,
           });
           return true;

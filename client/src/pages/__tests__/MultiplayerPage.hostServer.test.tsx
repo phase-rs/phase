@@ -1067,6 +1067,20 @@ describe("MultiplayerPage host server", () => {
       expect(startP2PHostingSession).not.toHaveBeenCalled();
     });
 
+    it("carries the host's loop detection mode into the all-AI game URL", async () => {
+      harness.deckText = "Deck\n2 Island (AAA) 001";
+      renderPage("/multiplayer?view=host-setup");
+      await submitHostSetup(URL_B, {
+        loopDetection: { type: "Tournament" },
+        aiSeats: [{ seatIndex: 1, difficulty: "Hard", deckName: "Chosen", deckId: "saved:Chosen" }],
+      });
+      const url = harness.navigate.mock.calls
+        .map(([to]) => to)
+        .find((to): to is string => typeof to === "string" && to.includes("mode=ai"));
+      expect(url).toBeDefined();
+      expect(new URLSearchParams(url!.split("?")[1]).get("loop")).toBe("tournament");
+    });
+
     it.each(["server", "p2p", "offline"] as const)("carries the real prepared owner and AI choices through %s hosting", async (route) => {
       harness.deckText = "Deck\n2 Island (AAA) 001";
       usePreferencesStore.setState({ defaultSleeve: { pattern: "Panel", color: "#171e2a" } });

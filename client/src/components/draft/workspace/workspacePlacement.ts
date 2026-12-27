@@ -74,11 +74,18 @@ function policyZone(placement: DraftCardPlacement | undefined): DraftWorkspaceZo
   return placement.zone === "deck" ? "deck" : "pool";
 }
 
-/** Project the workspace's virtual additions and the view's authority for the engine. */
+/** Project the workspace's Deck, its virtual additions and the view's authority for the engine. */
 export function workspacePolicyRequest(
   state: DraftWorkspaceState,
   view: WorkspacePolicyView,
 ): DraftWorkspacePolicyRequest {
+  const deckPoolCards = view.pool
+    .filter((card) => state.placements[card.instance_id]?.zone === "deck");
+  const deckBasicLands = [...new Set(
+    deckPoolCards
+      .filter((card) => card.land_kind === "basic")
+      .map((card) => card.name),
+  )];
   return {
     addable_cards: view.addable_cards,
     grantable_commander_fillers: view.grantable_commander_fillers ?? [],
@@ -87,6 +94,8 @@ export function workspacePolicyRequest(
       name: basic.name,
       zone: policyZone(state.placements[basic.instanceId]),
     })),
+    drafted_deck: deckPoolCards.map((card) => card.name),
+    ...(deckBasicLands.length > 0 ? { deck_basic_lands: deckBasicLands } : {}),
   };
 }
 
@@ -1125,6 +1134,27 @@ export function moveWorkspaceInstance(
   });
 }
 
+/** Where the Pool sits on screen, seen from the Deck. */
+export type PoolSide = "left" | "right" | "above" | "below";
+
+/**
+ * The Ctrl+Shift+Arrow keys that send a copy into each zone: the arrow pointing
+ * at that zone on screen. A Pool to the right also follows the Deck in reading
+ * order, so Down and Up move there and back as they do for stacked boards.
+ */
+const CROSS_ZONE_KEYS: Record<PoolSide, Record<DraftZone, readonly string[]>> = {
+  left: { sideboard: ["ArrowLeft"], deck: ["ArrowRight"] },
+  right: { sideboard: ["ArrowRight", "ArrowDown"], deck: ["ArrowLeft", "ArrowUp"] },
+  above: { sideboard: ["ArrowUp"], deck: ["ArrowDown"] },
+  below: { sideboard: ["ArrowDown"], deck: ["ArrowUp"] },
+};
+
+/** The zone a Ctrl+Shift+Arrow key moves a copy in `from` to, or null for none. */
+export function crossZoneDestination(poolSide: PoolSide, from: DraftZone, key: string): DraftZone | null {
+  const destination: DraftZone = from === "deck" ? "sideboard" : "deck";
+  return CROSS_ZONE_KEYS[poolSide][destination].includes(key) ? destination : null;
+}
+
 export function activateWorkspaceInstance(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
@@ -1275,6 +1305,8 @@ export function buildCardPoolBoardModel(
           setCode: card.set_code,
           collectorNumber: card.collector_number,
         };
+        // The Pool shows the copy that was opened, on its tile and in its preview.
+        const opened = zone === "sideboard" && card?.printing ? { printing: card.printing } : {};
         return [{
           key: instanceId,
           instanceId,
@@ -1283,11 +1315,11 @@ export function buildCardPoolBoardModel(
           image: {
             cardName: name,
             sourcePrinting,
-            ...(zone === "sideboard" && card?.printing ? { printing: card.printing } : {}),
+            ...opened,
             alt: name,
             draggable: false,
           },
-          preview: { name, sourcePrinting },
+          preview: { name, sourcePrinting, ...opened },
           isVirtualBasic: card === undefined,
           placement,
           order: placement.order,

@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
   PASS_PRIORITY,
@@ -25,13 +25,11 @@ vi.mock("../../../game/dispatch.ts", () => ({ dispatchAction: dispatchActionMock
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real takeback prompt under Priority, where Space would pass priority.
 describe("TakebackRequestDialog global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -54,7 +52,7 @@ describe("TakebackRequestDialog global activation boundary", () => {
   // FocusScope moves focus into the dialog on the next animation frame; every
   // row lets that frame pass so the initial focus cannot land after the row's own.
   async function mountTakeback(isOwnRequest: boolean, isOpen = true) {
-    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build(), storeDispatch);
+    setShortcutGameState(gameStateFactory.withPlayers(0, 1).priority(0).build());
     const handlers = { onApprove: vi.fn(), onDecline: vi.fn(), onCancel: vi.fn() };
     const { rerender } = renderWithShortcuts(takeback(isOpen, isOwnRequest, handlers));
     await act(() => new Promise<number>(requestAnimationFrame));
@@ -113,7 +111,6 @@ describe("TakebackRequestDialog global activation boundary", () => {
     expect(handlers[handler]).toHaveBeenCalledTimes(1);
     expect(handlers.onApprove).not.toHaveBeenCalled();
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it("returns focus to the control that held it before the prompt opened", async () => {
@@ -146,7 +143,6 @@ describe("TakebackRequestDialog global activation boundary", () => {
 
     expect(handlers[handler]).toHaveBeenCalledTimes(1);
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   // The hook is live: a key that does not start inside the dialog still
@@ -172,7 +168,6 @@ describe("TakebackRequestDialog global activation boundary", () => {
     await pressActivationKeysAfterBackdropClick(user, screen.getByRole("dialog"));
 
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(handlers.onDecline).toHaveBeenCalledTimes(1);
     expect(handlers.onApprove).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Close Opp requests a takeback" })).toHaveFocus();

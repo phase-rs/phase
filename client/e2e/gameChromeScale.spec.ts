@@ -1692,7 +1692,7 @@ test("compact default bands: hiding keywords leaves the opponent's only Darkstee
   // First prove the engine published the real keyword; an empty projection
   // would make the reviewed head pass for the wrong reason.
   await expect(land.locator("[data-keyword-badge]")).toHaveCount(1);
-  await expect(land.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Indestructible/);
+  await expect(land.locator("[data-keyword-badge] [role='img']").first()).toHaveAttribute("aria-label", /^Indestructible/);
   const mountedLand = await land.elementHandle();
   if (!mountedLand) throw new Error("No mounted Darksteel Citadel");
   try {
@@ -1784,7 +1784,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   const drawerHost = drawer.locator(`[data-permanent-card="${hostId}"]`);
   const aura = drawerHost.locator('[data-permanent-card="160"]');
   await expect(aura).toBeVisible();
-  await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+  await expect(aura.locator("[data-keyword-badge] [role='img']").first()).toHaveAttribute("aria-label", /^Enchant/);
   await page.waitForTimeout(1200); // Settle layout before measuring either surface.
   const bandHeight = (await rows.boundingBox())!.height;
   expect(bandHeight).toBeGreaterThan(20);
@@ -1831,7 +1831,7 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   };
   await setCollapse("Always off");
   await expect(summary).toHaveCount(0);
-  await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge]')).toHaveAttribute("title", /^Enchant/);
+  await expect(host.locator('[data-permanent-card="160"] [data-keyword-badge] [role="img"]').first()).toHaveAttribute("aria-label", /^Enchant/);
   await page.waitForTimeout(1200);
   await rows.evaluate((element) => { element.scrollTop = 0; });
   await expect.poll(() => host.evaluate((element) => {
@@ -1858,6 +1858,50 @@ async function expectCollapsedSummary(page: Page, zone: "lands" | "support") {
   await expect(drawer).toBeVisible();
   await expect(drawer.locator(`[data-permanent-card="${hostId}"] [data-permanent-card="160"]`)).toBeVisible();
 }
+
+test.describe("fitted row on a coarse pointer", () => {
+  test.use({ hasTouch: true });
+
+  test("Wild Growth's keyword target undoes the row's full zoom", async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 600 });
+    await loadBoard(page, {
+      seats: 2, scene: "tap-animation", display: "full_card", tapRotation: "classic", auraCount: 1,
+      bands: { top: { pct: 30, pxCap: 1000 }, bottom: { pct: 30, pxCap: 1000 } },
+    });
+    const aura = page.getByTestId("player-area-1").locator('[data-permanent-card="160"]');
+    const marker = aura.locator("[data-keyword-badge]");
+    await expect(marker.locator("[role=img]")).toHaveAttribute("aria-label", /^Enchant/);
+    await expect.poll(() => marker.evaluate((element) => {
+      const row = element.closest("[data-opponent-paint-row]");
+      return row ? Number(getComputedStyle(row).zoom) : 1;
+    })).toBeLessThan(0.8);
+    // Insets draw the target clipped to the card face, not with a minimum width.
+    // Compare the drawn area with a 44px square clipped to the same face.
+    const touchSize = 44;
+    const { width, height, expectedWidth, expectedHeight, rowZoom } = await marker.evaluate((element, size) => {
+      const row = element.closest("[data-opponent-paint-row]");
+      const face = element.closest(".permanent-card-face");
+      if (!row || !face) throw new Error("No fitted row or permanent face");
+      const markerRect = element.getBoundingClientRect();
+      const faceRect = face.getBoundingClientRect();
+      const centerX = markerRect.left + markerRect.width / 2;
+      const centerY = markerRect.top + markerRect.height / 2;
+      const halfSize = size / 2;
+      const slop = getComputedStyle(element, "::before");
+      return {
+        width: parseFloat(slop.width) * element.currentCSSZoom,
+        height: parseFloat(slop.height) * element.currentCSSZoom,
+        expectedWidth: Math.min(faceRect.right, centerX + halfSize) - Math.max(faceRect.left, centerX - halfSize),
+        expectedHeight: Math.min(faceRect.bottom, centerY + halfSize) - Math.max(faceRect.top, centerY - halfSize),
+        rowZoom: Number(getComputedStyle(row).zoom),
+      };
+    }, touchSize);
+    // The face must leave enough room to distinguish full compensation from row-scaled slop.
+    expect(expectedWidth).toBeGreaterThan(touchSize * rowZoom + 4);
+    expect(Math.abs(width - expectedWidth)).toBeLessThan(0.5);
+    expect(Math.abs(height - expectedHeight)).toBeLessThan(0.5);
+  });
+});
 
 for (const display of ["art_crop", "full_card"] as const) {
   for (const { tapRotation, auraCount } of (["mtga", "classic"] as const).flatMap((tapRotation) =>
@@ -1907,14 +1951,14 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect(aura).toBeVisible();
           await expect(aura).not.toHaveAttribute("data-tap-angle");
           await expect(aura.locator("[data-keyword-badge]")).toHaveCount(1);
-          await expect(aura.locator("[data-keyword-badge]")).toHaveAttribute("title", /^Enchant/);
+          await expect(aura.locator("[data-keyword-badge] [role='img']")).toHaveAttribute("aria-label", /^Enchant/);
           const hostBox = (await land.boundingBox())!;
           const auraBox = (await aura.boundingBox())!;
           // permanentKeywordStrip clamps the width-based size, not just its cap.
-          // Undo only the row fit; the screen scale already enlarges the cap.
-          const expectedBadgeSize = Math.max(display === "art_crop" ? 11 : 13, Math.min(
+          // Undo only the row fit; deco-scale already enlarges the cap.
+          const expectedBadgeSize = Math.max(11, Math.min(
             auraBox.width / paintedScale * (display === "art_crop" ? 0.22 : 0.2),
-            (display === "art_crop" ? 22 : 26) * decoScale,
+            (display === "art_crop" ? 22 : 24) * decoScale,
           ));
           expect(await aura.locator("[data-keyword-badge]").evaluate((element) => element.getBoundingClientRect().width) / paintedScale)
             .toBeCloseTo(expectedBadgeSize, 0);
@@ -3459,30 +3503,25 @@ async function targetGeometry(target: Locator) {
   });
 }
 
+/** The tip of an arrow's head lies on the visible part of its target. A tip under the stack panel counts
+ *  only when the panel holds the whole target card, so that nothing of the card is in view beside it. */
 async function expectArrowAtVisibleTarget(arrow: Locator, target: Locator) {
-  await expect(arrow).toBeVisible();
-  await expect.poll(async () => {
-    const expected = await targetGeometry(target);
-    const endpoint = await arrow.evaluate((element) => {
-      if (!(element instanceof SVGPathElement)) throw new Error("Not an SVG arrow");
-      const point = element.getPointAtLength(element.getTotalLength());
-      return { x: point.x, y: point.y };
-    });
-    return Math.hypot(endpoint.x - expected.x, endpoint.y - expected.y);
-  }).toBeLessThan(0.75);
-}
-
-/** The tip of an attack arrow's head lies on the visible part of its target. */
-async function expectAttackArrowAtVisibleTarget(arrow: Locator, target: Locator) {
   await expect(arrow).toBeVisible();
   const targetId = await target.getAttribute("data-permanent-card");
   await expect.poll(async () => {
     const g = await targetGeometry(target);
-    const { x, y, left, right } = await arrow.evaluate((element, id) => {
+    const { x, y, left, right, painted, covered } = await arrow.evaluate((element, id) => {
       const head = element.querySelector<SVGPathElement>("[data-arrow-head]")!.getScreenCTM()!;
       const box = document.querySelector(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
-      return { x: head.e, y: head.f, left: box.left, right: box.right };
+      const panel = document.querySelector("[data-stack-panel]")?.getBoundingClientRect();
+      return {
+        x: head.e, y: head.f, left: box.left, right: box.right,
+        painted: Number(element.getAttribute("opacity")) > 0,
+        covered: panel !== undefined && head.e > panel.left && head.e < panel.right && head.f > panel.top && head.f < panel.bottom
+          && !(box.left >= panel.left && box.right <= panel.right && box.top >= panel.top && box.bottom <= panel.bottom),
+      };
     }, targetId);
+    if (!painted || covered) return Infinity;
     const top = Math.min(Math.max(g.top, g.bandTop), g.bandBottom);
     const bottom = Math.max(Math.min(g.bottom, g.bandBottom), g.bandTop);
     return Math.hypot(Math.max(left - x, 0, x - right), Math.max(top - y, 0, y - bottom));
@@ -3511,7 +3550,7 @@ test("compact opponent: Invasion's stack arc tracks the visible Needle or the bo
   const area = page.getByTestId("player-area-1");
   const rows = area.locator('[data-debug-label="Middle Row"]').locator("../..");
   const target = area.locator('[data-permanent-card="121"]');
-  const arrow = page.locator('path[marker-end*="stack-arrow-"]');
+  const arrow = page.locator('[data-arrow-key="400-0"]');
   await expect(page.locator('[data-stack-entry="400"]')).toContainText("Invasion of Kamigawa");
   await expect(arrow).toHaveCount(1); // Real WASM-derived chosen target reached the renderer.
   await expect.poll(() => rows.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
@@ -3551,16 +3590,16 @@ test("compact opponent: Bears attacking their controller's Siege track the visib
     const g = await targetGeometry(target);
     return g.bandTop - g.bottom;
   }).toBeGreaterThan(1);
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
 
   await partiallyClipTarget(rows, 131, "top");
   const partial = await targetGeometry(target);
   expect(partial.visibleHeight).toBeGreaterThan(0);
   expect(partial.visibleHeight).toBeLessThan(partial.height);
   expect(Math.abs(partial.rawY - partial.y)).toBeGreaterThan(2);
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
   await rows.evaluate((element) => { element.scrollTop = 0; });
-  await expectAttackArrowAtVisibleTarget(arrows.last(), target);
+  await expectArrowAtVisibleTarget(arrows.last(), target);
 });
 
 async function supportIsPainted(target: Locator) {

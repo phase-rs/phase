@@ -100,6 +100,7 @@
 // calls `ability_rw_profile` / `trigger_condition_rw_profile` / `profiles_conflict`
 // on the legacy same-event and departure-batch ordering paths (CR 603.3b).
 
+use crate::game::effects::choose_counter_kind::referent_can_be_player;
 #[cfg(test)]
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::FilterProp;
@@ -2083,6 +2084,7 @@ fn legacy_trigger_condition(x: &TriggerCondition) -> bool {
         | TriggerCondition::SpellCastWithVariantThisTurn { .. }
         | TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -2443,11 +2445,13 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
+        | QuantityRef::CrewHistoryCount { relation: _ }
         | QuantityRef::ColorsInCommandersColorIdentity
         | QuantityRef::CommanderCastFromCommandZoneCount
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::Speed { .. }
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::ZoneCardCount { .. }
         | QuantityRef::EnteredThisTurn { .. }
@@ -4680,7 +4684,9 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::IsChosenColor {
-            chosen_by: crate::types::ability::ChosenColorBy::Source,
+            chosen_by:
+                crate::types::ability::ChosenColorBy::Source
+                | crate::types::ability::ChosenColorBy::SourceLinked,
         }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
@@ -4785,8 +4791,8 @@ fn read_object_scope(scope: &ObjectScope, kind: StateKind) -> RwProfile {
 /// a sibling reorders — so it too contributes NO observable read (crucially it
 /// must NOT set `reads_src`, which would flip an otherwise source-INDEPENDENT
 /// ability off the sound T1 fast path and re-expose an unrelated board-read×write
-/// as a false prompt — Plane-Merge Elf's PumpAll, Sensation Gorger's HandSize
-/// discard). Every OTHER operand (a live board object) keeps the fail-closed
+/// as a false prompt — Sensation Gorger's HandSize discard). Every OTHER
+/// operand (a live board object) keeps the fail-closed
 /// board `ObjectPt` characteristic read.
 fn share_quality_operand_read(f: &TargetFilter) -> RwProfile {
     match f {
@@ -5485,6 +5491,11 @@ fn rw_effect(
                 board_value_aggregate_read(target, StateKind::ObjectCounters)
             };
             p.merge(rw_target_filter(target));
+            // CR 122.1: "that permanent or player" may be a player, whose counters
+            // are player state.
+            if referent_can_be_player(target) {
+                p.merge(reads_player_of(StateKind::PlayerLife));
+            }
             p.bind_per_member();
             (p, None)
         }
@@ -5500,8 +5511,16 @@ fn rw_effect(
             let (mut p, sc) = obj(StateKind::ObjectCounters, target);
             p.bind_per_member();
             p.merge(rw_quantity_expr(count));
+            // CR 122.1: a player referent gets the counter as player state.
+            let player_referent = referent_can_be_player(target);
+            if player_referent {
+                p.merge(ext_write(StateKind::PlayerLife));
+            }
             if let Some(condition) = target_condition {
                 p.merge(reads_board_of(StateKind::ObjectCounters));
+                if player_referent {
+                    p.merge(reads_player_of(StateKind::PlayerLife));
+                }
                 p.merge(rw_quantity_expr(&condition.rhs));
             }
             (p, sc)
@@ -6559,6 +6578,17 @@ fn rw_effect(
             if recipient.filter().is_some() {
                 p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
             }
+            // CR 707.2: in a swap (Kallist Rhoka) both objects are read as donors
+            // and both are written, the copied one above and the source here.
+            if matches!(recipient, crate::types::ability::CopyRecipient::Exchange) {
+                place_object_write(&mut p, StateKind::ObjectPt, WriteScope::SelfSource);
+                place_object_write(&mut p, StateKind::SetMembership, WriteScope::SelfSource);
+                p.merge(board_value_aggregate_read(target, StateKind::ObjectPt));
+                p.merge(board_value_aggregate_read(
+                    &TargetFilter::SelfRef,
+                    StateKind::ObjectPt,
+                ));
+            }
             (p, sc)
         }
         Effect::Animate {
@@ -7582,7 +7612,9 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         | QuantityRef::AdditionalCostPaymentCount
         | QuantityRef::AdditionalCostPaymentCountFor { .. }
         | QuantityRef::ConvokedCreatureCount
-        | QuantityRef::DieResultCount { filter: _ }
+        | QuantityRef::CrewHistoryCount { relation: _ }
+        | QuantityRef::DieResultCount { filter: _, tally: _ }
+        | QuantityRef::CoinFlipCount { filter: _ }
         | QuantityRef::VoteCount { .. }
         | QuantityRef::InstructionResultAmount { producer: _ } => {
             let mut p = RwProfile::empty();
@@ -8032,8 +8064,8 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         TriggerCondition::HadCounters { .. } => reads_frozen_of(StateKind::ObjectCounters),
         TriggerCondition::HasCounters { .. } => reads_src_of(StateKind::ObjectCounters),
         TriggerCondition::CounterAddedThisTurn => reads_board_of(StateKind::ObjectCounters),
-        // CR 603.3b: Mirrors `CounterAddedThisTurn` — reads the
-        // `counter_added_this_turn` board ledger. This is the fail-open CR 603.3b
+        // CR 603.3b: Mirrors `CounterAddedThisTurn` — reads counter placements
+        // (the per-object placement tally). This is the fail-open CR 603.3b
         // fix: it must declare a board read here, NOT land in the terminal
         // `RwProfile::empty()` group with the tapped sibling (which reads a
         // count-map that is classified as no-read).
@@ -8064,6 +8096,7 @@ fn rw_trigger_condition(x: &TriggerCondition) -> RwProfile {
         }
         TriggerCondition::SourceEnteredThisTurn
         | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat
         | TriggerCondition::SourceIsHarnessed
         | TriggerCondition::SourceIsTransformed
         | TriggerCondition::SourceIsFaceUp
@@ -11913,13 +11946,13 @@ mod tests {
     #[test]
     fn adamant_rider_generic_shape_is_more_conservative_than_legacy() {
         use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
-        use crate::types::mana::ManaColor;
+        use crate::types::mana::{ManaColor, ManaType};
 
         let generic = AbilityCondition::QuantityCheck {
             lhs: qref(QuantityRef::ManaSpentToCast {
                 scope: CastManaObjectScope::SelfObject,
                 metric: CastManaSpentMetric::OfColor {
-                    color: ManaColor::Red,
+                    color: ManaType::Red,
                 },
             }),
             comparator: Comparator::GE,
@@ -12195,5 +12228,35 @@ mod cycling_quantity_rw_tests {
         for profile in profiles(fixed(0)) {
             assert_eq!(profile, RwProfile::empty());
         }
+    }
+}
+
+#[cfg(test)]
+mod chosen_counter_rw_tests {
+    use super::*;
+
+    /// CR 122.1 + CR 603.3b: Animation Module's referent is a permanent or a
+    /// player, so its ability reads and writes the counters of both.
+    #[test]
+    fn animation_module_profiles_permanent_and_player_counters() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Whenever one or more +1/+1 counters are put on a permanent you control, you may pay {1}. If you do, create a 1/1 colorless Servo artifact creature token.\n{3}, {T}: Choose a counter on target permanent or player. Give that permanent or player another counter of that kind.",
+            "Animation Module",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        let [ability] = parsed.abilities.as_slice() else {
+            panic!("one activated ability: {:?}", parsed.abilities);
+        };
+        let profile = ability_rw_profile(&crate::game::ability_utils::build_resolved_from_def(
+            ability,
+            crate::types::identifiers::ObjectId(1),
+            crate::types::player::PlayerId(0),
+        ));
+        assert!(profile.reads_player.player_life);
+        assert!(profile.writes_external.player_life);
+        assert!(profile.reads_board.object_counters);
+        assert!(profile.writes_external.object_counters);
     }
 }

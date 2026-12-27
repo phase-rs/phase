@@ -59,8 +59,7 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
 }
 
 /**
- * The player's cards in a row: faces, piles (their count badges hang outside the face),
- * collapsed-zone tiles and the commander dock.
+ * The player's cards in a row: faces, piles, collapsed-zone tiles and the commander dock.
  */
 const CARD_SURFACES = "[data-permanent-card], [data-board-surface], [data-zone-summary], " +
   "[data-command-dock] [data-object-id], [data-command-dock] button";

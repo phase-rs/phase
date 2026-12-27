@@ -19,7 +19,7 @@ import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 
 // ---- Mocks -----------------------------------------------------------------
 
-const dispatchMock = vi.fn();
+const dispatchMock = vi.hoisted(() => vi.fn());
 let gameMode: gameStore.GameMode | null = "ai";
 const strictDiscard = vi.fn((...args: unknown[]) => clearGameMock(...args));
 const clearGameMock = vi.fn().mockResolvedValue(undefined);
@@ -32,6 +32,11 @@ let adapterForTest: unknown = { supportsMatchConcede: true, sendMatchConcede: se
 vi.mock("../../services/gamePersistence", async (original) => ({
   ...await original<typeof import("../../services/gamePersistence")>(),
   clearGameStrict: (...args: unknown[]) => strictDiscard(...args),
+}));
+
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../game/dispatch")>()),
+  dispatchAction: dispatchMock,
 }));
 
 vi.mock("../../game/sessionCleanup", () => ({
@@ -47,7 +52,6 @@ vi.mock("../../stores/gameStore", async () => ({
   ...(await vi.importActual<typeof import("../../stores/gameStore")>("../../stores/gameStore")),
   useGameStore: {
     getState: () => ({
-      dispatch: dispatchMock,
       gameMode,
       adapter: adapterForTest,
     }),
@@ -89,7 +93,7 @@ beforeEach(() => {
   adapterForTest = { supportsMatchConcede: true, sendMatchConcede: sendMatchConcedeMock };
   navigateMock.mockReset();
 
-  dispatchMock.mockResolvedValue([]);
+  dispatchMock.mockResolvedValue(undefined);
   recordMatchResultMock.mockResolvedValue(undefined);
 });
 

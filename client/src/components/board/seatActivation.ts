@@ -1,6 +1,7 @@
 import type { ObjectIncarnationRef } from "../../adapter/types.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { permanentOf } from "./permanentOf.ts";
 
 export const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
 export const PRESS_TARGET = `${COPIED_SURFACES}, a, button, input, select, textarea, [tabindex], [role="button"]`;
@@ -388,7 +389,7 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
  * store subscription or transition comparison is needed. The press carries
  * only when all of these hold:
  * - the pointer still owns a live press that no receipt has carried yet;
- * - the pressed control's innermost `[data-permanent-card]` is `target` (same
+ * - the pressed control's permanent (`permanentOf`) is `target` (same
  *   id and incarnation), so a hover's touch arriving after a press on another
  *   card cannot carry that press;
  * - the press stored a numeric board revision at pointerdown (a missing
@@ -404,7 +405,7 @@ export function onConsumedEnd(listener: (event: MouseEvent) => void, signal: Abo
 export function carryOwnTouch(pointerId: number, target: ObjectIncarnationRef): void {
   const live = active.get(pointerId)?.live;
   if (!live || live.ownTouchCarried) return;
-  const card = live.origin.control.closest<HTMLElement>("[data-permanent-card]");
+  const card = permanentOf(live.origin.control);
   if (!card
     || card.dataset.permanentCard !== String(target.object_id)
     || card.dataset.objectIncarnation !== String(target.incarnation)) return;

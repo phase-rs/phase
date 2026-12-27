@@ -936,6 +936,84 @@ fn every_routed_single_target_effect_acts_on_its_declared_target() {
     }
 }
 
+const TALON_GATES_OF_MADARA: &str = "When this land enters, up to one target creature phases out.\n{T}: Add {C}.\n{1}, {T}: Add one mana of any color.\n{4}: Put this card from your hand onto the battlefield.";
+
+/// CR 115.6: "up to one target creature phases out" with no target chosen acts
+/// on nothing; with one chosen, it acts only on that creature.
+#[test]
+fn talon_gates_phase_out_acts_on_nothing_when_its_target_is_declined() {
+    for declined in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mine = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let theirs = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let gates = scenario
+            .add_land_to_hand(P0, "Talon Gates of Madara")
+            .from_oracle_text(TALON_GATES_OF_MADARA)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&gates].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: gates,
+                card_id,
+            })
+            .expect("play Talon Gates of Madara");
+        let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "the enters trigger asks for its target, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(target_slots.len(), 1);
+        for id in [mine, theirs] {
+            assert!(
+                target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(id)),
+                "hostile fixture: a creature a population read would also name"
+            );
+        }
+        let chosen = (!declined).then_some(TargetRef::Object(theirs));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: chosen.clone(),
+            })
+            .expect("answer the target prompt");
+
+        let phased_out = |runner: &GameRunner| -> Vec<TargetRef> {
+            [mine, theirs]
+                .into_iter()
+                .filter(|id| runner.state().objects[id].is_phased_out())
+                .map(TargetRef::Object)
+                .collect()
+        };
+        let top = runner.state().stack.back().expect("the enters trigger");
+        assert!(
+            top.source_id == gates && matches!(top.kind, StackEntryKind::TriggeredAbility { .. }),
+            "reach guard: the entry is the enters trigger"
+        );
+        assert!(
+            phased_out(&runner).is_empty(),
+            "reach guard: the trigger is still pending"
+        );
+        let nodes = reach(runner.state(), top.id);
+        assert_eq!(nodes.len(), 1, "reach guard: a single node");
+        assert!(matches!(nodes[0].0, Effect::PhaseOut { .. }));
+        let expected = Vec::from_iter(chosen);
+        assert_eq!(nodes[0].2, expected, "declined: {declined}");
+
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            phased_out(&runner),
+            expected,
+            "engine agreement, declined: {declined}"
+        );
+    }
+}
+
 #[test]
 fn brain_freeze_mills_the_player_it_declares() {
     let mill: Effect = serde_json::from_str(
@@ -3924,8 +4002,12 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
             Vec::new(),
             source,
         );
-        // Every creature the filter matches, not a target to choose.
-        phase_out.optional_targeting = true;
+        // CR 115.10a: every creature the filter matches, not a target to choose.
+        // `Resolution` is how another phase-out that announces no target,
+        // "Enchanted creature phases out" (Vanishing), is timed. Synthetic: no
+        // printed phase-out selects by power. The nearest card is The City on the
+        // Edge of Forever, "All artifacts and creatures phase out".
+        phase_out.target_choice_timing = TargetChoiceTiming::Resolution;
         let mut root = node(first, Vec::new(), source);
         root.sub_ability = Some(Box::new(phase_out));
         state.stack.push_back(StackEntry {

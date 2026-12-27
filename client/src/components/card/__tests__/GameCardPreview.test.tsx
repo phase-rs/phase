@@ -101,9 +101,14 @@ describe("GameCardPreview", () => {
     expect(screen.getAllByAltText("Pithing Needle").length).toBeGreaterThan(0);
   });
 
-  it("docks a preview opened from a modal even when cursor-follow is preferred", async () => {
+  // Only the board shares the screen with the docked log; a dialog covers it.
+  it.each([
+    { from: "a modal even when cursor-follow is preferred", placement: "side", mode: "follow", log: "0px" },
+    { from: "the board in side mode", placement: "cursor", mode: "side", log: "var(--game-log-width, 0px)" },
+  ] as const)("docks a preview opened from $from", async ({ placement, mode, log }) => {
     inspect(battlefieldObject());
-    useUiStore.setState({ previewPlacement: "side" });
+    useUiStore.setState({ previewPlacement: placement });
+    usePreferencesStore.setState({ cardPreviewMode: mode });
 
     const { container } = render(<GameCardPreview />);
 
@@ -113,7 +118,7 @@ describe("GameCardPreview", () => {
     });
 
     expect(container.querySelector<HTMLElement>("[data-card-preview]")?.style.right).toBe(
-      "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
+      `calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(${log}, var(--right-drawer-width, 0px)))`,
     );
   });
 

@@ -6,11 +6,10 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameState, buildPendingCast } from "../../../test/factories/gameStateFactory.ts";
 import { ModeChoiceModal } from "../ModeChoiceModal.tsx";
 
-const dispatchMock = vi.fn();
-const cancelDispatchMock = vi.hoisted(() => vi.fn());
+const dispatchMock = vi.hoisted(() => vi.fn());
 
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
-  useGameDispatch: () => cancelDispatchMock,
+  useGameDispatch: () => dispatchMock,
 }));
 
 function singleChoiceModal(): ModalChoice {
@@ -33,7 +32,6 @@ function setWaitingFor(waitingFor: WaitingFor) {
   useGameStore.setState({
     gameState,
     waitingFor,
-    dispatch: dispatchMock,
   });
 }
 
@@ -41,8 +39,6 @@ describe("ModeChoiceModal", () => {
   beforeEach(() => {
     dispatchMock.mockReset();
     dispatchMock.mockResolvedValue(undefined);
-    cancelDispatchMock.mockReset();
-    cancelDispatchMock.mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -67,8 +63,7 @@ describe("ModeChoiceModal", () => {
     expect(screen.getByText("You gain 2 life.")).toBeInTheDocument();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
-    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   it("hides the Cancel affordance for a triggered modal ability (CR 603.3c)", () => {
@@ -103,8 +98,7 @@ describe("ModeChoiceModal", () => {
 
     const cancel = screen.getByRole("button", { name: "Cancel" });
     fireEvent.click(cancel);
-    expect(cancelDispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
-    expect(dispatchMock).not.toHaveBeenCalledWith({ type: "CancelCast" });
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "CancelCast" });
   });
 
   it("keeps the dialog mounted through its exit animation when the prompt closes", async () => {

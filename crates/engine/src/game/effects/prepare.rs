@@ -405,7 +405,8 @@ pub(crate) fn is_retained_linked_prepared_copy(state: &GameState, object: &GameO
         .is_some_and(is_prepared_permanent_in_play)
 }
 
-fn linked_prepared_copy_id(state: &GameState, source_id: ObjectId) -> Option<ObjectId> {
+/// CR 722.3c: The linked prepare-spell copy of `source_id`, waiting in exile.
+pub fn linked_prepared_copy_id(state: &GameState, source_id: ObjectId) -> Option<ObjectId> {
     state.objects.values().find_map(|object| {
         (linked_prepared_copy_source(object) == Some(source_id)).then_some(object.id)
     })
@@ -1450,6 +1451,7 @@ mod tests {
         obj.flipped = true;
         obj.face_down = true;
         obj.face_down_cause = Some(FaceDownCause::Morph);
+        obj.face_down_marks_public = Some(true);
         obj.phase_status = PhaseStatus::PhasedOut {
             cause: PhaseOutCause::Directly,
         };
@@ -1519,6 +1521,7 @@ mod tests {
         assert!(!obj.flipped);
         assert!(!obj.face_down);
         assert_eq!(obj.face_down_cause, None);
+        assert_eq!(obj.face_down_marks_public, None);
         assert_eq!(obj.phase_status, PhaseStatus::PhasedIn);
         assert!(obj.chosen_attributes.is_empty());
         assert_eq!(obj.entered_battlefield_turn, None);

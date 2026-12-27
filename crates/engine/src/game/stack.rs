@@ -116,6 +116,10 @@ pub(super) fn finish_resolving_stack_entry(
     // CR 706.4 + CR 608.2c: the die results end with the resolution that rolled
     // them, including one that paused for a replacement or copy choice.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2c: so does the chosen card name.
+    state.named_card_name_this_resolution = None;
+    // CR 705.2 + CR 608.2c: so do the coin-flip results.
+    state.coin_flips_this_resolution.clear();
     // CR 701.20a + CR 608.2n: a reveal-caused triggered ability keeps its card
     // revealed until it leaves the stack, which a resolving ability does only
     // as the final part of its resolution — after any pause for a choice, not
@@ -215,10 +219,32 @@ pub(super) fn abandon_active_resolution_carrier(
                 .take_active_change_zone_frame()
                 .expect("the checked ChangeZone owner is the active frame");
         }
+        // CR 614.12a + CR 800.4a: so are the copy batch whose token asked for the
+        // choice, that token's projection, which has not entered, and the entry
+        // waiting to resume. A resume left behind would hold every cleanup step.
+        if state.active_copy_token().is_some() {
+            let _ = state.take_active_copy_token();
+            state.liminal_entries.clear();
+            state.pending_liminal_entry_resume = None;
+        }
     }
-    let _ = state
-        .clear_active_ability_continuation()
-        .expect("resolution abandonment cannot clear a buried ability continuation");
+    // CR 800.4a: so does the copy-token instruction whose token asked the abandoned
+    // as-enters question (CR 614.12a).
+    if state.active_copy_token().is_some() {
+        let _ = state
+            .take_active_copy_token()
+            .expect("the checked CopyToken owner is the active frame");
+    }
+    if state.active_coin_flip_frame().is_none() {
+        let _ = state
+            .clear_active_ability_continuation()
+            .expect("resolution abandonment cannot clear a buried ability continuation");
+    }
+    // CR 608.2c: a coin-flip run parked beneath the abandoned branch, and the
+    // instructions after that run, are the same resolution.
+    while let Ok(Some(_)) = state.take_active_coin_flip_frame() {
+        let _ = state.clear_active_ability_continuation();
+    }
     let owed_spell = spell_awaiting_final_part(state).is_some().then(|| {
         (
             state.resolving_stack_entry.take(),
@@ -922,9 +948,11 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
         return;
     }
     let incarnation = obj.incarnation;
+    let mut object = Box::new(obj.clone());
+    super::effects::copy_spell::materialize_spell_copy_values(state, &mut object);
     let record = DepartedStackSpell {
         entry: entry.clone(),
-        object: Box::new(obj.clone()),
+        object,
     };
     state
         .departed_stack_spells
@@ -1302,6 +1330,7 @@ pub(super) fn restore_alternative_spell_face_before_zone_delivery(
         object_id,
         Vec::new(),
         super::zones::ExitLkiScope::Latest,
+        None,
     );
     restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }
@@ -1751,6 +1780,22 @@ pub(crate) fn stack_display_controller(state: &GameState, entry: &StackEntry) ->
         .get(&entry.id)
         .filter(|obj| obj.zone == Zone::Stack)
         .map_or(entry.controller, |obj| obj.controller)
+}
+
+/// CR 707.10 + CR 707.12: whether a stack entry is a spell that no card
+/// represents — a copied spell (CR 707.10) or a cast copy of a card (CR 707.12).
+/// Asked of spells only; an ability of a token is no copy.
+///
+/// The single authority for the identity: [`group_key`] keeps two entries apart
+/// on it and `derived_views::stack_entry_detail` publishes it as `is_copy`, so a
+/// cast copy never coalesces with the card whose name, targets and payment it
+/// shares.
+pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
+    matches!(entry.kind, StackEntryKind::Spell { .. })
+        && state
+            .objects
+            .get(&entry.id)
+            .is_some_and(|object| !object.is_represented_by_a_card())
 }
 
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
@@ -2906,6 +2951,11 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
     // CR 706.4 + CR 608.2c: the individual die results a roll instruction
     // published are this resolution's; no other stack object may read them.
     state.die_results_this_resolution.clear();
+    // CR 201.4 + CR 608.2b: this object's target recheck must not read a name
+    // chosen outside its own resolution.
+    state.named_card_name_this_resolution = None;
+    // CR 705.2 + CR 608.2c: likewise the coin-flip results.
+    state.coin_flips_this_resolution.clear();
 
     // CR 405.5: When all players pass in succession, the top object on the stack resolves.
     let Some(PoppedStackEntry {
@@ -4226,39 +4276,17 @@ fn finish_stack_resolution(
 
             // CR 702.185a: Warp — when a permanent cast via Warp resolves to the battlefield,
             // create a delayed trigger to exile it at end step with WarpExile permission.
-            // Only triggers on the initial Warp cast (CastingVariant::Warp), NOT on re-casts
-            // from exile (which use CastingVariant::Normal and stay permanently).
+            // Recasting through WarpExile does not pay the warp cost or schedule this trigger.
             if casting_variant == CastingVariant::Warp {
-                let has_warp = state.objects.get(&entry.id).is_some_and(|obj| {
-                    obj.keywords
-                        .iter()
-                        .any(|k| matches!(k, crate::types::keywords::Keyword::Warp(_)))
-                });
-                if has_warp {
-                    // CR 702.185a + CR 603.7d. Chooser: who controls the end-step exile
-                    // trigger for the PERMANENT this spell became.
-                    // KNOWN LIMITATION (CR 603.7d): a permanent rider. CR 400.7a carries a
-                    // spell-level control change onto the permanent, but the permanent's
-                    // controller can then change again independently, and the trigger
-                    // keeps this latched value either way — the same pre-existing defect
-                    // as dash/blitz below, on the permanent's control lineage rather than
-                    // the spell's.
-                    create_warp_delayed_trigger(state, entry.id, entry.controller, events);
-                }
-                // CR 702.185a + CR 400.7: stamp the per-object warp marker after
-                // `reset_for_battlefield_entry` cleared it, mirroring the Evoke /
-                // Impending / Suspend stamps below. Read by the target-scoped
-                // "if that creature was cast for its warp cost" rider (Full Bore)
-                // via `AbilityCondition::CastVariantPaid { subject: Target }`. The
-                // marker rides this incarnation only — a zone change makes a new
-                // object (CR 400.7) and re-casts from exile use
-                // `CastingVariant::Normal`, so the warp tag never persists past
-                // the cast turn's end-step exile.
-                stamp_cast_variant_paid(
-                    state,
-                    entry.id,
-                    crate::types::ability::CastVariantPaid::Warp,
-                );
+                // CR 702.185a + CR 603.7d. Chooser: who controls the end-step exile
+                // trigger for the PERMANENT this spell became.
+                // KNOWN LIMITATION (CR 603.7d): a permanent rider. CR 400.7a carries a
+                // spell-level control change onto the permanent, but the permanent's
+                // controller can then change again independently, and the trigger
+                // keeps this latched value either way — the same pre-existing defect
+                // as dash/blitz below, on the permanent's control lineage rather than
+                // the spell's.
+                apply_warp_cast_epilogue(state, entry.id, entry.controller, events);
             }
 
             // CR 702.190b: Sneak-cast permanent enters tapped (already seeded on
@@ -7572,6 +7600,9 @@ struct StackGroupKey {
     target_currency: Vec<bool>,
     paid: Option<StackPaidSnapshot>,
     is_pending: bool,
+    /// CR 707.10 + CR 707.12: a copy spell never coalesces with the card it
+    /// copies, even when every other display fact is identical.
+    is_copy: bool,
     provenance: Option<crate::types::game_state::SyntheticTriggerProvenance>,
     /// CR 701.20a: the public names of the cards this entry keeps revealed.
     revealed: Vec<String>,
@@ -7635,6 +7666,7 @@ fn group_key(
         target_currency,
         paid,
         is_pending: effective_ability.is_pending,
+        is_copy: is_spell_copy(state, entry),
         provenance,
         revealed: revealed.get(&entry.id).cloned().unwrap_or_default(),
     }
@@ -7664,10 +7696,47 @@ pub(crate) fn is_permanent_spell(state: &GameState, object_id: ObjectId) -> bool
     })
 }
 
+/// CR 702.185a: "If this spell's warp cost was paid, exile the permanent this
+/// spell becomes at the beginning of the next end step." The one epilogue for a
+/// permanent spell recorded as cast for its warp cost, shared by `resolve_top`
+/// (Execute path) and `engine_replacement` (NeedsChoice path). The paid cost
+/// decides (CR 400.7d), not the permanent's keywords: warp granted to cards in
+/// hand (Tannuk, Steadfast Second) isn't on the permanent.
+pub(crate) fn apply_warp_cast_epilogue(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: crate::types::player::PlayerId,
+    events: &mut Vec<GameEvent>,
+) {
+    // CR 702.185a: create one delayed exile for this Warp cast. The cast marker
+    // suppresses a repeat installation for the same incarnation.
+    let already_applied = state.objects.get(&object_id).is_none_or(|obj| {
+        matches!(
+            obj.cast_variant_paid,
+            Some((crate::types::ability::CastVariantPaid::Warp, _))
+        )
+    });
+    if already_applied {
+        return;
+    }
+    create_warp_delayed_trigger(state, object_id, controller, events);
+    // CR 702.185a + CR 400.7: stamp the per-object warp marker after
+    // `reset_for_battlefield_entry` cleared it, mirroring the Evoke /
+    // Impending / Suspend stamps. Read by the target-scoped
+    // "if that creature was cast for its warp cost" rider (Full Bore)
+    // via `AbilityCondition::CastVariantPaid { subject: Target }`. The
+    // marker is cleared whenever the object enters the battlefield, so a
+    // permanent recast from exile does not carry it (CR 400.7).
+    stamp_cast_variant_paid(
+        state,
+        object_id,
+        crate::types::ability::CastVariantPaid::Warp,
+    );
+}
+
 /// CR 702.185a: Create the Warp delayed trigger that exiles the permanent at end step
-/// and grants WarpExile casting permission. Shared between resolve_top (Execute path)
-/// and engine_replacement (NeedsChoice path).
-pub(crate) fn create_warp_delayed_trigger(
+/// and grants WarpExile casting permission.
+fn create_warp_delayed_trigger(
     state: &mut GameState,
     object_id: ObjectId,
     controller: crate::types::player::PlayerId,
@@ -11249,12 +11318,14 @@ mod tests {
         };
         for (idx, trigger_event) in [
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
                 damage_source: Default::default(),
             },
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: 1,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -12737,6 +12808,7 @@ mod tests {
 
         fn life_event(player_id: PlayerId, amount: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id,
                 amount,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -13454,6 +13526,7 @@ mod tests {
 
         fn reported_life_changed(amount: i32, total: i32) -> GameEvent {
             GameEvent::LifeChanged {
+                position: crate::types::events::LifeChangePosition::Later,
                 player_id: PlayerId(0),
                 amount,
                 new_total: crate::types::events::LifeTotalReading(Some(
@@ -13523,6 +13596,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -13582,6 +13658,9 @@ mod tests {
             use triggers::TriggerCollectionRequester::{Delayed, Ordinary};
 
             let mut state = setup();
+            // CR 603.2c: all three gains must be Later to test equal occurrences.
+            crate::game::effects::life::apply_life_gain(&mut state, PlayerId(0), 1, &mut vec![])
+                .unwrap();
             let source = add_self_counter_source(&mut state, "Soul Warden");
             for _ in 0..3 {
                 push_fixed_controller_gain_life_trigger(
@@ -13810,6 +13889,7 @@ mod tests {
                 count: 1,
                 actor: PlayerId(0),
                 instruction_lead: None,
+                zone: None,
                 battlefield_incarnation: Default::default(),
             };
             let loyalty = counter_added(CounterType::Loyalty);

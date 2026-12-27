@@ -393,7 +393,7 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
 /// `Typed` filter. Recurse through the boolean combinators so a compound filter
 /// ("all other creatures and all other artifacts" → `And`/`Or`) still trips the
 /// exclusion when any branch is "other".
-fn filter_excludes_other(filter: &TargetFilter) -> bool {
+pub(crate) fn filter_excludes_other(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(tf) => tf
             .properties

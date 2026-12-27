@@ -616,7 +616,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&suspended).unwrap();
             obj.base_keywords.push(Keyword::Suspend {
-                count: 3,
+                count: crate::types::keywords::SuspendCount::Fixed(3),
                 cost: ManaCost::zero(),
             });
             obj.counters_mut(Reader::Outside)
