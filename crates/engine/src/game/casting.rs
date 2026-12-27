@@ -29984,26 +29984,38 @@ pub(super) fn life_counts_under_minimum<'a>(
         super::layers::flush_layers(&mut scratch);
         match life_after_auto_tap(&scratch, player, spell_id, total, &HashSet::new()) {
             // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
-            // Karplusan Forest has an ability without damage: it stays in unless that fails.
+            // Those that damage most are left out first, and those with a harmless ability as
+            // well (Karplusan Forest) last.
             Some(..0) if by_life > 0 => {
                 use super::mana_sources::ManaSourcePenalty as Penalty;
                 let sources =
                     super::mana_sources::activatable_mana_source_selections(&scratch, player);
-                let with_abilities = |that_hurt: bool| -> HashSet<ObjectId> {
-                    let abilities = sources.iter().filter(|source| {
-                        that_hurt
-                            == matches!(
-                                source.penalty,
-                                Penalty::DealsDamageOnResolution { .. }
-                                    | Penalty::PaysLifeOnActivation { .. }
-                            )
-                    });
-                    abilities.map(|source| source.source.object_id).collect()
+                let harm = |source: &ManaSourceSelection| match source.penalty {
+                    Penalty::DealsDamageOnResolution { fixed_amount }
+                    | Penalty::PaysLifeOnActivation { fixed_amount } => Some(fixed_amount),
+                    Penalty::None | Penalty::HasIrreversibleContinuation | Penalty::Sacrifices => {
+                        None
+                    }
                 };
-                let (damaging, harmless) = (with_abilities(true), with_abilities(false));
-                let only_damaging = damaging.difference(&harmless).copied().collect();
-                [only_damaging, damaging].iter().any(|excluded| {
-                    life_after_auto_tap(&scratch, player, spell_id, total, excluded)
+                let harmless: HashSet<ObjectId> = sources
+                    .iter()
+                    .filter(|source| harm(source).is_none())
+                    .map(|source| source.source.object_id)
+                    .collect();
+                let mut harmful: Vec<_> = sources
+                    .iter()
+                    .filter_map(|source| {
+                        let id = source.source.object_id;
+                        harm(source)
+                            .map(|life| (harmless.contains(&id), std::cmp::Reverse(life), id))
+                    })
+                    .collect();
+                harmful.sort_unstable();
+                harmful.dedup();
+                let mut left_out = HashSet::new();
+                harmful.into_iter().any(|(.., id)| {
+                    left_out.insert(id);
+                    life_after_auto_tap(&scratch, player, spell_id, total, &left_out)
                         .is_some_and(|life| life >= 0)
                 })
             }

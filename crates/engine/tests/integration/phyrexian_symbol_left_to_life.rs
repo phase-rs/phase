@@ -119,14 +119,20 @@ impl Board {
         self.runner.act(answer).expect("the answer is legal");
     }
 
-    /// Taps an untapped land with this name for mana.
+    /// Taps an untapped land with this name for mana, for {B} if it makes that.
     fn tap_for_mana(&mut self, name: &str) {
         let state = self.runner.state();
         let (.., grouped) = legal_actions_full(state);
-        let tap = grouped.into_values().flatten().find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection, .. }
-                if state.objects[&selection.source.object_id].name == name)
+        let taps = grouped.into_values().flatten().filter_map(|action| {
+            let GameAction::TapLandForMana { selection, .. } = &action else {
+                return None;
+            };
+            let name_fits = state.objects[&selection.source.object_id].name == name;
+            name_fits.then_some((selection.mana_type != ManaType::Black, action))
         });
+        let tap = taps
+            .min_by_key(|(not_black, _)| *not_black)
+            .map(|(_, tap)| tap);
         let tap = tap.expect("the land can be tapped");
         self.runner.act(tap).expect("the tap is legal");
     }
@@ -963,26 +969,73 @@ fn life_instead_of_black_mana_counts_for_trinisphere() {
 }
 
 #[test]
-fn a_harmless_ability_of_a_damaging_land_pays_beside_trinisphere() {
-    // At 5 life, life for both symbols leaves 1. Karplusan Forest makes {C} without damage, so
-    // it and the two Wastes pay {3}. Ancient Tomb would take the announced life.
-    let sources = [
-        "Trinisphere",
-        "Ancient Tomb",
-        "Wastes",
-        "Wastes",
-        "Karplusan Forest",
-    ];
-    let mut dismember = board("Dismember", &sources, 5);
-    dismember.cast_to_prompt(&[LifeOnly, LifeOnly]);
-    dismember.answer(GameAction::SubmitPhyrexianChoices {
-        choices: vec![PayLife, PayLife],
-    });
-    for land in ["Wastes", "Wastes", "Karplusan Forest"] {
-        dismember.tap_for_mana(land);
+fn a_blue_symbol_under_krrik_is_announced_beside_trinisphere() {
+    let probe = |lands: &[&'static str]| {
+        let sources = [&["Trinisphere", "K'rrik, Son of Yawgmoth"], lands].concat();
+        board("Gitaxian Probe", &sources, 20)
+    };
+    assert!(probe(&["Wastes", "Wastes"]).offer().is_none());
+    let mut three = probe(&["Wastes", "Wastes", "Wastes"]);
+    let paid = cast_beside_trinisphere(&mut three, &[LifeOnly], &[PayLife]);
+    assert_eq!(paid, (3, 2));
+}
+
+#[test]
+fn damage_beside_trinisphere_leaves_the_announced_life() {
+    // After the announced life, each player has 1 to 3 life left. Auto-tap would take Ancient
+    // Tomb (2 damage) too often: the listed lands pay the three mana, and 1 life is left.
+    let tomb = "Ancient Tomb";
+    let confluence = "Mana Confluence";
+    for (spell, life, by_life, lands, tapped) in [
+        // Karplusan Forest makes {C} without damage.
+        (
+            "Dismember",
+            5,
+            2,
+            &[tomb, "Wastes", "Wastes", "Karplusan Forest"][..],
+            &["Wastes", "Wastes", "Karplusan Forest"][..],
+        ),
+        // One Tomb is needed, two are too many.
+        (
+            "Gut Shot",
+            5,
+            1,
+            &[tomb, tomb, tomb, "Forest"],
+            &[tomb, "Forest"],
+        ),
+        // Mana Confluence (1 life) is needed for {B}, the Tomb isn't.
+        (
+            "Dismember",
+            4,
+            1,
+            &[confluence, tomb, "Mountain", "Mountain"],
+            &[confluence, "Mountain", "Mountain"],
+        ),
+    ] {
+        let sources = [&["Trinisphere"], lands].concat();
+        let mut board = board(spell, &sources, life);
+        let symbols = if spell == "Dismember" { 2 } else { 1 };
+        let mut choices = vec![PayMana; symbols];
+        choices[..by_life].fill(PayLife);
+        let options: Vec<_> = choices
+            .iter()
+            .map(|choice| match choice {
+                PayLife => LifeOnly,
+                PayMana => ManaOnly,
+            })
+            .collect();
+        board.cast_to_prompt(&options);
+        board.answer(GameAction::SubmitPhyrexianChoices { choices });
+        for land in tapped {
+            board.tap_for_mana(land);
+        }
+        board.answer(GameAction::PassPriority);
+        assert_eq!(
+            (board.mana_spent(), board.runner.life(P0)),
+            (3, 1),
+            "{spell}"
+        );
     }
-    dismember.answer(GameAction::PassPriority);
-    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 1));
 }
 
 #[test]
