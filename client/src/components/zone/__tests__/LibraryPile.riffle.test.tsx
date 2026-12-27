@@ -156,7 +156,7 @@ it("keeps its launch length across pace changes, overlap and a pile rebuild, and
   expect(riffle()).toBeNull();
 });
 
-it.each(["instant preference", "media query"])("clears a running riffle when motion turns off via %s", (source) => {
+it.each(["instant preference", "media query", "effects pace"])("clears a running riffle when motion turns off via %s", (source) => {
   const query = Object.assign(new EventTarget(), { media: "(prefers-reduced-motion: reduce)", matches: false });
   const matchMedia = window.matchMedia.bind(window);
   vi.spyOn(window, "matchMedia").mockImplementation((media) =>
@@ -167,6 +167,8 @@ it.each(["instant preference", "media query"])("clears a running riffle when mot
   const setMotion = (enabled: boolean) => act(() => {
     if (source === "instant preference") {
       usePreferencesStore.setState({ animationSpeedMultiplier: enabled ? 1 : 0 });
+    } else if (source === "effects pace") {
+      usePreferencesStore.getState().setPacingMultiplier("effects", enabled ? 1 : 0);
     } else {
       query.matches = !enabled;
       query.dispatchEvent(new Event("change"));

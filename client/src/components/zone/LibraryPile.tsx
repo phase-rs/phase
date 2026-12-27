@@ -85,15 +85,15 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   );
 }
 
-function RiffleBacks({ seat, id, age, duration, sleeve, backClass, facing }: {
-  seat: number; id: number; age: number; duration: number;
+function RiffleBacks({ seat, id, startedAt, age, duration, sleeve, backClass, facing }: {
+  seat: number; id: number; startedAt: number; age: number; duration: number;
   sleeve: BackPresentation | undefined; backClass: string; facing: number;
 }) {
   // Keep the delay stable across updates to this mount; a new mount resumes by age.
   const [delay] = useState(() => -age);
   return (
     <div
-      data-library-riffle inert aria-hidden="true"
+      data-library-riffle data-riffle-started-at={startedAt} inert aria-hidden="true"
       className="pointer-events-none absolute inset-0 z-[5]"
       style={{ "--riffle-length": `${duration}ms`, animationDelay: `${delay}ms` } as CSSProperties}
       onAnimationEnd={(event) => {
@@ -274,7 +274,7 @@ export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: Li
         )}
       </button>
       {riffle && riffleAge < riffle.duration && !faceUp && count >= 2 && (
-        <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
+        <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} startedAt={riffle.startedAt} age={riffleAge}
           duration={riffle.duration} sleeve={sleeve} backClass={backClass}
           facing={playerId === perspectiveId ? 1 : -1} />
       )}

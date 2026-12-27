@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import type { GameObject } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
@@ -40,6 +40,7 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
       .onTurn(2).priority(0).build(),
     next_timestamp: 23,
   };
+  await page.clock.install();
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({
@@ -48,7 +49,7 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   await page.route("**/scryfall-*.json", (route) => route.fulfill({ json: {} }));
   await page.addInitScript(() => {
     localStorage.setItem("phase-preferences", JSON.stringify({ version: 43, state: {
-      language: "en", nativeEngineEnabled: false, cardAnimationStyle: "classic", animationSpeedMultiplier: 2,
+      language: "en", nativeEngineEnabled: false, cardAnimationStyle: "classic", animationSpeedMultiplier: 0.1,
       pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
       priorityPassingMode: "FullControl", dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true,
       multiplayerSplitLayoutNudgeDismissed: true, dismissedReportCardNudge: true, masterVolume: 0,
@@ -68,12 +69,23 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   await search.getByRole("button").filter({ has: page.getByRole("img", { name: "Forest", exact: true }) }).click();
   // Hold from the first CSS frame, before the report can mount the riffle.
   const pause = await page.addStyleTag({ content: "[data-library-riffle] { animation-play-state: paused !important; }" });
-  await search.getByRole("button", { name: "Confirm", exact: true }).click();
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+  // Native clicks do not need Playwright's actionability frames while the clock is stopped.
+  const click = async (target: Locator) => {
+    const box = await target.boundingBox();
+    if (!box) throw new Error(`Missing click target: ${target}`);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+  await click(search.getByRole("button", { name: "Confirm", exact: true }));
 
-  const riffle = page.locator('[data-library-pile="0"] > [data-library-riffle]');
-  await expect(riffle).toBeVisible();
+  const pile = page.locator('[data-library-pile="0"]');
+  const riffle = pile.locator(":scope > [data-library-riffle]");
+  // The count confirms the search has committed, not just that its dialog closed.
+  await expect.poll(async () => {
+    await page.clock.runFor(16);
+    return [await riffle.count(), await pile.locator("[data-pile-count]").textContent(), await search.count()];
+  }, { intervals: [20] }).toEqual([1, "3", 0]);
   const activeRiffle = await riffle.elementHandle();
-  await expect(search).toHaveCount(0);
   const { duration, moved, hitsPile } = await activeRiffle.evaluate(async (wrapper) => {
     const back = wrapper.firstElementChild!;
     const spread = wrapper.getAnimations().find((animation) =>
@@ -99,18 +111,22 @@ test("Evolving Wilds riffles without blocking a board click", async ({ page }) =
   expect(moved).toBe(true);
   expect(hitsPile).toBe(true);
   const secondLand = page.locator('[data-permanent-card="16"]');
-  const clickProof = await secondLand.evaluateHandle((land, wrapper) => {
+  const clickProof = await secondLand.evaluateHandle((land, { wrapper, duration }) => {
     const proof = { landedDuringRiffle: false };
+    const startedAt = Number(wrapper.getAttribute("data-riffle-started-at") ?? NaN);
     land.addEventListener("click", (event) => {
-      proof.landedDuringRiffle = event.isTrusted && wrapper.isConnected && wrapper.getAnimations().some(
-        (animation) => animation.playState === "paused" && animation.effect?.getComputedTiming().progress != null,
-      );
+      proof.landedDuringRiffle = event.isTrusted && wrapper.isConnected
+        && performance.now() < startedAt + duration * 1000
+        && wrapper.getAnimations().some(
+          (animation) => animation.playState === "paused" && animation.effect?.getComputedTiming().progress != null,
+        );
     }, { capture: true, once: true });
     return proof;
-  }, activeRiffle);
-  await secondLand.click();
+  }, { wrapper: activeRiffle, duration });
+  await click(secondLand);
   expect((await clickProof.jsonValue()).landedDuringRiffle).toBe(true);
   await pause.evaluate((style) => style.remove());
+  await page.clock.resume();
   await expect(secondLand).toHaveCount(0);
   await expect(riffle).toHaveCount(0);
 });
