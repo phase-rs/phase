@@ -95,7 +95,7 @@ export function windowIdentity(gameState: GameState | null | undefined): string 
 /**
  * Classify the current engine snapshot for the local player.
  *
- * The submitter authority is `state.priority_player` (CR 723.5: under a turn
+ * The submitter authority is `state.priority_player` (CR 724.5: under a turn
  * control effect the semantic player and the authorized submitter diverge;
  * `shouldAutoPass` and the engine's `public_state` both key off it). The
  * controlled player — whose own decision only their controller can submit — is

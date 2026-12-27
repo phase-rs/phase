@@ -77,8 +77,8 @@ A parent rule exists but the lettered sub-rule does not:
 |-------|-----|---------|
 | CR 613.3d | 613.3 has no sub-rules | **CR 613.1d** (Layer 4 types) |
 | CR 613.3f | 613.3 has no sub-rules | **CR 613.1f** (Layer 6 abilities) |
-| CR 716.5/716.6 | 716 ends at 716.4 | **CR 716.2a** (class level) |
-| CR 719.4 | 719 ends at 719.3c | **CR 719.3c** (Case solved) |
+| CR 716.5/716.6 | 716 ends at 716.4 | **CR 717.2a** (class level) |
+| CR 719.4 | 719 ends at 719.3c | **CR 720.3c** (Case solved) |
 | CR 118.12d | 118.12 has a/b only | **CR 118.5** (zero costs) |
 | CR 120.1b | doesn't exist | **CR 120.2b** (noncombat damage) |
 

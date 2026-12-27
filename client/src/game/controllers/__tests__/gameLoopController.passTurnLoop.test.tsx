@@ -31,7 +31,7 @@ vi.mock("../../automaticPassHold", async (importOriginal) => {
 });
 
 // The last block feeds the engine's own projection of the window its
-// CR 732.2b loop guard hands back (Worldgorger Dragon and Animate Dead) into the
+// CR 733.2b loop guard hands back (Worldgorger Dragon and Animate Dead) into the
 // automatic submission path. The rows before it check consumption of the
 // published decision in general, with the decision chosen by the fixture.
 const LOCAL = 0;

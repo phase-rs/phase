@@ -9,7 +9,7 @@ import { DialogShell } from "./DialogShell.tsx";
  * Engine-authored Resolve All consent prompt. The browser only presents the
  * engine-issued Grant/Decline actions; authorization and the subsequent safe
  * prefix stay entirely in the engine. Who may answer is the submitter the engine
- * froze at proposal time, which a control effect (CR 723.5) makes differ from
+ * froze at proposal time, which a control effect (CR 724.5) makes differ from
  * the prompt's `representative`, so the dialog shows only when actions for the
  * current epoch were issued to this client.
  */

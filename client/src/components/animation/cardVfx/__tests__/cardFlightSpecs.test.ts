@@ -122,7 +122,7 @@ describe("cardFlightSpecFor", () => {
 
   it("a cancelled Lightning Bolt returns from the stack to its owner's hand", () => {
     // Lightning Bolt — “Lightning Bolt deals 3 damage to any target.”
-    // CR 733.1: the undone cast returns the card to its origin zone.
+    // CR 734.1: the undone cast returns the card to its origin zone.
     const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
     const pre = buildGameState({
       objects: buildObjectMap(visible(bolt.inHand().build())),
@@ -225,7 +225,7 @@ describe("cardFlightSpecFor", () => {
     // Glacial Stalker — {5}{U} Creature — Elemental 4/5; “Morph {4}{U} (You may cast
     // this card face down as a 2/2 creature for {3}. Turn it face up any time for its
     // morph cost.)” Cast face down and cancelled at mana payment (CR 708.4 +
-    // CR 733.1): the card returns to its owner's hand face up, but the flight never
+    // CR 734.1): the card returns to its owner's hand face up, but the flight never
     // shows that face.
     const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
     const slate = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
@@ -305,7 +305,7 @@ describe("cardFlightSpecFor", () => {
   );
 
   it("a cancelled cast with no owner in the post state has no flight", () => {
-    // CR 733.1: the return is routed by the card's owner; the event's player is
+    // CR 734.1: the return is routed by the card's owner; the event's player is
     // the caster and is not a substitute when the post state has no owner.
     const bolt = gameObjectFactory.withId(X).named("Lightning Bolt").instant();
     const pre = buildGameState({
@@ -328,7 +328,7 @@ describe("cardFlightSpecFor", () => {
     // creature deals combat damage to a player, look at that player's hand. You
     // may cast a spell from among those cards without paying its mana cost.”)
     // lets seat 0 cast seat 1's Lightning Bolt; backing out of the cast returns
-    // it to its owner's hand (CR 733.1), not the caster's.
+    // it to its owner's hand (CR 734.1), not the caster's.
     const coral = { seat: 0, sleeve: { type: "Pattern", pattern: "Slash", color: "#763137" } } as const;
     const slate = { seat: 1, sleeve: { type: "Pattern", pattern: "Panel", color: "#171e2a" } } as const;
     const players = buildPlayers([{ id: 0, sleeve: coral.sleeve }, { id: 1, sleeve: slate.sleeve }]);
@@ -369,7 +369,7 @@ describe("cardFlightSpecFor", () => {
     // of the card with the chosen name. You may cast the copy. (You still pay its
     // costs.)”
     // Disenchant — {1}{W} Instant; “Destroy target artifact or enchantment.”
-    // CR 707.13 + CR 400.11 + CR 733.1: Garth creates the Disenchant copy outside
+    // CR 707.13 + CR 400.11 + CR 734.1: Garth creates the Disenchant copy outside
     // the game and stages it in exile; the cast is from no zone, so cancelling it
     // mid-payment reports no zone to return to
     // (crates/engine/tests/integration/cost_mod_cast_origin_not_hand.rs,

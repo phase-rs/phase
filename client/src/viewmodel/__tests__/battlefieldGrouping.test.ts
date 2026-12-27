@@ -595,7 +595,7 @@ describe("groupByName", () => {
   });
 
   // DESIGN STEP 4 (∞-pile): groupByName marks a group isUnboundedPile iff EVERY
-  // member is in the engine-authored pile set (CR 732.2a).
+  // member is in the engine-authored pile set (CR 733.2a).
   it("marks a group isUnboundedPile only when all members are in the pile set", () => {
     const tappedFodder = [
       makeGameObject({
@@ -641,7 +641,7 @@ describe("groupByName", () => {
     expect(groupByName(tappedFodder, undefined, new Set(), undefined, false)[0].isUnboundedPile).toBe(false);
   });
 
-  // CR 122.1 + CR 732.2a: the group identity keys on the engine's RENDERED counter rows, so a
+  // CR 122.1 + CR 733.2a: the group identity keys on the engine's RENDERED counter rows, so a
   // collapsed group's representative can never speak for a member that renders differently. This
   // is the live `GroupedPermanent` representative bug — the collapsed branch subscribes the
   // counter projection for `ids[0]` alone.

@@ -45,7 +45,7 @@ export function useTurnStatus(): TurnStatus {
   const actor = waitingPlayer(waitingFor);
   // The status surfaces narrate nothing for Resolve All consent: its dialog is
   // the prompt, it is not a priority window, and its representative need not be
-  // the seat that answers (CR 723.5), which the client is not told.
+  // the seat that answers (CR 724.5), which the client is not told.
   const waitingSeatId = waitingFor?.type === "ResolveAllConsent" ? null : actor;
   const isMyTurn = !spectating && activePlayerId != null && activePlayerId === playerId;
   const waitingOnOpponent = waitingSeatId != null && !canIActNow && !spectating;

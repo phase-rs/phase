@@ -233,7 +233,7 @@ export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDi
         <div className="absolute right-1 top-1 z-[60] flex flex-col gap-0.5">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (

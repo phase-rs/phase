@@ -100,7 +100,7 @@ function setState(objects: GameObject[], unboundedPile: number[] = []) {
       exile: [],
       stack: [],
       waiting_for: buildPriorityWaitingFor(),
-      // CR 732.2a: engine-authored ∞-pile membership, mirrored from
+      // CR 733.2a: engine-authored ∞-pile membership, mirrored from
       // `DerivedViews::unbounded_pile`. Only present when the loop is active.
       derived: unboundedPile.length > 0 ? { unbounded_pile: unboundedPile } : undefined,
     }),
@@ -135,7 +135,7 @@ describe("BattlefieldPeekPopover", () => {
     expect(screen.getByText("×2")).toBeInTheDocument();
   });
 
-  // CR 732.2a: an accepted object-growth loop's members render `∞`, not `×N`.
+  // CR 733.2a: an accepted object-growth loop's members render `∞`, not `×N`.
   // Discriminating: the pile group (Elf Warrior) and the non-pile group
   // (Elvish Mystic) have the SAME count (2). Only pile membership decides the
   // badge, so removing the `unboundedPileIds` thread in the popover flips the
@@ -166,7 +166,7 @@ describe("BattlefieldPeekPopover", () => {
     expect(screen.getByText("×2")).toBeInTheDocument();
   });
 
-  // CR 732.2a: pile membership is count-independent — a single visible member
+  // CR 733.2a: pile membership is count-independent — a single visible member
   // still reads `∞` (main-board "singleton trap", GroupedPermanent.tsx). A plain
   // singleton renders no badge, so a bare `getByText("∞")` here is non-vacuous.
   it("renders ∞ for a single-member unbounded pile (count-independent)", () => {

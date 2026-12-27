@@ -182,7 +182,7 @@ pub fn resolve_addable_cards(
     }
 }
 
-/// CR 712.8a + CR 710.2 + CR 715.4 + CR 202.3d + CR 709.4b + CR 709.4c: a Cube
+/// CR 712.6a + CR 710.2 + CR 716.4 + CR 202.3d + CR 709.4b + CR 709.4c: a Cube
 /// copy carries the whole card's characteristics off the battlefield and stack,
 /// read through the engine's one off-stack authority
 /// (`DeckEntry::from_resolved_face`): a double-faced card listed by any face is
@@ -528,7 +528,7 @@ mod tests {
         );
     }
 
-    /// CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a: a Cube copy reports the
+    /// CR 202.3d + CR 709.4b + CR 709.4c + CR 712.6a: a Cube copy reports the
     /// whole card off the stack, whichever face the list names: a split card's
     /// combined mana value under either half's name, and a double-faced card
     /// named by its back face as its front face.

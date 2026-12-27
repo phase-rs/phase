@@ -251,7 +251,7 @@ describe("an offer is only editable while it is live", () => {
 
   it("refuses edits once another seat is the one acting (turn control)", () => {
     const offer = seedBlockRooms(ROOMS);
-    // CR 723.5: the engine names seat 1 as the one authorized submitter for
+    // CR 724.5: the engine names seat 1 as the one authorized submitter for
     // seat 0's decisions, so this client (seat 0) cannot act.
     const controlled = gameState(prompt());
     act(() =>

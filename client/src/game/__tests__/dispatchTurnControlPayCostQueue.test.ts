@@ -2,7 +2,7 @@
  * Regression (#6431): "I can't pay the sacrifice a mountain cost on Lava Dart
  * while controlling my opponent with Emrakul, the Promised End."
  *
- * CR 723.5: under a turn-control effect (Emrakul, the Promised End;
+ * CR 724.5: under a turn-control effect (Emrakul, the Promised End;
  * Mindslaver) the controller makes the controlled player's decisions. The
  * engine models this by keeping the WaitingFor's semantic `player` field on
  * the controlled seat while re-deriving `gameState.priority_player` to the
@@ -49,7 +49,7 @@ import { dispatchAction } from "../dispatch";
 
 const MOUNTAIN_ID = 10;
 
-// P0 controls P1's turn (CR 723): the flashback cast and its PayCost prompt
+// P0 controls P1's turn (CR 724): the flashback cast and its PayCost prompt
 // are both P1's decisions, submitted by P0.
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 1 } });
 

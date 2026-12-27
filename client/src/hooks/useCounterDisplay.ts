@@ -1,7 +1,7 @@
 import type { CounterRowView, ObjectCounterDisplay, ObjectId } from "../adapter/types.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 
-// CR 732.2a / CR 701.34a: stable empty refs so an object with no counter row (the dominant
+// CR 733.2a / CR 701.34a: stable empty refs so an object with no counter row (the dominant
 // case) never re-renders on identity churn.
 const EMPTY_DISPLAY: ObjectCounterDisplay = {};
 const EMPTY_PILLS: ReadonlyArray<CounterRowView> = [];

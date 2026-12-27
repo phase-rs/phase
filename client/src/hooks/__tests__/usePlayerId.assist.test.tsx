@@ -70,7 +70,7 @@ describe("useCanActForWaitingState — Assist payment routing (CR 702.132a)", ()
     expect(result.current).toBe(false);
   });
 
-  it("authorizes the CR 723 turn controller for the active player's payment choice", () => {
+  it("authorizes the CR 724 turn controller for the active player's payment choice", () => {
     const waitingFor: WaitingFor = {
       type: "ResolutionOptionalPaymentChoice",
       data: { player: 0, source_id: 7, costs: [] },

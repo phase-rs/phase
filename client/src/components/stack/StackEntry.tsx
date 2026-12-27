@@ -411,7 +411,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
   //
   // There is deliberately NO last-resort literal here. This line used to end in
   // `|| "Unknown"` for the rule-defined sourceless abilities this engine
-  // constructs (CR 725.2 monarch, CR 726.2 initiative, CR 728.1 rad counters,
+  // constructs (CR 726.2 monarch, CR 727.2 initiative, CR 729.1 rad counters,
   // and CR 702.179d speed). CR 113.7 defines an ability's source; CR 113.8
   // instead defines its controller. (CR 901.8 separately gives Planechase's
   // planeswalking ability no source.) "Unknown" is game-facing text no rule

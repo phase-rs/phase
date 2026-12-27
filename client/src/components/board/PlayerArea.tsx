@@ -470,7 +470,7 @@ export function PlayerArea({
     }).join(",") ?? "";
   // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
   // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
-  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
+  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 725.2e):
   // the next turn retries.
   const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.

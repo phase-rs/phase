@@ -254,14 +254,14 @@ describe("DialogAttachmentCard activation gate", () => {
     expect(screen.queryByText("stun x2")).toBeNull();
   });
 
-  // CR 732.2a / CR 701.34a: the pill the superseded raw-map renderer could not express at all.
+  // CR 733.2a / CR 701.34a: the pill the superseded raw-map renderer could not express at all.
   // `count: 0` is deliberate — the UNBOUNDED pass of `counter_display_views` has no zero filter,
   // so a 0 -> 1 growth loop legitimately publishes an Unbounded row whose live count is still 0.
   //
   // MEASURED (drop side): restoring the raw-map read fails with
   //   `Unable to find an element with the text: charge ∞` — the map has no `charge` key at all,
   //   and even seeded it could only ever render a finite `x0`, which the old `> 0` filter dropped.
-  it("renders an Unbounded pill as ∞ even at count 0 (CR 732.2a)", () => {
+  it("renders an Unbounded pill as ∞ even at count 0 (CR 733.2a)", () => {
     seed({
       counters: {},
       derived: {

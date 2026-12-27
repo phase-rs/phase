@@ -29,7 +29,7 @@ function sendKey(held: boolean, onSettled: () => void): boolean {
 }
 
 /**
- * CR 732.2a: under Tournament loop detection, keeps the engine's record of the local seat's
+ * CR 733.2a: under Tournament loop detection, keeps the engine's record of the local seat's
  * loop-recording key in line with the keyboard. The engine decides what the key means.
  */
 export function useLoopRecordingKey(): void {

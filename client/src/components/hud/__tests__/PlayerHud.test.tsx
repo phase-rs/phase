@@ -552,8 +552,8 @@ describe("PlayerHud", () => {
       expect(dispatch).not.toHaveBeenCalled();
     });
 
-    // V12 — CR 723.1 turn control (a player controls another player for that
-    // player's whole turn), and CR 723.3: only control of the player changes —
+    // V12 — CR 724.1 turn control (a player controls another player for that
+    // player's whole turn), and CR 724.3: only control of the player changes —
     // a controlled player is still the active player. So
     // `useCanActForWaitingState` resolves the REAL
     // seat (`usePlayerId`), the membership test resolves the RENDERED seat
@@ -561,7 +561,7 @@ describe("PlayerHud", () => {
     // two different players. Both rows assert the rendered seat so a future
     // change to `usePerspectivePlayerId` cannot make them pass for the wrong
     // reason.
-    describe("under a turn-control effect (CR 723.1 / CR 723.3)", () => {
+    describe("under a turn-control effect (CR 724.1 / CR 724.3)", () => {
       const turnControlState = () =>
         buildGameState({ turn_decision_controller: 0, active_player: 1 });
 

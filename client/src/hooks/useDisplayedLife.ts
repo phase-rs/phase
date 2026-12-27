@@ -14,7 +14,7 @@ export type LifeReadout =
   | { magnitude: "Finite"; life: number; projection?: LifeProjection };
 
 /**
- * CR 119.3 + CR 732.2a: the committed snapshot's readout for a seat — the single client authority
+ * CR 119.3 + CR 733.2a: the committed snapshot's readout for a seat — the single client authority
  * for whether a life total is `∞`, read from the engine's `derived.life_magnitude`.
  * Shared seats read the engine-published side current, never their stored share.
  */

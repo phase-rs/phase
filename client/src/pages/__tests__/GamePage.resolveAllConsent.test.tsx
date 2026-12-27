@@ -1,6 +1,6 @@
 /**
  * The Resolve All consent prompt through the real `GamePage` mount and the real
- * dispatch path. Seat 2 controls representative seat 1's turn (CR 723.5), so
+ * dispatch path. Seat 2 controls representative seat 1's turn (CR 724.5), so
  * the engine issues the answers to seat 2, and seat 2 must submit them.
  */
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";

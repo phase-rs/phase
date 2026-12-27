@@ -50,7 +50,7 @@ fn live_spell_announcement(state: &GameState) -> Option<ObjectId> {
 /// covered: its paid-cost events stay parked publicly and survive a cancel;
 /// routing them into a spell carrier would drop them on cancel, which needs the
 /// announcement-reversal machinery and is out of scope here. (Engine policy,
-/// compare CR 733.1: an activation is not offered a cancel once a cost is paid,
+/// compare CR 734.1: an activation is not offered a cancel once a cost is paid,
 /// so its carrier is not dropped with paid-cost events in it.)
 ///
 /// `next_wait` is the prompt the paying step is about to return; the live
@@ -381,7 +381,7 @@ pub(crate) fn begin_action(state: &mut GameState) {
 /// Action exit (with `state.waiting_for` already holding the action's
 /// result): stage what this action emitted if the announcement is still
 /// pending, and return a spell's carrier to the owner now holding the
-/// announcement. A carrier whose spell was cancelled is dropped (CR 733.1: no
+/// announcement. A carrier whose spell was cancelled is dropped (CR 734.1: no
 /// abilities trigger as a result of an undone action).
 pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     if !matches!(
@@ -408,7 +408,7 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     // abandoned one at its controller's departure; neither leaves a carrier.
     // What remains is an announcement the game reversed as illegal (a cast
     // during resolution, CR 608.2g, whose proposed spell is rejected, CR
-    // 601.2e): no abilities trigger as a result of it (CR 733.1).
+    // 601.2e): no abilities trigger as a result of it (CR 734.1).
     if !state.stack_paid_facts.contains_key(&carrier.object_id) {
         return;
     }

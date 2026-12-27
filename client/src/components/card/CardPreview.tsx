@@ -2053,7 +2053,7 @@ function CardImagePreview({
   // cost only applies to the active face, so for the back face we use its printed
   // mana cost (e.g. The Prismatic Bridge's {W}{U}{B}{R}{G} instead of Esika's
   // {1}{G}{G}). See cardImageLookup / back_face wiring.
-  // CR 709.3 + CR 712.11b: `backFaceCost` is the other castable spell face's live cost, when
+  // CR 709.3 + CR 712.8b: `backFaceCost` is the other castable spell face's live cost, when
   // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
   // view, which already IS that face. All of these come from `gameReads`, which holds the
   // game the preview opened in.
@@ -2746,7 +2746,7 @@ function CardInfoPanel({
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-3 text-gray-400">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count, and tell the
             // tooltip so its summary can't contradict the row.
             const unbounded = isUnbounded(row);

@@ -390,7 +390,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      ServerMessage::ContestProgress — see PROTOCOL_VERSION's own `/// 147` entry
  *      in crates/lobby-broker/src/protocol.rs. A v146 peer cannot parse them.
  *      Wire 129 moves with it.
- * 146 — ConfirmedPeriod gains counted_by (CR 732.2a: a loop offer counted by
+ * 146 — ConfirmedPeriod gains counted_by (CR 733.2a: a loop offer counted by
  *      replaying its period, with the seats that left in each repetition, a
  *      per_cycle scope stating one repetition, and an optional win_kind with
  *      the count it is decided at) and performance, carried in
@@ -510,11 +510,11 @@ export class NativeEngineVersionMismatchError extends Error {
  *      GameState.resolved_rules_journal; a v123 peer rejects the state. Wire
  *      106 moves with it; no lobby frame names it.
  * 123 — FilterProp PrepareSpell ("a prepared spell" cast-trigger qualifier,
- *      CR 722.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
- *      "each creature you control becomes prepared", CR 722.3a + CR 115.10a),
+ *      CR 723.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
+ *      "each creature you control becomes prepared", CR 723.3a + CR 115.10a),
  *      prepared_copy_source on SpellCastRecord, and prepare_face on
  *      CopiableValues and GameObject.copied_prepare_face (a copy of a
- *      preparation creature keeps its prepare spell, CR 722.2b). A v122 peer
+ *      preparation creature keeps its prepare spell, CR 723.2b). A v122 peer
  *      cannot parse the new FilterProp tag and would read a mass scope as a
  *      single-target prepare; the exact-match handshake refuses the pairing.
  *      P2P moves in lockstep (wire 105); lobby messages are unchanged.
@@ -835,7 +835,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      messages are unchanged.
  * 60 — DerivedViews.back_face_spell_costs publishes, for each card the viewer
  *      may cast whose player chooses a spell face at cast time (a split card
- *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.11b), the live
+ *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.8b), the live
  *      cost of the OTHER face; spell_costs reports the live face only. The
  *      cost badge renders both faces from this map. Serde-additive, but the
  *      client renders the map directly, so an older server would silently

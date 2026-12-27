@@ -486,7 +486,7 @@ export function createAIController(config: AIControllerConfig): AIController {
       const { representative } = waitingFor.data;
       return aiPlayerIds.has(representative) ? representative : null;
     }
-    // CR 805.5a + CR 723.5: on a shared-team priority window the parked
+    // CR 805.5a + CR 724.5: on a shared-team priority window the parked
     // representative is not the only seat that may act. Drive the first
     // non-local AUTHORIZED ACTOR among the engine-authored pending decision
     // bindings so an AI teammate stays eligible while the window sits on
@@ -587,7 +587,7 @@ export function createAIController(config: AIControllerConfig): AIController {
   }
 
   /**
-   * CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key as a
+   * CR 733.2a: under Tournament loop detection an AI seat reports its loop-recording key as a
    * human client does; the engine decides which key is due. Returns whether a check started,
    * so no decision is scheduled until the engine has no key proposal for this prompt.
    */
@@ -655,7 +655,7 @@ export function createAIController(config: AIControllerConfig): AIController {
     // CR 103.5: Simultaneous mulligan — pending may contain multiple players;
     // route to the first AI seat that still owes a decision/bottom selection.
     // For all other states, the engine-authored `priority_player` is the
-    // authorized submitter, including controlled turns (CR 723.5).
+    // authorized submitter, including controlled turns (CR 724.5).
     const mulliganPid = aiPendingForMulligan(
       waitingFor as { type: string; data?: { pending?: { player: number }[] } },
     );
@@ -843,7 +843,7 @@ export function createAIController(config: AIControllerConfig): AIController {
           failed = true;
           return;
         }
-        // CR 805.5a + CR 723.5: on a shared-team window a proposal owned by
+        // CR 805.5a + CR 724.5: on a shared-team window a proposal owned by
         // an unpassed teammate is live — not a sign the engine advanced — so
         // the holder-mismatch reconcile admits the parked holder OR an exact
         // engine-authored (owner, actor) pair, never a stale pairing.

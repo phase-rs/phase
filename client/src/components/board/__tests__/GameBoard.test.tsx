@@ -343,7 +343,7 @@ describe("GameBoard multiplayer layout", () => {
   });
 });
 
-describe("GameBoard table wash under turn control (CR 723.5)", () => {
+describe("GameBoard table wash under turn control (CR 724.5)", () => {
   // Player A has taken control of player B's turn (Mindslaver): the prompt
   // names B, the engine authorizes A to submit it.
   const controlled = () => buildGameState({

@@ -174,7 +174,7 @@ function cardInHand(state: GameState, name: string): number | undefined {
  * too, and never a Debug action, so the replay recording `initialize_game`
  * starts records every move of the game.
  *
- * `loopDetection` opts the match into the live combo detector (CR 732.2a), which
+ * `loopDetection` opts the match into the live combo detector (CR 733.2a), which
  * a real loop offer needs.
  */
 function startAtFirstMain(loopDetection?: LoopDetectionMode): number {
@@ -248,7 +248,7 @@ function createSpikeFeederBoard(owner: number): number {
 }
 
 /**
- * Drives the Feeder's own life-gain ability until the engine's CR 732.2a detector
+ * Drives the Feeder's own life-gain ability until the engine's CR 733.2a detector
  * offers the loop to its controller, as `loop_shortcut_representable_count.rs` does.
  */
 function driveSpikeFeederLoop(feeder: number, controller: number): void {
@@ -575,7 +575,7 @@ it("settles one Normal pick on Normal after a real recovery restores the Auto-pa
 
 /**
  * The same one Normal selection, handed off while the board still looks free; the
- * Feeder/Archangel loop then opens the engine's own CR 732.2a offer before the
+ * Feeder/Archangel loop then opens the engine's own CR 733.2a offer before the
  * write reaches it, and the engine takes the write while the offer is open.
  */
 it("takes one Normal pick that reaches the engine while the real offer is open", async () => {

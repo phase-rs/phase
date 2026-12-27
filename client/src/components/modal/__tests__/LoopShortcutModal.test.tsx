@@ -451,12 +451,12 @@ describe("LoopShortcutModal", () => {
       type: "DeclareShortcut",
       data: { count: { Fixed: 1 }, template: null },
     });
-    // §1b (`fixedCount_one`): CR 732.2b makes a proposal an upper bound, so the modal says
+    // §1b (`fixedCount_one`): CR 733.2b makes a proposal an upper bound, so the modal says
     // "at most" — the ruled wording. Fails against the pre-§1b catalog ("Repeat once.").
     expect(screen.getByText("Repeat at most once.")).toBeInTheDocument();
   });
 
-  // §1b (`fixedCount_other`, CR 732.2c): post-fix the object-growth offer seeds
+  // §1b (`fixedCount_other`, CR 733.2c): post-fix the object-growth offer seeds
   // Fixed(MAX_SHORTCUT_CYCLES), and the modal echoes it verbatim — so the ceiling must render with
   // the "at most" wording. Covers the other plural leaf and the {{count}} interpolation; the
   // pre-§1b catalog renders "Repeat 1000 times." and fails.
@@ -492,7 +492,7 @@ describe("LoopShortcutModal", () => {
     });
   });
 
-  // T3b (CR 732.2a): the declare modal offers a Decline control that dispatches the
+  // T3b (CR 733.2a): the declare modal offers a Decline control that dispatches the
   // payloadless DeclineShortcut — suggesting a shortcut is optional. Distinct from the
   // opponent-side Shorten; this is the controller declining their own auto-offer.
   it("dispatches DeclineShortcut on decline (T3b)", () => {
@@ -660,7 +660,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.getByRole("spinbutton")).toHaveValue("5");
   });
 
-  // BL-1 (CR 732.2a), BOTH arms: Decline is offered iff the engine's `allowDecline` says so. The
+  // BL-1 (CR 733.2a), BOTH arms: Decline is offered iff the engine's `allowDecline` says so. The
   // false arm asserts Confirm is still present, so "no Decline button" cannot pass by the modal
   // having failed to render.
   it("renders Decline only when the engine allows it (BL-1)", () => {
@@ -766,7 +766,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
   });
 
-  // CR 732.2a: the outcome line renders the ENGINE's projection for the selected ending and never
+  // CR 733.2a: the outcome line renders the ENGINE's projection for the selected ending and never
   // the raw classification. The raw certificate below classifies lethal damage every time; only
   // the published `outcome` decides what the dialog states.
   it("states only the outcome the engine projects for the selected ending", () => {
@@ -859,7 +859,7 @@ describe("LoopShortcutModal", () => {
   const placeBox = () => screen.getByRole("spinbutton", { name: "Number of iterations" });
   const shortenButton = () => screen.getByRole("button", { name: "Shorten it" });
 
-  // T5: CR 732.2b — the responder names a place and the dispatch carries THAT place. 2 is neither
+  // T5: CR 733.2b — the responder names a place and the dispatch carries THAT place. 2 is neither
   // end of the published window nor anything derivable from the count, so a modal dispatching a
   // constant place — which is what this row asserted before the control existed — fails here.
   it("dispatches Shorten at the place the responder named (T5)", () => {
@@ -984,7 +984,7 @@ describe("LoopShortcutModal", () => {
     expect(placeBox()).toHaveValue("2");
   });
 
-  // R3: CR 732.2b — an empty published range holds no place to name, which is the shape a
+  // R3: CR 733.2b — an empty published range holds no place to name, which is the shape a
   // zero-count proposal projects: a floor above the ceiling. No control is offered at all and
   // Accept is the only response. The bounded seed is the reach guard — the same component
   // renders both controls on it, so the absences are the range's doing.
@@ -1025,7 +1025,7 @@ describe("LoopShortcutModal", () => {
     });
   });
 
-  // ── CR 732.2b: what the responding opponent SEES ─────────────────────────────────────────
+  // ── CR 733.2b: what the responding opponent SEES ─────────────────────────────────────────
   //
   // T4 above seeds `viewerInteraction: null`, which is the degrade path, and is the standing
   // instrument that the base three lines are the shipped ones.
@@ -1041,7 +1041,7 @@ describe("LoopShortcutModal", () => {
   // renders and fails the second half. -13 and -29 are reachable by no arithmetic over the
   // other published fields (count 7, segments 2 and 5).
   //
-  // CR 732.2a + CR 732.2b: the allocation rows are asserted IN ORDER — that order IS the
+  // CR 733.2a + CR 733.2b: the allocation rows are asserted IN ORDER — that order IS the
   // announced sequence for the decision they partition, which is why the modal states no order
   // lines beside them, and it is the object the responder names a place in. Distinct seats and
   // distinct magnitudes, so a reversal is a different list.
@@ -1117,7 +1117,7 @@ describe("LoopShortcutModal", () => {
   // Hostile: TWO announced-target decisions. The allocation is stated over the one the engine
   // NAMES — so that decision's order is already the allocation lines' own order — and every other
   // one carries no allocation and must state its order. A renderer reading only the first
-  // `targets` point shows the responder half the proposal, which is the object CR 732.2b gives
+  // `targets` point shows the responder half the proposal, which is the object CR 733.2b gives
   // them a right to shorten.
   it("states every announced-target decision, not just the first", () => {
     const points = [statementTargetsPoint(0, ["r0", "r1"]), statementTargetsPoint(1, ["r2", "r3"])];
@@ -1219,7 +1219,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.queryByText(/^Repeating /)).not.toBeInTheDocument();
   });
 
-  // CR 732.2b: the replacement order a declaration names is stated in the engine's own candidate
+  // CR 733.2b: the replacement order a declaration names is stated in the engine's own candidate
   // order, beside the announced-target order rows.
   it("states a declared replacement order in the order the engine publishes it", () => {
     for (const [ids, first, second] of [

@@ -281,7 +281,7 @@ describe("usePriorityAttentionController", () => {
       vi.advanceTimersByTime(MIN_WAIT_BEFORE_ALERT_MS * 2);
     });
 
-    // CR 723.5: seat 0 holds the semantic priority but seat 1 controls the turn
+    // CR 724.5: seat 0 holds the semantic priority but seat 1 controls the turn
     // and is the authorized submitter, for a pass-only window and a real one.
     for (const autoPassRecommended of [true, false]) {
       act(() => {

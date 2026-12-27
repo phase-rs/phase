@@ -118,7 +118,7 @@ describe("TurnStatusLine", () => {
   });
 
   // The consent dialog is the prompt; calling it priority, or naming the
-  // representative as who is awaited (CR 723.5), would both be wrong.
+  // representative as who is awaited (CR 724.5), would both be wrong.
   it.each([
     ["the representative", { seat: 0 }, false],
     ["another seat", { seat: 1 }, false],

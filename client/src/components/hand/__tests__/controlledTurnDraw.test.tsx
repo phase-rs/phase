@@ -1,5 +1,5 @@
 /**
- * A controlled turn (Mindslaver, CR 723.1): the controller sits at seat 0 and plays seat 1's turn, so
+ * A controlled turn (Mindslaver, CR 724.1): the controller sits at seat 0 and plays seat 1's turn, so
  * the board puts seat 1's hand at the bottom and seat 0's across the table. The controlled player's
  * draw is presented by the real presenter on the board's own hands and life plates, and followed
  * frame by frame to its landing.
@@ -39,7 +39,7 @@ const CONTROLLED_CARD = 11;
 const CONTROLLER_CARD = 12;
 const containerRef = { current: null } as RefObject<HTMLDivElement | null>;
 
-/** CR 723.1: seat 0 controls seat 1 for the whole turn; seat 1 starts with `hand` and draws the rest. */
+/** CR 724.1: seat 0 controls seat 1 for the whole turn; seat 1 starts with `hand` and draws the rest. */
 function controlledTurn(drawn: boolean): GameState {
   const card = (zone: "inHand" | "inLibrary") => {
     const built = gameObjectFactory.instant().withId(CONTROLLED_CARD).ownedBy(1).named("Opt");
@@ -129,7 +129,7 @@ describe("a controlled turn's draw", () => {
     expect(container.querySelector('[data-opponent-hand="0"]')).not.toBeNull();
     expect(container.querySelector('[data-opponent-hand="1"]')).toBeNull();
 
-    // The controller sees the draw in full (CR 723.4): the move and the draw, with the card face up to them.
+    // The controller sees the draw in full (CR 724.4): the move and the draw, with the card face up to them.
     const pre = controlledTurn(false);
     const post = controlledTurn(true);
     const events: GameEvent[] = [

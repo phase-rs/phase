@@ -200,7 +200,7 @@ pub fn is_basic_land_type(card_type: &CardType) -> bool {
     land_kind_for_card_type(card_type) == DraftWorkspaceLandKind::Basic
 }
 
-/// CR 205.4c + CR 712.8a + CR 709.4c: whether `name` resolves to a basic land.
+/// CR 205.4c + CR 712.6a + CR 709.4c: whether `name` resolves to a basic land.
 /// `DeckEntry::from_resolved_face` supplies the front-face type for double-faced
 /// cards and the combined type for split cards, as in deck analysis and cube import.
 pub fn is_basic_land_name(db: &CardDatabase, name: &str) -> bool {
@@ -222,7 +222,7 @@ pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftW
 }
 
 /// Like [`resolve_workspace_policy`], also consulting an installed card
-/// database through [`is_basic_land_name`] (CR 205.4c + CR 712.8a) so policy
+/// database through [`is_basic_land_name`] (CR 205.4c + CR 712.6a) so policy
 /// and [`analyze_workspace_deck`] share one off-stack basic-land rule.
 pub fn resolve_workspace_policy_with_db(
     request: &DraftWorkspacePolicyRequest,
@@ -755,7 +755,7 @@ pub struct DraftWorkspaceDeckRow {
     pub instance_ids: Vec<String>,
     /// How many copies the row holds.
     pub count: usize,
-    /// CR 202.3d + CR 709.4b + CR 712.8a: the whole card's off-stack mana
+    /// CR 202.3d + CR 709.4b + CR 712.6a: the whole card's off-stack mana
     /// value; `None` for an unresolved row.
     pub mana_value: Option<u32>,
     /// Off-stack colors, in the same notation as the pool.
@@ -977,7 +977,7 @@ fn land_mana_colors(card_type: &CardType, face: &CardFace) -> [bool; 5] {
     colors
 }
 
-/// CR 712.8a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
+/// CR 712.6a + CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` as the whole
 /// card it names, off the battlefield and stack, the way deck admission does:
 /// the engine's deck entry carries the whole card's off-stack type line, mana
 /// value and mana symbols from one off-stack authority, so a double-faced card
@@ -2449,7 +2449,7 @@ mod tests {
         face
     }
 
-    /// CR 712.8a: "While a double-faced card is outside the game or in a zone
+    /// CR 712.6a: "While a double-faced card is outside the game or in a zone
     /// other than the battlefield or stack, it has only the characteristics of
     /// its front face." Bala Ged Recovery // Bala Ged Sanctuary (front a {2}{G}
     /// Sorcery, back a Land) imported into a Cube under either face's name
@@ -3082,7 +3082,7 @@ mod tests {
         assert_eq!(statistics.color_sources, [0, 0, 0, 0, 1]);
     }
 
-    /// CR 205.4c + CR 712.8a: policy (`resolve_workspace_policy_with_db`), deck
+    /// CR 205.4c + CR 712.6a: policy (`resolve_workspace_policy_with_db`), deck
     /// analysis (`analyze_workspace_deck`), and cube import (`cube::import_cube`)
     /// all share the off-stack `land_kind_for_card_type` rule, agreeing on
     /// Barry's Land, Snow-Covered Wastes, and Savannah. A P2P guest with no

@@ -441,7 +441,7 @@ describe("native P2P spoken-payment expiry", () => {
     await makeBridge(host, [hostSeat, controllerSeat, payerSeat]);
 
     // Scenario 1: Timely queued controller frame.
-    // Payer is seat 2, but under turn control (CR 723.5 / Mindslaver), controller/submitter is seat 1.
+    // Payer is seat 2, but under turn control (CR 724.5 / Mindslaver), controller/submitter is seat 1.
     let controllerFrameApplied = false;
     const controllerSession = {
       drain: vi.fn(async () => {

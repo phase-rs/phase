@@ -1,6 +1,6 @@
 /**
  * The consent prompt names a `representative`, but the engine accepts the answer
- * from the submitter it froze at proposal time (CR 723.5: a controller makes the
+ * from the submitter it froze at proposal time (CR 724.5: a controller makes the
  * controlled player's choices). The dialog therefore follows the engine-issued
  * actions, never seat identity.
  */

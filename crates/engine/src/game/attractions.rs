@@ -1,4 +1,4 @@
-//! CR 717 + CR 701.51 + CR 701.52: Unfinity Attraction deck, open, and visit.
+//! CR 718 + CR 701.51 + CR 701.52: Unfinity Attraction deck, open, and visit.
 //!
 //! Attractions live in a supplementary deck (command zone) tracked per player via
 //! `Player::attraction_deck`. Opening moves the top card to the battlefield; rolling
@@ -17,7 +17,7 @@ use super::effects::roll_die;
 use super::game_object::GameObject;
 use crate::types::ability::EffectError;
 
-/// CR 717.1: Default lit numbers when card data omits variant lights (1 and 6 are always lit).
+/// CR 718.1: Default lit numbers when card data omits variant lights (1 and 6 are always lit).
 pub fn default_attraction_lights() -> Vec<u8> {
     vec![1, 6]
 }
@@ -176,7 +176,7 @@ fn unprompted_ignored_indices(ignore_rules: &[DieRollIgnoreRule], naturals: &[u8
 /// CR 701.52a: Roll a d6 and visit each controlled Attraction whose lights include the result.
 /// Returns the CR 616.1 replacement-ordering prompt when the roll waits for one, else `None`. The
 /// abilities the roll triggers are not put on the stack here (CR 603.3): the caller's boundary places them — the
-/// precombat main phase's first batch for the turn-based action (CR 703.4g + CR 717.4), the resolution's batch for an
+/// precombat main phase's first batch for the turn-based action (CR 703.4g + CR 718.4), the resolution's batch for an
 /// effect (Line Cutter, Command Performance).
 pub fn roll_to_visit_attractions(
     state: &mut GameState,
@@ -329,7 +329,7 @@ pub(crate) fn complete_roll_to_visit(
     // stamping would leave stale resolution-scoped state behind.
 }
 
-/// CR 703.4g + CR 717.4: Turn-based action at the beginning of the precombat main phase.
+/// CR 703.4g + CR 718.4: Turn-based action at the beginning of the precombat main phase.
 pub fn perform_roll_to_visit_turn_based_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,

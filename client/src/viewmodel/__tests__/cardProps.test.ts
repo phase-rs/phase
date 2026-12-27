@@ -188,7 +188,7 @@ describe("toRoman", () => {
   });
 });
 
-// LOW-4 (CR 732.2a / CR 701.34a): while an accepted counter-growth loop pumps a counter, the
+// LOW-4 (CR 733.2a / CR 701.34a): while an accepted counter-growth loop pumps a counter, the
 // badge renders `∞` — the tooltip summary must say "unbounded" and NOT leak the still-finite
 // count. `isUnbounded` is the display-only distinction read off the engine's `counter_display`
 // projection (never computed in the frontend): each `CounterRowView` names an (object, counter)

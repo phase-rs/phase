@@ -265,7 +265,7 @@ describe("OpponentSeatHeader", () => {
     expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
-  // V12 row (c) — CR 723.1 turn control; CR 723.3: only control of the player
+  // V12 row (c) — CR 724.1 turn control; CR 724.3: only control of the player
   // changes, so a controlled player is still the active player.
   // Real seat 0 pilots seat 1's turn, so
   // the perspective seat is 1 and seat 0 is rendered as an *opponent* header.
@@ -273,7 +273,7 @@ describe("OpponentSeatHeader", () => {
   // the real seat and accepts, and the membership test resolves the rendered
   // seat and matches. The old per-surface `data.player === usePerspectivePlayerId()`
   // test refused this, so no surface offered the seat and no click could answer.
-  describe("under a turn-control effect (CR 723.1 / CR 723.3)", () => {
+  describe("under a turn-control effect (CR 724.1 / CR 724.3)", () => {
     function turnControlState(waitingFor: WaitingFor) {
       return {
         ...createGameState(waitingFor),

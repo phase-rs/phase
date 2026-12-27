@@ -1418,7 +1418,7 @@ describe("LLM seats on a message thread", () => {
   });
 
   it("asks a decision for a seat another seat controls as the controlling seat, with its profile", async () => {
-    // CR 723.5: while P2 controls P1's turn, P2 makes P1's decisions, and the
+    // CR 724.5: while P2 controls P1's turn, P2 makes P1's decisions, and the
     // engine names P2 as the seat that submits them (`priority_player`).
     const owner = useLlmStore.getState().addProfile({
       name: "Owner", model: "gpt-5", apiKey: "owner-key", enabled: true,

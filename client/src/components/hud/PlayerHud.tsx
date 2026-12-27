@@ -154,7 +154,7 @@ export function PlayerHud({ ref, sideControlsHost, railMaxScale = Infinity }: Pl
   // is the single WaitingFor -> choosable-PlayerId authority every seat-rendering
   // surface reads, so a new player-targetable prompt lights this HUD up without a
   // per-variant branch here. The hook resolves the REAL seat (may this client
-  // answer?); `playerId` is the RENDERED seat (did the engine name it?). CR 723:
+  // answer?); `playerId` is the RENDERED seat (did the engine name it?). CR 724:
   // under a turn-control effect these are different players, and both questions
   // still have to be answered.
   const isValidTarget =

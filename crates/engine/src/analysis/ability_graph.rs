@@ -1786,7 +1786,7 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::RoomEntered
         | TriggerMode::PlanarDice
         | TriggerMode::Planeswalked { .. }
-        // CR 714.2e: a final-chapter meta-trigger consumes another permanent's
+        // CR 715.2e: a final-chapter meta-trigger consumes another permanent's
         // chapter-ability lifecycle; no modeled producer axis.
         | TriggerMode::FinalSagaChapterAbility { .. }
         | TriggerMode::ChaosEnsues
@@ -3722,7 +3722,7 @@ pub(crate) fn candidate_cycles_from_nodes(nodes: Vec<AbilityNode>) -> Vec<Candid
     graph_cycles(&build_ability_graph(admit(nodes)))
 }
 
-/// CR 732.2a: the graph's cycles: each multi-node strongly connected component, and each
+/// CR 733.2a: the graph's cycles: each multi-node strongly connected component, and each
 /// self-looping node (petgraph returns every node as its own trivial component).
 fn cyclic_components(graph: &AbilityGraph) -> Vec<Vec<NodeIndex>> {
     petgraph::algo::tarjan_scc(graph)

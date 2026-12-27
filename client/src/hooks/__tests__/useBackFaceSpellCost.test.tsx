@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe("useBackFaceSpellCost", () => {
-  // CR 709.3 + CR 712.11b: the engine publishes the other face's live cost;
+  // CR 709.3 + CR 712.8b: the engine publishes the other face's live cost;
   // the hook only styles it against the printed one, as the live face's badge
   // is styled.
   it("reads the engine's second-face cost and flags a reduction against the printed cost", () => {

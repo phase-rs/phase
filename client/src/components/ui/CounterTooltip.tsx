@@ -10,7 +10,7 @@ interface CounterTooltipProps {
   children: ReactNode;
   className?: string;
   /**
-   * CR 732.2a / CR 701.34a: when the counter belongs to an accepted counter-growth
+   * CR 733.2a / CR 701.34a: when the counter belongs to an accepted counter-growth
    * loop, the badge renders `∞` — so the tooltip summary must say "unbounded" instead
    * of leaking the (still-finite) real `count`. Optional so the callers that draw no
    * `∞` pill compile unchanged and keep the numeric summary.

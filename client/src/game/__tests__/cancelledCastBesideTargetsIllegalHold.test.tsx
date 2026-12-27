@@ -310,7 +310,7 @@ const announced: GameEvent = {
   type: "StackPushed",
   data: { object_id: UNSUMMON },
 };
-/** CR 601.2 + CR 733.1: an undone cast removes the placeholder and emits one
+/** CR 601.2 + CR 734.1: an undone cast removes the placeholder and emits one
  * SpellCastCancelled naming its caster and origin zone
  * (`crates/engine/src/game/casting.rs::handle_cancel_cast`). */
 const cancelled = (playerId: number): GameEvent => ({

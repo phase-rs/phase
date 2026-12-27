@@ -287,7 +287,7 @@ fn meld_back_name(front: &AtomicCard) -> Option<&str> {
 /// grouping that meld-pair validation reads — so regroup each front with a copy
 /// of the back face it names.
 ///
-/// The standalone back group is kept. CR 712.4b: the combined back supplies
+/// The standalone back group is kept. CR 713.1b: the combined back supplies
 /// the melded permanent's characteristics, and it carries the combined card's
 /// own printed identity (its own oracle id), which the melded permanent
 /// presents. The front's copy only records which physical card it is half of;
@@ -537,7 +537,7 @@ mod tests {
         }
     }
 
-    /// CR 712.4b: the combined back keeps its own group — it carries the
+    /// CR 713.1b: the combined back keeps its own group — it carries the
     /// melded permanent's printed identity (its own oracle id), which the
     /// fronts' copies do not replace.
     #[test]

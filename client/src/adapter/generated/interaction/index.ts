@@ -91,7 +91,7 @@ export type InteractionShortcutPreviewEntry = { family: InteractionShortcutPrevi
 
 export type InteractionShortcutPreview = { count: number, entries: Array<InteractionShortcutPreviewEntry>, 
 /**
- * CR 732.2a + CR 601.2c: the DECLARATION's shape over this element's `count` — which
+ * CR 733.2a + CR 601.2c: the DECLARATION's shape over this element's `count` — which
  * announced choices the count is spread across, and how many repetitions each takes.
  * It is not a magnitude claim about any axis.
  *
@@ -136,7 +136,7 @@ export type InteractionShortcutPoint = { group: number, kind: InteractionShortcu
 
 export type InteractionShortcutPin = { group: number, choiceIds: Array<InteractionChoiceId>, 
 /**
- * CR 732.2a + CR 601.2c: the SEGMENT LENGTHS of the announcement sequence
+ * CR 733.2a + CR 601.2c: the SEGMENT LENGTHS of the announcement sequence
  * `choice_ids` names, positionally and one-for-one — how many repetitions each
  * announced subject takes. Empty on every pin that answers its point per
  * position.
@@ -147,7 +147,7 @@ export type InteractionShortcutPin = { group: number, choiceIds: Array<Interacti
  * boundary while the total stays exact — so a segment starting at the last index is
  * admitted and stays announced, yet realizes no repetition at all.
  *
- * CR 732.2a + CR 732.2c: a proposal describes the choices acceptance then takes,
+ * CR 733.2a + CR 733.2c: a proposal describes the choices acceptance then takes,
  * so a sequence is admissible only where the count it partitions is already known.
  * A pin is SEQUENCED on either limb — it carries `amounts`, or its `choice_ids`
  * outnumber the point's published `max` — and both limbs bind the same partition,
@@ -182,12 +182,12 @@ export type InteractionShortcutPeriod = { entries: Array<InteractionShortcutPrev
 
 export type InteractionResponseSpec = { "type": "select", "data": { constraint: SelectionConstraint, confirm: ConfirmSemantics, } } | { "type": "assignAmounts", "data": { minTotal: number, maxTotal: number, exactTotal: number | null, declineChoice?: InteractionChoiceId | null, } } | { "type": "assignDamage", "data": { total: number, modes: Array<InteractionDamageAssignmentMode>, confirm: ConfirmSemantics, } } | { "type": "sequence", "data": { min: number, max: number, unique: boolean, includeAll: boolean, engineValidated: boolean, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "libraryTopArrangement", "data": { sets: Array<InteractionLibraryTopSet>, confirm: ConfirmSemantics, } } | { "type": "groupedSequence", "data": { groups: Array<InteractionGroupConstraint>, unique: boolean, confirm: ConfirmSemantics, } } | { "type": "manaGroups", "data": { groups: Array<InteractionGroupConstraint>, maxBatch: number, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "text", "data": { allowArbitrary: boolean, count: number, maxLen: number, confirm: ConfirmSemantics, } } | { "type": "deckPartition", "data": { minMainTotal: number, maxMainTotal: number, confirm: ConfirmSemantics, } } | { "type": "relations", "data": { edges: Array<InteractionRelationConstraint>, min: number, max: number, sourceConstraint: InteractionRelationSourceConstraint, allowGroups: boolean, confirm: ConfirmSemantics, } } | { "type": "number", "data": { min: number, max: number, confirm: ConfirmSemantics, } } | { "type": "shortcut", "data": { count: InteractionShortcutCountSpec, points: Array<InteractionShortcutPoint>, allowDecline: boolean, preview?: Array<InteractionShortcutPreview>, 
 /**
- * CR 732.2a: the outcome the engine projects for the ending the declarer selects —
+ * CR 733.2a: the outcome the engine projects for the ending the declarer selects —
  * `None` where no ending the picker admits reaches one.
  */
 outcome?: InteractionShortcutOutcome | null, period?: InteractionShortcutPeriod | null, confirm: ConfirmSemantics, } } | { "type": "shortcutReply", "data": { minIteration: number, maxIteration: number, points?: Array<InteractionShortcutPoint>, declared?: InteractionShortcutPreview | null, allocationGroup?: number | null, 
 /**
- * CR 732.2a + CR 732.2b: the outcome the proposal reaches at its current ending point.
+ * CR 733.2a + CR 733.2b: the outcome the proposal reaches at its current ending point.
  */
 outcome?: InteractionShortcutOutcomeKind | null, confirm: ConfirmSemantics, } };
 
@@ -217,13 +217,13 @@ export type ViewerInteraction = { waitingForKind: InteractionWaitingForKind, aut
  * including a land play or a special action such as Foretell, so the entry
  * is the top of the stack, not necessarily an object the viewer's response
  * answers. It is also set for a recurring opposing trigger the request has
- * come back round to and leaves to the viewer (CR 732.2b). Absent for every
+ * come back round to and leaves to the viewer (CR 733.2b). Absent for every
  * other request, mode and window.
  */
 passTurnResponseTo?: number, 
 /**
  * The seats whose turn-boundary request the viewer's `CancelAutoPass` would
- * withdraw (CR 723.5): the viewer's own request, and every request the
+ * withdraw (CR 724.5): the viewer's own request, and every request the
  * viewer installed for a seat it controls. The viewer's filtered state
  * carries only its own `auto_pass` entry, so this is the engine's answer to
  * "can this viewer cancel a request": empty when it cannot (a spectator, a
@@ -261,7 +261,7 @@ export type InteractionPreviewStatus = { "type": "confirmable" } | { "type": "re
 
 export type InteractionPreview = { requestId: PreviewRequestId, interactionId: InteractionId, status: InteractionPreviewStatus, progress: InteractionProgress, outcome: InteractionOutcomeCode, summaries: Array<InteractionSummaryCode>, 
 /**
- * CR 732.2a: the engine-computed consequence of the DECLARATION this request carries — one
+ * CR 733.2a: the engine-computed consequence of the DECLARATION this request carries — one
  * previewed element in the same shape and vocabulary as an element of the offer's published
  * list, minted by the same producer. Absent unless the request declares a shortcut split.
  */

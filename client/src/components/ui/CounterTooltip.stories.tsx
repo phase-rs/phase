@@ -62,7 +62,7 @@ export const Stun: Story = {
 };
 
 /**
- * CR 732.2a: a counter in an accepted growth loop is unbounded, so the pill
+ * CR 733.2a: a counter in an accepted growth loop is unbounded, so the pill
  * reads `∞` and the summary says so instead of leaking the still-finite count.
  */
 export const Unbounded: Story = {

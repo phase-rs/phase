@@ -66,7 +66,7 @@ export interface PTDisplay {
 }
 
 /**
- * CR 701.42a + CR 712.4a: a melded permanent is one object represented by both
+ * CR 701.42a + CR 713.1a: a melded permanent is one object represented by both
  * cards of a meld pair, whose back faces combine into one oversized card face.
  * Keyed on the engine's `merge_kind`, never inferred from names or components.
  */
@@ -204,7 +204,7 @@ export function formatCounterTooltip(
 ): string {
   const label = formatCounterType(type);
   if (translate) {
-    // CR 732.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
+    // CR 733.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
     // tooltip summary must say "unbounded" rather than interpolate the finite count.
     if (isUnbounded) {
       return translate("counterTooltip.summaryUnbounded", {

@@ -49,7 +49,7 @@ export function ModalFaceModal() {
   );
 }
 
-/** A land face is put onto the battlefield (CR 712.12 play-land special action);
+/** A land face is put onto the battlefield (CR 712.9 play-land special action);
  * a spell face is cast onto the stack. The verb shown mirrors that distinction. */
 function faceLabel(
   cardTypes: CardType | undefined,

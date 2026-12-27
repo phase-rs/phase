@@ -105,8 +105,8 @@ describe("AssistPaymentUI", () => {
     expect(screen.getByLabelText("Assist: Pay Generic Mana")).toHaveValue("0");
   });
 
-  // The seat axis for assist: same caster, same bound, different payer. Uses the CR 723.5 +
-  // CR 723.3 control shape (the local seat stays `turn_decision_controller` while the semantic
+  // The seat axis for assist: same caster, same bound, different payer. Uses the CR 724.5 +
+  // CR 724.3 control shape (the local seat stays `turn_decision_controller` while the semantic
   // player moves) so one client renders both prompts in a row — otherwise the panel hides and
   // the row would be vacuous, which is how the shape was pinned.
   it("AP/successor-seat: a same-caster prompt for a different PAYER resets the entry", () => {

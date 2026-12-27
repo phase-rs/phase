@@ -951,7 +951,7 @@ export function GameProvider({
   // Sync persistent gameplay preferences into engine-owned state so the
   // engine remains the single authority for priority recommendations.
   useGameplayPreferencesSync();
-  // CR 732.2a: report the local seat's loop-recording key under Tournament loop detection.
+  // CR 733.2a: report the local seat's loop-recording key under Tournament loop detection.
   useLoopRecordingKey();
 
   // Refs for callback props — these are notifications that should never
