@@ -9,8 +9,9 @@ interface Landing {
   generation: number;
   seq: number;
   arrived: boolean;
+  committedAtMs?: number;
   cancel: () => void;
-  arrive: (surface: HTMLElement) => void;
+  arrive: (surface: HTMLElement, committedAtMs: number) => void;
   onDropped?: () => void;
 }
 const landings = new Map<ObjectId, Landing>();
@@ -22,7 +23,7 @@ const landings = new Map<ObjectId, Landing>();
  *  cancelled before any surface claims it. */
 export function rememberCardLanding(
   id: ObjectId, incarnation: number | null | undefined, generation: number, seq: number,
-  arrive: (surface: HTMLElement) => void, onDropped?: () => void,
+  arrive: Landing["arrive"], onDropped?: () => void,
   fallbackSurface?: () => HTMLElement | null,
 ): boolean {
   const prior = landings.get(id);
@@ -42,6 +43,7 @@ export function rememberCardLanding(
   const unsubscribe = useGameStore.subscribe((game) => {
     if (game.gameSessionGeneration !== generation || game.lastCommittedSeq > seq) cancel();
     else if (game.lastCommittedSeq === seq && timeout === undefined) {
+      landing.committedAtMs = performance.now();
       // A grouped or offscreen seat may never mount this object.
       timeout = setTimeout(() => {
         const surface = fallbackSurface?.();
@@ -60,7 +62,7 @@ export function takeCardLanding(
   const landing = landings.get(id);
   if (!landing || landing.arrived || landing.generation !== generation || landing.seq !== committedSeq || landing.incarnation !== incarnation) return;
   landing.arrived = true;
-  try { landing.arrive(surface); }
+  try { landing.arrive(surface, landing.committedAtMs ?? performance.now()); }
   finally { landing.cancel(); }
 }
 

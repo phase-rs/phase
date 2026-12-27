@@ -373,7 +373,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const drawEvent = context.draw !== undefined && isCardDrawMove(event);
   const drawTiming = drawEvent ? context.draw?.timing : undefined;
   const { from, to } = routed.route;
-  const pileArrival = event.type === "ZoneChanged" && to === "Battlefield" && isPileArrivalOrigin(from);
+  const pileArrival = event.type === "ZoneChanged" && to === "Battlefield"
+    && isPileArrivalOrigin(from) && event.data.record?.entered_incarnation != null;
   if (pileArrival && !isPileArrival(event, post)) return null;
   const boardBatch = drawTiming ? null : batchIndex(event, stepEvents, pileArrival ? post : undefined);
   const pileArrivalOverflow = pileArrival && (boardBatch?.index ?? 0) >= PILE_ARRIVAL_BATCH_MAX;
@@ -386,9 +387,8 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   if ((overCap && !arrivalOnly) || drawTiming?.pace === 0) return null;
   const endObject = post?.objects[objectId];
   const before = pre?.objects[objectId];
-  const hiddenPileSource = pileArrival && (before?.face_down === true
-    || (before?.zone !== "Battlefield" && (from === "Library" || before?.zone !== from))
-    || before?.display_visible_to_viewer !== true);
+  const hiddenPileSource = pileArrival && (before?.display_visible_to_viewer !== true || before.face_down === true
+    || (before.zone !== "Battlefield" && before.zone !== from));
   // Board arrivals have no step wait, but their post-commit flights still stagger.
   const flightStepMs = pileArrival && !pileArrivalOverflow ? EVENT_DURATIONS.ZoneChanged * pace : owningStepMs;
   // The board shows a permanent that enters face down (manifest, cloak) as its

@@ -287,7 +287,8 @@ describe("cardFlightSpecFor", () => {
     { from: "Library", faceDown: false },
     { from: "Exile", faceDown: true },
   ] as const)("shows a back at departure from hidden $from and uses the committed front", ({ from, faceDown }) => {
-    const pre = stateWith(visible(card.params({ zone: from, face_down: faceDown }).build()));
+    const source = card.params({ zone: from, face_down: faceDown }).build();
+    const pre = stateWith(from === "Library" ? hidden(source) : visible(source));
     const post = stateWith(visible(card.onBattlefield().params({ incarnation: 2 }).build()));
     const entry = { type: "ZoneChanged", data: {
       object_id: X, from, to: "Battlefield", record: { entered_incarnation: 2 },

@@ -16,7 +16,7 @@ import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, bu
 import { batch, stepsOf } from "../../../test/preventedDamageBatches.ts";
 import { type AnimationEvent, type StepEffect } from "../../types.ts";
 import type { BatchTiming } from "../../batchTiming.ts";
-import { FLIGHT_BATCH_MAX } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
+import { FLIGHT_BATCH_MAX, FLIGHT_STAGGER_MS } from "../../../components/animation/cardVfx/cardFlightSpecs.ts";
 import { createCardVfxPresenter } from "../../presenters/cardVfx.ts";
 import type { ChoreographyContext, ClassicPresenter } from "../../presenters/types.ts";
 import { presentEffect } from "../index.ts";
@@ -1522,18 +1522,28 @@ it("bursts on the life total itself when no card flies to it", () => {
 });
 
 describe("commit-owned spell landing", () => {
+  it.each(["Graveyard", "Exile", "Library"] as const)("keeps the ordinary %s presentation for an unstamped arrival", (from) => {
+    const before = boardObject(X, from);
+    seed(gameState(before), gameState({ ...before, zone: "Battlefield", incarnation: 2 }));
+    const effect = effectFor({ type: "ZoneChanged", data: { object_id: X, from, to: "Battlefield" } });
+    const { calls, specs } = run(effect, "decline");
+    expect(specs).toMatchObject([{ kind: "flight", route: { from, to: "Battlefield" } }]);
+    expect(calls).toContain("reveal");
+  });
+
   it.each([
-    { from: "Library", anchor: "data-library-pile", key: "0", faceDown: false },
-    { from: "Graveyard", anchor: "data-graveyard-pile", key: "0", faceDown: false },
-    { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: false },
-    { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: true },
-    { from: "Command", anchor: "data-command-card", key: String(X), faceDown: false },
-  ] as const)("flies and offers a close from $from only after the matching commit (source face down: $faceDown)", ({ from, anchor, key, faceDown }) => {
+    { from: "Library", anchor: "data-library-pile", key: "0", faceDown: false, visible: false },
+    { from: "Library", anchor: "data-library-pile", key: "0", faceDown: false, visible: true },
+    { from: "Graveyard", anchor: "data-graveyard-pile", key: "0", faceDown: false, visible: true },
+    { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: false, visible: true },
+    { from: "Exile", anchor: "data-exile-pile", key: "0", faceDown: true, visible: true },
+    { from: "Command", anchor: "data-command-card", key: String(X), faceDown: false, visible: true },
+  ] as const)("flies and offers a close from $from only after the matching commit (visible: $visible, face down: $faceDown)", ({ from, anchor, key, faceDown, visible }) => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
     const before = gameObjectFactory.land().withId(X).named("Plains").params({
-      zone: from, incarnation: 1, face_down: faceDown, display_visible_to_viewer: from !== "Library",
+      zone: from, incarnation: 1, face_down: faceDown, display_visible_to_viewer: visible,
       printed_ref: { oracle_id: "fixture-no-shard", face_name: "Plains" },
     }).build();
     const after: GameObject = {
@@ -1585,7 +1595,7 @@ describe("commit-owned spell landing", () => {
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     const [startFace, mode, , board] = spawnCastArc.mock.calls[0];
     expect(mode).toBe("resolve-permanent");
-    if (from === "Library" || faceDown) expect(startFace).toBeNull();
+    if (!visible || faceDown) expect(startFace).toBeNull();
     else expect(startFace?.cardName).toBe("Plains");
     expect(board.from).toMatchObject({ x: 165, y: 286 });
     expect(board.aim()).toMatchObject({ x: 361.5, y: 224 });
@@ -1653,11 +1663,49 @@ describe("commit-owned spell landing", () => {
     },
   );
 
+  it.each([1, 2])("counts fallback surface wait toward the board flight stagger (pace: %s)", (pace) => {
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pre = gameState(boardObject(X, "Exile"), boardObject(Y, "Exile"));
+    const post = gameState({ ...boardObject(X), incarnation: 2 }, { ...boardObject(Y), incarnation: 2 });
+    seed(pre, post);
+    const pile = releasedElement();
+    pile.dataset.exilePile = "0";
+    const group = releasedElement();
+    group.dataset.creaturePileLauncher = "";
+    group.dataset.groupedIds = String(Y);
+    const events = [X, Y].map((object_id): GameEvent => ({ type: "ZoneChanged", data: {
+      object_id, from: "Exile", to: "Battlefield", record: { entered_incarnation: 2 },
+    } }));
+    const stepEffects = events.map(effectFor);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(stepEffects[1], {
+      stepEffects, owningStepMs: 0, snapshotSeq: 5, pace, vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    vi.advanceTimersByTime(200);
+    const committedAt = performance.now();
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: events });
+    vi.advanceTimersByTime(159);
+    expect(spawnCastArc).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(spawnCastArc).toHaveBeenCalledTimes(1);
+    expect(spawnCastArc.mock.calls[0]?.[3].timing?.leaveAtMs).toBe(committedAt + Math.max(160, FLIGHT_STAGGER_MS * pace));
+  });
+
   it("shares twelve board flights across all three piles and keeps the ordinary overflow route cap", () => {
     const origins = ["Graveyard", "Exile", "Library"] as const;
-    const cards = Array.from({ length: 24 }, (_, i) => boardObject(i + 40, origins[i < 12 ? i % 3 : 2]));
+    const cards = Array.from({ length: 24 }, (_, i): GameObject => {
+      const from = origins[i < 12 ? i % 3 : 2];
+      return { ...boardObject(i + 40, from), display_visible_to_viewer: from !== "Library" };
+    });
     const pre = gameState(...cards);
-    const post = gameState(...cards.map((card) => ({ ...card, zone: "Battlefield", incarnation: 2 })));
+    const post = gameState(...cards.map((card): GameObject => ({
+      ...card, zone: "Battlefield", incarnation: 2, display_visible_to_viewer: true,
+    })));
     seed(pre, post);
     const events = cards.map((card): GameEvent => ({
       type: "ZoneChanged",

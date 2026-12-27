@@ -177,7 +177,8 @@ export function presentEffect(effect: StepEffect, context: ChoreographyContext):
   const counter = stackExit || event.type === "SpellCountered"
     ? counterTravel(context, useGameStore.getState().gameState) : undefined;
   const post = useAnimationStore.getState().animationNewState;
-  const pileArrival = event.type === "ZoneChanged" && event.data.to === "Battlefield" && isPileArrivalOrigin(event.data.from);
+  const pileArrival = event.type === "ZoneChanged" && event.data.to === "Battlefield"
+    && isPileArrivalOrigin(event.data.from) && event.data.record?.entered_incarnation != null;
   if (pileArrival && !isPileArrival(event, post)) return false;
   if (isBoardFlightEvent(event, post)) {
     const pre = useGameStore.getState().gameState;

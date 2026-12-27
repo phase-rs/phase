@@ -114,7 +114,9 @@ export const presentBoardFlight = (
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
-  const launch = (aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"]): boolean => {
+  const launch = (
+    aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"], timing = context.boardTiming,
+  ): boolean => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
       return false;
@@ -125,7 +127,7 @@ export const presentBoardFlight = (
       objectId, ownerId: route.ownerId, snapshotSeq, signal: context.presentationLifetime, from, aim, startBack, endBack, endFace,
       flight: spec,
       artAim,
-      timing: pileArrival ? { leaveAtMs: performance.now() + spec.delayMs } : context.boardTiming,
+      timing,
       launchPlacement: placementAtLaunch,
       ...(waitForAim && { waitForAim }),
       accepts,
@@ -144,7 +146,7 @@ export const presentBoardFlight = (
     const attachment = post?.objects[objectId]?.attached_to;
     const fallbackSurface = pileArrival ? () => battlefieldSurface(objectId)
       ?? (attachment?.type === "Object" ? battlefieldSurface(attachment.data) : null) : undefined;
-    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface) => {
+    const registered = rememberCardLanding(objectId, incarnation, state.gameSessionGeneration, snapshotSeq, (surface, committedAtMs) => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = useGameStore.getState();
       if (!pose || context.presentationLifetime?.aborted || !accepts(gameState, presentedEvents)) {
@@ -167,7 +169,9 @@ export const presentBoardFlight = (
         const usesFallback = pileArrival && surface.dataset.permanentCard !== String(objectId);
         const artAim = !usesFallback && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
           ? arrivalArtAim(surface, gameState?.objects[objectId], context.presentationLifetime) : undefined;
-        launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim);
+        // Waiting for a surface and waiting for this card's turn run on the same clock.
+        const timing = pileArrival ? { leaveAtMs: Math.max(performance.now(), committedAtMs + spec.delayMs) } : context.boardTiming;
+        launch(() => viewportCardPose(usesFallback ? fallbackSurface?.() ?? null : surface), artAim, timing);
       }
     }, releaseVeil, fallbackSurface);
     if (!registered) releaseVeil?.();
