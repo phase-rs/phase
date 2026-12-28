@@ -1035,6 +1035,12 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
 /// Also clears `goaded_by` entries for the active player on all battlefield objects,
 /// per CR 701.15a: goad expires at the beginning of the goading player's next turn.
 pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: PlayerId) {
+    // CR 805.4: on shared team turns the whole team takes the turn that begins,
+    // so it is every member's "your next turn", not only `active_player`'s.
+    let is_their_turn = |state: &GameState, player: PlayerId| {
+        super::topology::is_turn_of(state, active_player, player)
+    };
+
     // CR 514.2: "until the end of your next turn" effects are *armed* when the
     // controller's next turn begins — convert them to `UntilEndOfTurn` so the
     // cleanup-step prune (`prune_end_of_turn_effects`) ends them at THIS turn's
@@ -1042,6 +1048,12 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     // turn's own cleanup because that turn's untap step already passed before
     // the effect was created, so this is the controller's *next* turn. CR 613.7b:
     // the armed effect keeps the timestamp it was created with.
+    let armed: Vec<PlayerId> = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&player| is_their_turn(state, player))
+        .collect();
     state.rewrite_continuous_effects(|e| {
         // CR 514.2 + CR 109.4: the player whose next turn ends this effect. The
         // `Controller` scope reads the effect's own controller ("until the end of
@@ -1058,18 +1070,18 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
             } => Some(id),
             _ => None,
         };
-        if armed_for == Some(active_player) {
+        if armed_for.is_some_and(|player| armed.contains(&player)) {
             e.duration = Duration::UntilEndOfTurn;
         }
     });
 
-    state.retire_and_journal_continuous_effects(|_, e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         matches!(
             e.duration,
             Duration::UntilNextTurnOf {
                 player: PlayerScope::Controller
             }
-        ) && e.controller == active_player
+        ) && is_their_turn(state, e.controller)
     });
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
@@ -1082,6 +1094,23 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
             obj.detained_by.remove(&active_player);
         }
     }
+}
+
+/// CR 800.4m: a departed player's "until your next turn" effects last until the
+/// turn they would have taken begins, and so does "until the end of your next
+/// turn", which has no turn to run through. Called as turn order passes that
+/// player's seat or, on shared team turns, as their team's next turn begins.
+pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
+            e.duration,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller
+            } | Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller
+            }
+        ) && e.controller == departed
+    });
 }
 
 /// CR 502.3: Prune "until controller's next untap step" transient effects
