@@ -31,6 +31,13 @@
 //!   mana of any type that land produced."
 //! - Isamaru, Hound of Konda: no rules text (a legendary creature for Relic of
 //!   Legends to tap).
+//! - Kinnan, Bonder Prodigy: "Whenever you tap a nonland permanent for mana,
+//!   add one mana of any type that permanent produced.\n{5}{G}{U}: Look at the
+//!   top five cards of your library. You may put a non-Human creature card from
+//!   among them onto the battlefield. Put the rest on the bottom of your library
+//!   in a random order."
+//! - Cryptolith Rite: "Creatures you control have "{T}: Add one mana of any
+//!   color.""
 //!
 //! https://github.com/phase-rs/phase/issues/12750
 //! https://github.com/phase-rs/phase/issues/10798
@@ -930,4 +937,98 @@ fn skyshroud_elf_tap_alone_stays_undoable() {
     assert!(undo(&mut runner, elf), "undo accepted");
     assert_eq!(pool(&runner), mana(&[]));
     assert!(!tapped(&runner, elf));
+}
+
+/// The first `ActivateManaSource` row the engine offers for `source`'s mana
+/// ability at `ability_index` (Cryptolith Rite's granted ability is offered once
+/// per color it can make; each asks for the color on activation).
+fn first_mana_source_row(
+    runner: &GameRunner,
+    source: ObjectId,
+    ability_index: usize,
+) -> GameAction {
+    let selection = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| {
+            selection.source.object_id == source && selection.ability_index == Some(ability_index)
+        })
+        .unwrap_or_else(|| panic!("reach guard: a mana-source row for ability {ability_index}"));
+    GameAction::ActivateManaSource { selection }
+}
+
+/// Kinnan, Bonder Prodigy taps for Cryptolith Rite's granted "{T}: Add one mana
+/// of any color.", answering Blue. Its own trigger adds a {U} too.
+fn kinnan_rite_tap(runner: &mut GameRunner, kinnan: ObjectId) {
+    let granted = mana_ability_index(runner, kinnan, true);
+    let activation = first_mana_source_row(runner, kinnan, granted);
+    act(runner, activation);
+    choose_color(runner, U);
+    assert_completed(runner, "Kinnan {T}");
+    assert!(tapped(runner, kinnan));
+}
+
+/// Llanowar Elves' printed "{T}: Add {G}."; Kinnan's trigger adds a {G} whose
+/// source is Kinnan.
+fn elves_printed_tap(runner: &mut GameRunner, elves: ObjectId) {
+    let row = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .find(|selection| selection.source.object_id == elves && selection.mana_type == G)
+        .expect("reach guard: Llanowar Elves' printed {T}: Add {G}.");
+    act(runner, GameAction::ActivateManaSource { selection: row });
+    assert_completed(runner, "Elves {T}");
+    assert!(tapped(runner, elves));
+}
+
+/// R8 (F1): Kinnan, Bonder Prodigy under Cryptolith Rite, with Llanowar
+/// Elves. CR 605.1b + CR 106.4: undoing either permanent removes all of
+/// Kinnan's mana, and Kinnan is the trigger source coupled to both taps, so
+/// once the second tap adds its Kinnan bonus neither tap is undoable: undo
+/// never removes mana the other permanent's activation made. Control: the
+/// first tap alone is undoable.
+fn kinnan_shared_trigger_source(kinnan_first: bool) {
+    let order = if kinnan_first {
+        "Kinnan first"
+    } else {
+        "Elves first"
+    };
+    let (mut runner, ids) = board(&[
+        "Cryptolith Rite",
+        "Kinnan, Bonder Prodigy",
+        "Llanowar Elves",
+    ]);
+    let [_, kinnan, elves] = ids[..] else {
+        unreachable!()
+    };
+    let (first, alone) = if kinnan_first {
+        kinnan_rite_tap(&mut runner, kinnan);
+        (kinnan, mana(&[(U, 2)]))
+    } else {
+        elves_printed_tap(&mut runner, elves);
+        (elves, mana(&[(G, 2)]))
+    };
+    assert_eq!(pool(&runner), alone, "{order}: reach, Kinnan's bonus added");
+    assert!(
+        published_undos(&runner, P0).contains(&first),
+        "{order}: the first tap alone is undoable"
+    );
+
+    if kinnan_first {
+        elves_printed_tap(&mut runner, elves);
+    } else {
+        kinnan_rite_tap(&mut runner, kinnan);
+    }
+    let both = mana(&[(G, 2), (U, 2)]);
+    for source in [kinnan, elves] {
+        assert_undo_withdrawn(&mut runner, source, &both, order);
+    }
+}
+
+#[test]
+fn kinnan_bonus_for_elves_withdraws_kinnan_undo() {
+    kinnan_shared_trigger_source(true);
+}
+
+#[test]
+fn kinnan_tap_withdraws_elves_undo() {
+    kinnan_shared_trigger_source(false);
 }

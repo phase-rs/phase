@@ -1623,9 +1623,9 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// of that mana is what this activation added ([`pool_holds_only_mana_from`]):
 /// mana another activation of the source made (Skyshroud Elf's "{1}: Add {R}
 /// or {W}."), or that a shared trigger source made for another land (Mana
-/// Flare), refuses the undo. A later activation of the source, or a tap of a
-/// land sharing a coupled trigger source, withdraws the record at its
-/// activation boundary ([`revoke_undo_for_new_activation`]).
+/// Flare), refuses the undo. A later activation whose undo would drain any
+/// object this undo drains (the source itself included) withdraws the record
+/// at its activation boundary ([`revoke_undo_for_new_activation`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first; the
 /// cost axis is decided here from the bound activation cost.
 pub(crate) fn record_undoable_mana_tap(
@@ -1726,9 +1726,12 @@ fn pool_holds_only_mana_from(
 }
 
 /// CR 106.4 + CR 605.3b + CR 605.1b: withdraw every undo recorded for `player`
-/// that would remove mana a new activation of `source_id` makes: the record of
-/// `source_id` itself, and of any land sharing a trigger source coupled to its
-/// tap.
+/// that would remove mana a new activation of `source_id` makes: any record
+/// whose drained objects ([`undo_removed_mana_sources`], the object itself
+/// included) overlap the new tap's — the record of `source_id` itself, of a
+/// land sharing a trigger source coupled to its tap, of the new tap's coupled
+/// trigger source, and of an object whose tap has the new source as its
+/// coupled trigger source (Kinnan, Bonder Prodigy, either way round).
 pub(crate) fn revoke_undo_for_new_activation(
     state: &mut GameState,
     player: PlayerId,
@@ -1741,14 +1744,13 @@ pub(crate) fn revoke_undo_for_new_activation(
         return;
     }
     let recorded = recorded.clone();
-    let new_sources = aura_taps_for_mana_sources_for_land(state, source_id, player);
+    let new_sources = undo_removed_mana_sources(state, player, source_id);
     let stale: Vec<ObjectId> = recorded
         .into_iter()
         .filter(|recorded_id| {
-            *recorded_id == source_id
-                || aura_taps_for_mana_sources_for_land(state, *recorded_id, player)
-                    .iter()
-                    .any(|shared| new_sources.contains(shared))
+            undo_removed_mana_sources(state, player, *recorded_id)
+                .iter()
+                .any(|drained| new_sources.contains(drained))
         })
         .collect();
     if let Some(tapped) = state.lands_tapped_for_mana.get_mut(&player) {
@@ -1811,8 +1813,9 @@ fn tap_sets_off_irreversible_triggered_mana(
         })
 }
 
-/// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id` once
-/// observing its activation bound a trigger.
+/// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id`
+/// once something the undo can't reverse follows the tap (a plane's
+/// triggered mana, a new tap of the source for a recipient choice).
 pub(crate) fn revoke_undoable_mana_tap(
     state: &mut GameState,
     player: PlayerId,
