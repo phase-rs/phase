@@ -109,13 +109,15 @@ jobs:
     needs: [gate]
     if: needs.gate.outputs.already_published != 'true'
     runs-on: ${{ matrix.runner }}
-    # Same ceiling as release.yml's build-server. The macOS leg took 17-48 min
-    # through Dec 16, then outran 55 after two days of engine growth; a run
-    # cancelled at the limit saves no cache, so the next one starts as cold.
+    # Windows is the slowest leg, at 38-50 min in late December. A run cancelled
+    # at the limit saves no cache, so the next one starts as cold.
     timeout-minutes: 75
     env:
       PHASE_CHANNEL: preview
       PHASE_ENGINE_FINGERPRINT: ${{ inputs.fingerprint }}
+      # rustc's own default for aarch64-apple-darwin. zig would target macOS 13.
+      # The other targets ignore it.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
     strategy:
       fail-fast: false
       matrix:
@@ -130,11 +132,15 @@ jobs:
             triple: aarch64-unknown-linux-musl
             extension: ""
             cargo_cmd: zigbuild
+          # Cross-compiled: hosted macOS runners took 48-75 min for this build and
+          # vary 2x in speed, so staging deploys kept failing at the limit. zig
+          # ships the libSystem stubs, and phase-server links no Apple framework.
+          # A dependency that needs one fails this leg at link time.
           - os: macos
-            runner: macos-latest
+            runner: ubuntu-latest
             triple: aarch64-apple-darwin
             extension: ""
-            cargo_cmd: build
+            cargo_cmd: zigbuild
           - os: windows
             runner: windows-latest
             triple: x86_64-pc-windows-msvc
