@@ -1202,6 +1202,78 @@ fn command_the_stage_full_card_cast_graveyard_upkeep_return_and_recast_lifecycle
     cast_2.assert_counters(cadet_2, CounterType::Plus1Plus1, 0);
 }
 
+/// CR 113.6m + CR 611.3b + CR 613.1f: Command the Stage's graveyard upkeep
+/// trigger is suppressed while Yixlid Jailer ("Cards in graveyards lose all
+/// abilities.") is on the battlefield, and returns at the next qualifying
+/// upkeep after the Jailer leaves. In the test arm a Shock kills the Jailer
+/// and a second Shock deals noncombat damage to P1; the paired control keeps
+/// the Jailer alive and proves the same damage still does not return the card.
+#[test]
+fn command_the_stage_returns_after_yixlid_jailer_leaves_but_not_while_present() {
+    const YIXLID_JAILER_ORACLE: &str = "Cards in graveyards lose all abilities.";
+
+    for remove_jailer in [false, true] {
+        let mut scenario = scenario_with_libraries(2);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let cts = add_command_the_stage_in_graveyard(&mut scenario, P0);
+        let shock_on_jailer = add_shock(&mut scenario, P0);
+        let shock_on_player = add_shock(&mut scenario, P0);
+        let jailer = scenario
+            .add_creature_from_oracle(P1, "Yixlid Jailer", 2, 1, YIXLID_JAILER_ORACLE)
+            .id();
+        let mut runner = scenario.build();
+
+        if remove_jailer {
+            runner.cast(shock_on_jailer).target_object(jailer).resolve();
+            assert_eq!(
+                runner.state().objects[&jailer].zone,
+                Zone::Graveyard,
+                "reach guard: Shock killed the 2/1 Yixlid Jailer"
+            );
+        } else {
+            // Keep the second Shock spell out of the way in the control arm.
+            runner.cast(shock_on_jailer).target_player(P1).resolve();
+        }
+        if remove_jailer {
+            runner.cast(shock_on_player).target_player(P1).resolve();
+        }
+        assert_eq!(
+            runner.life(P1),
+            18,
+            "reach guard: P1 was dealt noncombat damage this turn"
+        );
+        assert_eq!(runner.state().objects[&cts].zone, Zone::Graveyard);
+
+        advance_to_next_upkeep(&mut runner, P1);
+        if remove_jailer {
+            assert_eq!(
+                runner.state().stack.len(),
+                1,
+                "Command the Stage must trigger after Yixlid Jailer leaves"
+            );
+            assert_eq!(runner.state().stack[0].source_id, cts);
+            resolve_current_stack(&mut runner);
+            assert_idle(&runner);
+            assert_eq!(
+                runner.state().objects[&cts].zone,
+                Zone::Hand,
+                "Command the Stage must return to hand at the next upkeep"
+            );
+        } else {
+            assert!(
+                runner.state().stack.is_empty(),
+                "Yixlid Jailer must suppress Command the Stage's graveyard trigger"
+            );
+            assert_eq!(
+                runner.state().objects[&cts].zone,
+                Zone::Graveyard,
+                "Command the Stage stays in the graveyard while Jailer remains"
+            );
+        }
+    }
+}
+
 /// CR 608.2c + CR 111.1 + CR 707.2 (CopyTokenOf -> ChangeZoneAll Exile):
 /// Activating Abyssal Harvester twice through the production pipeline on
 /// creature cards put into a graveyard that turn leaves the newly created

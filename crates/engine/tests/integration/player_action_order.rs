@@ -144,8 +144,7 @@ fn timetwister_four_players_finish_shuffling_before_drawing() {
     assert_timetwister_rounds(4);
 }
 
-#[test]
-fn zurzoth_finishes_replaced_draw_before_random_discard() {
+fn zurzoth_attack_board() -> (GameScenario, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let zurzoth = scenario.add_real_card(P0, "Zurzoth, Chaos Rider", Zone::Battlefield, db());
@@ -153,24 +152,27 @@ fn zurzoth_finishes_replaced_draw_before_random_discard() {
         scenario.with_library_top(player, &["Card"; 10]);
     }
     scenario.with_cards_in_hand(P1, &["Hand"]);
-    scenario.add_real_card(P0, "Notion Thief", Zone::Battlefield, db());
-    let mut runner = scenario.build();
+    (scenario, zurzoth)
+}
+
+fn attack_with_zurzoth(runner: &mut GameRunner, zurzoth: ObjectId) -> Vec<GameEvent> {
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(zurzoth, AttackTarget::Player(P1))])
         .expect("Zurzoth attacks P1");
     assert_eq!(runner.state().stack.back().unwrap().source_id, zurzoth);
-    let mut events = Vec::new();
-    for _ in 0..2 {
-        events.extend(
+    (0..2)
+        .flat_map(|_| {
             runner
                 .act(GameAction::PassPriority)
                 .expect("pass priority")
-                .events,
-        );
-    }
-    assert_settled(runner.state());
-    assert_eq!(draw_order(&events), [P0, P0]);
+                .events
+        })
+        .collect()
+}
+
+/// CR 608.2e: P0 and P1 each discard once, after the last draw.
+fn assert_discards_follow_draws(events: &[GameEvent]) {
     let discarded: Vec<_> = events
         .iter()
         .enumerate()
@@ -186,11 +188,66 @@ fn zurzoth_finishes_replaced_draw_before_random_discard() {
         .iter()
         .rposition(|event| matches!(event, GameEvent::CardDrawn { .. }))
         .unwrap();
-    // CR 608.2e: the first discard follows the last draw.
     assert!(
         last_draw < discarded[0].0,
         "last draw at {last_draw}, discards at {discarded:?}"
     );
+}
+
+#[test]
+fn zurzoth_finishes_replaced_draw_before_random_discard() {
+    let (mut scenario, zurzoth) = zurzoth_attack_board();
+    scenario.add_real_card(P0, "Notion Thief", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    let events = attack_with_zurzoth(&mut runner, zurzoth);
+    assert_settled(runner.state());
+    assert_eq!(draw_order(&events), [P0, P0]);
+    assert_discards_follow_draws(&events);
+}
+
+/// The discard round finds "those players" again after the dredge prompt.
+#[test]
+fn zurzoth_resumes_after_dredge_before_either_player_discards() {
+    let (mut scenario, zurzoth) = zurzoth_attack_board();
+    let imp = scenario.add_real_card(P0, "Stinkweed Imp", Zone::Graveyard, db());
+    let mut runner = scenario.build();
+    let before = attack_with_zurzoth(&mut runner, zurzoth);
+    let WaitingFor::ReplacementChoice {
+        player: P0,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected P0's dredge prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(candidates
+        .iter()
+        .all(|candidate| candidate.source_id == imp));
+    assert!(!before
+        .iter()
+        .any(|event| matches!(event, GameEvent::Discarded { .. })));
+
+    let events = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accept dredge")
+        .events;
+    assert_settled(runner.state());
+    // CR 702.52a: dredge mills five cards and returns the Imp to hand.
+    assert_eq!(runner.state().players[0].library.len(), 5);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged {
+            object_id,
+            from: Some(Zone::Graveyard),
+            to: Zone::Hand,
+            ..
+        } if *object_id == imp
+    )));
+    assert_eq!(draw_order(&events), [P1]);
+    assert_discards_follow_draws(&events);
 }
 
 #[test]

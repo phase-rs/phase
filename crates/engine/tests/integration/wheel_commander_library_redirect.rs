@@ -659,8 +659,8 @@ fn whirlpool_warrior_etb_without_a_commander_draws_the_shuffled_count() {
     assert_eq!(hand_and_library(&runner, P0).0, 3);
 }
 
-/// CR 903.9b + CR 614.6 (The Great Aurora ruling): the paused seat's in-leg
-/// draw counts only that seat's own arrivals.
+/// CR 903.9b + CR 614.6 + CR 608.2e: every draw comes in the round after the
+/// pause, and each player's draw counts only that player's own arrivals.
 #[test]
 fn great_aurora_seat_zero_accept_draws_each_players_own_count() {
     let mut scenario = commander_game(2);

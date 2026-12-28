@@ -48776,6 +48776,125 @@ fn cost_mod_cast_origin_not_hand_is_the_negation_of_your_hand_origin() {
     }
 }
 
+/// CR 109.5 + CR 400.3: "your graveyard" is the cards you own there.
+fn in_your_graveyard() -> Vec<FilterProp> {
+    vec![
+        FilterProp::Owned {
+            controller: ControllerRef::You,
+        },
+        FilterProp::InZone {
+            zone: Zone::Graveyard,
+        },
+    ]
+}
+
+fn cost_mod_spell_filter(line: &str) -> Option<TargetFilter> {
+    let def = parse_static_line(line).unwrap_or_else(|| panic!("{line} should parse"));
+    let StaticMode::ModifyCost { spell_filter, .. } = def.mode else {
+        panic!("expected ModifyCost for {line}");
+    };
+    spell_filter
+}
+
+fn card_filter(properties: Vec<FilterProp>) -> TargetFilter {
+    TargetFilter::Typed(TypedFilter::card().properties(properties))
+}
+
+/// Printed: Emet-Selch of the Third Seat, Green Goblin ({2}); Gravebreaker
+/// Lamia, Patrician Geist ({1}).
+#[test]
+fn cost_mod_cast_origin_your_graveyard_names_the_owner() {
+    for line in [
+        "Spells you cast from your graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard cost {2} less to cast.",
+    ] {
+        assert_eq!(
+            cost_mod_spell_filter(line),
+            Some(card_filter(in_your_graveyard())),
+            "{line}"
+        );
+    }
+}
+
+/// Printed: Doc Aurlock, Grizzled Genius. The exile zone is shared, so "your"
+/// covers only the graveyard half.
+///
+/// The typed subject line is parser-shape-only: no printed card types the subject
+/// of this clause. Nearest printed card: Doc Aurlock.
+#[test]
+fn cost_mod_cast_origin_graveyard_or_exile_owns_only_the_graveyard_half() {
+    let origins = TargetFilter::Or {
+        filters: vec![
+            card_filter(in_your_graveyard()),
+            card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]),
+        ],
+    };
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(origins.clone())
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Creature spells you cast from your graveyard or from exile cost {2} less to cast."
+        ),
+        Some(TargetFilter::And {
+            filters: vec![TargetFilter::Typed(TypedFilter::creature()), origins],
+        })
+    );
+}
+
+/// Origins that name no owner keep their filters.
+#[test]
+fn cost_mod_cast_origin_without_a_possessive_is_unchanged() {
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells your opponents cast from graveyards or from exile cost {2} more to cast."
+        ),
+        Some(card_filter(vec![FilterProp::InAnyZone {
+            zones: vec![Zone::Graveyard, Zone::Exile],
+        }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from exile cost {1} less to cast."),
+        Some(card_filter(vec![FilterProp::InZone { zone: Zone::Exile }]))
+    );
+    assert_eq!(
+        cost_mod_spell_filter(
+            "Spells you cast from anywhere other than your hand cost {1} less to cast."
+        ),
+        Some(card_filter(vec![outside_your_hand()]))
+    );
+    // Captain Eberhart: a "from" phrase that names no zone.
+    for line in [
+        "Spells cast from among cards you drew this turn cost {1} less to cast.",
+        "Spells cast from among cards your opponents drew this turn cost {1} more to cast.",
+    ] {
+        assert_eq!(cost_mod_spell_filter(line), None, "{line}");
+    }
+}
+
+/// CR 601.2f: a zone the grammar can't read declines the line instead of
+/// dropping its qualifier.
+///
+/// Declined lines are parser-shape-only: no printed card carries them.
+/// Nearest printed card: Gravebreaker Lamia.
+#[test]
+fn cost_mod_unreadable_cast_origin_declines() {
+    // Positive reach guard: the printed wording of the same sentence parses.
+    assert_eq!(
+        cost_mod_spell_filter("Spells you cast from your graveyard cost {1} less to cast."),
+        Some(card_filter(in_your_graveyard()))
+    );
+    for line in [
+        "Spells you cast from their graveyard cost {1} less to cast.",
+        "Spells you cast from your graveyard or hand cost {1} less to cast.",
+    ] {
+        assert_eq!(parse_static_line(line), None, "{line}");
+    }
+}
+
 /// The exclusion composes with a type restriction instead of replacing it, and
 /// the positive-zone form keeps its own reading (printed: Gravebreaker Lamia,
 /// "Spells you cast from your graveyard cost {1} less to cast.").
@@ -48805,57 +48924,7 @@ fn cost_mod_cast_origin_composes_with_type_and_keeps_positive_zones() {
     let Some(TargetFilter::Typed(tf)) = spell_filter else {
         panic!("expected a Typed filter, got {spell_filter:?}");
     };
-    assert_eq!(
-        tf.properties,
-        vec![FilterProp::CastFromZone {
-            zone: Zone::Graveyard,
-            owner: Some(ControllerRef::You),
-        }]
-    );
-}
-
-/// The refused lines are synthetic: no printed cost line says "from an opponent's
-/// graveyard" or "from their graveyard".
-#[test]
-fn spell_cost_origin_requires_a_readable_owner() {
-    for line in [
-        "Spells you cast from an opponent's graveyard cost {1} less to cast.",
-        "Spells your opponents cast from their graveyard cost {1} more to cast.",
-    ] {
-        assert_eq!(parse_static_line(line), None, "{line}");
-    }
-
-    for (line, expected) in [
-        (
-            "Spells you cast from your graveyard or from exile cost {2} less to cast.",
-            FilterProp::AnyOf {
-                props: vec![
-                    FilterProp::CastFromZone {
-                        zone: Zone::Graveyard,
-                        owner: Some(ControllerRef::You),
-                    },
-                    FilterProp::CastFromZone {
-                        zone: Zone::Exile,
-                        owner: None,
-                    },
-                ],
-            },
-        ),
-        (
-            "Spells you cast from exile cost {1} less to cast.",
-            FilterProp::InZone { zone: Zone::Exile },
-        ),
-    ] {
-        let def = parse_static_line(line).expect("cost reduction should parse");
-        let StaticMode::ModifyCost {
-            spell_filter: Some(TargetFilter::Typed(tf)),
-            ..
-        } = def.mode
-        else {
-            panic!("expected a typed spell filter for {line}");
-        };
-        assert_eq!(tf.properties, vec![expected], "{line}");
-    }
+    assert_eq!(tf.properties, in_your_graveyard());
 }
 
 /// An origin exclusion other than the "your hand" form is not modelled: the
@@ -49385,7 +49454,6 @@ fn akroma_vision_trigger_lowers_to_one_definition_per_keyword() {
 
 /// phase-rs/phase#6910: one spell subject yields the discount and the
 /// prohibition, the latter bound to the caster (CR 707.10: copies aren't cast).
-/// The graveyard line is synthetic: no printed card adds a cast origin to such a line.
 #[test]
 fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
     for (line, property) in [
@@ -49401,10 +49469,6 @@ fn spell_cost_and_cant_be_countered_line_yields_both_statics() {
             FilterProp::WithKeyword {
                 value: Keyword::Flash,
             },
-        ),
-        (
-            "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
-            FilterProp::CastFromZone { zone: Zone::Graveyard, owner: Some(ControllerRef::You) },
         ),
     ] {
         let defs = parse_static_line_multi(line);
@@ -49460,14 +49524,14 @@ fn single_predicate_cost_and_countering_lines_stay_single() {
     }
 }
 
-/// Fail closed: an ordinal gate or an origin encoded as the current zone can't be restated
-/// as a filter over stack spells, so neither static is kept. Synthetic: no printed card has
+/// Fail closed: a gated or named-origin-zone cost half can't be restated as a filter
+/// over stack spells, so neither static is kept. Synthetic: no printed card has
 /// either shape; Radagast of Rhosgobel and Thryx, the Sudden Storm are nearest.
 #[test]
 fn spell_cost_and_cant_be_countered_line_fails_closed_on_untyped_half() {
     for line in [
         "The first creature spell you cast each turn costs {1} less to cast and can't be countered.",
-        "Spells you cast from exile cost {1} less to cast and can't be countered.",
+        "Spells you cast from your graveyard cost {1} less to cast and can't be countered.",
     ] {
         assert_eq!(
             parse_static_line_multi(line),
