@@ -6129,7 +6129,7 @@ fn is_initial_next_trigger_base_set_instance(value: &u64) -> bool {
     *value == GameObject::initial_next_trigger_base_set_instance()
 }
 
-pub(crate) const LEGACY_SADDLER_ERROR: &str = "this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
+pub(crate) const LEGACY_SADDLER_ERROR: &str = "RESTORE_INCOMPATIBLE_SADDLED_BY: this saved game is from an older version that recorded which creatures saddled a Mount in a format this version cannot resume";
 
 /// CR 400.7: a bare payer id cannot name the incarnation that saddled, so a save holding one
 /// is refused.

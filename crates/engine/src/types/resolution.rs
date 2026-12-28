@@ -7770,7 +7770,7 @@ fn reject_ambiguous_legacy_paused_draw_result(value: &Value, version: u64) -> Re
     });
     if has_related_post_replacement_continuation {
         return Err(format!(
-            "legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
+            "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy resolution_state_version {version} cannot safely restore a paused multi-draw replacement with a pending post-replacement continuation and no delivery_owner"
         ));
     }
     Ok(())
@@ -8263,7 +8263,7 @@ pub(crate) fn declare_raw_resolution_wire(value: &mut Value) -> Result<(), Strin
         .flatten();
     if crate::types::game_state::contains_ambiguous_serialized_exploited_trigger_definition(value) {
         return Err(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout; restore a versioned save"
                 .to_string(),
         );
     }
@@ -9000,7 +9000,7 @@ impl ResolutionStateWire {
                 })?;
                 if has_removed_batched_repeated_optional_payment(frames_value) {
                     return Err(
-                        "v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
+                        "RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT: v2 repeated optional-payment snapshot uses removed batched:true flow; restart the game from a current save"
                             .to_string(),
                     );
                 }
@@ -10265,7 +10265,7 @@ impl LegacyReplacementTailsWire {
                 Some(DrainStatus::Paused)
             ) {
                 return Err(
-                    "legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
+                    "RESTORE_INCOMPATIBLE_MULTI_DRAW: legacy post-replacement and multi-draw state is ambiguous without a paused resident drain"
                         .to_string(),
                 );
             }
@@ -10802,7 +10802,7 @@ mod tests {
                 .to_string();
             assert!(
                 error.contains(
-                    "CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
+                    "RESTORE_INCOMPATIBLE_EXPLOIT_EVIDENCE: CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record"
                 ),
                 "{error}"
             );

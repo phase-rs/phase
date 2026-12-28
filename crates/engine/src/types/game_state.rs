@@ -1178,7 +1178,7 @@ where
             Wire::Current(current) => out.push(current),
             Wire::Legacy((key, amount)) => {
                 return Err(serde::de::Error::custom(format!(
-                    "legacy prevention tally entry (key={key:?}, amount={amount}) names \
+                    "RESTORE_INCOMPATIBLE_PREVENTION_TALLY: legacy prevention tally entry (key={key:?}, amount={amount}) names \
                      no damage recipient; saves suspended mid-batch before recipient \
                      tracking cannot resume",
                 )))
@@ -22374,13 +22374,13 @@ fn migrate_persisted_zone_change_trigger_record(
             }
             if !allow_object_fallback {
                 return Err(
-                    "legacy journal zone-change record has no record-owned trigger source context"
+                    "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy journal zone-change record has no record-owned trigger source context"
                         .to_string(),
                 );
             }
             let object_key = object_id.0.to_string();
             let object_value = objects.get(&object_key).ok_or_else(|| {
-                "legacy zone-change record has no same-id persisted object base set".to_string()
+                "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record has no same-id persisted object base set".to_string()
             })?;
             let object = match trigger_bases.entry(object_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -22397,7 +22397,7 @@ fn migrate_persisted_zone_change_trigger_record(
             }
             if object.trigger_base_set_instance != TriggerBaseSetInstanceRef::INITIAL {
                 return Err(
-                    "legacy zone-change record requires the initial printed trigger base set"
+                    "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record requires the initial printed trigger base set"
                         .to_string(),
                 );
             }
@@ -23214,7 +23214,7 @@ fn serialized_zone_changed_record_mut(
 /// departure, even when the ability is still outside the saved game.
 /// Library moves use their own card snapshot in zone_change_clause_matches.
 fn validate_restored_graveyard_history(state: &GameState) -> Result<(), String> {
-    const INCOMPATIBLE: &str = "incompatible graveyard history: missing zone-change identity";
+    const INCOMPATIBLE: &str = "RESTORE_INCOMPATIBLE_GRAVEYARD_HISTORY: incompatible graveyard history: missing zone-change identity";
     for row in &state.zone_changes_this_turn {
         if row.to_zone != Zone::Graveyard
             || row.from_zone == Some(Zone::Library)
@@ -24124,7 +24124,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         {
             if expected == DamageSource::EachTarget {
                 return Err(format!(
-                    "legacy persisted delayed trigger template from '{source_name}' \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted delayed trigger template from '{source_name}' \
                      cannot carry DamageSource::EachTarget"
                 ));
             }
@@ -24173,7 +24173,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         if let Some((source_name, expected)) = lookup {
             if expected == DamageSource::EachTarget {
                 return Err(format!(
-                    "legacy persisted delayed trigger from '{source_name}' \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted delayed trigger from '{source_name}' \
                      cannot carry DamageSource::EachTarget"
                 ));
             }
@@ -24253,7 +24253,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                     }) => {
                         if zone.is_some_and(|z| z != Zone::Battlefield) {
                             return Err(format!(
-                                "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp trigger from '{source_name}' \
                                  originated off the battlefield ({zone:?}) for object {object_id:?}"
                             ));
                         }
@@ -24279,7 +24279,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp trigger from '{source_name}' \
                                      lacks incarnation authority for departed/moved object {object_id:?}"
                                 ));
                             }
@@ -24304,7 +24304,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted SpellCast trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted SpellCast trigger from '{source_name}' \
                                      lacks cast_incarnation authority for departed/moved object {object_id:?}"
                                 ));
                             }
@@ -24364,7 +24364,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted DamageDealt trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt trigger from '{source_name}' \
                                      lacks unambiguous target_incarnation authority for object {target_id:?}"
                                 ));
                             }
@@ -24378,13 +24378,13 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 DamageSource::Target => has_object_target,
                 DamageSource::EachTarget | DamageSource::Referent { .. } => {
                     return Err(format!(
-                        "legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
+                        "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
                     ));
                 }
             };
             if !authorized {
                 return Err(format!(
-                    "legacy persisted damage trigger from '{source_name}' lacks \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted damage trigger from '{source_name}' lacks \
                      damage_source authority to recover DamageSource::{expected:?}"
                 ));
             }
@@ -26275,10 +26275,10 @@ fn migrate_legacy_mana_target_roles_in_value(
                 .cloned();
             if let Some(target) = legacy_target {
                 let owner = owner.as_deref().ok_or_else(|| {
-                    "legacy mana target has no source card name for role migration".to_string()
+                    "RESTORE_INCOMPATIBLE_MANA_TARGET_ROLE: legacy mana target has no source card name for role migration".to_string()
                 })?;
                 let (role, field) = legacy_mana_target_role(owner).ok_or_else(|| {
-                    format!("legacy mana target on {owner:?} has no verified role migration")
+                    format!("RESTORE_INCOMPATIBLE_MANA_TARGET_ROLE: legacy mana target on {owner:?} has no verified role migration")
                 })?;
                 object.insert(
                     "target".to_string(),
@@ -26680,7 +26680,7 @@ fn migrate_legacy_attack_exert_conditions(value: &mut serde_json::Value) -> Resu
                         )
                         .is_some()
                         {
-                            return Err("legacy attack-exert condition cannot be recovered from its saved description".to_string());
+                            return Err("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition cannot be recovered from its saved description".to_string());
                         }
                     }
                 }
@@ -28134,7 +28134,7 @@ impl GameState {
         }
         if invalid || suspended.is_err() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
-                "active Crew or Saddle event is missing its recipient evidence",
+                "RESTORE_INCOMPATIBLE_PAYER_EVENT: active Crew or Saddle event is missing its recipient evidence",
             ));
         }
         Ok(())
@@ -28259,12 +28259,12 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
-            "pending Crew, Saddle or Station is missing its source incarnation";
-        const UNRECORDED_SADDLERS: &str = "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
+            "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Crew, Saddle or Station is missing its source incarnation";
+        const UNRECORDED_SADDLERS: &str = "RESTORE_INCOMPATIBLE_SADDLE_PAYERS: a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
 
         if self.has_unbound_legacy_turn_face_up_target() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
-                "targeted TurnFaceUp stack object is missing its recorded target",
+                "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target",
             ));
         }
 
@@ -28288,7 +28288,7 @@ impl GameState {
                         {
                             continue;
                         }
-                        "pending Equip is missing the Equipment or target creature incarnation"
+                        "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation"
                     }
                     KeywordAction::Saddle {
                         source,
@@ -29358,20 +29358,22 @@ enum LegacySpellPaidRecord {
     NeverPaid,
 }
 
-/// The opening of the code that starts every refusal of a save an earlier
-/// version of the game wrote and this one cannot continue.
+/// The opening of the code that marks a refusal of a save an earlier version of
+/// the game wrote and this one cannot continue.
 ///
 /// Decode refusals pass through `serde`, which keeps only an error's text, so
 /// the code travels inside the message for them and for
-/// [`PersistedRestoreError`] alike.
+/// [`PersistedRestoreError`] alike. A new refusal of an earlier version's save
+/// must carry one: without it the client treats the save as unusable, deletes
+/// it and starts a new game.
 pub const INCOMPATIBLE_SAVE_REFUSAL_PREFIX: &str = "RESTORE_INCOMPATIBLE_";
 
-/// Whether a restore failed because the save is incompatible with this version,
-/// rather than because it is damaged or the engine could not restore it now.
+/// Whether a restore refusal carries an [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`]
+/// code, so the save is intact but this version cannot continue it.
 ///
-/// The one classifier for that question: hosts ask it instead of reading the
-/// message. `refusal` may carry a host's own prefix ("Failed to restore
-/// GameState: ...").
+/// Hosts ask this instead of reading the message. `refusal` may carry a host's
+/// own prefix ("Failed to restore GameState: ...") or an enclosing refusal's
+/// ("recovery checkpoint: ...").
 pub fn is_incompatible_save_refusal(refusal: &str) -> bool {
     refusal.contains(INCOMPATIBLE_SAVE_REFUSAL_PREFIX)
 }
@@ -29379,9 +29381,9 @@ pub fn is_incompatible_save_refusal(refusal: &str) -> bool {
 /// A persisted state reached a priority window with unresolved resolution
 /// ownership and no exact engine-owned terminal repair.
 ///
-/// A variant that refuses what an earlier version wrote starts its message with
-/// an [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`] code. Without one the client treats
-/// the failure as an unusable save, deletes it and starts a new game.
+/// A refusal of what an earlier version wrote carries an
+/// [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`] code, in the variant's message or, where
+/// the variant also covers damaged saves, in the reason it is raised with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PersistedRestoreError {
     #[error("persisted state uses an unsupported format configuration: {0}")]
@@ -30100,7 +30102,7 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
                 })
         {
             return Err(
-                "legacy ExertChoice persistence has no exact attack permission authority".into(),
+                "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy ExertChoice persistence has no exact attack permission authority".into(),
             );
         }
         return Ok(());
@@ -30114,7 +30116,7 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
         .is_some_and(|source_id| !source_id.is_null());
     if has_raw_source_id {
         return Err(format!(
-            "legacy raw-ID {kind} persistence has no exact source authority"
+            "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy raw-ID {kind} persistence has no exact source authority"
         ));
     }
     Ok(())
@@ -42908,19 +42910,19 @@ pub(crate) enum GameStateDecodeMode {
 pub(crate) struct GameStateDecode;
 
 const LEGACY_EXPLOIT_EVENT_EVIDENCE_ERROR: &str =
-    "CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record";
+    "RESTORE_INCOMPATIBLE_EXPLOIT_EVIDENCE: CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record";
 
 const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
-    "legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast";
+    "RESTORE_INCOMPATIBLE_SPELLS_CAST_LAST_TURN: legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast";
 
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
-    "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
+    "RESTORE_INCOMPATIBLE_DEFERRED_SPELL_DELIVERY: legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
 pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
-    "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
+    "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
-    "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
+    "RESTORE_INCOMPATIBLE_RANDOM_DISCARD_COST: legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
 
 pub const LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_PENDING_SHORTCUT_TAKE: This saved game was made by an earlier version of the game after a loop shortcut was accepted and before its repetitions were carried out, so it cannot be continued as the rules require. Restore a save from before the shortcut was accepted or from after its repetitions were carried out.";
 
@@ -42986,7 +42988,7 @@ pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
         if let Ok(def) = <TriggerDefinition as Deserialize>::deserialize(&*value) {
             if has_legacy_graveyard_trigger_limit(&def) {
                 return Err(
-                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                    "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
                         .into(),
                 );
             }
@@ -43356,7 +43358,7 @@ fn migrate_legacy_spell_cost_elections(value: &mut serde_json::Value) -> Result<
                     })
             {
                 return Err(
-                    "Legacy cost choice has no alternative-vs-additional declaration authority"
+                    "RESTORE_INCOMPATIBLE_COST_CHOICE: Legacy cost choice has no alternative-vs-additional declaration authority"
                         .into(),
                 );
             }
@@ -44048,7 +44050,7 @@ fn migrate_legacy_graveyard_paid_cast_cleanup(value: &mut serde_json::Value) -> 
                 );
             }
             let receipt = receipts.get(&instance).cloned().ok_or_else(|| {
-                "legacy paid resolution cast offer has delayed triggers without provenance receipts"
+                "RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: legacy paid resolution cast offer has delayed triggers without provenance receipts"
                     .to_string()
             })?;
             delayed_trigger_receipts.push(receipt);
@@ -44879,7 +44881,7 @@ fn validate_restored_attack_authority(
     map_present: bool,
     departure_targets_present: &[bool],
 ) -> Result<(), String> {
-    const ERROR: &str = "persisted game lacks coherent exact attack authority";
+    const ERROR: &str = "RESTORE_INCOMPATIBLE_ATTACK_AUTHORITY: persisted game lacks coherent exact attack authority";
     if !crate::game::combat::combat_attack_authority_is_coherent(state)
         || state.combat.as_ref().is_some_and(|combat| {
             combat.attacked_permanents.keys().any(|id| {
@@ -45695,7 +45697,7 @@ impl GameStateDecode {
                             .any(|entry| observes(&entry.definition))
                             || obj.base_trigger_definitions.iter().any(observes)
                     }) {
-                        return Err(format!("incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
+                        return Err(format!("RESTORE_INCOMPATIBLE_LIFE_CHANGE_HISTORY: incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
                     }
                     continue;
                 }
@@ -53314,7 +53316,7 @@ impl GameState {
         let tail = &pending.chain;
         let ambiguous = || {
             PersistedRestoreError::InvalidPerPlayerChoice(
-                "cannot identify the payment for a paused sacrifice".into(),
+                "RESTORE_INCOMPATIBLE_SACRIFICE_PAYMENT: cannot identify the payment for a paused sacrifice".into(),
             )
         };
         let rebuilt;
@@ -65378,7 +65380,7 @@ mod tests {
             .expect_err("unversioned v3 role layout is ambiguous")
             .to_string();
         assert!(error.contains(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
         ));
 
         let mut old_layout = bare_current;
@@ -65390,7 +65392,7 @@ mod tests {
             .expect_err("unversioned legacy role layout is equally ambiguous")
             .to_string();
         assert!(error.contains(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
         ));
     }
 
@@ -80952,9 +80954,45 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     #[test]
+    fn refusals_of_an_earlier_versions_save_are_classified_and_others_are_not() {
+        let object_id = ObjectId(1);
+        for refusal in [
+            PersistedRestoreError::UnrecoverableBattlefieldEntryTokenStatus { object_id },
+            PersistedRestoreError::NonResumableCopyAnnouncement { copy_id: object_id },
+            PersistedRestoreError::UnelectedCopyAnnouncer { copy_id: object_id },
+            PersistedRestoreError::UnresumableSharedBatchPause {
+                member: ObjectIncarnationRef::of(object_id, 1),
+            },
+            PersistedRestoreError::LegacyPendingCastNotRestorable("reason".into()),
+            PersistedRestoreError::AmbiguousLegacyDamageHistory { object_id },
+            PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
+            PersistedRestoreError::MissingResolutionMetadata,
+        ] {
+            let message = refusal.to_string();
+            assert!(is_incompatible_save_refusal(&message), "{message}");
+            let nested = PersistedRestoreError::InvalidPaymentTransaction(format!(
+                "recovery checkpoint: {message}"
+            ));
+            assert!(
+                is_incompatible_save_refusal(&nested.to_string()),
+                "{nested}"
+            );
+        }
+        for refusal in [
+            PersistedRestoreError::UnsupportedStackObject("reason"),
+            PersistedRestoreError::InvalidPaymentTransaction("reason".into()),
+            PersistedRestoreError::RehydrationFailed("reason".into()),
+            PersistedRestoreError::InvalidPerPlayerChoice("reason".into()),
+        ] {
+            let message = refusal.to_string();
+            assert!(!is_incompatible_save_refusal(&message), "{message}");
+        }
+    }
+
+    #[test]
     fn persisted_payer_events_require_source_in_live_continuations() {
         let missing = PersistedRestoreError::UnsupportedStackObject(
-            "active Crew or Saddle event is missing its recipient evidence",
+            "RESTORE_INCOMPATIBLE_PAYER_EVENT: active Crew or Saddle event is missing its recipient evidence",
         );
         let source = ObjectId(1);
         for event in [
@@ -81077,7 +81115,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn persisted_keyword_sources_in_resolving_staged_and_recovered_entries() {
         let missing = PersistedRestoreError::UnsupportedStackObject(
-            "pending Crew, Saddle or Station is missing its source incarnation",
+            "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Crew, Saddle or Station is missing its source incarnation",
         );
         let recovery_error = PersistedRestoreError::InvalidPaymentTransaction(format!(
             "recovery checkpoint: {missing}"
@@ -88468,9 +88506,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let error = serde_json::from_value::<PersistedGameState>(persisted)
                     .expect_err("raw source IDs cannot recreate exact prompt authority");
                 assert!(
-                    error
-                        .to_string()
-                        .contains(&format!("legacy raw-ID {kind} persistence")),
+                    error.to_string().contains(&format!(
+                        "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy raw-ID {kind} persistence"
+                    )),
                     "expected explicit {kind} authority rejection, got {error}"
                 );
             }
