@@ -8015,7 +8015,11 @@ mod tests {
             .unwrap();
         frame.current = None;
         missing.push_per_player_zone_choice(frame);
-        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        let refusal = migrate_legacy_per_player_frame_on_restore(&mut missing).unwrap_err();
+        assert!(
+            crate::types::game_state::is_incompatible_save_refusal(&refusal),
+            "{refusal}"
+        );
         for mutation in 0..10 {
             let mut invalid = valid.clone();
             let Effect::ChooseFromZone {

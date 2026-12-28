@@ -335,7 +335,8 @@ fn great_desert_hellion_intensifies_only_for_the_discard_after_replacement_order
                 ["announced"] = serde_json::json!([card]);
             assert!(matches!(
                 restore(&ambiguous),
-                Err(PersistedRestoreError::InvalidPerPlayerChoice(_))
+                Err(PersistedRestoreError::InvalidPerPlayerChoice(reason))
+                    if reason.starts_with("RESTORE_INCOMPATIBLE_SACRIFICE_PAYMENT")
             ));
             for saved in [current, legacy] {
                 let mut restored = GameRunner::from_state(restore(&saved).unwrap());

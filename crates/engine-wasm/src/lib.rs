@@ -12625,7 +12625,7 @@ mod exact_attack_authority_restore_tests {
                 .remove("attacked_permanents");
             let error = decode_restored_game_state(&value.to_string())
                 .expect_err("unproven authority is refused");
-            assert!(error.contains("exact attack authority"));
+            assert!(error.contains("RESTORE_INCOMPATIBLE_ATTACK_AUTHORITY"));
             assert!(
                 decode_restored_game_state(&wire(&state, trusted)).is_ok(),
                 "populated positive uses the same ingress/prompt"

@@ -10830,6 +10830,23 @@ mod tests {
     }
 
     #[test]
+    fn removed_batched_repeated_payment_snapshot_is_refused_as_an_earlier_versions() {
+        let state = GameState::new_two_player(80);
+        let mut wire = serde_json::to_value(ResolutionStateWire::from_game_state(state)).unwrap();
+        wire["resolution_frames"]["frames"] = serde_json::json!([{
+            "type": "RepeatedOptionalPayment",
+            "data": { "pending": { "batched": true } }
+        }]);
+        let error = serde_json::from_value::<ResolutionStateWire>(wire)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("RESTORE_INCOMPATIBLE_BATCHED_OPTIONAL_PAYMENT"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn v1_restore_clears_completed_carrier_before_a_new_stack_object() {
         let mut state = GameState::new_two_player(81);
         let completed = StackEntry {

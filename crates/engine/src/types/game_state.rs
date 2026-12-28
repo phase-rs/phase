@@ -23357,7 +23357,7 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
             if cleanup.delayed_trigger_receipts.is_empty() {
                 return Ok(());
             }
-            return Err("active paid resolution cleanup has ownerless receipts".to_string());
+            return Err("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts".to_string());
         };
         if offer_id.0 == 0 || !seen.insert(offer_id) {
             return Err("active paid resolution cleanup has zero or duplicate owner".to_string());
@@ -27006,6 +27006,13 @@ fn delayed_trigger_install_command_mut(
 fn reject_unproved_shortcut_proposal(
     proposal: &crate::analysis::loop_check::ShortcutProposal,
 ) -> Result<(), String> {
+    if proposal.deliverable_capacity.is_none() {
+        return Err(
+            "RESTORE_INCOMPATIBLE_SHORTCUT_CAPACITY: persisted RespondToShortcut proposal states no \
+             deliverable_capacity, so no count is proved that CR 733.2a admits an accept to drive"
+                .to_string(),
+        );
+    }
     if proposal.effective_deliverable_capacity().is_none() {
         return Err(format!(
             "persisted RespondToShortcut proposal states deliverable_capacity {:?}, which proves \
@@ -29366,6 +29373,11 @@ enum LegacySpellPaidRecord {
 /// [`PersistedRestoreError`] alike. A new refusal of an earlier version's save
 /// must carry one: without it the client treats the save as unusable, deletes
 /// it and starts a new game.
+///
+/// Two failures stay uncoded because their cause is not known: a save whose
+/// shape simply fails to decode (a missing or unknown field or variant), and
+/// one without its private rules record, which is what an export of the
+/// on-screen state looks like.
 pub const INCOMPATIBLE_SAVE_REFUSAL_PREFIX: &str = "RESTORE_INCOMPATIBLE_";
 
 /// Whether a restore refusal carries an [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`]
@@ -29381,7 +29393,7 @@ pub fn is_incompatible_save_refusal(refusal: &str) -> bool {
 /// A persisted state reached a priority window with unresolved resolution
 /// ownership and no exact engine-owned terminal repair.
 ///
-/// A refusal of what an earlier version wrote carries an
+/// A refusal that identifies what an earlier version wrote carries an
 /// [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`] code, in the variant's message or, where
 /// the variant also covers damaged saves, in the reason it is raised with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -29400,7 +29412,9 @@ pub enum PersistedRestoreError {
     RehydrationFailed(String),
     #[error("persisted state has unsettled resolution ownership at priority")]
     UnsettledPriorityResolution,
-    #[error("persisted state contains an ownerless post-replacement dispatch")]
+    /// Current play does not leave this state behind; saves made before that was
+    /// fixed can hold it.
+    #[error("RESTORE_INCOMPATIBLE_POST_REPLACEMENT_DISPATCH: persisted state contains an ownerless post-replacement dispatch")]
     OwnerlessPostReplacementDispatch,
     #[error("persisted terminal-rest recovery did not make strict progress")]
     TerminalRestRecoveryExhausted,
@@ -45572,7 +45586,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         None if !data["kind"]["mode"].is_object() => {
                             return Err(format!(
-                                "{path}: tap prompt has no selection `mode` (pre-mode wire shape)"
+                                "RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE: {path}: tap prompt has no selection `mode` (pre-mode wire shape)"
                             ));
                         }
                         _ => {}
@@ -45970,7 +45984,7 @@ impl GameStateDecode {
             for (&player, &level) in &state.ring_level {
                 if level >= crate::game::effects::ring::RING_LEVEL_CAP {
                     return Err(format!(
-                        "save predates the Ring temptation count and has Ring level {level} \
+                        "RESTORE_INCOMPATIBLE_RING_TEMPTATION: save predates the Ring temptation count and has Ring level {level} \
                          for player {}; the number of completed temptations is unknown",
                         player.0
                     ));
@@ -63642,7 +63656,7 @@ mod tests {
                     let error = decode_exert_schema_wire(unknown, version, ingress)
                         .expect_err("unknown saved conditional must refuse");
                     assert!(
-                        error.contains("legacy attack-exert condition"),
+                        error.contains("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition"),
                         "right compatibility diagnostic: {error}"
                     );
                 }
@@ -63812,7 +63826,7 @@ mod tests {
                     let error = decode_exert_schema_wire(unknown, version, ingress)
                         .expect_err("unknown conditional refuses from this exact face");
                     assert!(
-                        error.contains("legacy attack-exert condition"),
+                        error.contains("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition"),
                         "{path}: {error}"
                     );
                 }
@@ -64158,14 +64172,14 @@ mod tests {
         let direct_error = serde_json::from_value::<GameState>(direct_raw.clone())
             .expect_err("direct raw ownerless receipt must fail closed")
             .to_string();
-        assert!(direct_error.contains("ownerless receipts"));
+        assert!(direct_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         // An unversioned persisted raw save declares its historical wire mode
         // at the persistence boundary before running the same migration.
         let raw_error = serde_json::from_value::<PersistedGameState>(direct_raw)
             .expect_err("persisted raw ownerless receipt must fail closed")
             .to_string();
-        assert!(raw_error.contains("ownerless receipts"));
+        assert!(raw_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         let mut versioned = serde_json::to_value(ResolutionStateWire::from_game_state(state))
             .expect("versioned fixture serializes");
@@ -64173,14 +64187,14 @@ mod tests {
         let wire_error = serde_json::from_value::<ResolutionStateWire>(versioned.clone())
             .expect_err("declared wire ownerless receipt must fail closed")
             .to_string();
-        assert!(wire_error.contains("ownerless receipts"));
+        assert!(wire_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         let trusted_error = serde_json::from_value::<PersistedGameState>(serde_json::json!({
             "state": versioned,
         }))
         .expect_err("trusted ownerless receipt must fail closed")
         .to_string();
-        assert!(trusted_error.contains("ownerless receipts"));
+        assert!(trusted_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
     }
 
     #[test]
@@ -71344,7 +71358,9 @@ mod tests {
         let fixed_error = serde_json::from_value::<PersistedGameState>(legacy_fixed)
             .expect_err("pre-mode fixed-count TapCreatures payload must fail to deserialize");
         assert!(
-            fixed_error.to_string().contains("mode"),
+            fixed_error
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE"),
             "expected a missing-`mode` deserialize error, got: {fixed_error}"
         );
 
@@ -71368,7 +71384,9 @@ mod tests {
                  not silently decode as a Fixed-mode payment",
             );
         assert!(
-            aggregate_error.to_string().contains("mode"),
+            aggregate_error
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE"),
             "expected a missing-`mode` deserialize error, got: {aggregate_error}"
         );
     }
@@ -80967,6 +80985,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             PersistedRestoreError::AmbiguousLegacyDamageHistory { object_id },
             PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
             PersistedRestoreError::MissingResolutionMetadata,
+            PersistedRestoreError::OwnerlessPostReplacementDispatch,
         ] {
             let message = refusal.to_string();
             assert!(is_incompatible_save_refusal(&message), "{message}");
@@ -80986,6 +81005,46 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ] {
             let message = refusal.to_string();
             assert!(!is_incompatible_save_refusal(&message), "{message}");
+        }
+    }
+
+    #[test]
+    fn decode_refusals_of_an_earlier_versions_save_are_classified() {
+        let tally = serde_json::json!([[{ "type": "Floating", "index": 0 }, 2]]);
+        let tally = deserialize_prevention_tally_with_legacy_reject(tally)
+            .unwrap_err()
+            .to_string();
+        let mana = |name: &str| {
+            migrate_legacy_mana_target_roles(&mut serde_json::json!({
+                "objects": { "1": {
+                    "id": 1, "name": name, "effect": { "type": "Mana", "target": { "type": "Any" } }
+                } }
+            }))
+            .unwrap_err()
+        };
+        let exert = reject_legacy_raw_prompt_authority(&serde_json::json!({
+            "waiting_for": { "type": "ExertChoice", "data": { "remaining": [] } }
+        }))
+        .unwrap_err();
+        let paid_offer = migrate_legacy_graveyard_paid_cast_cleanup(&mut serde_json::json!({
+            "waiting_for": { "type": "CastOffer", "data": { "player": 0, "kind": {
+                "type": "GraveyardPaidCast", "hit_card": 5, "installed_triggers": [7]
+            } } }
+        }))
+        .unwrap_err();
+        for (refusal, reason) in [
+            (tally, "legacy prevention tally entry"),
+            (mana(""), "has no source card name"),
+            (mana("No Such Card"), "has no verified role migration"),
+            (exert, "legacy ExertChoice persistence"),
+            (paid_offer, "without provenance receipts"),
+            (
+                crate::game::game_object::LEGACY_SADDLER_ERROR.into(),
+                "saddled a Mount",
+            ),
+        ] {
+            assert!(refusal.contains(reason), "{reason}: {refusal}");
+            assert!(is_incompatible_save_refusal(&refusal), "{refusal}");
         }
     }
 
@@ -94295,13 +94354,16 @@ mod legacy_damage_each_player_source_restore_tests {
         )
         .expect_err("persisted decode must refuse unstamped TurnedFaceUp after Cloudshift");
         assert!(
-            persisted_err.contains("incarnation authority"),
+            persisted_err
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp"),
             "unexpected error: {persisted_err}"
         );
         let raw_err = serde_json::from_value::<GameState>(raw)
             .expect_err("raw GameState decode must refuse unstamped TurnedFaceUp after Cloudshift");
         assert!(
-            raw_err.to_string().contains("incarnation authority"),
+            raw_err
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp"),
             "unexpected error: {raw_err}"
         );
     }
@@ -94465,13 +94527,16 @@ mod legacy_damage_each_player_source_restore_tests {
         )
         .expect_err("persisted decode must refuse ambiguous unstamped Arcbond DamageDealt");
         assert!(
-            persisted_err.contains("target_incarnation authority"),
+            persisted_err
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt"),
             "unexpected error: {persisted_err}"
         );
         let raw_err = serde_json::from_value::<GameState>(raw)
             .expect_err("raw GameState decode must refuse ambiguous unstamped Arcbond DamageDealt");
         assert!(
-            raw_err.to_string().contains("target_incarnation authority"),
+            raw_err
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt"),
             "unexpected error: {raw_err}"
         );
     }
