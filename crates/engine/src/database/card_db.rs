@@ -939,8 +939,10 @@ impl CardDatabase {
             .filter_map(|key| self.face_index.get(key).map(|face| (key.as_str(), face)))
     }
 
-    /// Coverage subtype lexicon: every subtype printed on a loaded face, the same
-    /// set `analyze_coverage` uses. Computed once per database and cached.
+    /// CR 205.3: Coverage subtype lexicon — every subtype printed on a loaded
+    /// face unioned with [`crate::game::coverage::default_valid_subtypes()`], the
+    /// same set `analyze_coverage` uses. Reads face headers only (types no face
+    /// on a lazily loaded database), computed once per database and cached.
     pub fn valid_subtypes(&self) -> &HashSet<String> {
         self.valid_subtypes
             .get_or_init(|| crate::game::coverage::collect_valid_subtypes(self))
@@ -1102,7 +1104,7 @@ impl CardDatabase {
     }
 
     /// Printed names to query the bundled lists under for a submitted name.
-    /// WotC lists name the card by its front face (CR 712.8a: a double-faced
+    /// WotC lists name the card by its front face (CR 712.6a: a double-faced
     /// card outside the game has only its front face's characteristics), so a
     /// back-face spelling ("Tergrid's Lantern") must query as its front face
     /// ("Tergrid, God of Fright"). Uses the first face in oracle-index order,
@@ -1303,7 +1305,7 @@ impl CardDatabase {
     /// Other printed faces for display, in face order. CR 709.4c: both halves
     /// of a split card contribute types and abilities. Keep each face separate
     /// for reference: alternate characteristics don't apply in the pool for
-    /// flip (CR 710.2), double-faced (CR 712.8a) or adventurer (CR 715.4) cards.
+    /// flip (CR 710.2), double-faced (CR 712.6a) or adventurer (CR 716.4) cards.
     ///
     /// The export can hold one printed face under two keys (Marang River Regent
     /// is also `marang river regent [<oracle id>]`), so faces are compared by

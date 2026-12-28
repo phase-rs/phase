@@ -55,7 +55,7 @@ bind_wasm_crate() {
 # stack is reserved at the start of linear memory, so the module's declared
 # initial memory `min` (in 64 KiB pages) is >= the stack size. If the link-arg is
 # ever dropped (e.g. a rebase drops the config line) min falls to ~17 pages and
-# the CR 732.2a loop replay overflows the 1 MiB default in WASM ("connection
+# the CR 733.2a loop replay overflows the 1 MiB default in WASM ("connection
 # lost"). 200 pages (12.5 MiB) separates the 16 MiB build (>=256) from the 1 MiB
 # default (~17). Parsed with node (repo dev-dep); no wasm tooling required.
 assert_wasm_stack() {
@@ -72,7 +72,7 @@ assert_wasm_stack() {
     console.error("no memory section"); process.exit(2);
   ' "$wasm") || { echo "ERROR: cannot read memory section of $wasm" >&2; exit 1; }
   if [ "$pages" -lt "$want" ]; then
-    echo "ERROR: $wasm initial memory min=$pages pages (< $want). The WASM shadow-stack link-arg is missing from .cargo/config.toml [target.wasm32-unknown-unknown] -> the CR 732.2a loop replay overflows the browser's 1 MiB default stack. Restore the -z stack-size rustflags." >&2
+    echo "ERROR: $wasm initial memory min=$pages pages (< $want). The WASM shadow-stack link-arg is missing from .cargo/config.toml [target.wasm32-unknown-unknown] -> the CR 733.2a loop replay overflows the browser's 1 MiB default stack. Restore the -z stack-size rustflags." >&2
     exit 1
   fi
   echo "  stack guard OK: $(basename "$wasm") memory min=$pages pages (>= $want, ~$((pages * 64 / 1024)) MiB)"

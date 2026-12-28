@@ -69,6 +69,7 @@ import type {
   DamageStrikeSpec,
   ExileDissolveSpec,
   LifeChangeSpec,
+  PileCardSpec,
 } from "./cardVfxSpecs.ts";
 import type { LinkAim } from "./exileDissolve.ts";
 import { drawSurface, measureSurfaceLayout } from "./surfaceTexture.ts";
@@ -222,6 +223,8 @@ class CardVfxController {
   private stopSleeveWatch?: () => void;
   private lastStackPose: CardPose | null = null;
   private nextToken = 0;
+  /** Below every object id, so no permanent's effect shares a pile card's slot. */
+  private nextPileCard = -1;
   private readonly faceRequests = new Map<number, FaceRequest>();
   private readonly pending = new Map<ObjectId, PendingStart>();
   /** Board effects waiting for their face, each with the covered events' Classics. */
@@ -348,6 +351,9 @@ class CardVfxController {
             return;
           case "covered":
             this.presentCovered(spec.objectId, classic);
+            return;
+          case "pileCard":
+            this.presentPileCard(spec, classic);
             return;
         }
     }
@@ -677,6 +683,32 @@ class CardVfxController {
     );
   }
 
+  // The card slides as a DOM copy while its face loads here; its owner then
+  // starts the break where the slide ended. It stands for no permanent, so it
+  // veils nothing and replaces no other card's effect.
+  private presentPileCard({ look, source, face, pace, owningStepMs, ready }: PileCardSpec, classic: () => void) {
+    this.withBoardSurface(source, face, owningStepMs, (loaded, { surface, pose: at, radius }) => {
+      ready((pose, { keepClear, onDone, ...hooks }) => {
+        const { canvas } = this;
+        // The context can be lost, or the layer unmounted, during the slide.
+        if (this.state !== "ready" || this.scene !== loaded || !canvas) {
+          surface.dispose();
+          return false;
+        }
+        const origin = canvas.getBoundingClientRect();
+        const card = {
+          objectId: this.nextPileCard--,
+          pose: { ...pose, x: pose.x - origin.left, y: pose.y - origin.top },
+          surface, radius: radius * (pose.w / at.w), tier: this.tier, pace, ...hooks,
+          ...(keepClear && { keepClear: { boxes: keepClear, canvas } }),
+        };
+        if (look === "shatter") loaded.startShatter({ ...card, impact: shatterImpact(), startMs: null, onDone });
+        else loaded.startDissolve({ ...card, look, link: null, onArrive: onDone });
+        return true;
+      }, () => surface.dispose());
+    }, classic);
+  }
+
   // A covered event's move is still loading: its Classic runs if the move
   // falls back. A move that is running holds the object's veil. With neither,
   // the move presented Classic, and so does the covered event.
@@ -720,8 +752,9 @@ class CardVfxController {
       tier: this.tier,
       pace: spec.pace,
       awaited: spec.awaited,
+      caught: spec.caught && target.kind,
     };
-    if (target.kind === "player") {
+    if (target.kind === "player" || spec.caught) {
       scene.startDamageStrike({ ...strike, hit: null, onImpact });
       return;
     }

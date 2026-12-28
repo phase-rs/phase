@@ -1442,6 +1442,7 @@ fn park_resolution_attachment_choice(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     if let Some(active) = state.active_ability_continuation_frame() {
@@ -2680,7 +2681,7 @@ fn apply_object_attachment(
     // CR 613.7e + CR 701.3b/c: read the UNFILTERED prior host once. The timestamp
     // bump (below) must distinguish first-attach (None) from a same-host re-attach
     // (Some(host)); `old_target` collapses both to `None` and cannot. `old_target`
-    // and the CR 733 command's `expected_old_host` are both views of this one read
+    // and the CR 734 command's `expected_old_host` are both views of this one read
     // rather than repeat queries of the attachment's host.
     let attachment_object = state.objects.get(&attachment_id);
     let reference = attachment_object.map(ObjectIncarnationRef::from_object);
@@ -2738,7 +2739,7 @@ fn apply_object_attachment(
         crate::game::layers::flush_layers(state);
     }
 
-    // CR 733: journal the settled edit through its owning family. A same-host
+    // CR 734: journal the settled edit through its owning family. A same-host
     // re-attach (CR 701.3b) leaves every field above unchanged, so only a real
     // host transition is recorded.
     if let Some(reference) = recorded_reference {
@@ -2753,7 +2754,7 @@ fn apply_object_attachment(
     old_target
 }
 
-/// Stamps one settled attachment-graph edit into the CR 733 resolved-command
+/// Stamps one settled attachment-graph edit into the CR 734 resolved-command
 /// journal on behalf of the three attachment authorities.
 fn record_attachment_edit(
     state: &mut GameState,
@@ -3365,7 +3366,7 @@ fn apply_player_attachment(
 ) -> Option<TargetRef> {
     // CR 613.7e + CR 701.3b/c: read the UNFILTERED prior host once so a first-attach
     // (None) and a same-player re-attach (Some(player)) are distinguishable —
-    // `old_target` collapses both to `None`. The filtered view and the CR 733
+    // `old_target` collapses both to `None`. The filtered view and the CR 734
     // command's `expected_old_host` both derive from this single read rather than
     // querying the attachment's host again.
     let attachment_object = state.objects.get(&attachment_id);
@@ -3413,7 +3414,7 @@ fn apply_player_attachment(
         crate::game::layers::flush_layers(state);
     }
 
-    // CR 733: journal the settled edit through its owning family, on the same
+    // CR 734: journal the settled edit through its owning family, on the same
     // terms as the object-host authority — a same-player re-attach (CR 701.3b)
     // changed nothing and is not recorded.
     if let Some(reference) = recorded_reference {
@@ -3433,7 +3434,7 @@ fn apply_player_attachment(
 /// primitive for explicit unattach costs and effects.
 pub(crate) fn unattach(state: &mut GameState, attachment_id: ObjectId) -> Option<TargetRef> {
     // One read serves the returned host, the old host's list cleanup, and the
-    // CR 733 command's `expected_old_host`. The `?` means an already-unattached
+    // CR 734 command's `expected_old_host`. The `?` means an already-unattached
     // attachment returns before any mutation, so every reachable path below is a
     // real host transition.
     let attachment_object = state.objects.get(&attachment_id)?;
@@ -3452,7 +3453,7 @@ pub(crate) fn unattach(state: &mut GameState, attachment_id: ObjectId) -> Option
     crate::game::layers::mark_layers_full(state);
     crate::game::layers::flush_layers_for_attachment_command(state);
 
-    // CR 733 + CR 701.3d: an unattach installs no host and, unlike an attach,
+    // CR 734 + CR 701.3d: an unattach installs no host and, unlike an attach,
     // draws no new timestamp (CR 613.7e applies to attaching to a new host).
     record_attachment_edit(state, reference, Some(expected_old_host), None, None);
     Some(old_target)

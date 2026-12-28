@@ -161,7 +161,7 @@ describe("GamePage optional-effect routed player gate", () => {
     });
   });
 
-  it("routes a captured resolution answer from the live game page", async () => {
+  it.each([true, false])("routes a named resolution answer with memory %s", async remember => {
     const { wait, view } = paymentFrame("Dawn");
     const current = useGameStore.getState().gameState!;
     act(() => {
@@ -169,8 +169,12 @@ describe("GamePage optional-effect routed player gate", () => {
         derived: { ...current.derived, choice_presentation: view } as typeof current.derived } });
     });
     renderGamePage();
-    fireEvent.click(await screen.findByRole("button", { name: "Don't pay" }));
-    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: false } });
+    expect(await screen.findByRole("button", { name: "Pay 2 to draw a card" })).toBeInTheDocument();
+    if (remember) fireEvent.click(screen.getAllByRole("checkbox")[0]);
+    fireEvent.click(screen.getByRole("button", { name: remember ? "Always accept" : "Don't pay" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith(remember
+      ? { type: "DecideOptionalEffectAndRemember", data: { choice: { type: "Accept" }, scope: { type: "ExactInstance" } } }
+      : { type: "DecideOptionalEffect", data: { accept: false } });
   });
 
   it("shows the projected subject only for the routed acting seat", async () => {

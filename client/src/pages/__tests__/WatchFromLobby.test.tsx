@@ -11,7 +11,7 @@ import type { GameState, JoinTargetInfo, PersistedGameState } from "../../adapte
 import ownGameState from "../../../e2e/ponderKeepOrder.state.json";
 import { clearGame, loadActiveGame, loadGameStrict, saveActiveGame, saveResumableGameStrict } from "../../services/gamePersistence";
 import { useGameSleeveImage } from "../../services/gameSleeves";
-import { projectDirectoryRow, type DirectoryRow } from "../../services/serverDirectory";
+import { DIRECTORY_VERSION, projectDirectoryRow, refreshServerDirectory, type DirectoryRow } from "../../services/serverDirectory";
 import { __resetServerMetricsForTests } from "../../services/serverMetrics";
 import { useCardDataStore } from "../../stores/cardDataStore";
 import { useDraftSpectatorStore } from "../../stores/draftSpectatorStore";
@@ -705,6 +705,67 @@ describe("Watching a game from the lobby", () => {
     await reply(lookup, joinTargetInfo());
 
     expect(screen.queryByRole("heading", { name: "Choose a deck." })).toBeInTheDocument();
+  });
+
+  describe.each(["Join", "Watch"])("pending %s lookup", (action) => {
+    async function startLookup(url: string) {
+      const user = userEvent.setup();
+      renderLobby();
+      if (url === DIRECTORY_URL) await addDirectoryServer();
+      const field = screen.getByRole("textbox");
+      await user.type(field, `${CODE}@${new URL(url).host}`);
+      await user.click(within(field.parentElement!).getByRole("button", { name: action }));
+      return lookupSocket(url);
+    }
+
+    it.each(["removed", "disabled", "evicted by a directory refresh"])("cancels when its source is %s", async (change) => {
+      const prompt = vi.fn(() => "secret");
+      vi.stubGlobal("prompt", prompt);
+      const url = change === "removed" ? LISTING_URL : DIRECTORY_URL;
+      const lookup = await startLookup(url);
+      expect(lookup.close).not.toHaveBeenCalled();
+
+      if (change === "evicted by a directory refresh") {
+        vi.stubGlobal("fetch", async () => Response.json({ directory_version: DIRECTORY_VERSION, servers: [] }));
+        await act(async () => {
+          useMultiplayerStore.setState({ directoryFetchedAtMs: null });
+          await refreshServerDirectory();
+        });
+        expect(useMultiplayerStore.getState().directorySources).toEqual([]);
+      } else {
+        act(() => {
+          const store = useMultiplayerStore.getState();
+          if (change === "removed") store.removeUserLobbySource(url);
+          else store.setDirectorySourceEnabled(url, false);
+        });
+      }
+      expect(useMultiplayerStore.getState().hostingServer).toBe(HOSTING_URL);
+      expect(lookup.close).toHaveBeenCalledOnce();
+      await reply(lookup, action === "Watch"
+        ? joinTargetInfo()
+        : { type: "PasswordRequired", data: { game_code: CODE } });
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(FakeSocket.instances.some((socket) => socket.sentTypes().includes("SpectatorJoin"))).toBe(false);
+      expect(screen.getByRole("button", { name: "Watch" })).toBeInTheDocument();
+      expect(screen.queryByRole("heading", { name: "Choose a deck." })).not.toBeInTheDocument();
+    });
+
+    it("continues when a different server is removed", async () => {
+      const lookup = await startLookup(DIRECTORY_URL);
+      act(() => useMultiplayerStore.getState().removeUserLobbySource(LISTING_URL));
+      expect(useMultiplayerStore.getState().userLobbySources).toEqual([]);
+      expect(lookup.close).not.toHaveBeenCalled();
+      await reply(lookup, joinTargetInfo());
+
+      if (action === "Join") {
+        expect(await screen.findByRole("heading", { name: "Choose a deck." })).toBeInTheDocument();
+      } else {
+        const game = await socketWhere((socket) => socket.sentTypes().includes("SpectatorJoin"));
+        expect(game.url).toBe(DIRECTORY_URL);
+        expect(game.sentFrames()).toContainEqual({ type: "SpectatorJoin", data: { game_code: CODE } });
+      }
+    });
   });
 
   it("opens the watched game after an unrelated server joins the directory during lookup", async () => {

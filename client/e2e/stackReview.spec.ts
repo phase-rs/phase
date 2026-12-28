@@ -2305,6 +2305,16 @@ const raisedOver = (entry: Locator) => entry.evaluate((element) => {
   const others = Array.from(document.querySelectorAll<HTMLElement>("[data-stack-entry]"), (other) => Number(other.style.zIndex));
   return Number((element as HTMLElement).style.zIndex) === Math.max(...others);
 });
+
+async function waitForUnraisedFan(page: Page, entries: Locator[]) {
+  // A card can keep hover through the callout's leave grace, even after an outside press.
+  // The top card normally has the highest z-index too; only a raised card exceeds the depth.
+  await expect.poll(() => page.locator("[data-stack-entry]").evaluateAll((cards) =>
+    cards.map((card) => Number((card as HTMLElement).style.zIndex)),
+  )).toEqual(entries.map((_, index) => index + 1));
+  await Promise.all(entries.map(waitForStill));
+}
+
 test("bolt tab: a raised covered card never covers the tabs of the cards over it, by mouse and keyboard", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await loadBoard(page, { scale: 1, landfall: "hellkites", logPanelLastChoice: "closed" });
@@ -2314,6 +2324,12 @@ test("bolt tab: a raised covered card never covers the tabs of the cards over it
   const tabs = entries.map((entry) => entry.getByTestId("stack-callout-toggle-tab"));
   const bolts = entries.map((entry) => entry.getByTestId("stack-callout-toggle"));
   for (const [lower, higher] of [[0, 1], [0, 2], [1, 2]]) {
+    // At desktop width the top ability's bubble can show by default, even with nothing raised.
+    await openCallout(page, entries[2]);
+    await page.keyboard.press("Escape");
+    await closeCallout(entries[2]);
+    await waitForUnraisedFan(page, entries);
+    await expect(shownCallout(page)).toHaveCount(0);
     // The pointer rests on the lower card's strip, long enough to raise it.
     const point = await stripPoint(entries[lower]);
     await page.mouse.move(point.x, point.y);
@@ -2421,6 +2437,7 @@ async function boltBoxesWithNeighbourRaised(page: Page, ids: number[], dock: "le
       for (const corner of ["top-left", "bottom-right"] as const) {
         // Raise the neighbour by a tap on its strip.
         await page.touchscreen.tap(1, 1);
+        await waitForUnraisedFan(page, entries);
         const point = await stripPoint(entries[raised]);
         await page.touchscreen.tap(point.x, point.y);
         await expect.poll(() => raisedOver(entries[raised])).toBe(true);
@@ -3554,6 +3571,7 @@ test("a tap on a covered ability's strip opens its bubble without the inspector 
   await page.keyboard.press("Escape");
   await page.touchscreen.tap(1, 1);
   await expect(page.locator("[data-card-preview]")).toHaveCount(0);
+  await waitForUnraisedFan(page, entries);
   const hold = await stripPoint(entry);
   const touch = await page.context().newCDPSession(page);
   await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: hold.x, y: hold.y }] });
@@ -4027,6 +4045,9 @@ function landfallTable(table: "two seats" | "three-seat free-for-all" | "two-hea
   };
 }
 
+// Mirrors passPress.ts without importing app code into the Node TS project.
+const DOUBLE_PRESS_MS = 250;
+
 for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, representative"] as const) {
   for (const { device, viewport } of [
     { device: "phone", viewport: { width: 390, height: 740 } },
@@ -4039,6 +4060,7 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
       const resolve = page.getByRole("button", { name: "Resolve", exact: true });
 
       await page.getByRole("button", { name: /^Resolve all/ }).click();
+      let nextResolveAt = 0;
       for (const remaining of [3, 2, 1]) {
         // The run waits on this player's own pass: both controls are offered.
         await expect(page.locator("[data-stack-entry]")).toHaveCount(remaining);
@@ -4056,7 +4078,10 @@ for (const table of ["two seats", "three-seat free-for-all", "two-headed giant, 
         const apart = resolveBox!.x + resolveBox!.width <= cancelBox!.x || cancelBox!.x + cancelBox!.width <= resolveBox!.x
           || resolveBox!.y + resolveBox!.height <= cancelBox!.y || cancelBox!.y + cancelBox!.height <= resolveBox!.y;
         expect(apart).toBe(true);
+        // The next offer can be enabled before a second press would count as distinct.
+        if (nextResolveAt > 0) await page.waitForFunction((at) => performance.now() >= at, nextResolveAt);
         await resolve.click();
+        if (remaining > 1) nextResolveAt = await page.evaluate(() => performance.now()) + DOUBLE_PRESS_MS + 50;
       }
       await expect(page.locator("[data-stack-entry]")).toHaveCount(0);
       await expect(resolvingStack).toHaveCount(0);

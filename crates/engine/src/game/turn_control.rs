@@ -11,12 +11,12 @@ use crate::types::game_state::{
 use crate::types::player::PlayerId;
 use crate::types::statics::StaticMode;
 
-/// CR 723.1 / CR 723.2 / CR 800.4a: the single authority that ENDS a
+/// CR 724.1 / CR 724.2 / CR 800.4a: the single authority that ENDS a
 /// player-control effect. Removes the consumed schedule entry, clears its typed
 /// active-window identity iff it is that exact effect, then recomputes the
 /// current decision controller from the effects that remain applicable. Returns
 /// the removed entry so the caller can apply
-/// window-specific post-processing (CR 723.1 extra-turn grant; CR 723.2 no-op).
+/// window-specific post-processing (CR 724.1 extra-turn grant; CR 724.2 no-op).
 /// The per-entry release sites are the three boundaries: turn boundary
 /// (`start_next_turn`), combat-phase boundary (`finish_enter_phase`), and
 /// leave-game cleanup (`do_eliminate`). Every game-ending release goes through
@@ -53,7 +53,7 @@ pub(super) fn release_control_at(state: &mut GameState, idx: usize) -> Scheduled
     entry
 }
 
-/// CR 104.1 + CR 723.1: end every player-control effect because the game ended.
+/// CR 104.1 + CR 724.1: end every player-control effect because the game ended.
 /// A game that has ended takes no further turn and no further combat phase, so
 /// every scheduled window is over — including one that has not activated yet.
 /// Each removal routes through [`release_control_at`], whose returned CR 500.7
@@ -82,7 +82,7 @@ pub(super) fn control_identity(scheduled: ScheduledTurnControl) -> ActivePlayerC
     }
 }
 
-/// CR 723.1a: Recompute the controlling player from every currently applicable
+/// CR 724.1a: Recompute the controlling player from every currently applicable
 /// player-control effect. A combat-only effect may temporarily win by timestamp;
 /// when it ends, the still-applicable full-turn effect automatically resumes.
 pub(super) fn recompute_active_player_control(state: &mut GameState) {
@@ -98,7 +98,7 @@ pub(super) fn recompute_active_player_control(state: &mut GameState) {
     state.turn_decision_control_timestamp = active.map(|control| control.timestamp);
 }
 
-/// CR 723.1a: Activate the newest pending effect for one player-control window
+/// CR 724.1a: Activate the newest pending effect for one player-control window
 /// and discard older effects it overwrote. Entries created after activation are
 /// retained by the scheduler until the next matching window begins.
 pub(super) fn activate_scheduled_control(
@@ -149,7 +149,7 @@ fn explicit_active_control(
     }
 }
 
-/// CR 723.1a: Return the identity applicable in one typed control window. The
+/// CR 724.1a: Return the identity applicable in one typed control window. The
 /// latch fallback preserves compatibility with legacy saves and direct test
 /// fixtures created before active-window identities were serialized.
 pub(super) fn active_control_identity(
@@ -174,7 +174,7 @@ pub(super) fn active_control_identity(
     })
 }
 
-/// CR 723.1a: Locate the scheduled entry that created the currently active
+/// CR 724.1a: Locate the scheduled entry that created the currently active
 /// player-control effect. Controller alone is insufficient because a newer,
 /// future control effect may have the same controller and target.
 pub(super) fn active_scheduled_control_index(
@@ -200,9 +200,21 @@ pub fn turn_decision_maker(state: &GameState) -> PlayerId {
         .unwrap_or(state.active_player)
 }
 
-/// CR 117 + CR 723: The player who currently *holds* priority — the semantic
+/// Whether `player` makes decisions for the current turn.
+///
+/// CR 805.4 + CR 805.4a: with shared team turns the active team takes the turn, so each of
+/// its members does. CR 724.5 + CR 805.8: while a player controls the active
+/// player, and with them the whole active team, only that controller does.
+pub fn decides_turn(state: &GameState, player: PlayerId) -> bool {
+    match state.turn_decision_controller {
+        Some(controller) => controller == player,
+        None => super::players::is_turn_player(state, player),
+    }
+}
+
+/// CR 117 + CR 724: The player who currently *holds* priority — the semantic
 /// seat — as opposed to `state.priority_player`, which is the authorized
-/// submitter. Under a turn-control effect (CR 723, e.g. Mindslaver) these
+/// submitter. Under a turn-control effect (CR 724, e.g. Mindslaver) these
 /// differ: `priority_player` collapses onto the controller for every seat the
 /// controller submits for, so any rules check that means "who holds priority"
 /// must use this, not the raw field. Sourced from `waiting_for`, falling back to
@@ -219,7 +231,7 @@ fn effective_authority_for_player(state: &GameState, semantic_player: PlayerId) 
         return semantic_player;
     };
 
-    // CR 723.5 + CR 805.8: A turn controller makes decisions for the
+    // CR 724.5 + CR 805.8: A turn controller makes decisions for the
     // controlled player; in shared team turns, controlling one affected player
     // controls that player's team.
     let controlled_seat = if super::topology::side_takes_shared_turn(state, state.active_player) {
@@ -235,7 +247,7 @@ fn effective_authority_for_player(state: &GameState, semantic_player: PlayerId) 
     }
 }
 
-/// CR 723.4 + CR 805.8: True iff another player currently controls
+/// CR 724.4 + CR 805.8: True iff another player currently controls
 /// `semantic_player`'s decisions via an active player-control effect
 /// (Mindslaver, Emrakul, Worst Fears, etc.). False during normal turns,
 /// ordinary Two-Headed Giant shared turns without turn control, and when
@@ -265,7 +277,7 @@ struct PlayerControlCandidate {
     tie_breaker: u64,
 }
 
-/// CR 723.1a: Read creation provenance for the currently active scheduled
+/// CR 724.1a: Read creation provenance for the currently active scheduled
 /// turn-control effect. A legacy or directly-constructed controller latch with
 /// no provenance remains valid at timestamp zero, making it older than every
 /// normally-created effect.
@@ -289,7 +301,7 @@ fn active_turn_control_candidate(
     })
 }
 
-/// CR 723.1a + CR 723.5: Select the newest functioning static that controls
+/// CR 724.1a + CR 724.5: Select the newest functioning static that controls
 /// `searcher` while that player searches their own library.
 #[expect(clippy::disallowed_methods, reason = "timestamp order")]
 fn own_library_search_control_candidate(
@@ -326,7 +338,7 @@ fn own_library_search_control_candidate(
         .max_by_key(|candidate| (candidate.timestamp, candidate.tie_breaker))
 }
 
-/// CR 723.1a + CR 723.5: Determine the controller whose authority must be
+/// CR 724.1a + CR 724.5: Determine the controller whose authority must be
 /// snapshotted for one prepared search. Search-scoped statics participate only
 /// for an actual own-library search; ordinary turn control still governs every
 /// decision the controlled player makes, including cross-library searches.
@@ -355,7 +367,7 @@ fn decision_audience(semantic_player: PlayerId, submitter: PlayerId) -> Vec<Play
     }
 }
 
-/// CR 723.4: Build the hidden-information audience from the same controller
+/// CR 724.4: Build the hidden-information audience from the same controller
 /// that search preparation is about to latch, avoiding a second live scan.
 pub(crate) fn decision_audience_for_controller(
     semantic_player: PlayerId,
@@ -364,7 +376,7 @@ pub(crate) fn decision_audience_for_controller(
     decision_audience(semantic_player, controller)
 }
 
-/// CR 723.5: The controller of a searching player makes that player's
+/// CR 724.5: The controller of a searching player makes that player's
 /// search-related choices while the latched search-control authority applies.
 fn search_decision_authority(
     state: &GameState,
@@ -436,7 +448,7 @@ pub fn authorized_submitter_for_player(state: &GameState, semantic_player: Playe
 /// current priority representatives and their live submitting authorities.
 ///
 /// CR 117.6 + CR 805.5b: representatives are the shared-team priority seats.
-/// CR 723.5: a live controller change must not rebind a consent response that
+/// CR 724.5: a live controller change must not rebind a consent response that
 /// was authorized for a different submitter.
 pub(crate) fn resolve_all_consent_authority_matches_live(
     state: &GameState,
@@ -577,7 +589,7 @@ fn invalidate_resolve_all_consent_inner(state: &mut GameState, force_projected_r
     state.priority_passes.clear();
 }
 
-/// CR 723.4: A controlled player and the player controlling them may see the
+/// CR 724.4: A controlled player and the player controlling them may see the
 /// controlled player's private information while that control applies.
 pub fn decision_audience_for_player(state: &GameState, semantic_player: PlayerId) -> Vec<PlayerId> {
     let submitter = effective_authority_for_player(state, semantic_player);
@@ -677,7 +689,7 @@ pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
     state.waiting_for.acting_players()
 }
 
-/// CR 723.5 + CR 805.8: one pending decision's semantic owner paired with the
+/// CR 724.5 + CR 805.8: one pending decision's semantic owner paired with the
 /// seat authorized to submit it. The owner is who the rules say decides; the
 /// actor is who actually submits — the owner's controller under a
 /// turn-control effect, otherwise the owner itself.
@@ -730,7 +742,7 @@ fn resolve_all_frozen_actor(state: &GameState, semantic_owner: PlayerId) -> Opti
     })
 }
 
-/// CR 805.5a + CR 805.5b + CR 723.5: the strict pending bindings — every
+/// CR 805.5a + CR 805.5b + CR 724.5: the strict pending bindings — every
 /// decision owner that still owes a decision, each paired with its authorized
 /// actor. On a Priority window a member who already passed owes nothing until
 /// someone acts (which clears passes); the team-owned attack declaration
@@ -812,6 +824,7 @@ mod tests {
     const P0: PlayerId = PlayerId(0);
     const P1: PlayerId = PlayerId(1);
     const P2: PlayerId = PlayerId(2);
+    const P3: PlayerId = PlayerId(3);
 
     fn two_hg_priority_state() -> GameState {
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
@@ -819,6 +832,21 @@ mod tests {
         state.priority_player = P0;
         state.waiting_for = WaitingFor::Priority { player: P0 };
         state
+    }
+
+    #[test]
+    fn every_member_of_the_active_team_decides_its_turn() {
+        let mut state = two_hg_priority_state();
+        let deciders = |state: &GameState| [P0, P1, P2, P3].map(|seat| decides_turn(state, seat));
+        assert_eq!(deciders(&state), [true, true, false, false]);
+
+        state.turn_decision_controller = Some(P2);
+        assert_eq!(deciders(&state), [false, false, true, false]);
+
+        let mut solo = GameState::new_two_player(42);
+        solo.active_player = P0;
+        assert!(decides_turn(&solo, P0));
+        assert!(!decides_turn(&solo, P1));
     }
 
     /// CR 805.10b: the combined attack declaration parked on the attacking
@@ -990,7 +1018,7 @@ mod tests {
             ]
         );
 
-        // Latch P2 as the active team's controller (CR 723.5 + CR 805.8).
+        // Latch P2 as the active team's controller (CR 724.5 + CR 805.8).
         state.turn_decision_controller = Some(P2);
         // Reach guards: the latch is live and the owner list is the full team.
         assert_eq!(authorized_submitter_for_player(&state, P0), P2);
@@ -1153,7 +1181,7 @@ mod tests {
         solo.turn_decision_controller = Some(P1);
         assert!(
             is_controlled_by_another_player(&solo, P0),
-            "CR 723.4: active player controlled by another player must return true"
+            "CR 724.4: active player controlled by another player must return true"
         );
         assert!(
             !is_controlled_by_another_player(&solo, P1),

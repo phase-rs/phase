@@ -47,6 +47,14 @@ concurrency:
 permissions:
   contents: read
 
+# Fail a git download that stalls for a minute. actions/checkout then tries it
+# again, up to three times in all. Without this, a stalled checkout holds the
+# job until its timeout: on 2026-12-27 one held a frontend job for 25 minutes
+# and dropped its pull request from the merge queue.
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1000
+  GIT_HTTP_LOW_SPEED_TIME: 60
+
 jobs:
   rust-lint:
     name: Rust lint (fmt, clippy, parser gate)
@@ -1214,7 +1222,33 @@ jobs:
       - draft-match-wasm-proof
       - browser-tests
       - browser-smoke
-    if: always()
+    # Runs only when a needed job did not clearly succeed. GitHub evaluates this
+    # condition without a runner and counts a skipped job as a pass for a
+    # required check, so a green run finishes here at once. On 2026-12-27 merge
+    # groups waited 16 to 32 minutes for a runner for this job, and one hit the
+    # queue's 120-minute limit. Each needed job must be named as passing below:
+    # any other result, or none, starts the job, and its steps decide.
+    # always() keeps GitHub from skipping it when a needed job fails.
+    # draft-pools is skipped off main and tauri-check is switched off.
+    if: >-
+      ${{ always() && !(
+        needs.rust-lint.result == 'success' &&
+        needs.rust-test-build.result == 'success' &&
+        needs.rust-test.result == 'success' &&
+        needs.card-data-gate.result == 'success' &&
+        (needs.draft-pools.result == 'success' || needs.draft-pools.result == 'skipped') &&
+        needs.wasm-check.result == 'success' &&
+        (needs.tauri-check.result == 'success' || needs.tauri-check.result == 'skipped') &&
+        needs.android-debug-apk.result == 'success' &&
+        needs.browser-plan.result == 'success' &&
+        (needs.browser-plan.outputs.tier == 'none' || (
+          needs.browser-wasm.result == 'success' &&
+          needs.draft-match-wasm-proof.result == 'success' && (
+            (needs.browser-plan.outputs.tier == 'full' && needs.browser-tests.result == 'success') ||
+            (needs.browser-plan.outputs.tier == 'smoke' && needs.browser-smoke.result == 'success')
+          )
+        ))
+      ) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

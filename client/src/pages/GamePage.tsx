@@ -83,9 +83,11 @@ import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { AttachLayer } from "../components/animation/AttachLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
+import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
 import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
@@ -434,7 +436,7 @@ export function GamePage() {
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
-      // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
+      // CR 733.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
     }),
@@ -2783,8 +2785,11 @@ function GamePageContent({
           <TriggerTagLayer />
           {/* Transformed and turned-face-up cards turning over on the board */}
           <CardTurnLayer />
+          {/* Attachments showing themselves on their host, then sinking behind it */}
+          <AttachLayer />
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
+          <PreventionShieldLayer />
           <TargetsIllegalAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
@@ -2926,7 +2931,7 @@ function GamePageContent({
                 <TopOrBottomModal />
               )}
 
-            {/* CR 702.140c + CR 730.2a: mutate spell controller chooses top/bottom */}
+            {/* CR 702.140c + CR 731.2a: mutate spell controller chooses top/bottom */}
             {waitingFor?.type === "MutateMergeChoice" &&
               canActForWaitingState && (
                 <MutateMergeModal />
@@ -4949,7 +4954,7 @@ function TopOrBottomModal() {
   return <TopOrBottomChoiceModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
 }
 
-// ── Mutate Merge Choice Modal (CR 702.140c + CR 730.2a) ────────────────
+// ── Mutate Merge Choice Modal (CR 702.140c + CR 731.2a) ────────────────
 
 function MutateMergeModal() {
   const dispatch = useGameDispatch();

@@ -33,6 +33,16 @@ const TYPHOID_RATS: &str =
     "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)";
 const EVERLASTING_TORMENT: &str = "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)";
 const REANIMATE: &str = "Put target creature card from a graveyard onto the battlefield under your control. You lose life equal to that card's mana value.";
+const ARCANE_HEIST: &str = "You may cast target instant or sorcery card from an opponent's graveyard without paying its mana cost. If that spell would be put into their graveyard, exile it instead.\nCipher (Then you may exile this spell card encoded on a creature you control. Whenever that creature deals combat damage to a player, its controller may cast a copy of the encoded card without paying its mana cost.)";
+const MIRROR_ENTITY: &str = "Changeling (This card is every creature type.)\n{X}: Until end of turn, creatures you control have base power and toughness X/X and gain all creature types.";
+const CHIMERIC_STAFF: &str =
+    "{X}: This artifact becomes an X/X Construct artifact creature until end of turn.";
+const COFFIN_PURGE: &str = "Exile target card from a graveyard.\nFlashback {B} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+const BIOMASS_MUTATION: &str =
+    "Creatures you control have base power and toughness X/X until end of turn.";
+const LUNAR_FRENZY: &str =
+    "Target creature you control gets +X/+0 and gains first strike and trample until end of turn.";
+const TYVARS_STAND: &str = "Target creature you control gets +X/+X and gains hexproof and indestructible until end of turn. (It can't be the target of spells or abilities your opponents control. Damage and effects that say \"destroy\" don't destroy it.)";
 const FRACTALIZE: &str = "Until end of turn, target creature becomes a green and blue Fractal with base power and toughness each equal to X plus 1. (It loses all other colors and creature types.)";
 const MURDER: &str = "Destroy target creature.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
@@ -643,15 +653,7 @@ fn a_filled_graveyard_is_exiled() {
     assert_eq!(turns_that_use(row, &state, crypt), ALWAYS);
 }
 
-#[test]
-fn graveyard_exile_can_answer_reanimate_targeting_our_graveyard() {
-    let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, 0]);
-    scenario.add_basic_land(P1, ManaColor::Black);
-    let reanimate = scenario
-        .add_spell_to_hand_from_oracle(P1, "Reanimate", false, REANIMATE)
-        .with_mana_cost(black())
-        .id();
-    let mut runner = scenario.build();
+fn pass_to_p1s_main_phase(runner: &mut GameRunner) {
     for _ in 0..32 {
         if runner.state().active_player == P1 && runner.state().phase == Phase::PreCombatMain {
             break;
@@ -662,21 +664,123 @@ fn graveyard_exile_can_answer_reanimate_targeting_our_graveyard() {
         ) {
             runner.declare_attackers(&[]).expect("no attack");
         } else {
-            act(&mut runner, GameAction::PassPriority);
+            act(runner, GameAction::PassPriority);
         }
     }
-    assert_eq!(runner.state().active_player, P1);
-    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1, "reach guard");
+    assert_eq!(runner.state().phase, Phase::PreCombatMain, "reach guard");
+}
+
+/// P0's turn passes, then P1 casts the card at the one card in P0's graveyard, and
+/// P0 has priority.
+fn after_p1_targets_our_graveyard(
+    (mut scenario, crypt): (GameScenario, ObjectId),
+    (name, instant, text): (&str, bool, &str),
+    spell_cost: ManaCost,
+    lands: &[ManaColor],
+) -> (GameRunner, ObjectId, ObjectId) {
+    for &color in lands {
+        scenario.add_basic_land(P1, color);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P1, name, instant, text)
+        .with_mana_cost(spell_cost)
+        .id();
+    let mut runner = scenario.build();
+    pass_to_p1s_main_phase(&mut runner);
     let target = runner.state().graveyard_of(P0)[0];
-    cast(&mut runner, reanimate);
+    cast(&mut runner, spell);
     target_if_asked(&mut runner, target);
     act(&mut runner, GameAction::PassPriority);
-    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.len(), 1, "reach guard");
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+    (runner, crypt, target)
+}
+
+/// CR 608.2b: the AI exiles its own graveyard, whatever the opponent's holds, and Reanimate
+/// has no legal target left.
+#[test]
+fn graveyard_exile_answers_a_reanimate_aimed_at_our_graveyard() {
+    for theirs in [0, 1] {
+        let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, theirs]);
+        scenario.add_creature(P1, "Gurmag Angler", 5, 5);
+        let (runner, crypt, target) = after_p1_targets_our_graveyard(
+            (scenario, crypt),
+            ("Reanimate", false, REANIMATE),
+            black(),
+            &[ManaColor::Black],
+        );
+        assert!(verdict(runner.state(), crypt).is_some());
+        let mut runner = runner;
+        act(
+            &mut runner,
+            GameAction::ActivateAbility {
+                source_id: crypt,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        let scores = score_candidates(runner.state(), P0, &config(AiDifficulty::VeryEasy));
+        let score = |player| {
+            let target = Some(TargetRef::Player(player));
+            scores
+                .iter()
+                .find(|(action, _)| {
+                    *action
+                        == GameAction::ChooseTarget {
+                            target: target.clone(),
+                        }
+                })
+                .expect("reach guard: the engine offers both players")
+                .1
+        };
+        assert!(score(P0) > score(P1), "{theirs} opposing: {scores:?}");
+        let answered = tally(&format!("Crypt, {theirs} opposing"), |level, seed| {
+            let mut runner = GameRunner::from_state(runner.state().clone());
+            let choice = answer(runner.state(), level, seed);
+            act(&mut runner, choice);
+            runner.resolve_top();
+            runner.state().objects[&target].zone == Zone::Exile
+        });
+        assert_eq!(answered, ALWAYS);
+    }
+}
+
+/// Arcane Heist exiles only the spell it cast, so the card is still worth keeping from it.
+#[test]
+fn graveyard_exile_answers_a_theft_that_ends_in_exile() {
+    let (mut scenario, crypt) = graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [0, 0]);
+    scenario
+        .add_spell_to_graveyard(P0, "Shock", true)
+        .from_oracle_text(SHOCK);
+    let (runner, crypt, _) = after_p1_targets_our_graveyard(
+        (scenario, crypt),
+        ("Arcane Heist", false, ARCANE_HEIST),
+        cost(2, &[ManaCostShard::Blue, ManaCostShard::Blue]),
+        &[ManaColor::Blue; 4],
+    );
     assert!(verdict(runner.state(), crypt).is_some());
+}
+
+/// A spell that leaves the AI's graveyard alone, or only exiles from it, is no reason to
+/// spend the Crypt.
+#[test]
+fn graveyard_exile_does_not_answer_other_spells() {
+    for spell in [
+        ("Coffin Purge", true, COFFIN_PURGE),
+        ("Dark Ritual", true, "Add {B}{B}{B}."),
+    ] {
+        let (runner, crypt, _) = after_p1_targets_our_graveyard(
+            graveyard_exile("Tormod's Crypt", TORMODS_CRYPT, [1, 0]),
+            spell,
+            black(),
+            &[ManaColor::Black],
+        );
+        assert_eq!(verdict(runner.state(), crypt), None, "{}", spell.0);
+    }
 }
 
 /// Nihil Spellbomb draws a card and Mayhem Devil deals damage, whatever is exiled.
@@ -754,29 +858,146 @@ fn x_burn_is_rarely_announced_for_zero() {
     }
 }
 
-#[test]
-fn an_x_spell_that_changes_a_creature_at_zero_keeps_its_normal_score() {
-    let mut scenario = board(&[ManaColor::Blue; 2]);
-    scenario.add_creature(P1, "Pillarfield Ox", 2, 4);
+/// An X spell in the AI's hand, `lands` to pay for it, and one creature a side.
+fn x_spell(
+    (name, text, spell_cost): (&str, &str, ManaCost),
+    lands: &[ManaColor],
+) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = board(lands);
+    scenario.add_creature(P0, "Hill Giant", 3, 3);
+    let ox = scenario.add_creature(P1, "Pillarfield Ox", 2, 4).id();
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Fractalize", true, FRACTALIZE)
-        .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Blue]))
+        .add_spell_to_hand_from_oracle(P0, name, true, text)
+        .with_mana_cost(spell_cost)
+        .id();
+    (scenario.build(), spell, ox)
+}
+
+/// Announcing X=0 is marked down only for a grant that is then worth nothing.
+#[test]
+fn a_grant_worth_nothing_at_zero_is_not_announced_for_zero() {
+    use ManaCostShard::{Blue, Green, GreenBlue, X};
+    let forests = [ManaColor::Green; 3];
+    for (card, lands, worthless) in [
+        (
+            (
+                "Biomass Mutation",
+                BIOMASS_MUTATION,
+                cost(0, &[X, GreenBlue, GreenBlue]),
+            ),
+            forests,
+            true,
+        ),
+        (
+            (
+                "Lunar Frenzy",
+                LUNAR_FRENZY,
+                cost(0, &[X, ManaCostShard::Red]),
+            ),
+            [ManaColor::Red; 3],
+            true,
+        ),
+        (
+            ("Tyvar's Stand", TYVARS_STAND, cost(0, &[X, Green])),
+            forests,
+            false,
+        ),
+        (
+            ("Fractalize", FRACTALIZE, cost(0, &[X, Blue])),
+            [ManaColor::Blue; 3],
+            false,
+        ),
+    ] {
+        let name = card.0;
+        let (mut runner, spell, ox) = x_spell(card, &lands);
+        cast(&mut runner, spell);
+        target_if_asked(&mut runner, ox);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseXValue { max: 1.., .. }
+            ),
+            "reach guard: {name} got {:?}",
+            runner.state().waiting_for
+        );
+        let scores = score_candidates(runner.state(), P0, &config(AiDifficulty::VeryEasy));
+        let score = |value| {
+            scores
+                .iter()
+                .find(|(action, _)| *action == GameAction::ChooseX { value })
+                .expect("the engine offers this X")
+                .1
+        };
+        assert_eq!(score(0) < score(1) - 8.0, worthless, "{name}: {scores:?}");
+    }
+}
+
+/// The same reading decides the cast when the lands leave only X=0.
+#[test]
+fn a_grant_that_works_at_zero_may_be_cast_for_zero() {
+    use ManaCostShard::{Blue, GreenBlue, X};
+    for (card, lands, allowed) in [
+        (
+            (
+                "Biomass Mutation",
+                BIOMASS_MUTATION,
+                cost(0, &[X, GreenBlue, GreenBlue]),
+            ),
+            &[ManaColor::Green; 2][..],
+            false,
+        ),
+        (
+            ("Fractalize", FRACTALIZE, cost(0, &[X, Blue])),
+            &[ManaColor::Blue][..],
+            true,
+        ),
+    ] {
+        let name = card.0;
+        let (runner, spell, _) = x_spell(card, lands);
+        assert_eq!(verdict(runner.state(), spell).is_some(), allowed, "{name}");
+    }
+}
+
+/// CR 704.5f: a creature that becomes 0/0 dies. Chimeric Staff for 0 does that to itself,
+/// and Mirror Entity to the AI's whole board.
+#[test]
+fn an_ability_that_makes_the_ais_creatures_0_0_is_not_activated() {
+    let mut scenario = board(&[]);
+    let staff = scenario
+        .add_artifact_from_oracle(P0, "Chimeric Staff", CHIMERIC_STAFF)
+        .id();
+    let entity = scenario
+        .add_creature_from_oracle(P0, "Mirror Entity", 1, 1, MIRROR_ENTITY)
+        .id();
+    let runner = scenario.build();
+    for source in [staff, entity] {
+        assert_eq!(verdict(runner.state(), source), None);
+    }
+}
+
+/// With one Forest, Tyvar's Stand for 0 still saves the creature that Murder targets.
+#[test]
+fn a_grant_of_hexproof_may_be_cast_for_zero_in_response_to_removal() {
+    let mut scenario = board(&[ManaColor::Green]);
+    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+    let stand = scenario
+        .add_spell_to_hand_from_oracle(P0, "Tyvar's Stand", true, TYVARS_STAND)
+        .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Green]))
+        .id();
+    for _ in 0..3 {
+        scenario.add_basic_land(P1, ManaColor::Black);
+    }
+    let murder = scenario
+        .add_spell_to_hand_from_oracle(P1, "Murder", true, MURDER)
+        .with_mana_cost(cost(1, &[ManaCostShard::Black, ManaCostShard::Black]))
         .id();
     let mut runner = scenario.build();
-    cast(&mut runner, spell);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ChooseXValue { max: 1.., .. }
-    ));
-    let scores = score_candidates(runner.state(), P0, &config(AiDifficulty::VeryEasy));
-    let score = |value| {
-        scores
-            .iter()
-            .find(|(action, _)| *action == GameAction::ChooseX { value })
-            .expect("the engine offers this X")
-            .1
-    };
-    assert!(score(0) > score(1) - 8.0, "{scores:?}");
+    pass_to_p1s_main_phase(&mut runner);
+    cast(&mut runner, murder);
+    target_if_asked(&mut runner, giant);
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().stack.len(), 1, "reach guard");
+    assert!(verdict(runner.state(), stand).is_some());
 }
 
 /// CR 704.5a: Earthquake deals X to the AI as well, so at 1 life every larger X loses.

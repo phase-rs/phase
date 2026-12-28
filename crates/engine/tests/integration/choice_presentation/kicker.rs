@@ -466,7 +466,7 @@ fn manual_abort() {
     activate(&mut r, lands[1]);
     assert!(r.state().objects[&lands[1]].tapped);
     r.act(GameAction::CancelCast).unwrap();
-    // CR 733.1: legal mana activations may stand. Cancellation removes the
+    // CR 734.1: legal mana activations may stand. Cancellation removes the
     // declaration and leaves both Mountains' unspent mana available.
     assert!(lands.iter().all(|land| r.state().objects[land].tapped));
     assert_eq!(r.state().players[0].mana_pool.total(), 5);
@@ -536,7 +536,7 @@ fn grave_targets(two: bool, alt: Option<usize>) {
             Some(AdditionalCost::Kicker { .. })
         ));
         assert!(p.deferred_target_selection);
-        legacy(&r);
+        super::casting_cost::zero(&r, id);
         answer(&mut r, index);
     }
     if let Some(other) = lion {
@@ -816,7 +816,7 @@ fn response_costs(name: &str, budget: &str, origin: Origin) {
         if origin == Origin::Other {
             target_if_needed(&mut r, shock);
             assert_eq!(offer(&r, id).1.ability.targets, [TargetRef::Object(shock)]);
-            legacy(&r);
+            super::casting_cost::force(&r, id);
             assert!(matches!(offer(&r,id).0,AdditionalCost::Choice(v) if v.len()==2));
         } else {
             assert!(offer(&r, id).1.ability.targets.is_empty());
@@ -1841,6 +1841,11 @@ pub(super) fn hidden_offer(name: &str) -> (GameRunner, ObjectId) {
     let id = card(&mut s, P1, name, Zone::Library);
     for _ in 0..2 {
         card(&mut s, P1, "Forest", Zone::Library);
+    }
+    if name == "Fireblast" {
+        for _ in 0..2 {
+            card(&mut s, P0, "Mountain", Zone::Battlefield);
+        }
     }
     if name == "Ghastly Discovery" {
         card(

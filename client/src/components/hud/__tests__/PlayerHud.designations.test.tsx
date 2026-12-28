@@ -262,7 +262,7 @@ describe("PlayerHud designations", () => {
     });
   });
 
-  // CR 732.2a: the `∞` HUD badge is driven ONLY by the engine projection
+  // CR 733.2a: the `∞` HUD badge is driven ONLY by the engine projection
   // `derived.unbounded_families` — the FE derives neither which axes are unbounded nor the
   // family they group into.
   describe("Unbounded resources (∞)", () => {

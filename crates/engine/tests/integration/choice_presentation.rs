@@ -352,7 +352,7 @@ fn turn_control_names_the_library_relative_to_the_submitter() {
     );
     assert_eq!(r.state().turn_decision_controller, Some(P0));
 
-    // CR 723.4 + CR 723.5: P0 sees P1's private look and makes P1's decisions.
+    // CR 724.4 + CR 724.5: P0 sees P1's private look and makes P1's decisions.
     let card_id = r.state().objects[&spell].card_id;
     apply(
         r.state_mut(),
@@ -526,14 +526,19 @@ fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
     blink_bident_attacker(&mut r, clone, blink, Some(memnite));
 }
 
-// CR 302.6: wait until Clone can attack or activate a tap ability.
+fn advance_to_end_without_attacks(r: &mut GameRunner) {
+    r.advance_to_end_step();
+    if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+        r.declare_attackers(&[]).unwrap();
+        r.advance_to_end_step();
+    }
+}
+
+// CR 302.6: A creature must have been controlled since the turn began
+// to attack or activate an ability with a tap symbol.
 fn advance_to_next_p0_turn(r: &mut GameRunner) {
     for _ in 0..2 {
-        r.advance_to_end_step();
-        if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
-            r.declare_attackers(&[]).unwrap();
-            r.advance_to_end_step();
-        }
+        advance_to_end_without_attacks(r);
         r.advance_to_phase(Phase::PreCombatMain);
     }
     assert_eq!(r.state().active_player, P0);
@@ -3980,6 +3985,7 @@ fn selvala_equal_power_does_not_offer_a_draw() {
 
 mod bargain;
 mod buyback;
+mod casting_cost;
 mod casualty;
 mod conspire;
 mod kicker;

@@ -12,7 +12,7 @@ use crate::parser::oracle_target::{
 use crate::types::ability::AttachmentReferent;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{cost_modifier_caster_scope, CostModifierCasterScope};
-use crate::types::ability::{BlockPairDirection, PlayerScope};
+use crate::types::ability::{BlockPairDirection, PlayerScope, ThisWayCause};
 use crate::types::source_zone::{
     collect_named_zones, prop_zone_truth, source_zone_truth, SourceZoneTruth,
 };
@@ -1066,6 +1066,9 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1205,6 +1208,47 @@ pub(crate) fn collect_source_in_zones(
             out.push(zone);
         }
     }
+}
+
+/// CR 113.6b + CR 113.6c: separate the zones a printed gate says its ability
+/// functions in from the game-state condition it also states, for an ability
+/// whose definition carries the two apart (`ReplacementDefinition::active_zones`
+/// and its `condition`). A conjunct states zones when the source's zone alone
+/// decides it in every zone. A conjunct that mixes a zone test with a game-state
+/// test ("in your graveyard or it's your turn") is not split: it stays in the
+/// residual condition for the caller to accept or decline.
+///
+/// `None` when the stated zones contradict each other, so the ability would
+/// function nowhere.
+pub(crate) fn split_functional_zones(
+    condition: StaticCondition,
+) -> Option<(Vec<Zone>, Option<StaticCondition>)> {
+    let conjuncts = match condition {
+        StaticCondition::And { conditions } => conditions,
+        single => vec![single],
+    };
+    let (zone_statements, mut state): (Vec<_>, Vec<_>) =
+        conjuncts.into_iter().partition(|conjunct| {
+            Zone::ALL.iter().all(|&zone| {
+                source_zone_truth(conjunct, Some(zone)) != SourceZoneTruth::Undetermined
+            })
+        });
+    let residual = match state.len() {
+        0 => None,
+        1 => state.pop(),
+        _ => Some(StaticCondition::And { conditions: state }),
+    };
+    if zone_statements.is_empty() {
+        return Some((Vec::new(), residual));
+    }
+    let mut zones = Vec::new();
+    collect_source_in_zones(
+        &StaticCondition::And {
+            conditions: zone_statements,
+        },
+        &mut zones,
+    );
+    (!zones.is_empty()).then_some((zones, residual))
 }
 
 // An unqualified object type denotes a battlefield permanent. Keep the
@@ -2845,6 +2889,112 @@ fn parse_compound_spell_and_ability_cost_tax(text: &str) -> Option<Vec<StaticDef
     Some(vec![cast_def, activate_def])
 }
 
+/// The amount and verb that open one clause of a spell's cost modifier:
+/// "{2} less to cast".
+fn parse_spell_cost_change(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            nom_primitives::parse_mana_cost,
+            tag(" "),
+            parse_cast_cost_modifier_verb,
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f: split "this spell costs {N} less to cast <tail> and {M} less to
+/// cast <tail>" (Dargo, the Shipwrecker; Assassin's Ink) into its two clauses,
+/// each starting at its amount.
+pub(crate) fn parse_conjoined_self_spell_cost_clauses(
+    input: &str,
+) -> OracleResult<'_, (&str, &str)> {
+    let (input, _) = (self_spell_cost_subject, tag("costs ")).parse(input)?;
+    let (input, first) = recognize((parse_spell_cost_change, take_until(" and {"))).parse(input)?;
+    let (input, _) = tag(" and ").parse(input)?;
+    let (input, second) = recognize((parse_spell_cost_change, rest)).parse(input)?;
+    Ok((input, (first, second)))
+}
+
+/// Split "{M} less to cast for each other <tail>" before and after "other ".
+fn parse_cost_change_for_each_other(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        recognize((parse_spell_cost_change, tag(" for each "))),
+        tag("other "),
+    )
+    .parse(input)
+}
+
+/// CR 601.2f + CR 604.1: a self-spell cost line with two conjoined modifiers is
+/// two statics. `None` when the line doesn't have that shape; no statics when it
+/// does but a half isn't understood, so the line stays unsupported.
+fn parse_conjoined_self_spell_cost_statics(text: &str) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let (_, (first, second)) = parse_conjoined_self_spell_cost_clauses(&lower).ok()?;
+    let tp = TextPair::new(text, &lower);
+    let second_start = lower.len() - second.len();
+    let first_end = second_start - " and ".len();
+    let first = tp.slice(first_end - first.len(), first_end);
+    let second = tp.slice(second_start, lower.len());
+    Some(type_conjoined_self_spell_cost_halves(text, first, second).unwrap_or_default())
+}
+
+fn type_conjoined_self_spell_cost_halves(
+    text: &str,
+    first: TextPair<'_>,
+    second: TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let self_cost_static = |clause: &str| {
+        parse_static_line(&format!("This spell costs {clause}")).filter(|def| {
+            matches!(def.mode, StaticMode::ModifyCost { .. })
+                && def.affected == Some(TargetFilter::SelfRef)
+        })
+    };
+    let mut first_def = self_cost_static(first.original)?;
+    let mut second_def = match parse_cost_change_for_each_other(second.lower) {
+        Ok((tail, head)) => {
+            let tail = second.slice(second.lower.len() - tail.len(), second.lower.len());
+            let def = self_cost_static(&format!("{head}{}", tail.original))?;
+            // "Other" means other than those sacrificed this way. Costs are paid
+            // after the total is locked in (CR 601.2f-h), so this turn's record
+            // never holds them yet and the count needs no exclusion. It isn't
+            // `FilterProp::Another`: that compares object ids, and this card
+            // sacrificed earlier and recast is a new object (CR 400.7).
+            if !counts_sacrificed_this_way(&first_def) || !counts_sacrificed_this_turn(&def) {
+                return None;
+            }
+            def
+        }
+        Err(_) => self_cost_static(second.original)?,
+    };
+    first_def.description = Some(text.to_string());
+    second_def.description = Some(text.to_string());
+    Some(vec![first_def, second_def])
+}
+
+fn counts_sacrificed_this_way(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::FilteredTrackedSetSize {
+                caused_by: Some(ThisWayCause::Sacrificed),
+                ..
+            }),
+            ..
+        }
+    )
+}
+
+fn counts_sacrificed_this_turn(def: &StaticDefinition) -> bool {
+    matches!(
+        &def.mode,
+        StaticMode::ModifyCost {
+            dynamic_count: Some(QuantityRef::SacrificedThisTurn { .. }),
+            ..
+        }
+    )
+}
+
 /// The head of an activated-ability cost clause conjoined to a preceding grant:
 /// "and <kind> abilities <scope> activate cost …". Returns the clause after the
 /// conjunction ("<kind> abilities <scope> activate cost …").
@@ -3038,6 +3188,56 @@ fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
     }
 }
 
+/// nom: the look conjunct of a coordinated top-of-library permission sentence and
+/// the conjunction that follows it — "you may look at the top card of your library
+/// any time[,] and ". Yields the look conjunct alone; the remainder is the
+/// permission conjunct.
+fn parse_top_of_library_look_conjunct(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        tag("you may look at the top card of your library any time"),
+        alt((tag(", and "), tag(" and "))),
+    )
+    .parse(input)
+}
+
+/// CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your library
+/// any time[,] and you may <play|cast> … from the top of your library." One static
+/// sentence states two permissions and each is simply true (CR 604.1): the private
+/// look (CR 401.5; shown only to that player, CR 701.20e) and a top-of-library play
+/// permission (CR 611.3d for a land or a permanent spell; CR 601.3 for any other
+/// spell, which is cast only because an effect allows it; a land is played from the
+/// zone it is in, CR 116.2a).
+/// Printed on Radha, Heart of Keld ("…, and you may play lands from the top of your
+/// library.") and, behind "Solved — ", on Case of the Locked Hothouse and Case of
+/// the Lost Witness, whose CR 702.169b gate the Solved recognizer adds to every
+/// definition returned here.
+///
+/// Each conjunct is a sentence other cards print on its own line, so each is lowered
+/// by that sentence's authority: the look conjunct by `parse_static_line` (Augur of
+/// Autumn's first line), the permission conjunct by
+/// `try_parse_top_of_library_cast_permission` (Courser of Kruphix's second line).
+/// Atomic: unless both conjuncts lower, the line is left to the fallback.
+pub(crate) fn parse_top_of_library_look_and_permission_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (permission_lower, look_lower) = parse_top_of_library_look_conjunct(tp.lower).ok()?;
+    let (look_tp, _) = tp.split_at(look_lower.len());
+    let (_, permission_tp) = tp.split_at(tp.lower.len() - permission_lower.len());
+
+    let mut look = parse_static_line(look_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::MayLookAtTopOfLibrary { .. }))?;
+    let mut permission = super::restriction::try_parse_top_of_library_cast_permission(
+        permission_tp.original,
+        permission_tp.lower,
+    )?;
+
+    look.description = Some(text.to_string());
+    permission.description = Some(text.to_string());
+    Some(vec![look, permission])
+}
+
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     let stripped = strip_reminder_text(text);
     let lower = stripped.to_lowercase();
@@ -3160,6 +3360,12 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
+    // CR 601.2f: "This spell costs {N} less to cast <tail> and {M} less to cast
+    // <tail>": one static per modifier (Dargo, the Shipwrecker).
+    if let Some(defs) = parse_conjoined_self_spell_cost_statics(&stripped) {
+        return defs;
+    }
+
     // CR 604.1 + CR 611.3a + CR 601.2f: "[<timing>,] <subject> have <grant> and
     // <kind> abilities <scope> activate cost {N} less to activate" (Nahiri, Storm
     // of Stone) — one continuous grant + one activated-ability-cost static under
@@ -3173,6 +3379,15 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // predicates: the cost half, losing the flash grant (Radagast), or "can't
     // be countered", losing the discount (Thryx, Cunning Nightbonder).
     if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
+        return defs;
+    }
+
+    // CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your
+    // library any time[,] and you may <play|cast> … from the top of your library"
+    // (Radha, Heart of Keld) — the look permission and a top-of-library play
+    // permission stated by one sentence. Must precede the single-return fallback,
+    // whose look arms match the leading phrase and drop the coordinated permission.
+    if let Some(defs) = parse_top_of_library_look_and_permission_statics(&stripped) {
         return defs;
     }
 

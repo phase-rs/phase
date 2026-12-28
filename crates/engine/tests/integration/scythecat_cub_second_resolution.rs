@@ -87,10 +87,12 @@ fn scythecat_cub_doubles_counters_on_second_landfall_resolution() {
         "the second landfall resolution should double Lotus Cobra's counters"
     );
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(cub_id, 0)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: cub_id,
+                ability_index: 0,
+            }
+        ),
         Some(&2),
         "both landfall triggers should share Cub's printed ability index"
     );

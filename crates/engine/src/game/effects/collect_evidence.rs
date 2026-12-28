@@ -274,8 +274,12 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_index).copied(),
+    );
     for index in start_index..chosen.len() {
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id),
             events,
@@ -328,7 +332,6 @@ fn complete_cost_payment(
             source: _,
         } => {
             let mut pending = *pending_cast;
-            pending.ability.context.additional_cost_paid = true;
             // CR 602.2b: An ACTIVATED ability paying collect evidence as its cost
             // (Kylox's Voltstrider) goes on the stack via the activation
             // authority, not the spell-cast path. The exile loop above already
@@ -336,40 +339,22 @@ fn complete_cost_payment(
             // any remaining (non-interactive) cost — collect evidence is a no-op
             // there — and pushes the ability. Detected by the activation index
             // carried on the pending; spell casts (bestow Detective's Phoenix)
-            // have `None` and fall through to `pay_and_push_with_lock`.
+            // have `None` and fall through.
             if pending.activation_ability_index.is_some() {
+                pending.ability.context.additional_cost_paid = true;
                 return super::super::casting_costs::finish_activated_ability_at_payment_boundary(
                     state, player, pending, events,
                 );
             }
-            // CR 601.2f + CR 601.2h: collect evidence paid as a compound
-            // alternative cost's residual leaves the cast's other committed
-            // costs on the pending (an imposed tax for a spell targeting Terror
-            // of the Peaks); continue through the pending so they are paid.
-            if super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending) {
-                return super::super::casting_costs::finish_pending_cost_or_cast(
-                    state, player, pending, events,
-                );
-            }
-            let base_cost = pending.base_cost.clone();
-            let lock = super::super::casting_costs::CostLockInput::from_pending(&pending);
-            super::super::casting_costs::pay_and_push_with_lock(
-                state,
-                player,
-                pending.object_id,
-                pending.card_id,
-                *pending.ability,
-                &pending.cost,
-                base_cost,
-                pending.casting_variant,
-                pending.casting_permission_index,
-                pending.cast_timing_permission,
-                pending.distribute,
-                pending.origin_zone,
-                pending.payment_mode,
-                lock,
-                events,
-            )
+            // CR 601.2b + CR 601.2c + CR 601.2h: continue through the pending, as
+            // every other selected spell cost does, so the declarations the cast
+            // still has to make (its targets, a queued optional cost) are made
+            // and its other committed costs (an imposed tax for a spell targeting
+            // Terror of the Peaks) are paid. A spell's additional cost was
+            // recorded when its caster chose to pay it (`handle_decide_additional_cost`),
+            // so evidence collected for an alternative cost (Conspiracy
+            // Unraveler) is not mistaken for a paid kicker (CR 118.8 + CR 118.9).
+            super::super::casting_costs::finish_pending_cost_or_cast(state, player, pending, events)
         }
         // CR 608.2c + CR 117.2e: the rest of the resolving ability is parked on
         // the resolution stack behind this prompt. Hand back to that
@@ -492,7 +477,7 @@ mod tests {
             "Analyze the Pollen".to_string(),
             Zone::Hand,
         );
-        let pending = PendingCast::new(
+        let mut pending = PendingCast::new(
             source_id,
             CardId(100),
             ResolvedAbility::new(
@@ -511,6 +496,8 @@ mod tests {
             ),
             crate::types::mana::ManaCost::zero(),
         );
+        // The caster's choice to pay the additional cost records it before the prompt.
+        pending.ability.context.additional_cost_paid = true;
 
         let waiting = begin_cost_payment(
             &state,

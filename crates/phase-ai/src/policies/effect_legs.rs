@@ -20,6 +20,7 @@ use engine::types::actions::GameAction;
 use engine::types::game_state::{
     CastingVariant, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
+use engine::types::identifiers::ObjectId;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
@@ -190,6 +191,12 @@ impl<'a> SlotChain<'a> {
                 })
                 .unwrap_or_else(|| net_effect(&legs)),
             TargetRef::Player(player) => match net_effect(&legs) {
+                SlotReading::Hurts
+                    if is_player_graveyard_exile(&self.nodes[self.declaring_node()].effect)
+                        && opponent_wants_card_in_graveyard(ctx, *player) =>
+                {
+                    SlotReading::Helps
+                }
                 SlotReading::Hurts if self.exile_costs_nothing(ctx, *player) => SlotReading::NoOp,
                 reading => reading,
             },
@@ -434,6 +441,51 @@ pub(super) fn is_player_graveyard_exile(effect: &Effect) -> bool {
             ..
         }
     )
+}
+
+/// Whether an opponent's spell or ability on the stack targets a card in the graveyard of
+/// `player`, who is on the AI's team, to do anything but exile it (Reanimate). CR 608.2b:
+/// once the card is exiled, that target is illegal.
+pub(super) fn opponent_wants_card_in_graveyard(ctx: &PolicyContext<'_>, player: PlayerId) -> bool {
+    !players::is_opponent(ctx.state, ctx.ai_player, player)
+        && ctx
+            .state
+            .stack
+            .iter()
+            .filter(|entry| players::is_opponent(ctx.state, ctx.ai_player, entry.controller))
+            .filter_map(|entry| entry.ability())
+            .any(|ability| {
+                ctx.state
+                    .graveyard_of(player)
+                    .iter()
+                    .any(|&card| does_more_than_exile(ability, card))
+            })
+}
+
+/// Whether the instruction that targets `card` does anything but exile it. "Choose target
+/// card. Exile it" targets with one instruction and exiles with the next. A later exile
+/// ("if that spell would be put into a graveyard, exile it instead") changes nothing.
+/// Surgical Extraction, which goes on to search the hand and library, does more.
+fn does_more_than_exile(ability: &ResolvedAbility, card: ObjectId) -> bool {
+    if !ability.targets.contains(&TargetRef::Object(card)) {
+        return ability
+            .child_links()
+            .any(|(_, child)| does_more_than_exile(child, card));
+    }
+    let acting = if matches!(ability.effect, Effect::TargetOnly { .. }) {
+        ability.sub_ability.as_deref()
+    } else {
+        Some(ability)
+    };
+    acting.is_some_and(|node| {
+        !matches!(
+            node.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    })
 }
 
 /// What an instruction does to the player it acts on. Showing a hand and losing a

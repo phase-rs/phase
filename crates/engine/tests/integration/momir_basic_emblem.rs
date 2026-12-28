@@ -18,9 +18,11 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
+use engine::types::events::GameEvent;
 use engine::types::format::{DeckSizeRule, FormatConfig};
 use engine::types::game_state::{GameState, PayCostKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::log::LogSegment;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::match_config::{DeckCardCount, MatchType};
 use engine::types::phase::Phase;
@@ -845,7 +847,7 @@ fn momir_emblem_creates_token_in_game_two_of_bo3() {
             })
             .expect("resubmitting the fixed Momir deck must be accepted");
     }
-    runner
+    let restart = runner
         .act(GameAction::ChoosePlayDraw { play_first: true })
         .expect("choosing play/draw starts game two");
     assert_eq!(runner.state().game_number, 2);
@@ -864,6 +866,21 @@ fn momir_emblem_creates_token_in_game_two_of_bo3() {
         .iter()
         .find(|id| state.objects[*id].is_emblem && state.objects[*id].controller == P0)
         .expect("game two grants P0 a fresh Momir emblem");
+    assert!(
+        !restart
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })),
+        "Momir's setup emblem is not an in-game emblem creation"
+    );
+    assert!(
+        !restart.log_entries.iter().any(|row| {
+            row.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem"))
+            })
+        }),
+        "Momir's setup emblem must not produce a grant log row"
+    );
     state.phase = Phase::PreCombatMain;
     state.turn_number = 2;
     state.active_player = P0;

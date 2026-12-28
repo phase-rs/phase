@@ -21,7 +21,7 @@ fn authority_matrix() -> Value {
         "../fixtures/cr733/authority_matrix.json.gz"
     )))
     .expect("CR733 authority matrix fixture must be valid JSON");
-    // CR 733.1: the committed damage command owns both journals. The
+    // CR 734.1: the committed damage command owns both journals. The
     // decode-only carrier is consumed before a restored game can be played.
     matrix["fields"]
         .as_array_mut()
@@ -60,6 +60,14 @@ fn authority_matrix() -> Value {
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
             "field": "missing_player_damage_history",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "legacy_unrecorded_attack_requirements",
             "classification": "out_of_reachable_closure",
             "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
         }));
@@ -275,6 +283,30 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Written only by a player's own SetPriorityPassingMode, the turn-start and between-games end of a standing AutoPass, a rewind's preference carry and the probe clear; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // CR 603.3b: live-only bookkeeping of which triggers went onto the stack together.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "trigger_placements",
+            "classification": "proposed_authority",
+            "reason": "The placement authority that inserts stack_trigger_event_batches stamps each trigger it puts on the stack with the current batch, and the batch advances when a player receives priority; loop recognition reads the stamps across resolutions.",
+            "authority_status": "proposed_p2_seam",
+            "owning_module": "crates/engine/src/game/triggers.rs",
+            "final_authority": "crate::game::triggers::apply_resolved_trigger_occurrence (P2, new)",
+            "command_family": "Trigger/LKI collection",
+            "command_scopes": [
+                {
+                    "family": "Trigger/LKI collection",
+                    "scope": "exact stack-entry insertion of the current batch when push_pending_trigger_to_stack_with_firing_and_duration_events puts a trigger on the stack, removing entries no longer on the stack."
+                },
+                {
+                    "family": "Turn/combat/game outcome",
+                    "scope": "batch advance when a player receives priority: a priority pass (handle_priority_pass_with_limit) or an action taken at priority (apply_action_boundary_core)."
+                }
+            ],
+            "composition_policy": "Monotone batch counter; a stamp records the counter when its entry is placed and is never recomputed, and pruning removes only entries that left the stack."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
@@ -382,7 +414,7 @@ fn authority_matrix() -> Value {
             "field": "outside_game_back_faces",
             "classification": "derived",
             "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
-            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b) from the card database."
+            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database."
         }));
     // The resolution_stack row owns the rules operands of frame transitions.
     // The nested pending_look, predecessor_look and completed_look are derived

@@ -26,9 +26,13 @@ import {
 } from "../../../test/factories/gameObjectFactory.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(),
+  dispatchAction: vi.fn(async () => undefined),
   dispatchResolveAll: vi.fn(),
 }));
 
@@ -664,7 +668,7 @@ describe("ActionButton", () => {
     expect(screen.queryByRole("button", { name: "Resolve" })).toBeNull();
   });
 
-  // CR 723.5: the viewer (seat 1) controls seat 0's turn, and its own run waits
+  // CR 724.5: the viewer (seat 1) controls seat 0's turn, and its own run waits
   // at seat 0's window, which the viewer answers for seat 0.
   it("renders the run-pause Resolve at a controlled seat's window inside the controller's own run", () => {
     const state = ownStackRunState(0, { type: "Resolve" }, "FullControl");
@@ -752,7 +756,7 @@ describe("ActionButton", () => {
     });
   });
 
-  // CR 805.10b + CR 723.5: "Attack with All" selects the engine's
+  // CR 805.10b + CR 724.5: "Attack with All" selects the engine's
   // declarer-scoped list unchanged — never a local controller filter. On a
   // controlled turn the viewer (seat 0) controls none of the declarable
   // creatures, so the old filter selected nothing; the declarer (seat 1)
@@ -843,7 +847,7 @@ describe("ActionButton", () => {
     });
   });
 
-  // CR 805.8 + CR 723.5: arming "Attack with None" on the first controlled head
+  // CR 805.8 + CR 724.5: arming "Attack with None" on the first controlled head
   // must not carry over when the second head's same-mode prompt arrives within
   // the 1.2s confirmation window — only two fresh presses submit the second
   // head's empty share.

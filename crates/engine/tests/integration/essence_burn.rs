@@ -1475,7 +1475,7 @@ fn essence_burn_copy_source_does_not_donate_die_exile() {
     sacrifice_real(&mut r, source_rites, host, P0, Zone::Exile);
 }
 
-/// CR 707.2 + CR 722.3c: Lluwen's distinct Pest Friend copy receives only
+/// CR 707.2 + CR 723.3c: Lluwen's distinct Pest Friend copy receives only
 /// the prepare spell's characteristics. Its donor keeps Essence Burn's rider,
 /// but the newly created exile copy cannot inherit that live effect.
 #[test]

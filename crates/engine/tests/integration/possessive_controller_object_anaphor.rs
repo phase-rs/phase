@@ -1455,3 +1455,534 @@ fn inferno_hellion_end_step_shuffles_by_owner_after_becoming_a_land() {
     assert!(runner.state().players[1].library.contains(&forest));
     assert!(runner.state().players[1].library.contains(&plains));
 }
+
+// ---------------------------------------------------------------------------
+// "<object>'s controller sacrifices it": the named object is sacrificed by its
+// own current controller (CR 701.21a), whoever controls the instruction.
+// ---------------------------------------------------------------------------
+
+const STAR_ATHLETE: &str = "Menace\nWhenever this creature attacks, choose up to one target nonland permanent. Its controller may sacrifice it. If they don't, this creature deals 5 damage to that player.\nBlitz {3}{R} (If you cast this spell for its blitz cost, it gains haste and \"When this creature dies, draw a card.\" Sacrifice it at the beginning of the next end step.)";
+const PARASITIC_IMPLANT: &str = "Enchant creature\nAt the beginning of your upkeep, enchanted creature's controller sacrifices it and you create a 1/1 colorless Phyrexian Myr artifact creature token.";
+const REALITY_ACID: &str = "Enchant permanent\nVanishing 3 (This Aura enters with three time counters on it. At the beginning of your upkeep, remove a time counter from it. When the last is removed, sacrifice it.)\nWhen this Aura leaves the battlefield, enchanted permanent's controller sacrifices it.";
+const MERCY_KILLING: &str = "Target creature's controller sacrifices it, then creates X 1/1 green and white Elf Warrior creature tokens, where X is that creature's power.";
+const TAJURU_PRESERVER: &str =
+    "Spells and abilities your opponents control can't cause you to sacrifice permanents.";
+const BALL_LIGHTNING: &str = "Trample (This creature can deal excess combat damage to the player or planeswalker it's attacking.)\nHaste (This creature can attack and {T} as soon as it comes under your control.)\nAt the beginning of the end step, sacrifice this creature.";
+const MURDER: &str = "Destroy target creature.";
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+const FLICKER: &str =
+    "Exile target nontoken permanent, then return it to the battlefield under its owner's control.";
+
+fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
+    runner.state().objects[&id].zone
+}
+
+fn tokens_of(runner: &GameRunner, player: PlayerId) -> Vec<String> {
+    runner
+        .state()
+        .battlefield
+        .iter()
+        .filter_map(|id| runner.state().objects.get(id))
+        .filter(|obj| obj.is_token && obj.controller == player)
+        .map(|obj| obj.name.clone())
+        .collect()
+}
+
+/// The completion boundary: nothing left to resolve and the active player, P0,
+/// holds priority.
+fn assert_settled(runner: &GameRunner) {
+    assert!(runner.state().stack.is_empty(), "the stack is empty");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 has priority, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Pass priority until the stack empties or another prompt opens, returning the
+/// events the passes emitted.
+fn pass_until_prompt_or_empty(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..24 {
+        if runner.state().stack.is_empty()
+            || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        let result = runner
+            .act(GameAction::PassPriority)
+            .expect("priority can be passed");
+        events.extend(result.events);
+    }
+    events
+}
+
+fn free_spell(
+    scenario: &mut GameScenario,
+    player: PlayerId,
+    name: &str,
+    is_instant: bool,
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(player, name, is_instant, text)
+        .with_mana_cost(engine::types::mana::ManaCost::generic(0))
+        .id()
+}
+
+fn aura_on_battlefield(
+    scenario: &mut GameScenario,
+    name: &str,
+    keywords: &[&str],
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_creature(P0, name, 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(keywords, text)
+        .id()
+}
+
+fn attach(runner: &mut GameRunner, aura: ObjectId, host: ObjectId) {
+    let state = runner.state_mut();
+    state.objects.get_mut(&aura).expect("the Aura").attached_to =
+        Some(engine::game::game_object::AttachTarget::Object(host));
+    state
+        .objects
+        .get_mut(&host)
+        .expect("the host")
+        .attachments
+        .push(aura);
+    state.layers_dirty.mark_full();
+}
+
+/// Hand a battlefield permanent to `player`.
+fn give_control(runner: &mut GameRunner, id: ObjectId, player: PlayerId) {
+    let obj = runner
+        .state_mut()
+        .objects
+        .get_mut(&id)
+        .expect("the permanent changing control");
+    obj.base_controller = Some(player);
+    obj.controller = player;
+    runner.state_mut().layers_dirty.mark_full();
+}
+
+fn three_players() -> GameScenario {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+}
+
+/// Attack with Star Athlete, name `victim`, and resolve until a prompt opens or
+/// the trigger is done.
+fn attack_and_name(runner: &mut GameRunner, athlete: ObjectId, victim: ObjectId) {
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(athlete, AttackTarget::Player(P1))])
+        .expect("Star Athlete can attack");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P0
+        ),
+        "the attack trigger asks its controller for a target, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(victim)],
+        })
+        .expect("the victim is a legal target");
+    pass_until_prompt_or_empty(runner);
+}
+
+fn star_athlete_board(owner: PlayerId, controller: PlayerId) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = three_players();
+    let athlete = scenario
+        .add_creature(P0, "Star Athlete", 3, 2)
+        .from_oracle_text_with_keywords(&["Menace", "Blitz"], STAR_ATHLETE)
+        .id();
+    let victim = scenario
+        .add_creature(owner, "Victim", 2, 2)
+        .controlled_by(controller)
+        .id();
+    (scenario.build(), athlete, victim)
+}
+
+fn answer_offer(runner: &mut GameRunner, chooser: PlayerId, accept: bool) {
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == chooser
+        ),
+        "the victim's controller is offered the sacrifice, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept })
+        .expect("the offer is answerable");
+    pass_until_prompt_or_empty(runner);
+}
+
+#[test]
+fn an_opponent_sacrifices_their_own_permanent_to_star_athlete() {
+    let (mut runner, athlete, victim) = star_athlete_board(P2, P2);
+    attack_and_name(&mut runner, athlete, victim);
+    answer_offer(&mut runner, P2, true);
+
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, victim), Zone::Graveyard);
+    assert_eq!(runner.life(P2), 20);
+}
+
+#[test]
+fn declining_star_athletes_offer_costs_that_player_five_life() {
+    let (mut runner, athlete, victim) = star_athlete_board(P2, P2);
+    attack_and_name(&mut runner, athlete, victim);
+    answer_offer(&mut runner, P2, false);
+
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, victim), Zone::Battlefield);
+    assert_eq!(runner.life(P2), 15);
+    assert_eq!(runner.life(P1), 20);
+}
+
+#[test]
+fn the_current_controller_sacrifices_a_borrowed_permanent_to_star_athlete() {
+    let (mut runner, athlete, victim) = star_athlete_board(P1, P2);
+    attack_and_name(&mut runner, athlete, victim);
+    answer_offer(&mut runner, P2, true);
+
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, victim), Zone::Graveyard);
+    assert!(runner.state().players[P1.0 as usize]
+        .graveyard
+        .contains(&victim));
+}
+
+/// CR 608.2d: a player who can't be made to sacrifice is offered nothing, so
+/// "if they don't" applies.
+#[test]
+fn a_barred_controller_is_not_offered_star_athletes_sacrifice() {
+    let mut scenario = three_players();
+    let athlete = scenario
+        .add_creature(P0, "Star Athlete", 3, 2)
+        .from_oracle_text_with_keywords(&["Menace", "Blitz"], STAR_ATHLETE)
+        .id();
+    let victim = scenario.add_creature(P1, "Victim", 2, 2).id();
+    scenario.add_creature_from_oracle(P1, "Tajuru Preserver", 2, 1, TAJURU_PRESERVER);
+    let mut runner = scenario.build();
+    attack_and_name(&mut runner, athlete, victim);
+
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, victim), Zone::Battlefield);
+    assert_eq!(runner.life(P1), 15);
+}
+
+struct Implant {
+    runner: GameRunner,
+    aura: ObjectId,
+    host: ObjectId,
+    bystander: ObjectId,
+    removal: ObjectId,
+}
+
+/// P0's Parasitic Implant on a creature `controller` controls, with its upkeep
+/// trigger on the stack.
+fn implant_triggered(
+    owner: PlayerId,
+    controller: PlayerId,
+    removal_name: &str,
+    removal_text: &str,
+) -> Implant {
+    let mut scenario = three_players();
+    let host = scenario
+        .add_creature(owner, "Host", 2, 2)
+        .controlled_by(controller)
+        .id();
+    let bystander = scenario.add_creature(P1, "Bystander", 2, 2).id();
+    let aura = aura_on_battlefield(
+        &mut scenario,
+        "Parasitic Implant",
+        &["enchant"],
+        PARASITIC_IMPLANT,
+    );
+    let removal = free_spell(&mut scenario, P0, removal_name, true, removal_text);
+    let mut runner = scenario.build();
+    attach(&mut runner, aura, host);
+    {
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.phase = Phase::Untap;
+        state.active_player = P0;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    runner.advance_to_upkeep();
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the upkeep trigger is waiting"
+    );
+    Implant {
+        runner,
+        aura,
+        host,
+        bystander,
+        removal,
+    }
+}
+
+fn assert_one_myr_for_p0(runner: &GameRunner) {
+    assert_eq!(tokens_of(runner, P0), vec!["Phyrexian Myr".to_string()]);
+    assert_eq!(tokens_of(runner, P1), Vec::<String>::new());
+    assert_eq!(tokens_of(runner, P2), Vec::<String>::new());
+}
+
+#[test]
+fn parasitic_implants_host_is_sacrificed_by_its_controller() {
+    for owner in [P1, P2] {
+        let mut board = implant_triggered(owner, P1, "Murder", MURDER);
+        let events = pass_until_prompt_or_empty(&mut board.runner);
+
+        assert_settled(&board.runner);
+        assert_eq!(zone_of(&board.runner, board.host), Zone::Graveyard);
+        assert!(board.runner.state().players[owner.0 as usize]
+            .graveyard
+            .contains(&board.host));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            GameEvent::PermanentSacrificed { object_id, player_id, .. }
+                if *object_id == board.host && *player_id == P1
+        )));
+        assert!(!events.iter().any(|event| matches!(
+            event,
+            GameEvent::PermanentSacrificed { object_id, .. } if *object_id == board.aura
+        )));
+        assert_eq!(zone_of(&board.runner, board.aura), Zone::Graveyard);
+        assert_one_myr_for_p0(&board.runner);
+    }
+}
+
+/// CR 609.3: with no host left nothing is sacrificed, and "you create" still
+/// happens.
+#[test]
+fn parasitic_implant_still_makes_the_myr_when_its_host_is_gone() {
+    let mut board = implant_triggered(P1, P1, "Murder", MURDER);
+    board
+        .runner
+        .cast(board.removal)
+        .target_object(board.host)
+        .resolve();
+
+    assert_settled(&board.runner);
+    assert_eq!(zone_of(&board.runner, board.host), Zone::Graveyard);
+    assert_eq!(zone_of(&board.runner, board.bystander), Zone::Battlefield);
+    assert_one_myr_for_p0(&board.runner);
+}
+
+/// CR 113.7a + CR 608.2h: the trigger outlives the Implant and finds its host.
+#[test]
+fn a_departed_parasitic_implant_still_has_its_host_sacrificed() {
+    let mut board = implant_triggered(P1, P1, "Disenchant", DISENCHANT);
+    board
+        .runner
+        .cast(board.removal)
+        .target_object(board.aura)
+        .resolve();
+
+    assert_settled(&board.runner);
+    assert_eq!(zone_of(&board.runner, board.host), Zone::Graveyard);
+    assert_eq!(zone_of(&board.runner, board.bystander), Zone::Battlefield);
+    assert_one_myr_for_p0(&board.runner);
+}
+
+struct Acid {
+    runner: GameRunner,
+    aura: ObjectId,
+    host: ObjectId,
+}
+
+/// P0's Reality Acid on P1's creature is destroyed; returns with the
+/// leaves-the-battlefield trigger on the stack. `response` is `player`'s spell.
+fn acid_destroyed(player: PlayerId, response_name: &str, response_text: &str) -> (Acid, ObjectId) {
+    let mut scenario = three_players();
+    let host = scenario.add_creature(P1, "Host", 2, 2).id();
+    let aura = aura_on_battlefield(
+        &mut scenario,
+        "Reality Acid",
+        &["enchant", "vanishing"],
+        REALITY_ACID,
+    );
+    let disenchant = free_spell(&mut scenario, P0, "Disenchant", true, DISENCHANT);
+    let response = free_spell(&mut scenario, player, response_name, true, response_text);
+    let mut runner = scenario.build();
+    attach(&mut runner, aura, host);
+    drop(runner.cast(disenchant).target_object(aura).commit());
+    for _ in 0..6 {
+        if !runner.state().stack.iter().any(|e| e.id == disenchant) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority can be passed");
+    }
+    assert_eq!(zone_of(&runner, aura), Zone::Graveyard);
+    assert!(
+        matches!(
+            runner.state().stack.iter().map(|e| &e.kind).collect::<Vec<_>>().as_slice(),
+            [StackEntryKind::TriggeredAbility { source_id, .. }] if *source_id == aura
+        ),
+        "the leaves-the-battlefield trigger is waiting"
+    );
+    (Acid { runner, aura, host }, response)
+}
+
+#[test]
+fn reality_acids_host_is_sacrificed_when_the_aura_leaves() {
+    let (mut board, _) = acid_destroyed(P0, "Murder", MURDER);
+    pass_until_prompt_or_empty(&mut board.runner);
+
+    assert_settled(&board.runner);
+    assert_eq!(zone_of(&board.runner, board.host), Zone::Graveyard);
+    assert!(board.runner.state().players[P1.0 as usize]
+        .graveyard
+        .contains(&board.host));
+    assert_eq!(zone_of(&board.runner, board.aura), Zone::Graveyard);
+}
+
+#[test]
+fn a_host_that_changed_control_is_sacrificed_by_its_new_controller() {
+    let (mut board, _) = acid_destroyed(P0, "Murder", MURDER);
+    give_control(&mut board.runner, board.host, P2);
+    let events = pass_until_prompt_or_empty(&mut board.runner);
+
+    assert_settled(&board.runner);
+    assert_eq!(zone_of(&board.runner, board.host), Zone::Graveyard);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::PermanentSacrificed { object_id, player_id, .. }
+            if *object_id == board.host && *player_id == P2
+    )));
+}
+
+/// CR 400.7: a blinked host is a new object the trigger never named.
+#[test]
+fn a_blinked_host_is_not_sacrificed_by_reality_acid() {
+    let (mut board, cloudshift) = acid_destroyed(P1, "Cloudshift", CLOUDSHIFT);
+    let before = board.runner.state().objects[&board.host].incarnation;
+    board
+        .runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    board
+        .runner
+        .cast(cloudshift)
+        .target_object(board.host)
+        .resolve();
+
+    assert_settled(&board.runner);
+    assert!(board.runner.state().objects[&board.host].incarnation > before);
+    assert_eq!(zone_of(&board.runner, board.host), Zone::Battlefield);
+}
+
+/// CR 400.7 + CR 608.2h: a blinked Aura's trigger names the host it left, not
+/// the one the returned Aura enchants.
+#[test]
+fn a_blinked_reality_acid_sacrifices_only_the_host_it_left() {
+    let mut scenario = three_players();
+    let old_host = scenario.add_creature(P1, "Old Host", 2, 2).id();
+    let new_host = scenario.add_creature(P2, "New Host", 2, 2).id();
+    let aura = aura_on_battlefield(
+        &mut scenario,
+        "Reality Acid",
+        &["enchant", "vanishing"],
+        REALITY_ACID,
+    );
+    let flicker = free_spell(&mut scenario, P0, "Flicker", false, FLICKER);
+    let mut runner = scenario.build();
+    attach(&mut runner, aura, old_host);
+    drop(runner.cast(flicker).target_object(aura).commit());
+    for _ in 0..16 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::ReturnAsAuraTarget { player, .. } => {
+                assert_eq!(*player, P0);
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(new_host)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            _ => break,
+        };
+        runner.act(action).expect("the prompt is answerable");
+    }
+
+    assert_settled(&runner);
+    assert_eq!(zone_of(&runner, old_host), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, new_host), Zone::Battlefield);
+    assert_eq!(zone_of(&runner, aura), Zone::Battlefield);
+}
+
+/// Cast Mercy Killing at a 3/3 that is the only creature.
+fn mercy_killing(owner: PlayerId, controller: PlayerId) -> (GameRunner, ObjectId) {
+    let mut scenario = three_players();
+    let victim = scenario
+        .add_creature(owner, "Victim", 3, 3)
+        .controlled_by(controller)
+        .id();
+    let spell = free_spell(&mut scenario, P0, "Mercy Killing", true, MERCY_KILLING);
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(victim).resolve();
+    (runner, victim)
+}
+
+#[test]
+fn mercy_killings_tokens_go_to_the_sacrificing_player() {
+    for (owner, controller) in [(P2, P1), (P0, P0)] {
+        let (runner, victim) = mercy_killing(owner, controller);
+
+        assert_settled(&runner);
+        assert_eq!(zone_of(&runner, victim), Zone::Graveyard);
+        assert!(runner.state().players[owner.0 as usize]
+            .graveyard
+            .contains(&victim));
+        for player in [P0, P1, P2] {
+            let expected = if player == controller { 3 } else { 0 };
+            assert_eq!(tokens_of(&runner, player).len(), expected, "{player:?}");
+        }
+    }
+}
+
+/// CR 701.21a + CR 109.5: "sacrifice this creature" instructs only the
+/// ability's controller.
+#[test]
+fn a_stolen_source_told_to_sacrifice_itself_stays() {
+    for stolen in [false, true] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PostCombatMain);
+        let lightning = scenario
+            .add_creature(P0, "Ball Lightning", 6, 1)
+            .from_oracle_text_with_keywords(&["Trample", "Haste"], BALL_LIGHTNING)
+            .id();
+        let mut runner = scenario.build();
+        runner.advance_to_end_step();
+        assert_eq!(runner.state().stack.len(), 1, "the end step trigger waits");
+        if stolen {
+            give_control(&mut runner, lightning, P1);
+        }
+        pass_until_prompt_or_empty(&mut runner);
+
+        assert_settled(&runner);
+        let expected = if stolen {
+            Zone::Battlefield
+        } else {
+            Zone::Graveyard
+        };
+        assert_eq!(zone_of(&runner, lightning), expected, "stolen: {stolen}");
+    }
+}

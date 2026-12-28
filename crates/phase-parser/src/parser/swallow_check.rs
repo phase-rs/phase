@@ -36,6 +36,7 @@ use super::oracle_ir::doc::OracleItemIr;
 use super::oracle_ir::feature::{
     audit_units, history_for_unit, scope_to_unit, AuditUnit, ItemIdTracks, OracleSemanticFeature,
 };
+use super::oracle_nom::condition::parse_inner_condition;
 use super::oracle_nom::error::OracleError;
 use super::oracle_nom::primitives::{
     parse_loyalty_symbol_delta, scan_at_word_boundaries, scan_at_word_boundaries_with_offset,
@@ -43,7 +44,9 @@ use super::oracle_nom::primitives::{
 };
 use super::oracle_nom::quantity::parse_using_mana_produced_by_head;
 use super::oracle_nom::target::parse_supertype_word;
-use super::oracle_static::{parse_recipient_qualified_grants, RecipientQualifiedGrant};
+use super::oracle_static::{
+    parse_recipient_qualified_grants, split_functional_zones, RecipientQualifiedGrant,
+};
 use super::oracle_target::{
     parse_block_history_clause, parse_block_pairing_clause, restricting_block_pairings,
     BlockPairingForm, CombatRelationSubjectWord,
@@ -256,8 +259,9 @@ pub(crate) fn check_swallowed_clauses(
         // self-reference. A dynamic-amount word inside the name ("Exile Twice
         // Upon a Time") is not rules text, so `detect_dynamic_qty` scans its
         // markers here (as `detect_combat_history_relation` always read this
-        // text); every other detector, and the probes inside
-        // `detect_dynamic_qty`, keep reading `cleaned`.
+        // text), and `detect_condition_as_long_as` reads a gate that names the
+        // card by its self-reference here; every other detector, and the other
+        // probes inside those two, keep reading `cleaned`.
         let name_normalized = strip_parens(
             &super::oracle_util::normalize_card_name_refs(fragment, card_name).to_ascii_lowercase(),
         );
@@ -277,7 +281,14 @@ pub(crate) fn check_swallowed_clauses(
             &mut found,
         );
         detect_condition_unless(&cleaned, fragment, &evidence, &mut found);
-        detect_condition_as_long_as(&cleaned, fragment, &evidence, &scoped, &mut found);
+        detect_condition_as_long_as(
+            &cleaned,
+            NameNormalized(&name_normalized),
+            fragment,
+            &evidence,
+            &scoped,
+            &mut found,
+        );
         detect_duration_this_turn(&cleaned, fragment, &evidence, &scoped, &mut found);
         let history = history_for_unit(history, &unit, result, tracks);
         detect_combat_history_relation(&name_normalized, fragment, &history, &mut found);
@@ -1293,13 +1304,15 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
         // without paying its mana cost" — CR 118.9b makes the alternative cost
         // optional; the resolver presents a TrackedSet
         // `ChooseFromZoneChoice { up_to: true }` — choosing 0 is the decline
-        // path. Restricted to TrackedSet-target forms (what
-        // `fold_cast_copy_of_card_defs` actually produces); `TrackedSetFiltered`
+        // path. Restricted to the forms that `fold_cast_copy_of_card_defs`
+        // actually produces, a tracked set or the source's exile; `TrackedSetFiltered`
         // is included as defensive forward coverage for any future parser path.
         // The Cipher runtime path uses a pre-resolved target with no optional
         // gate and is correctly excluded.
         | Effect::CastCopyOfCard {
-            target: TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. },
+            target: TargetFilter::TrackedSet { .. }
+            | TargetFilter::TrackedSetFiltered { .. }
+            | TargetFilter::ExiledBySource,
             ..
         }
         | Effect::PayCost { .. }
@@ -1432,9 +1445,12 @@ fn effect_has_internal_optionality(effect: &Effect) -> bool {
             ..
         } => end_cost.is_some() || static_abilities.iter().any(static_definition_has_optional),
         Effect::ChooseOneOf { branches, .. } => branches.iter().any(def_tree_has_optional),
+        Effect::Vote {
+            per_choice_effect, ..
+        } => per_choice_effect.iter().any(|slot| def_tree_has_optional(slot)),
         Effect::CreateDelayedTrigger { effect, .. } => def_tree_has_optional(effect),
         Effect::CreateBoon { trigger, .. } => trigger_tree_has_optional(trigger),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem { statics, triggers, .. } => {
             statics.iter().any(static_definition_has_optional)
                 || triggers.iter().any(trigger_tree_has_optional)
         }
@@ -2582,7 +2598,7 @@ fn any_ability_is_optional(parsed: &ParsedAbilities) -> bool {
                 | crate::types::ability::AdditionalCost::Kicker { .. }
                 | crate::types::ability::AdditionalCost::Choice(_))
         )
-        // CR 117.6 + 117.9 + 702.8 + 715.3a: Every variant of
+        // CR 601.2b + 118.9 + 702.8 + 716.3a: Every variant of
         // `SpellCastingOption` is an opt-in player choice — alternative
         // casts, free casts, flash permission, Adventure casts. Their
         // presence in `parsed.casting_options` IS the "you may" capture
@@ -3514,7 +3530,8 @@ fn for_each_card_type_constraints_cover_all_for_each_markers(
 
 /// A unit's text with the card's own name collapsed to its self-reference
 /// (CR 201.5), lowercased and parenthetical-free. A distinct type so it cannot be
-/// passed where [`detect_dynamic_qty`] expects the cleaned or the original text.
+/// passed where [`detect_dynamic_qty`] or [`detect_condition_as_long_as`] expects
+/// the cleaned or the original text.
 #[derive(Clone, Copy)]
 struct NameNormalized<'a>(&'a str);
 
@@ -5601,7 +5618,7 @@ fn detect_condition_if(
     //
     //   `ConditionMet`      — there is NO `ConditionMet` variant anywhere. Its only
     //                         matches were the SUBSTRING inside
-    //                         `TriggerCondition::SolveConditionMet`, a CR 719 Case
+    //                         `TriggerCondition::SolveConditionMet`, a CR 720 Case
     //                         solve-condition. So on every card carrying a Case, this
     //                         `Condition_If` expectation was silently discharged by an
     //                         unrelated rule's fact (15/15 pool hits). This is the
@@ -6298,6 +6315,7 @@ fn detect_condition_unless(
 /// static ability with a `condition` field).
 fn detect_condition_as_long_as(
     cleaned: &str,
+    name_normalized: NameNormalized<'_>,
     original: &str,
     evidence: &UnitEvidence,
     parsed: &ParsedAbilities,
@@ -6355,11 +6373,45 @@ fn detect_condition_as_long_as(
     if any_static_has_attached_subject_qualifier_grant(parsed) {
         return;
     }
+    if functional_zone_gate_is_declared(name_normalized, parsed) {
+        return;
+    }
     diagnostics.push(OracleDiagnostic::swallowed_clause(
         OracleSemanticFeature::ConditionAsLongAs.detector_label(),
         truncate(original, 140),
         swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::AsLongAs), cleaned),
     ));
+}
+
+/// CR 113.6b: an "as long as [this card] is in [zone], " gate that says only where
+/// the ability functions is represented by a replacement's `active_zones`, not by a
+/// `condition`. Holds only for a unit that prints exactly one "as long as ", whose
+/// gate states nothing but zones, and whose replacement declares exactly those
+/// zones; any other non-empty `active_zones` proves nothing about this gate.
+fn functional_zone_gate_is_declared(text: NameNormalized<'_>, parsed: &ParsedAbilities) -> bool {
+    // allow-noncombinator: swallow detector marker count on classified text
+    if text.0.matches("as long as ").count() != 1 {
+        return false;
+    }
+    let Some((_, condition, _)) = text.0.lines().find_map(|line| {
+        scan_preceded(line, |input| {
+            preceded(
+                tag("as long as "),
+                terminated(parse_inner_condition, tag(", ")),
+            )
+            .parse(input)
+        })
+    }) else {
+        return false;
+    };
+    let Some((zones, None)) = split_functional_zones(condition) else {
+        return false;
+    };
+    !zones.is_empty()
+        && parsed
+            .replacements
+            .iter()
+            .any(|replacement| replacement.active_zones == zones)
 }
 
 /// CR 611.3a + CR 613: an inverted attached-subject grant
@@ -6495,7 +6547,7 @@ fn detect_duration_this_turn(
     if cleaned.contains("if damage is prevented this way") {
         return;
     }
-    // CR 719.2: Case solve conditions are synthesized into the Case
+    // CR 720.3a: Case solve conditions are synthesized into the Case
     // auto-solve trigger after Oracle parsing. When every "this turn"
     // occurrence lives on a "To solve" line, the phrase is a turn-history
     // condition, not an effect duration swallowed by the parser.
@@ -6831,7 +6883,7 @@ fn detect_duration_this_turn(
     //       CR 603.4  ParsedCondition::YouCastSpellCountAtLeast — "only if you've cast
     //                 another spell this turn" (Illusory Angel); the turn scope is
     //                 implicit in the per-turn cast counter.
-    //       CR 719.2  TriggerCondition::SolveConditionMet — a Case solve condition.
+    //       CR 720.3a TriggerCondition::SolveConditionMet — a Case solve condition.
     //       CR 119.3  PlayerFilter per-turn player-history filters.
     if evidence
         .any::<ParsedCondition>(|c| matches!(c, ParsedCondition::YouCastSpellCountAtLeast { .. }))
@@ -7786,6 +7838,7 @@ mod tests {
     };
     use crate::parser::oracle_ir::diagnostic::ClauseGap; // `pub enum` in oracle_ir::diagnostic
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
+    use crate::parser::oracle_vote::FATEFUL_TEMPEST;
     use crate::types::ability::{
         AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, BlockPairDirection,
         CardPlayMode, CardSelectionMode, CastFromZoneDriver, CastManaObjectScope,
@@ -10124,6 +10177,51 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    #[test]
+    fn optional_you_may_accepts_play_permission_in_vote_slot_chain() {
+        let parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &*parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        let permission = per_choice_effect[1]
+            .sub_ability
+            .as_deref()
+            .expect("play permission");
+        assert!(matches!(
+            *permission.effect,
+            Effect::CastFromZone {
+                target: TargetFilter::ExiledBySource,
+                mode: CardPlayMode::Play,
+                ..
+            }
+        ));
+        assert!(!has_swallowed_detector(&parsed, "Optional_YouMay"));
+    }
+
+    #[test]
+    fn optional_you_may_warns_when_vote_slot_loses_play_permission() {
+        let mut parsed = parse_named(FATEFUL_TEMPEST, "Fateful Tempest", &["Sorcery"]);
+        let Effect::Vote {
+            per_choice_effect, ..
+        } = &mut *parsed.abilities[0].effect
+        else {
+            panic!("expected a vote");
+        };
+        // Simulate swallowing just the rider while retaining both mandatory outcomes.
+        assert!(per_choice_effect[1].sub_ability.take().is_some());
+        let mut diagnostics = Vec::new();
+        super::detect_optional_you_may(
+            &FATEFUL_TEMPEST.to_lowercase(),
+            FATEFUL_TEMPEST,
+            &parsed,
+            &mut diagnostics,
+        );
+        assert_eq!(optional_you_may_count(&diagnostics), 1);
     }
 
     #[test]
@@ -15919,12 +16017,12 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         )));
     }
 
-    /// CR 122.1 + CR 603.2 + CR 723.1: Construct a Cosmic Cube parses with zero
+    /// CR 122.1 + CR 603.2 + CR 724.1: Construct a Cosmic Cube parses with zero
     /// Unimplemented across the whole card. The second-draw trigger body (token +
     /// plan counter) is fully supported; the seventh-plan-counter sacrifice
     /// parses; and the reflexive "you control target opponent during their next
     /// turn" rider now lowers to `Effect::ControlNextTurn` via the shared
-    /// turn-control subsystem (CR 723) rather than staying `Unimplemented`. Shape
+    /// turn-control subsystem (CR 724) rather than staying `Unimplemented`. Shape
     /// gate paired with `tests/construct_cosmic_cube_second_draw_token.rs`.
     #[test]
     fn construct_second_draw_body_parses_token_and_plan_counter() {
@@ -15950,7 +16048,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             !def_tree_has_unimplemented(second_draw),
             "the token + plan-counter body must be fully supported"
         );
-        // CR 723.1: the entire card — including the reflexive control-opponent
+        // CR 724.1: the entire card — including the reflexive control-opponent
         // rider — now parses with zero Unimplemented effects.
         let total_unimpl: usize = parsed
             .triggers
@@ -15963,7 +16061,7 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "every effect on Construct a Cosmic Cube must be supported (control-opponent rider now lowers to ControlNextTurn)"
         );
 
-        // CR 723.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
+        // CR 724.1: the reflexive rider lowers to `Effect::ControlNextTurn` —
         // the discriminating shape assertion. Without the "their next turn"
         // possessive variant in the suffix combinator this would be Unimplemented.
         fn def_tree_has_control_next_turn(def: &AbilityDefinition) -> bool {
@@ -21498,5 +21596,71 @@ mod name_flip_vote_exemption_tests {
         let other = parse(&MANA_REFLECTION);
         assert!(audit_ran(&other));
         assert!(warns(&other, "DynamicQty"));
+    }
+}
+
+#[cfg(test)]
+mod functional_zone_gate_tests {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+
+    const DEARLY_DEPARTED: &str = "Flying\nAs long as this creature is in your graveyard, each Human creature you control enters with an additional +1/+1 counter on it.";
+
+    fn dearly_departed() -> ParsedAbilities {
+        parse_oracle_text(
+            DEARLY_DEPARTED,
+            "Dearly Departed",
+            &["Flying".to_string()],
+            &["Creature".to_string()],
+            &["Spirit".to_string()],
+        )
+    }
+
+    /// CR 113.6b: the graveyard gate is represented by the replacement's
+    /// `active_zones`, so it is not reported as swallowed.
+    #[test]
+    fn zone_gate_carried_by_a_replacement_is_not_swallowed() {
+        let parsed = dearly_departed();
+        assert_eq!(parsed.replacements.len(), 1, "{:?}", parsed.replacements);
+        assert!(!any_ability_has_unimplemented(&parsed));
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+    }
+
+    /// CR 113.6b: only a replacement declaring exactly the printed gate's zones
+    /// represents it, and only when that gate is the unit's single "as long as".
+    #[test]
+    fn only_the_declared_zones_represent_the_gate() {
+        let parsed = dearly_departed();
+        let text = crate::parser::oracle_util::normalize_card_name_refs(
+            DEARLY_DEPARTED,
+            "Dearly Departed",
+        )
+        .to_ascii_lowercase();
+        let declared = |text: &str, zones: &[Zone]| {
+            let mut parsed = parsed.clone();
+            parsed.replacements[0].active_zones = zones.to_vec();
+            functional_zone_gate_is_declared(NameNormalized(text), &parsed)
+        };
+        assert!(functional_zone_gate_is_declared(
+            NameNormalized(&text),
+            &parsed
+        ));
+        assert!(declared(&text, &[Zone::Graveyard]));
+        assert!(!declared(&text, &[]));
+        assert!(!declared(&text, &[Zone::Exile]));
+        // Synthetic second clause: no printed card gates an enters-with line by zone and
+        // prints another "as long as". The nearest is Anger's "As long as this card is in
+        // your graveyard and you control a Mountain, creatures you control have haste."
+        // The declared zones say nothing about the second clause.
+        assert!(!declared(
+            &format!(
+                "{text}\nas long as you control a mountain, creatures you control have haste."
+            ),
+            &[Zone::Graveyard]
+        ));
     }
 }

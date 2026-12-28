@@ -12,13 +12,13 @@
 //! - [`loop_states_equal_modulo_resources`] — the **complement** of the existing
 //!   strict CR 104.4b loop equality (`types::game_state::loop_states_equal`):
 //!   board/zones/tap-state must be identical, but the monotone resources are
-//!   allowed to differ. This is what distinguishes a *net-progress* (CR 732.2)
+//!   allowed to differ. This is what distinguishes a *net-progress* (CR 733.2)
 //!   loop from a *mandatory-draw* (CR 104.4b) loop.
 //!
 //! The strict comparison treats differing life/damage/counters as different
 //! states. The detector needs the inverse:
 //! "same board, resources may differ" → a beneficial loop that should be
-//! shortcut (CR 732.2a) rather than drawn (CR 104.4b / CR 732.4).
+//! shortcut (CR 733.2a) rather than drawn (CR 104.4b / CR 733.4).
 //!
 //! - [`sim`] — the offline simulation harness ([`LoopProbe`] / [`accumulate_events`])
 //!   that drives `GameRunner::act` and *feeds* the event-fed `ResourceVector`

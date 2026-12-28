@@ -116,7 +116,7 @@ const MAX_CASTS_OF_SAME_CARD_PER_TURN: usize = 3;
 // through the bounded, policy-scored priority path.
 const LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS: usize = 128;
 
-fn has_large_battlefield(state: &GameState) -> bool {
+pub(crate) fn has_large_battlefield(state: &GameState) -> bool {
     state.battlefield.len() >= LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS
 }
 
@@ -439,8 +439,9 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
-    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
+    let live_state = state;
+    let state = &*ai_decision_state(live_state, ai_player);
     session.note_reversed_casts(state, ai_player);
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -519,6 +520,14 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    let mut root_scoring = RootScoringContext::default();
+    if let Some(action) = root_scoring
+        .land_return(state, ai_player, config, Some(contract))
+        .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if let Some(action) = take_zero_place_follow_up(state, session, contract) {
         return direct(Some(action));
     }
@@ -542,7 +551,7 @@ fn choose_action_with_session_inner(
             issued_domain()
                 .into_iter()
                 .find(|action| matches!(action, GameAction::ChooseTarget { .. }))
-                .or_else(|| fallback_action(state, config, contract))
+                .or_else(|| fallback_with_deadline(state, config, contract, root_scoring.shared()))
                 .and_then(bind_specialist),
         );
     }
@@ -673,7 +682,9 @@ fn choose_action_with_session_inner(
         }
     }
 
-    if let Some(action) = take_fetch_follow_up(state, session, contract) {
+    // The follow-up is bound to the exact window it was certified for, which
+    // can name a teammate, so it is matched against the live state.
+    if let Some(action) = take_fetch_follow_up(live_state, session, contract) {
         return direct(Some(action));
     }
 
@@ -681,13 +692,18 @@ fn choose_action_with_session_inner(
     // Answer its finite engine-issued consent domain directly so tactical
     // scoring cannot randomly select Decline when Grant is available.
     if matches!(state.waiting_for, WaitingFor::ResolveAllConsent { .. }) {
-        return direct(fallback_action(state, config, contract).and_then(bind_specialist));
+        return direct(
+            fallback_with_deadline(state, config, contract, root_scoring.shared())
+                .and_then(bind_specialist),
+        );
     }
 
     // One decision, one lethal-reach certification: decided here for the
     // whole ensemble, inside its information model and its shared budget, and
     // never again by the scorer below or by any sampled world it runs.
-    let ensemble_deadline = ensemble_deadline(config);
+    let ensemble_deadline = root_scoring
+        .shared()
+        .unwrap_or_else(|| ensemble_deadline(config));
     let root_domain = RootPriorityDomain::new(state, ai_player);
     let root_answer =
         certified_lethal_action(config, ensemble_deadline, &root_domain, Some(contract))
@@ -745,14 +761,13 @@ fn choose_action_with_session_inner(
         priority_shortcut,
     };
     let mut draw = SelectionDraw::default();
-    let mut root_deadline = RootSearchDeadline::default();
     let mut score_and_select = |prompt_answers: PromptAnswerValidation| {
         let mut scored = score_candidates_uncertified(
             &root_domain,
             config,
             session,
             ensemble_deadline,
-            &mut root_deadline,
+            &mut root_scoring,
             root,
             prompt_answers,
         );
@@ -765,8 +780,15 @@ fn choose_action_with_session_inner(
         // Issue #4878: total order before softmax so equal scores never depend on
         // HashSet/HashMap allocation order.
         scored.sort_by(|a, b| a.0.cmp_stable(&b.0));
-        let index = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
-        Some(ScoredPick { scored, index })
+        let sampled = softmax_select_index_with(&scored, config.temperature, || draw.uniform(rng))?;
+        let land_selection = root_scoring.land_selection.clone();
+        let index = preferred_land_index(&scored, sampled, &land_selection);
+        Some(ScoredPick {
+            scored,
+            sampled,
+            index,
+            land_selection,
+        })
     };
     let prompt_answers = PromptAnswerValidation::for_chooser(config);
     let mut pick = score_and_select(prompt_answers);
@@ -776,11 +798,17 @@ fn choose_action_with_session_inner(
     }) {
         pick = score_and_select(PromptAnswerValidation::EachCandidate);
     }
-    let Some(ScoredPick { scored, index }) = pick else {
+    let Some(ScoredPick {
+        scored,
+        sampled,
+        index,
+        land_selection,
+    }) = pick
+    else {
         // No valid candidates from search — fall back to a safe escape action
         // so the game never deadlocks waiting for the AI.
         return direct(
-            fallback_action(state, config, contract)
+            fallback_with_deadline(state, config, contract, root_scoring.shared())
                 .filter(|action| root_action_is_allowed(state, ai_player, action))
                 .filter(|action| {
                     durable_pact_routes || !is_certified_pact_root(state, ai_player, action)
@@ -794,16 +822,17 @@ fn choose_action_with_session_inner(
         arm_certified_pact_route(state, &chosen, ai_player, session);
     }
     emit_decision_trace(state, ai_player, config, &chosen, session);
-    let selected_index = Some(index);
     let action = Some(chosen).filter(in_contract);
     AiDecisionSelection {
         receipt: diagnostics
             .then(|| {
                 action.as_ref().map(|selected| {
-                    crate::decision_receipt::ranked_receipt(
+                    crate::decision_receipt::chooser_receipt(
                         contract,
                         &scored,
-                        selected_index,
+                        sampled,
+                        index,
+                        &land_selection,
                         config.temperature,
                         selected.clone(),
                     )
@@ -814,9 +843,53 @@ fn choose_action_with_session_inner(
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LandSelection {
+    #[default]
+    Ordinary,
+    /// The lands the preference ranked. Every other land keeps the ordinary draw.
+    PreferHighest(Vec<ObjectId>),
+}
+
+impl LandSelection {
+    /// Whether `action` plays a land the preference ranked.
+    pub(crate) fn ranks(&self, action: &GameAction) -> bool {
+        match self {
+            Self::Ordinary => false,
+            Self::PreferHighest(ranked) => {
+                matches!(action, GameAction::PlayLand { object_id, .. } if ranked.contains(object_id))
+            }
+        }
+    }
+}
+
+/// Keep a sampled maximum among the ranked lands, including ties. A lower
+/// ranked land moves to the first such maximum in the selector's stable order.
+/// A land the preference didn't rank is neither moved nor moved to: it retains
+/// its ordinary policy verdict and softmax draw.
+pub(crate) fn preferred_land_index(
+    scored: &[(GameAction, f64)],
+    sampled: usize,
+    land_selection: &LandSelection,
+) -> usize {
+    if !land_selection.ranks(&scored[sampled].0) {
+        return sampled;
+    }
+    let mut best = sampled;
+    for (index, (action, score)) in scored.iter().enumerate() {
+        if land_selection.ranks(action) && *score > scored[best].1 {
+            best = index;
+        }
+    }
+    best
+}
+
 /// One selection of the chooser's scored path: the scored candidates in the
-/// selector's order and the index it selected.
+/// selector's order, the index softmax sampled, and the index committed after
+/// the land preference.
 struct ScoredPick {
+    sampled: usize,
+    land_selection: LandSelection,
     scored: Vec<(GameAction, f64)>,
     index: usize,
 }
@@ -1002,7 +1075,7 @@ impl<'a> RootPriorityDomain<'a> {
     }
 }
 
-/// CR 732.2b: the accepting answer at either shortcut responder window.
+/// CR 733.2b: the accepting answer at either shortcut responder window.
 pub(crate) fn is_shortcut_accept(action: &GameAction) -> bool {
     matches!(
         action,
@@ -1015,7 +1088,7 @@ pub(crate) fn is_shortcut_accept(action: &GameAction) -> bool {
     )
 }
 
-/// CR 732.2b + CR 732.2c: the responder's answer from the issued `domain`: the zero-place shorten
+/// CR 733.2b + CR 733.2c: the responder's answer from the issued `domain`: the zero-place shorten
 /// when an answer there, each of its choices admitted by [`admitted_candidates`], is proven to stop
 /// the sequence, its actions queued in `session` to be played; otherwise the issued shorten at a
 /// later place when `ai_player`'s own priority choice there is not a pass; otherwise the accept.
@@ -1070,7 +1143,7 @@ fn shortcut_answer(
 const ZERO_PLACE_TRIALS: usize = 256;
 
 /// A settle's answer while `holder` performs the sequence `window` proposes: a pass at any priority,
-/// `holder`'s recorded answer at its own prompt (CR 732.2a). Any other prompt, the AI's own
+/// `holder`'s recorded answer at its own prompt (CR 733.2a). Any other prompt, the AI's own
 /// included, has none: a queued answer holds only its own actions.
 fn zero_place_settle_answer(
     window: &GameState,
@@ -1110,7 +1183,7 @@ fn zero_place_control_performs(
         .is_some_and(|read| read.verdict == engine::ai_support::PeriodVerdict::Performs)
 }
 
-/// CR 732.2b + CR 732.2c: the actions of the first answer at `zero`'s place that stops the
+/// CR 733.2b + CR 733.2c: the actions of the first answer at `zero`'s place that stops the
 /// sequence `window` proposes. A loop is stopped when its proposer performs it from the place
 /// passed (S_ctrl) but cannot from any frame after the answer: each priority of the proposer with
 /// the answer still on the stack (F′, CR 117.3c + CR 117.3d), each frame the proposer's performance
@@ -1203,8 +1276,8 @@ fn fast_priority_action(
     // `root_action_is_allowed` otherwise only remove actions. The low-value
     // rule passes only when every action qualifies, so a pass it finds over the
     // issued actions is the pass it finds over the validated ones, without
-    // enumerating them a second time. Without that authority (a CR 723.5
-    // submitter mismatch, a CR 732.2c divergence obligation, or a parked cost
+    // enumerating them a second time. Without that authority (a CR 724.5
+    // submitter mismatch, a CR 733.2c divergence obligation, or a parked cost
     // resume) validation may drop the pass, so the validated list decides.
     let issued_pass = issued.filter(|_| pass_authority).and_then(|contract| {
         let issued_actions: Vec<GameAction> = contract
@@ -1483,7 +1556,7 @@ fn large_board_main_phase_has_no_development_sources(
     ai_player: PlayerId,
 ) -> bool {
     if !has_large_battlefield(state)
-        || state.active_player != ai_player
+        || !engine::game::players::is_turn_player(state, ai_player)
         || !state.stack.is_empty()
         || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
     {
@@ -1723,7 +1796,7 @@ fn large_board_main_phase_fast_action_from_actions(
     };
     if player != ai_player
         || !has_large_battlefield(state)
-        || state.active_player != ai_player
+        || !engine::game::players::is_turn_player(state, ai_player)
         || !state.stack.is_empty()
         || !matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain)
     {
@@ -1748,7 +1821,14 @@ fn large_board_main_phase_fast_action_from_actions(
         .filter(|candidate| !session.repeats_reversed_cast(state, ai_player, &candidate.action))
         .cloned()
         .collect();
-    admitted_scores(state, &decision, ai_player, candidates, config, session)
+    best_admitted(admitted_scores(
+        state, &decision, ai_player, candidates, config, session,
+    ))
+}
+
+/// The highest of `scored`, ties broken by `cmp_stable`, so the pick is deterministic.
+fn best_admitted(scored: Vec<(engine::ai_support::CandidateAction, f64)>) -> Option<GameAction> {
+    scored
         .into_iter()
         .max_by(|(left, left_score), (right, right_score)| {
             left_score
@@ -1757,6 +1837,37 @@ fn large_board_main_phase_fast_action_from_actions(
                 .then_with(|| right.action.cmp_stable(&left.action))
         })
         .map(|(candidate, _)| candidate.action)
+}
+
+/// CR 733.2a: `ai_player`'s answer to the loop offer it proposes, the best of its issued
+/// `candidates` the policies admit and the legality gate accepts, taken directly so every
+/// difficulty answers it the same way.
+fn proposer_loop_answer(
+    state: &GameState,
+    ai_player: PlayerId,
+    candidates: impl FnOnce() -> Vec<engine::ai_support::CandidateAction>,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+    prompt_answers: PromptAnswerValidation,
+) -> Option<GameAction> {
+    if !matches!(
+        &state.waiting_for,
+        WaitingFor::LoopShortcut { proposer, .. } if *proposer == ai_player
+    ) {
+        return None;
+    }
+    let mut scored = admitted_scores(
+        state,
+        &build_decision_context(state),
+        ai_player,
+        candidates(),
+        config,
+        session,
+    );
+    scored.retain(|(candidate, _)| {
+        PlannerServices::candidate_is_valid(state, candidate, prompt_answers)
+    });
+    best_admitted(scored)
 }
 
 /// `candidates` with their scores, in their order, kept when the tactical gate admits them, the
@@ -2042,7 +2153,7 @@ fn zero_counter_payment_owed_by(state: &GameState, payer: PlayerId) -> bool {
 /// not invent actions from legal-action enumeration order (#6393).
 ///
 /// `config` supplies policy penalties used by selection escapes (e.g. sacrifice
-/// value ordering); difficulty/search knobs are unused here.
+/// value ordering) and the deadline for mandatory return selection.
 ///
 /// `contract` is the engine-issued action domain for this decision — the SAME
 /// instance that will gate whatever this function returns. Selection escapes
@@ -2054,6 +2165,19 @@ pub fn fallback_action(
     config: &AiConfig,
     contract: &AiDecisionContract,
 ) -> Option<GameAction> {
+    fallback_with_deadline(state, config, contract, None)
+}
+
+fn fallback_with_deadline(
+    state: &GameState,
+    config: &AiConfig,
+    contract: &AiDecisionContract,
+    deadline: Option<engine::util::Deadline>,
+) -> Option<GameAction> {
+    let mut root = RootScoringContext {
+        deadline,
+        ..Default::default()
+    };
     let gate = |action: Option<GameAction>| {
         action.filter(|action| contract.contains_action(state, action))
     };
@@ -2064,6 +2188,11 @@ pub fn fallback_action(
             .find(|candidate| predicate(&candidate.action))
             .map(|candidate| candidate.action.clone())
     };
+    if let Some(action) =
+        gate(root.land_return(state, contract.semantic_owner, config, Some(contract)))
+    {
+        return Some(action);
+    }
     // CR 605.3b: A sacrificial mana prompt is an explicit payment decision,
     // not a generic pending-cast failure. Pick only an engine-issued source or
     // the exact BackToManaPayment escape; never synthesize CancelCast here.
@@ -2207,12 +2336,12 @@ pub fn fallback_action(
         // Priority is the only state where PassPriority is valid.
         WaitingFor::Priority { .. } => Some(GameAction::PassPriority),
 
-        // CR 732.2a: if tactical scoring found no choice, take the conservative legal escape
+        // CR 733.2a: if tactical scoring found no choice, take the conservative legal escape
         // from the engine's candidate set. The AI is never forced to propose a shortcut.
         WaitingFor::LoopShortcut { .. } => {
             issued(|action| matches!(action, GameAction::DeclineShortcut))
         }
-        // CR 732.2a: the finite pre-cast family has the same conservative
+        // CR 733.2a: the finite pre-cast family has the same conservative
         // proposer fallback as the legacy shortcut. Ask the engine for its
         // issued decline capability instead of fabricating a route response.
         WaitingFor::PrecastCopyShortcutOffer { .. } => issued(|action| {
@@ -2224,7 +2353,7 @@ pub fn fallback_action(
                 }
             )
         }),
-        // CR 732.2b: accepting is the conservative answer to a shortcut proposal.
+        // CR 733.2b: accepting is the conservative answer to a shortcut proposal.
         WaitingFor::RespondToShortcut { .. } | WaitingFor::RespondToPrecastCopyShortcut { .. } => {
             issued(is_shortcut_accept)
         }
@@ -2830,7 +2959,7 @@ pub fn fallback_action(
             Some(GameAction::ChooseTopOrBottom { top: true })
         }
 
-        // CR 702.140c + CR 730.2a: mutate merge side — default to placing the
+        // CR 702.140c + CR 731.2a: mutate merge side — default to placing the
         // mutating spell on top (the candidate generator still explores bottom).
         WaitingFor::MutateMergeChoice { .. } => Some(GameAction::ChooseMutateMergeSide {
             side: engine::game::merge::MergeSide::Top,
@@ -3268,7 +3397,7 @@ pub fn fallback_action(
                 payment: plan.clone(),
             })
         }
-        // CR 605.3a + CR 733.1: activate an issued mana ability toward the pending
+        // CR 605.3a + CR 734.1: activate an issued mana ability toward the pending
         // one's mana cost; with none issued, withdraw the pending activation.
         WaitingFor::ManaAbilityManaPayment { .. } => issued(|action| {
             matches!(
@@ -3437,7 +3566,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, ai_player);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -3463,17 +3592,21 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
-    let state = &*ai_decision_state(state);
+    let state = &*ai_decision_state(state, ai_player);
+    let mut root = RootScoringContext::default();
+    if let Some(action) = root.land_return(state, ai_player, config, None) {
+        return vec![(action, 1.0)];
+    }
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
-    if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
+    if !choice_moves_permanents(state) && has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }
 
     let session = session
         .cloned()
         .unwrap_or_else(|| AiSession::arc_from_game(state));
-    let mut scored = score_candidates_with_session(state, ai_player, config, &session);
+    let mut scored = score_after_land_return(state, ai_player, config, &session, root);
     scored.retain(|(_, score)| score.is_finite());
     scored
 }
@@ -3553,6 +3686,20 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    let mut root = RootScoringContext::default();
+    if let Some(action) = root.land_return(state, ai_player, config, None) {
+        return vec![(action, 1.0)];
+    }
+    score_after_land_return(state, ai_player, config, session, root)
+}
+
+fn score_after_land_return(
+    state: &GameState,
+    ai_player: PlayerId,
+    config: &AiConfig,
+    session: &Arc<AiSession>,
+    mut root: RootScoringContext,
+) -> Vec<(GameAction, f64)> {
     // Both scored and direct decisions evaluate the original public piles.
     // A determinized library can replace an unindexed reveal with a random face.
     if let Some(action) =
@@ -3569,7 +3716,7 @@ pub(crate) fn score_candidates_with_session(
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
     // information model and its shared budget.
-    let deadline = ensemble_deadline(config);
+    let deadline = root.shared().unwrap_or_else(|| ensemble_deadline(config));
     let root_domain = RootPriorityDomain::new(state, ai_player);
     if let Some(action) = certified_lethal_action(config, deadline, &root_domain, None) {
         return vec![(action, 1.0)];
@@ -3582,7 +3729,7 @@ pub(crate) fn score_candidates_with_session(
         config,
         session,
         deadline,
-        &mut RootSearchDeadline::default(),
+        &mut root,
         RootReuse::Fresh,
         PromptAnswerValidation::EachCandidate,
     )
@@ -3596,8 +3743,21 @@ pub(crate) fn score_candidates_with_session(
 /// deterministic and K-bounded solely by nodes. Without determinization there
 /// is no shared ensemble budget: each search builds its own deadline.
 fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
-    if config.search.determinization_samples == 0 || config.execution_mode.is_measurement() {
+    if config.search.determinization_samples == 0 {
         return engine::util::Deadline::none();
+    }
+    decision_deadline(config, None)
+}
+
+fn decision_deadline(
+    config: &AiConfig,
+    shared: Option<engine::util::Deadline>,
+) -> engine::util::Deadline {
+    if config.execution_mode.is_measurement() {
+        return engine::util::Deadline::none();
+    }
+    if let Some(deadline) = shared {
+        return deadline;
     }
     match config.search.time_budget_ms {
         Some(ms) => engine::util::Deadline::after(ms),
@@ -3605,26 +3765,58 @@ fn ensemble_deadline(config: &AiConfig) -> engine::util::Deadline {
     }
 }
 
-/// The wall-clock deadline of a decision's root search, kept across the passes
-/// that score one decision state. The first pass's `PlannerServices` starts it
+/// State kept across the passes that score one decision state: the root search's
+/// wall-clock deadline, and whether the last pass admitted the land preference.
+/// The first pass's `PlannerServices` starts the deadline
 /// from `time_budget_ms`, as every root search does; a pass that takes the
 /// decision again (`PromptAnswerValidation`) runs under that same deadline, so
 /// retaking a decision does not restart its budget, as the determinized
 /// samples of one decision share one (`ensemble_deadline`). Measurement mode
 /// has no deadline either way (`PlannerServices::with_deadline`).
 #[derive(Debug, Default)]
-struct RootSearchDeadline(Option<engine::util::Deadline>);
+struct RootScoringContext {
+    deadline: Option<engine::util::Deadline>,
+    land_selection: LandSelection,
+    #[cfg(test)]
+    before_rung: Option<engine::util::Deadline>,
+    #[cfg(test)]
+    accepted_depths: Vec<Option<u32>>,
+}
 
-impl RootSearchDeadline {
+impl RootScoringContext {
+    /// Reuse the chooser's exact domain. Score-only callers issue once, after recognition.
+    fn land_return(
+        &mut self,
+        state: &GameState,
+        owner: PlayerId,
+        config: &AiConfig,
+        contract: Option<&AiDecisionContract>,
+    ) -> Option<GameAction> {
+        let prompt = engine::ai_support::mandatory_land_return_prompt(state, owner)?;
+        let deadline = decision_deadline(config, self.shared());
+        self.start(deadline);
+        let issued;
+        let contract = if let Some(contract) = contract {
+            contract
+        } else {
+            issued = AiDecisionContract::issue(state, owner);
+            &issued
+        };
+        crate::policies::SelfBounceTargetPolicy::best_issued_land_return(
+            state, prompt, contract, deadline,
+        )
+        .filter(|action| contract.contains_action(state, action))
+    }
+
     /// The deadline an earlier pass started, if any.
     fn shared(&self) -> Option<engine::util::Deadline> {
-        self.0
+        self.deadline
     }
 
     /// Keep `deadline`, the one a pass just started, unless an earlier pass
     /// started one.
     fn start(&mut self, deadline: engine::util::Deadline) {
-        self.0.get_or_insert(deadline);
+        self.deadline.get_or_insert(deadline);
     }
 }
 
@@ -3693,8 +3885,8 @@ thread_local! {
 
 /// [`score_candidates_with_session`] after its lethal-reach certification has
 /// declined: shortcuts and scoring only, per sampled world when K > 0.
-/// `root_domain` is the decision state's own priority domain, `root_deadline`
-/// the deadline of its root search and `root` the caller's knowledge of that
+/// `root_domain` is the decision state's own priority domain, `root_scoring`
+/// shares the deadline and records this pass’s preference, and `root` carries knowledge of that
 /// state; all three are forwarded only to the search that runs on the decision
 /// state itself, while every determinized sample is a different state that
 /// builds its own domain and is scored `Fresh`.
@@ -3703,10 +3895,11 @@ fn score_candidates_uncertified(
     config: &AiConfig,
     session: &Arc<AiSession>,
     deadline: engine::util::Deadline,
-    root_deadline: &mut RootSearchDeadline,
+    root_scoring: &mut RootScoringContext,
     root: RootReuse<'_>,
     prompt_answers: PromptAnswerValidation,
 ) -> Vec<(GameAction, f64)> {
+    root_scoring.land_selection = LandSelection::Ordinary;
     let (state, ai_player) = (root_domain.state, root_domain.ai_player);
     // Attacker declarations are public-state tactical choices. Running K hidden
     // information samples cannot improve them, but would multiply the bounded
@@ -3717,22 +3910,22 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
-            root_deadline,
+            root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
-    // Battlefield-entry outcomes are scored on the live resolution prompt.
+    // Outcomes of moving a permanent are scored on the live resolution prompt.
     // One pass keeps the evaluation cap and deadline decision-wide.
-    if chooses_battlefield_entries(state) {
+    if choice_moves_permanents(state) {
         return score_candidates_core_for_root(
             root_domain,
             config,
             session,
             (config.search.determinization_samples > 0).then_some(deadline),
-            root_deadline,
+            root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
     let k = config.search.determinization_samples;
@@ -3743,9 +3936,9 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
-            root_deadline,
+            root_scoring,
             root,
-            prompt_answers,
+            RootScoringPass::new(prompt_answers),
         );
     }
 
@@ -4446,9 +4639,9 @@ fn score_candidates_core(
         config,
         session,
         deadline_override,
-        &mut RootSearchDeadline::default(),
+        &mut RootScoringContext::default(),
         RootReuse::Fresh,
-        PromptAnswerValidation::EachCandidate,
+        RootScoringPass::new(PromptAnswerValidation::EachCandidate),
     )
 }
 
@@ -4489,7 +4682,7 @@ enum RootDecisionContext {
     /// counterspell_score and stack_awareness guide these reactive decisions.
     StackResponse,
     /// The AI's own Upkeep or Draw step, holding priority on an empty stack.
-    /// CR 102.1 + CR 723.3: "own turn" is the active player (a controlled player is still the
+    /// CR 102.1 + CR 724.3: "own turn" is the active player (a controlled player is still the
     /// active player). CR 117.1a: absent a flash-style permission (CR 702.8a), no noninstant
     /// spell can be cast here, so most candidates are a "now vs. in my main phase" choice that
     /// the short beam rarely sees past. CR 501.1 +
@@ -4528,9 +4721,10 @@ impl RootDecisionContext {
             WaitingFor::Priority { player } if player == ai_player
         );
         // CR 503.1 + CR 504.2: the active player receives priority in the upkeep and draw
-        // steps; CR 102.1: the active player is the player whose turn it is.
+        // steps; CR 102.1 + CR 805.4a: the active player is the player whose turn it is, and a
+        // shared team turn is each teammate's.
         if own_priority
-            && state.active_player == ai_player
+            && engine::game::players::is_turn_player(state, ai_player)
             && state.stack.is_empty()
             && matches!(state.phase, Phase::Upkeep | Phase::Draw)
         {
@@ -4551,22 +4745,44 @@ impl RootDecisionContext {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LandAdmission {
+    Search,
+    Disabled,
+}
+
+#[derive(Clone, Copy)]
+struct RootScoringPass {
+    prompt_answers: PromptAnswerValidation,
+    lands: LandAdmission,
+}
+
+impl RootScoringPass {
+    fn new(prompt_answers: PromptAnswerValidation) -> Self {
+        Self {
+            prompt_answers,
+            lands: LandAdmission::Search,
+        }
+    }
+}
+
 /// [`score_candidates_core`] over a decision state whose priority domain may
 /// already have been built for this decision, with the caller's knowledge of
 /// the root. Under [`RootReuse::FromChooser`] the contract's candidates stand
 /// in for a second contract issue, and a priority shortcut the chooser found
 /// absent is not run again; everything else is identical to the `Fresh` path.
-/// Without a `deadline_override`, the search runs under `root_deadline`, the
-/// deadline an earlier pass over this decision state started, or starts it.
+/// Without a `deadline_override`, the search reuses the deadline in
+/// `root_scoring` or starts one. Only the final pass controls selection.
 fn score_candidates_core_for_root(
     domain: &RootPriorityDomain<'_>,
     config: &AiConfig,
     session: &Arc<AiSession>,
     deadline_override: Option<engine::util::Deadline>,
-    root_deadline: &mut RootSearchDeadline,
+    root_scoring: &mut RootScoringContext,
     root: RootReuse<'_>,
-    prompt_answers: PromptAnswerValidation,
+    pass: RootScoringPass,
 ) -> Vec<(GameAction, f64)> {
+    root_scoring.land_selection = LandSelection::Ordinary;
     let (state, ai_player) = (domain.state, domain.ai_player);
     // The scored/parallel-worker path bypasses `choose_action_with_session_inner`.
     // Preserve Resolve All's user-proposed shortcut semantics here as well: Grant
@@ -4576,6 +4792,17 @@ fn score_candidates_core_for_root(
         return fallback_action(state, config, &contract)
             .map(|action| vec![(action, 1.0)])
             .unwrap_or_default();
+    }
+    // Both choosers reach this point, so the proposer's own loop offer is answered here, once.
+    if let Some(action) = proposer_loop_answer(
+        state,
+        ai_player,
+        || root_issued_candidates(state, ai_player, root),
+        config,
+        session,
+        pass.prompt_answers,
+    ) {
+        return vec![(action, 1.0)];
     }
     if matches!(
         state.waiting_for,
@@ -4637,12 +4864,12 @@ fn score_candidates_core_for_root(
         config,
         policies,
         context,
-        deadline_override.or(root_deadline.shared()),
+        deadline_override.or(root_scoring.shared()),
     );
-    root_deadline.start(services.deadline);
+    root_scoring.start(services.deadline);
     #[cfg(test)]
     ROOT_SEARCH_DEADLINES.with_borrow_mut(|deadlines| deadlines.push(services.deadline));
-    services.prompt_answers = prompt_answers;
+    services.prompt_answers = pass.prompt_answers;
 
     // Combat decisions bypass the candidate pipeline entirely — the combat AI
     // reads directly from game state and never uses generated candidates.
@@ -4672,7 +4899,7 @@ fn score_candidates_core_for_root(
         }
     }
 
-    if chooses_battlefield_entries(state) {
+    if choice_moves_permanents(state) {
         return score_battlefield_entries(state, ctx.candidates, &mut services);
     }
 
@@ -4682,6 +4909,9 @@ fn score_candidates_core_for_root(
     }
     let prepared = services.validate_prepared_candidates(state, prepared);
     let mut sweep = PolicySweep::new(state, &ctx);
+    if config.search.enabled && pass.lands == LandAdmission::Search {
+        sweep.admit_land_preference(ai_player, config, services.deadline);
+    }
     let gated = gate_prepared_candidates(
         &mut sweep,
         prepared.clone(),
@@ -4747,8 +4977,37 @@ fn score_candidates_core_for_root(
             branching,
         );
 
+        #[cfg(test)]
+        if let Some(deadline) = root_scoring.before_rung.take() {
+            root_scoring.deadline = Some(deadline);
+            services.deadline = deadline;
+        }
         match run_iterative_deepening(state, ranked, tactical_weight, config, &mut services) {
-            Ok(scored) => scored,
+            Ok(result) => {
+                #[cfg(test)]
+                root_scoring.accepted_depths.push(result.accepted_depth);
+                if let Some(preference) = &sweep.land_preference {
+                    if result.accepted_depth.is_none() {
+                        // Admission can change both the beam and its tactical floor.
+                        // Rebuild under the same deadline without the tie-break.
+                        return score_candidates_core_for_root(
+                            domain,
+                            config,
+                            session,
+                            deadline_override,
+                            root_scoring,
+                            root,
+                            RootScoringPass {
+                                lands: LandAdmission::Disabled,
+                                ..pass
+                            },
+                        );
+                    }
+                    root_scoring.land_selection =
+                        LandSelection::PreferHighest(preference.ranked_lands());
+                }
+                result.scores
+            }
             Err(FailedAdmittedAnswer(failed)) => {
                 // An answer the gate admitted without simulating it
                 // (`PromptAnswerValidation::AtSubmission`) failed when the search
@@ -4765,9 +5024,12 @@ fn score_candidates_core_for_root(
                     config,
                     session,
                     deadline_override,
-                    root_deadline,
+                    root_scoring,
                     root,
-                    PromptAnswerValidation::EachCandidate,
+                    RootScoringPass {
+                        prompt_answers: PromptAnswerValidation::EachCandidate,
+                        ..pass
+                    },
                 )
             }
         }
@@ -4878,6 +5140,12 @@ fn lend_deferral_witness(rung: &mut [RootRungScore]) {
 #[derive(Debug)]
 struct FailedAdmittedAnswer(Box<GameAction>);
 
+struct DeepeningResult {
+    scores: Vec<(GameAction, f64)>,
+    /// None means the tactical floor. Depth zero is an accepted search.
+    accepted_depth: Option<u32>,
+}
+
 /// Runs rung-0..=ceiling iterative deepening over the pre-ranked root beam.
 /// Extracted from `score_candidates_core` so tests can construct
 /// `PlannerServices`, run the loop, and inspect witness state (`rung_stats`,
@@ -4909,7 +5177,8 @@ fn run_iterative_deepening(
     tactical_weight: f64,
     config: &AiConfig,
     services: &mut PlannerServices<'_>,
-) -> Result<Vec<(GameAction, f64)>, FailedAdmittedAnswer> {
+) -> Result<DeepeningResult, FailedAdmittedAnswer> {
+    let mut accepted_depth = None;
     // Iterative deepening: rung 0 (quiesced eval per candidate) -> ceiling.
     // Return the deepest *fully completed* rung. The deepest rung reproduces
     // origin/main's fixed-depth pass; the TT (per-decision, on `services`)
@@ -5063,6 +5332,7 @@ fn run_iterative_deepening(
                     rotate_pv_to_front(&mut ranked, pv);
                 }
             }
+            accepted_depth = Some(iter_depth);
             best_scored = rung_scored; // deepest fully-completed rung so far
         } else {
             break;
@@ -5088,7 +5358,10 @@ fn run_iterative_deepening(
     }
     let mut out = best_scored;
     out.sort_by(|a, b| a.0.cmp_stable(&b.0));
-    Ok(out)
+    Ok(DeepeningResult {
+        scores: out,
+        accepted_depth,
+    })
 }
 
 /// Deterministic principal-variation selection over a completed rung's scores.
@@ -5244,8 +5517,17 @@ fn score_battlefield_entries(
     scored
 }
 
-fn chooses_battlefield_entries(state: &GameState) -> bool {
-    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+/// CR 608.2d: whether the open zone choice picks the object its continuation puts
+/// onto, or takes off, the battlefield. Such a pick is ranked by playing out each
+/// answer, so removal takes the opponent's best permanent.
+fn choice_moves_permanents(state: &GameState) -> bool {
+    use engine::types::ability::{Effect, TargetFilter};
+    use engine::types::zones::Zone;
+
+    let WaitingFor::ChooseFromZoneChoice {
+        source_id, cards, ..
+    } = &state.waiting_for
+    else {
         return false;
     };
     state.active_ability_continuation().is_some_and(|pending| {
@@ -5264,14 +5546,19 @@ fn chooses_battlefield_entries(state: &GameState) -> bool {
             node = next;
         }
         pending.chain.source_id == *source_id
-            && matches!(
-                node.effect,
-                engine::types::ability::Effect::ChangeZone {
-                    destination: engine::types::zones::Zone::Battlefield,
-                    target: engine::types::ability::TargetFilter::ParentTarget,
+            && match &node.effect {
+                Effect::ChangeZone {
+                    origin,
+                    destination,
+                    target: TargetFilter::ParentTarget,
                     ..
-                }
-            )
+                } => *destination == Zone::Battlefield || *origin == Some(Zone::Battlefield),
+                Effect::Bounce {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                } => cards.iter().all(|id| state.battlefield.contains(id)),
+                _ => false,
+            }
     })
 }
 
@@ -5756,7 +6043,7 @@ pub(crate) fn deterministic_choice_with_deadline(
 
     // CR 608.2d: ChooseFromZoneChoice — select cards from a tracked set.
     if let WaitingFor::ChooseFromZoneChoice { player, .. } = &state.waiting_for {
-        if chooses_battlefield_entries(state) {
+        if choice_moves_permanents(state) {
             return None;
         }
 
@@ -5764,7 +6051,7 @@ pub(crate) fn deterministic_choice_with_deadline(
         // player is an opponent's (they pick the highest-value cards for
         // themselves; the AI picks the lowest when choosing for itself).
         // Compare against `ai_player`, not `state.priority_player` — under a
-        // turn-control effect (CR 723, e.g. Mindslaver) the latter is the
+        // turn-control effect (CR 724, e.g. Mindslaver) the latter is the
         // controller (the authorized submitter), not the chooser, which would
         // misclassify the controlled player's choice.
         let is_opponent_chooser = *player != ai_player;
@@ -5824,8 +6111,10 @@ pub(crate) fn deterministic_choice_with_deadline(
         // and single-mana Kicker branches so the AI does not over-commit on
         // multikicker re-prompts (CR 702.33c — they arrive as real Kicker).
         let affordable_mana_cost = |extra_mana: &engine::types::mana::ManaCost| -> bool {
-            let combined =
-                engine::game::restrictions::add_mana_cost(&pending_cast.cost, extra_mana);
+            let combined = engine::game::restrictions::add_mana_cost(
+                &engine::game::casting::pending_cost_with_declared_kicks(pending_cast),
+                extra_mana,
+            );
             let affordable = engine::game::casting::can_pay_cost_after_auto_tap(
                 state,
                 *player,
@@ -5959,7 +6248,7 @@ pub(crate) fn deterministic_choice_with_deadline(
     //
     // The authority key is the `WaitingFor`'s own `player` — the decision
     // subject is the *discarding* player, not `ai_player` (they can diverge
-    // under CR 723 turn control). The plan lookup and the land count MUST use
+    // under CR 724 turn control). The plan lookup and the land count MUST use
     // the same id or the tier compares one player's schedule against another's
     // board.
     //
@@ -5979,7 +6268,7 @@ pub(crate) fn deterministic_choice_with_deadline(
             .iter()
             .map(|&id| (id, keep_key(state, id, plan_state)))
             .collect();
-        // CR 723.5: while controlling another player, a player makes all the
+        // CR 724.5: while controlling another player, a player makes all the
         // choices and decisions that player is told to make — this discard
         // among them. The AI is then deciding FOR an opponent, so it minimizes
         // *their* position rather than serving it: the comparator is reversed,
@@ -6017,7 +6306,7 @@ pub(crate) fn deterministic_choice_with_deadline(
         // populates `scored` at search.rs:2657, which SKIPS the `fallback_action`
         // escape entirely, so the whole decision degrades to "no action".
         // Scoring the issued actions by their `cmp_keep` rank vector keeps the
-        // give-up order above (including the CR 723.5 inversion) while making
+        // give-up order above (including the CR 724.5 inversion) while making
         // membership hold by construction: the ideal pick, when it is issued,
         // has rank vector `[0, 1, .., count-1]` and still wins.
         let rank_vector = |cards: &[ObjectId]| {
@@ -8256,6 +8545,120 @@ mod tests {
         assert!(
             matches!(action, Some(GameAction::CastSpell { object_id, .. }) if object_id == phantom),
             "the AI teammate must develop on its team's turn, got {action:?}"
+        );
+    }
+
+    /// CR 805.5a: an AI teammate may act while the shared window names the
+    /// human. Both chooser paths the browser uses (the direct proposal and the
+    /// pool worker's scores) must offer its spells and not only the pass, and
+    /// the engine must accept the chosen action as that teammate's.
+    #[test]
+    fn ai_teammate_casts_while_the_window_names_the_human() {
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a12);
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(P1, "Island", Zone::Battlefield, &db);
+        }
+        let phantom = scenario.add_real_card(P1, "Phantom Monster", Zone::Hand, &db);
+        for seat in [P0, P1, P2, P3] {
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+            "the window must name the human, got {:?}",
+            runner.state().waiting_for
+        );
+        let casts_phantom = |action: &GameAction| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == phantom);
+        for difficulty in [AiDifficulty::Easy, AiDifficulty::Medium] {
+            let config = create_config(difficulty, Platform::Wasm);
+            let scored = score_candidates_for_parallel_worker(runner.state(), P1, &config, None);
+            assert!(
+                scored.iter().any(|(action, _)| casts_phantom(action)),
+                "{difficulty:?}: the worker must score the teammate's spell, got {scored:?}"
+            );
+        }
+
+        let config = create_config(AiDifficulty::Medium, Platform::Wasm);
+        let session = AiSession::arc_from_game(runner.state());
+        let mut rng = SmallRng::seed_from_u64(7);
+        let contract = AiDecisionContract::issue(runner.state(), P1);
+        let action = choose_action_with_issued_contract(
+            runner.state(),
+            &config,
+            &mut rng,
+            &session,
+            &contract,
+        )
+        .expect("the teammate owes a decision");
+        assert!(
+            casts_phantom(&action),
+            "the teammate must develop on its team's turn, got {action:?}"
+        );
+        let applied = engine::ai_support::apply_ai_action_proposal(
+            runner.state_mut(),
+            &contract,
+            P1,
+            action,
+            0,
+        );
+        assert!(
+            matches!(
+                applied,
+                engine::ai_support::AiProposalApplication::AppliedAction { .. }
+            ),
+            "the engine must accept the teammate's cast, got {applied:?}"
+        );
+    }
+
+    /// CR 805.4a: with equal hands and lands, a teammate of the active player
+    /// scores casting and passing on their shared turn as the active player does.
+    #[test]
+    fn ai_teammate_scores_its_teams_turn_like_the_active_player() {
+        let db = integration_card_db();
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 0x2eea_6a13);
+        scenario.at_phase(Phase::PreCombatMain);
+        for seat in [P0, P1, PlayerId(2), PlayerId(3)] {
+            for _ in 0..4 {
+                scenario.add_real_card(seat, "Island", Zone::Battlefield, &db);
+            }
+            scenario.add_real_card(seat, "Phantom Monster", Zone::Hand, &db);
+            for _ in 0..10 {
+                scenario.add_real_card(seat, "Island", Zone::Library, &db);
+            }
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        let config = create_config(AiDifficulty::Easy, Platform::Native);
+        let mut scores = |seat: PlayerId| {
+            let state = runner.state_mut();
+            state.priority_player = seat;
+            state.waiting_for = WaitingFor::Priority { player: seat };
+            let scored = score_candidates(state, seat, &config);
+            let of = |matches: fn(&GameAction) -> bool| {
+                scored
+                    .iter()
+                    .find(|(action, _)| matches(action))
+                    .map(|(_, score)| *score)
+                    .expect("both the cast and the pass are scored")
+            };
+            (
+                of(|action| matches!(action, GameAction::CastSpell { .. })),
+                of(|action| matches!(action, GameAction::PassPriority)),
+            )
+        };
+        let (active, teammate) = (scores(P0), scores(P1));
+        assert!(
+            (active.0 - teammate.0).abs() < 1e-6 && (active.1 - teammate.1).abs() < 1e-6,
+            "(cast, pass): active {active:?}, teammate {teammate:?}"
         );
     }
 
@@ -12426,6 +12829,128 @@ mod tests {
     }
 
     #[test]
+    fn land_return_session_keeps_deadline_and_skips_validation() {
+        use engine::game::{
+            filter::{link_store_work, reset_link_store_work},
+            perf_counters as perf,
+        };
+        use engine::util::Deadline;
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let source = s.add_real_card(P0, "Arid Archway", Zone::Hand, &db);
+        let first = s.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        let desert = s.add_real_card(P0, "Desert", Zone::Battlefield, &db);
+        let top = s.add_real_card(P0, "Shock", Zone::Library, &db);
+        let mut r = s.build();
+        r.state_mut().objects.get_mut(&desert).unwrap().tapped = true;
+        r.act(GameAction::PlayLand {
+            object_id: source,
+            card_id: r.state().objects[&source].card_id,
+        })
+        .unwrap();
+        r.resolve_top();
+        let st = r.state();
+        assert!(matches!(
+            st.waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, .. }
+        ));
+        let contract = AiDecisionContract::issue(st, P0);
+        let select = |id| GameAction::SelectCards { cards: vec![id] };
+        let counters = || {
+            let t = perf::play_trace_counters();
+            (
+                perf::snapshot().state_clone_for_legality,
+                t.boundary_entries + t.probe_entries + t.nested_applies,
+            )
+        };
+        let before = counters();
+        assert!(PlannerServices::simulation_accepts(st, &select(desert)));
+        let baseline = counters();
+        assert!(baseline.0 > before.0 && baseline.1 > before.1);
+        let session = AiSession::arc_from_game(st);
+        let mut cfg = create_config(AiDifficulty::Hard, Platform::Native);
+        let deadline = Deadline::after(0);
+        let mut root = RootScoringContext::default();
+        root.start(deadline);
+        reset_link_store_work();
+        assert_eq!(
+            root.land_return(st, P0, &cfg, Some(&contract)),
+            Some(select(first))
+        );
+        assert_eq!(
+            fallback_with_deadline(st, &cfg, &contract, Some(deadline)),
+            Some(select(first))
+        );
+        cfg.search.time_budget_ms = Some(0);
+        assert_eq!(
+            score_candidates_with_session(st, P0, &cfg, &session),
+            vec![(select(first), 1.0)]
+        );
+        assert_eq!(link_store_work().scans, 0);
+        let scores = score_candidates_with_session(st, P0, &cfg.into_measurement(42), &session);
+        assert_eq!(scores, vec![(select(desert), 1.0)]);
+        assert_eq!(link_store_work().scans, 1);
+        assert_eq!(counters(), baseline);
+        r.act(scores[0].0.clone()).unwrap();
+        // CR 701.25a: after the return, the controller looks at the top card for surveil.
+        assert!(
+            matches!(&r.state().waiting_for,WaitingFor::SurveilChoice{player:P0,cards} if cards==&[top])
+        );
+        r.act(GameAction::SelectCards { cards: vec![] }).unwrap();
+        assert_eq!(r.state().objects[&top].zone, Zone::Graveyard);
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+    }
+
+    #[test]
+    fn land_return_refusal_keeps_started_deadline() {
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let sky = s.add_real_card(P0, "Kor Skyfisher", Zone::Hand, &db);
+        let m = s.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        s.add_real_card(P0, "Island", Zone::Battlefield, &db);
+        s.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::Colorless]
+                .into_iter()
+                .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        let mut r = s.build();
+        r.cast(sky).resolve();
+        let st = r.state();
+        assert!(matches!(
+            st.waiting_for,
+            WaitingFor::EffectZoneChoice { player: P0, .. }
+        ));
+        let session = AiSession::arc_from_game(st);
+        let deadline = engine::util::Deadline::after(0);
+        let mut root = RootScoringContext::default();
+        root.start(deadline);
+        let cfg = create_config(AiDifficulty::Hard, Platform::Native);
+        engine::game::filter::reset_link_store_work();
+        assert!(root.land_return(st, P0, &cfg, None).is_none());
+        assert_eq!(engine::game::filter::link_store_work().scans, 0);
+        ROOT_SEARCH_DEADLINES.with_borrow_mut(Vec::clear);
+        let scored = score_after_land_return(st, P0, &cfg, &session, root);
+        assert!(scored
+            .iter()
+            .any(|(a, _)| *a == GameAction::SelectCards { cards: vec![m] }));
+        ROOT_SEARCH_DEADLINES
+            .with_borrow(|deadlines| assert_eq!(deadlines.as_slice(), &[deadline]));
+        r.act(GameAction::SelectCards { cards: vec![m] }).unwrap();
+        assert_eq!(r.state().objects[&m].zone, Zone::Hand);
+        assert!(
+            r.state().stack.is_empty()
+                && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+        );
+    }
+
+    #[test]
     fn determinization_tiny_shared_deadline_returns_nonempty_floor() {
         // B4: an already-expired shared deadline (interactive, budget 0) returns
         // the tactical floor across K samples — never empty, never a panic.
@@ -12488,7 +13013,7 @@ mod tests {
                 runner.state().waiting_for,
                 WaitingFor::ChooseFromZoneChoice { player: P0, .. }
             ));
-            assert_eq!(chooses_battlefield_entries(runner.state()), enters);
+            assert_eq!(choice_moves_permanents(runner.state()), enters);
 
             let mut config = create_config(AiDifficulty::Hard, Platform::Native);
             config.search.time_budget_ms = None;
@@ -12592,6 +13117,94 @@ mod tests {
             runner.state().waiting_for,
             WaitingFor::Priority { .. }
         ));
+    }
+
+    /// The AI's answer to the open "one of them" pick.
+    fn chosen_card(state: &GameState) -> ObjectId {
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+            ),
+            "reach: P0 is asked to pick, got {:?}",
+            state.waiting_for
+        );
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        match choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(42)) {
+            Some(GameAction::SelectCards { cards }) if cards.len() == 1 => cards[0],
+            other => panic!("the AI must pick one card, got {other:?}"),
+        }
+    }
+
+    fn pass_until_blocks_or_attacks(runner: &mut GameRunner) {
+        for _ in 0..12 {
+            if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                return;
+            }
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
+        panic!("no combat declaration was reached");
+    }
+
+    /// CR 608.2d: Godsend's controller exiles the best creature in the block, not
+    /// the least valuable one.
+    #[test]
+    fn ai_exiles_the_opponents_best_blocker_with_godsend() {
+        const GODSEND: &str = "Equipped creature gets +3/+3.\nWhenever equipped creature blocks or becomes blocked by one or more creatures, you may exile one of those creatures.\nYour opponents can't cast spells with the same name as a card exiled with Godsend.\nEquip {3}";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let godsend = scenario
+            .add_artifact_from_oracle(P0, "Godsend", GODSEND)
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let bearer = scenario.add_creature(P0, "Bearer", 2, 2).id();
+        let blockers = [(1, 1), (6, 6), (2, 2)]
+            .map(|(power, toughness)| scenario.add_creature(P1, "Blocker", power, toughness).id());
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), godsend, bearer);
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_attackers(&[(bearer, engine::game::combat::AttackTarget::Player(P1))])
+            .expect("attack");
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_blockers(&blockers.map(|blocker| (blocker, bearer)))
+            .expect("block");
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner.act(GameAction::PassPriority).expect("P1 passes");
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the exile");
+        assert_eq!(chosen_card(runner.state()), blockers[1]);
+    }
+
+    /// The same prompt putting a creature card onto the battlefield takes the
+    /// stronger one.
+    #[test]
+    fn ai_reanimates_the_stronger_milled_creature_with_grave_reaver() {
+        const GRAVE_REAVER: &str = "Flying\nWhenever this creature enters or attacks, mill three cards.\nWhenever one or more creature cards are put into your graveyard from your library, put one of them onto the battlefield.";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let reaver = scenario
+            .add_creature_from_oracle(P0, "Colossal Grave-Reaver", 7, 6, GRAVE_REAVER)
+            .id();
+        scenario.with_library_top(P0, &["Filler A", "Filler B"]);
+        scenario.add_creature_to_library_top(P0, "Small", 1, 1);
+        let large = scenario.add_creature_to_library_top(P0, "Large", 6, 6).id();
+        scenario.add_creature_to_library_top(P0, "Medium", 2, 2);
+        let mut runner = scenario.build();
+        pass_until_blocks_or_attacks(&mut runner);
+        runner
+            .declare_attackers(&[(reaver, engine::game::combat::AttackTarget::Player(P1))])
+            .expect("attack");
+        for _ in 0..4 {
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+        }
+        assert_eq!(chosen_card(runner.state()), large);
     }
 
     #[test]
@@ -17826,6 +18439,28 @@ mod tests {
         );
     }
 
+    /// CR 601.2f: kicks declared before targets are owed but not yet in
+    /// `pending_cast.cost`; the over-commit guard counts them.
+    #[test]
+    fn ai_counts_declared_kicks_against_its_mana() {
+        let mut state = multikicker_choice_state(6); // {2} owed twice + {2} = 6
+        let WaitingFor::OptionalCostChoice {
+            cost, pending_cast, ..
+        } = &mut state.waiting_for
+        else {
+            panic!("fixture must present the kicker prompt");
+        };
+        pending_cast.additional_cost_flow = Some(cost.clone());
+        pending_cast.declared_kickers_to_pay = vec![
+            engine::types::ability::KickerVariant::First,
+            engine::types::ability::KickerVariant::First,
+        ];
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = deterministic_choice(&state, PlayerId(0), &config, &[], None)
+            .expect("deterministic_choice must decide the kicker prompt");
+        assert_eq!(action, GameAction::DecideOptionalCost { index: 1 });
+    }
+
     // --- Additional-cost Choice branch selection (issue #10442) ---
 
     /// Verbatim Oracle text (Scryfall, 2026-11-16).
@@ -18808,7 +19443,8 @@ mod tests {
             &config,
             &mut hostile_services,
         )
-        .expect("services that simulate every answer admit none unsimulated");
+        .expect("services that simulate every answer admit none unsimulated")
+        .scores;
         let mut control_services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let control_result = run_iterative_deepening(
             &state,
@@ -18824,7 +19460,8 @@ mod tests {
             &config,
             &mut control_services,
         )
-        .expect("services that simulate every answer admit none unsimulated");
+        .expect("services that simulate every answer admit none unsimulated")
+        .scores;
         assert_eq!(hostile_result[0].1, control_result[0].1);
         assert!(
             hostile_result[0].1 > -900.0,
@@ -18891,7 +19528,8 @@ mod tests {
         let mut services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let ranked = build_root_beam(&state, &services);
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
 
         assert!(!out.is_empty(), "rung 0 produces the floor");
         // Reach-guard: rung 0 ran (non-vacuous).
@@ -18937,7 +19575,8 @@ mod tests {
             PlannerServices::new_default(PlayerId(0), &config, PolicyRegistry::shared());
         let ranked = vec![RankedCandidate::new(cast.clone(), f64::NEG_INFINITY)];
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert_eq!(
             services.memo_witness.successor_simulations + services.memo_witness.successor_hits,
             0,
@@ -18973,7 +19612,8 @@ mod tests {
             PlannerServices::new_default(PlayerId(0), &config, PolicyRegistry::shared());
         let ranked = vec![RankedCandidate::new(held.clone(), score).with_deferral(Some(deferral))];
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert!(
             services.memo_witness.successor_simulations > 0,
             "reach: the held candidate requests its successor simulation"
@@ -19029,7 +19669,8 @@ mod tests {
         let mut services =
             PlannerServices::new_default(PlayerId(0), &beam_only, PolicyRegistry::shared());
         let scored = run_iterative_deepening(&state, beam(), 0.1, &beam_only, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert_eq!(scored.len(), 4, "reach guard: every beam answer is scored");
         assert_eq!(
             services.memo_witness.successor_simulations, 4,
@@ -19142,7 +19783,8 @@ mod tests {
         let ranked = build_root_beam(&state, &services);
         assert!(!ranked.is_empty(), "reach-guard: the beam is non-empty");
         let out = run_iterative_deepening(&state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         assert!(!out.is_empty(), "the tactical-only floor is still returned");
         assert!(
             services.rung_stats.is_empty(),
@@ -19210,7 +19852,8 @@ mod tests {
             cfg1.search.max_depth = 2; // ceiling 1
             let mut s = PlannerServices::new_default(PlayerId(0), &cfg1, policies);
             let rung1 = run_iterative_deepening(&state, ranked.clone(), tw, &cfg1, &mut s)
-                .expect("services that simulate every answer admit none unsimulated");
+                .expect("services that simulate every answer admit none unsimulated")
+                .scores;
             pv_argmax(&rung1).cloned().expect("rung 1 has an argmax")
         };
         assert_ne!(b, a, "reach-guard: the PV must differ from ranked[0]");
@@ -19257,7 +19900,8 @@ mod tests {
         // rotates B to the front and searches it first with the fresh per-rung pool.
         let mut services = PlannerServices::new_default(PlayerId(0), &config, policies);
         let out = run_iterative_deepening(&state, ranked, tw, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
 
         // TT-contamination reach-guard: the measured/control equality is TT-free.
         assert_eq!(
@@ -19316,7 +19960,8 @@ mod tests {
             cfg0.search.planner_mode = PlannerMode::BeamOnly; // ceiling 0
             let mut s = PlannerServices::new_default(PlayerId(0), &cfg0, policies);
             let rung0 = run_iterative_deepening(&state, ranked.clone(), tw, &cfg0, &mut s)
-                .expect("services that simulate every answer admit none unsimulated");
+                .expect("services that simulate every answer admit none unsimulated")
+                .scores;
             pv_argmax(&rung0).cloned().expect("rung 0 has an argmax")
         };
         // Reach-guard: rung-0 argmax must differ from ranked[0], else pre-rotating
@@ -19331,6 +19976,7 @@ mod tests {
             let mut s = PlannerServices::new_default(PlayerId(0), &config, policies);
             run_iterative_deepening(&state, ranked.clone(), tw, &config, &mut s)
                 .expect("services that simulate every answer admit none unsimulated")
+                .scores
         };
         // Run 2: beam pre-rotated so B0 is first (mimics an un-gated rung-0 rotate).
         let out_prerotated = {
@@ -19339,6 +19985,7 @@ mod tests {
             let mut s = PlannerServices::new_default(PlayerId(0), &config, policies);
             run_iterative_deepening(&state, pre, tw, &config, &mut s)
                 .expect("services that simulate every answer admit none unsimulated")
+                .scores
         };
 
         assert_ne!(
@@ -19794,7 +20441,7 @@ mod tests {
     }
 
     /// A 4-player Commander cleanup step in which `controller` controls
-    /// `controlled` under CR 723.1 (the Mindslaver shape), and `controlled` is
+    /// `controlled` under CR 724.1 (the Mindslaver shape), and `controlled` is
     /// the active player discarding down to hand size.
     ///
     /// REACHABILITY: this is the ONLY production shape in which the AI is asked
@@ -19814,7 +20461,7 @@ mod tests {
     ) -> (GameState, ObjectId, ObjectId) {
         let mut state = commander_discard_state();
         // CR 514.1: the cleanup discard belongs to the active player, and
-        // CR 723.1 control applies for the whole of that player's turn.
+        // CR 724.1 control applies for the whole of that player's turn.
         state.active_player = controlled;
         state.turn_decision_controller = Some(controller);
 
@@ -19833,12 +20480,12 @@ mod tests {
             engine::game::turn_control::authorized_submitter_for_player(&state, controlled),
             controller,
             "fixture premise: the controller must be the authorized submitter, \
-             or the arm never reaches the CR 723.5 branch"
+             or the arm never reaches the CR 724.5 branch"
         );
         (state, swamp, fatty)
     }
 
-    /// F4 — the authority key AND the CR 723.5 direction, over the whole design
+    /// F4 — the authority key AND the CR 724.5 direction, over the whole design
     /// space, at a reachable turn-control state.
     ///
     /// `ai_player` is `PlayerId(0)` and controls `PlayerId(1)`, who is
@@ -19854,7 +20501,7 @@ mod tests {
     /// | waiting_for.player | ai_player | 7-10 = -3 | Surplus | the fatty |
     /// | ai_player | waiting_for.player | 6-6 = 0 | Ordinary | the fatty |
     ///
-    /// Under CR 723.5 the AI decides *against* the player it controls, so the
+    /// Under CR 724.5 the AI decides *against* the player it controls, so the
     /// comparator is reversed and the top tier is surrendered first — which is
     /// why row 1 pitches the mana source seat 1 still needs. That also makes
     /// this the discriminating test for the direction itself: the protective
@@ -19881,14 +20528,14 @@ mod tests {
         assert_eq!(
             chosen, swamp,
             "the tier must read the DISCARDING player's schedule against the \
-             DISCARDING player's board, and CR 723.5 must surrender the mana \
+             DISCARDING player's board, and CR 724.5 must surrender the mana \
              source that player still needs; every other key combination, and \
              the unreversed comparator, select the fatty"
         );
         assert_ne!(chosen, fatty);
     }
 
-    /// F4b — the CR 723.5 reversal is gated on turn control, not on a bare
+    /// F4b — the CR 724.5 reversal is gated on turn control, not on a bare
     /// seat comparison. Same board, same hand, same plans; the only change is
     /// that seat 1 is deciding for itself (the shape the rollout quiescence
     /// loop produces, which passes the acting player as the optimizing seat).
@@ -19933,7 +20580,7 @@ mod tests {
     /// F4c — the GATE SHAPE, isolated. F4b varies two inputs at once (it drops
     /// the latch *and* moves `ai_player` from `0` to the discarder), so under a
     /// bare `*player != ai_player` gate F4b would take the protective branch
-    /// too: it discriminates the CR 723.5 *reversal*, not the gate's *shape*.
+    /// too: it discriminates the CR 724.5 *reversal*, not the gate's *shape*.
     /// Here only the latch is removed — `ai_player` stays `PlayerId(0)` while
     /// `waiting_for.player` stays `PlayerId(1)` — so the two gates disagree and
     /// the assertion pins the authority gate specifically.
@@ -20107,6 +20754,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
     }
 
@@ -22661,6 +23309,7 @@ mod tests {
             prior_kept: vec![],
             constraint: None,
             explore_completion: None,
+            entry_withheld: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -22951,6 +23600,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             }
         });
         // Sibling of the wide surveil row below: an "up to" dig whose candidate
@@ -22981,6 +23631,7 @@ mod tests {
                 prior_kept: vec![],
                 constraint: None,
                 explore_completion: None,
+                entry_withheld: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -23129,6 +23780,7 @@ mod tests {
                 is_cost_payment: false,
                 enters_modified_if: None,
                 duration: None,
+                entry_withheld: None,
             }
         });
         push("ConniveDiscard", &|state| {
@@ -24822,7 +25474,7 @@ mod tests {
             "separate Island plus the Pathway's black face pays Strix"
         );
 
-        // CR 712.11c: creature-only mana from Lilypad Village cannot pay for
+        // CR 712.8c: creature-only mana from Lilypad Village cannot pay for
         // The Omenkeel (artifact back face) even though Cosima is a creature.
         let mut scenario = live_scenario(FormatConfig::legacy());
         add_real_hand(&mut scenario, "Forest");
@@ -26006,7 +26658,8 @@ one on the bottom of your library.";
             "reach-guard: the root beam is non-empty"
         );
         let scored = run_iterative_deepening(state, ranked, 0.1, &config, &mut services)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let trace = DeepeningTrace {
             scored: score_bits(&scored),
             rung_stats: services.rung_stats.clone(),
@@ -26226,7 +26879,7 @@ one on the bottom of your library.";
     /// `PassPriority`, so an issued contract must not answer the pass. This test
     /// builds the parked cost resume case;
     /// `priority_shortcut_never_passes_through_a_divergence_obligation` covers
-    /// the CR 732.2c divergence obligation, and a CR 723.5 submitter mismatch is
+    /// the CR 733.2c divergence obligation, and a CR 724.5 submitter mismatch is
     /// the third case. Fails on revert of the pass-authority guard.
     #[test]
     fn priority_shortcut_without_pass_authority_defers_to_the_validated_list() {
@@ -26330,13 +26983,13 @@ one on the bottom of your library.";
         runner
     }
 
-    /// P1 at priority under a CR 732.2c divergence obligation: P1 shortens the
+    /// P1 at priority under a CR 733.2c divergence obligation: P1 shortens the
     /// pre-cast copy shortcut at P1's breakpoint.
     fn divergence_latched_priority_state() -> GameState {
         use engine::game::scenario::P1;
         use engine::types::actions::PrecastCopyShortcutResponse;
 
-        // CR 732.2b: P1 may shorten only where it has a different game choice, so it holds
+        // CR 733.2b: P1 may shorten only where it has a different game choice, so it holds
         // a printed Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") and a
         // Mountain to cast it with.
         let mut scenario = GameScenario::new();
@@ -26367,7 +27020,7 @@ one on the bottom of your library.";
         runner.state().clone()
     }
 
-    /// CR 732.2c: the player who shortened a pre-cast copy shortcut must diverge,
+    /// CR 733.2c: the player who shortened a pre-cast copy shortcut must diverge,
     /// so the reducer rejects their pass, and neither the issued contract nor the
     /// validated list carries it; the priority shortcut never answers with it.
     #[test]
@@ -26457,12 +27110,12 @@ one on the bottom of your library.";
             &config,
             &session,
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
             RootReuse::FromChooser {
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
             },
-            PromptAnswerValidation::EachCandidate,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
         );
         assert!(
             scored
@@ -26547,12 +27200,12 @@ one on the bottom of your library.";
             &config,
             &session,
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
             RootReuse::FromChooser {
                 contract: &contract,
                 priority_shortcut: RootPriorityShortcut::Recompute,
             },
-            PromptAnswerValidation::EachCandidate,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
         );
         assert_eq!(root_witnesses(), (0, 1));
         assert_eq!(score_bits(&recomputed), score_bits(&direct));
@@ -26576,7 +27229,7 @@ one on the bottom of your library.";
                     &config,
                     &session,
                     ensemble_deadline(&config),
-                    &mut RootSearchDeadline::default(),
+                    &mut RootScoringContext::default(),
                     root,
                     PromptAnswerValidation::EachCandidate,
                 ))
@@ -26626,20 +27279,20 @@ one on the bottom of your library.";
         );
         let score = |config: &AiConfig,
                      deadline_override: Option<engine::util::Deadline>,
-                     root_deadline: &mut RootSearchDeadline| {
+                     root_scoring: &mut RootScoringContext| {
             let session = AiSession::arc_from_game(&state);
             score_bits(&score_candidates_core_for_root(
                 &RootPriorityDomain::new(&state, PlayerId(0)),
                 config,
                 &session,
                 deadline_override,
-                root_deadline,
+                root_scoring,
                 RootReuse::Fresh,
-                PromptAnswerValidation::EachCandidate,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
             ))
         };
 
-        let mut started = RootSearchDeadline::default();
+        let mut started = RootScoringContext::default();
         let _ = score(&interactive, None, &mut started);
         assert!(
             started
@@ -26652,19 +27305,19 @@ one on the bottom of your library.";
         let searched = score(
             &interactive.clone().into_measurement(0),
             None,
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
         );
         assert!(searched.len() >= 2, "reach guard: the root is searched");
         let expired_override = score(
             &interactive,
             Some(engine::util::Deadline::after(0)),
-            &mut RootSearchDeadline::default(),
+            &mut RootScoringContext::default(),
         );
         assert_ne!(
             expired_override, searched,
             "reach guard: an expired deadline stops the search before its first rung"
         );
-        let mut expired = RootSearchDeadline::default();
+        let mut expired = RootScoringContext::default();
         expired.start(engine::util::Deadline::after(0));
         assert_eq!(
             score(&interactive, None, &mut expired),
@@ -26713,9 +27366,9 @@ one on the bottom of your library.";
                 &config,
                 &AiSession::arc_from_game(&state),
                 deadline_override,
-                &mut RootSearchDeadline::default(),
+                &mut RootScoringContext::default(),
                 RootReuse::Fresh,
-                PromptAnswerValidation::EachCandidate,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
             )
         };
 
@@ -27089,7 +27742,7 @@ one on the bottom of your library.";
                 Ordinary,
                 0.1,
             ),
-            // CR 723.1 + CR 723.5: P0 controls P1's turn and scores P1's upkeep
+            // CR 724.1 + CR 724.5: P0 controls P1's turn and scores P1's upkeep
             // root; the controller is neither the active player nor the priority seat.
             Row {
                 turn_decision_controller: Some(P0),
@@ -27703,10 +28356,12 @@ one on the bottom of your library.";
 
         let mut services0 = PlannerServices::new_default(P0, &config, &empty);
         let s0 = run_iterative_deepening(&state, r0, tw, &config, &mut services0)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let mut services1 = PlannerServices::new_default(P0, &config, &empty);
         let s1 = run_iterative_deepening(&state, r1, tw, &config, &mut services1)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         for services in [&services0, &services1] {
             assert_eq!(services.rung_stats.len(), 2, "rungs 0 and 1 ran");
             assert!(
@@ -28487,10 +29142,12 @@ one on the bottom of your library.";
         };
         let mut services0 = PlannerServices::new_default(P0, &searched, &empty);
         let s0 = run_iterative_deepening(&state, r0.clone(), tw, &searched, &mut services0)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let mut services1 = PlannerServices::new_default(P0, &searched, &empty);
         let s1 = run_iterative_deepening(&state, r1.clone(), tw, &searched, &mut services1)
-            .expect("services that simulate every answer admit none unsimulated");
+            .expect("services that simulate every answer admit none unsimulated")
+            .scores;
         let rung1_cont = |action: &GameAction| score_of(&s0, action) - rung1_tactical(action) * tw;
 
         let (control_runner, control_key, blank) = key_board(UntapTarget::Blank);
@@ -30318,7 +30975,7 @@ one on the bottom of your library.";
     }
 
     /// A prepared copy is read by the source's second face, through the engine-issued list, and
-    /// Bind to Life changes the draw (CR 722.3c). Wellwisher's line doesn't need the copy here:
+    /// Bind to Life changes the draw (CR 723.3c). Wellwisher's line doesn't need the copy here:
     /// its continuation is level with the control's. The bar reads what's on offer, not what a
     /// line took (`activation_patience::root_held_line`), so it holds all the same.
     ///
@@ -30939,7 +31596,7 @@ one on the bottom of your library.";
         )));
     }
 
-    /// The AI's answer at a CR 732.2b responder window, decided by a proven stop at its zero place
+    /// The AI's answer at a CR 733.2b responder window, decided by a proven stop at its zero place
     /// or else by its own priority choice at place 1, on the Cauldron Familiar board: P0 loops
     /// Cauldron Familiar ("When
     /// this creature enters, each opponent loses 1 life and you gain 1 life. / Sacrifice a Food:
@@ -31389,7 +32046,7 @@ one on the bottom of your library.";
 
         /// Z1. With Lightning Bolt castable P1 shortens to place 0 and casts Bolt at Samwise
         /// Gamgee: above Bolt P0 sacrifices Familiar to Carrion Feeder, Bolt kills Samwise, the
-        /// last Food returns Familiar once (P1 12 → 11), and no Food follows (CR 732.2c).
+        /// last Food returns Familiar once (P1 12 → 11), and no Food follows (CR 733.2c).
         #[test]
         fn z1_a_seat_shortens_to_place_zero_and_bolts_the_food_maker() {
             let window = familiar_window(12, arm_bolt);
@@ -31399,7 +32056,7 @@ one on the bottom of your library.";
             );
             zero_place_row(window.clone(), "Lightning Bolt", "Samwise Gamgee");
 
-            // CR 732.2b: place 1 stays a legal answer, one repetition taken.
+            // CR 733.2b: place 1 stays a legal answer, one repetition taken.
             let mut shortened = window;
             apply(&mut shortened, P1, shorten_at(1)).expect("the Shorten is admitted");
             assert_eq!(life(&shortened, P1), 11);
@@ -31511,7 +32168,7 @@ one on the bottom of your library.";
 
         /// R3. With Relic of Progenitus tapped P1 has no different choice at place 1. Legality
         /// reads the proposal alone, so the Shorten is issued; the committed Shorten is refused
-        /// (CR 732.2b) with P1's window kept, and the chooser accepts.
+        /// (CR 733.2b) with P1's window kept, and the chooser accepts.
         #[test]
         fn a_seat_with_no_different_choice_is_refused_the_shorten_and_accepts() {
             let mut state = familiar_window(12, tap_relic);
@@ -31561,7 +32218,7 @@ one on the bottom of your library.";
             );
         }
 
-        /// Z8. A one-repetition proposal admits only place 0 (CR 732.2b), and with Lightning Bolt
+        /// Z8. A one-repetition proposal admits only place 0 (CR 733.2b), and with Lightning Bolt
         /// castable the AI shortens there: Bolt on Samwise Gamgee stops the loop as on twelve.
         #[test]
         fn z8_a_one_repetition_proposal_is_stopped_at_place_zero() {
@@ -32044,7 +32701,7 @@ one on the bottom of your library.";
                     response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                 };
                 // The engine now refuses a Shorten where P1 has no different game choice
-                // (CR 732.2b), so the validated contract drops it; the public breakpoint stays.
+                // (CR 733.2b), so the validated contract drops it; the public breakpoint stays.
                 assert_eq!(
                     contract_actions(state, P1),
                     if bolt {
@@ -32066,7 +32723,7 @@ one on the bottom of your library.";
         }
 
         /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
-        /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
+        /// ("({T}: Add {R}.)") is offered Shorten (CR 733.1 + CR 605.3a).
         /// A standalone mana tap is no answer at the breakpoint, so no stop is proven and the AI
         /// answers Accept.
         #[test]
@@ -32110,10 +32767,10 @@ one on the bottom of your library.";
         }
 
         /// R5c. A pre-cast responder whose only extra choice is Elvish Spirit Guide in hand
-        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 732.1:
+        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 733.1:
         /// the Guide's mana ability is an action it may take at its priority). The AI either
         /// accepts, or shortens and then has a non-pass answer at the committed boundary, where the
-        /// latch withholds the pass (CR 732.2c): it is never stranded behind its own Shorten, and
+        /// latch withholds the pass (CR 733.2c): it is never stranded behind its own Shorten, and
         /// the reducer takes the answer it gives there.
         #[test]
         fn a_spirit_guide_only_precast_responder_accepts_or_is_never_stranded_behind_its_shorten() {
@@ -32265,7 +32922,7 @@ one on the bottom of your library.";
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             assert_eq!(fallback_action(&state, &config, &contract), Some(accept()));
 
-            // CR 732.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
+            // CR 733.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
             // any target.") and a Mountain, so its Shorten is admitted and issued.
             let mut scenario = GameScenario::new();
             let db = shared_integration_card_db();
@@ -32289,7 +32946,7 @@ one on the bottom of your library.";
         }
 
         /// R7. After P1 shortens at place 1, one repetition is taken (P1 11) and P1 holds
-        /// priority under CR 732.2c's obligation, so passing is not issued and the AI activates
+        /// priority under CR 733.2c's obligation, so passing is not issued and the AI activates
         /// Relic of Progenitus, the only legal action, which the reducer takes.
         #[test]
         fn a_latched_seat_is_never_issued_a_pass() {
@@ -32317,7 +32974,7 @@ one on the bottom of your library.";
             }
         }
 
-        /// CR 723.5: at a large inert board the priority shortcut passes only where the reducer's
+        /// CR 724.5: at a large inert board the priority shortcut passes only where the reducer's
         /// pass guard holds; a priority window whose live submitter is another seat gets no pass.
         #[test]
         fn the_large_board_pass_needs_the_pass_authority() {
@@ -32888,5 +33545,898 @@ one on the bottom of your library.";
             deterministic_choice(state, P0, &config, &actions, None),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod land_root_tests {
+    use super::*;
+    use crate::config::{create_config_for_players, AiDifficulty, Platform};
+    use crate::policies::context::{LandEntry, LandKey, LAND_ANALYSES};
+    use engine::game::scenario::{GameScenario, P0};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::format::FormatConfig;
+    use engine::util::Deadline;
+    use std::sync::OnceLock;
+    fn db() -> &'static engine::database::CardDatabase {
+        static DB: OnceLock<engine::database::CardDatabase> = OnceLock::new();
+        DB.get_or_init(|| {
+            engine::database::CardDatabase::from_integration_fixture_cached().unwrap()
+        })
+    }
+    fn hard() -> AiConfig {
+        create_config_for_players(AiDifficulty::Hard, Platform::Native, 4).into_measurement(42)
+    }
+    fn setup(
+        board: &[&str],
+        lands: &[&str],
+        spells: &[&str],
+        phase: Phase,
+        format: FormatConfig,
+    ) -> (GameState, Vec<ObjectId>, Vec<ObjectId>) {
+        let mut s = GameScenario::new_with_format(format, 4, 42);
+        s.at_phase(phase);
+        for p in (0..4).map(PlayerId) {
+            s.with_life(p, 40);
+        }
+        for n in board {
+            s.add_real_card(P0, n, Zone::Battlefield, db());
+        }
+        let ids = lands
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        let casts = spells
+            .iter()
+            .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+            .collect();
+        (s.build().state().clone(), ids, casts)
+    }
+    fn land_ids(actions: &[GameAction]) -> Vec<ObjectId> {
+        let mut ids = actions
+            .iter()
+            .filter_map(|a| match a {
+                GameAction::PlayLand { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids
+    }
+
+    #[test]
+    fn heuristic_only_levels_keep_the_ordinary_choice() {
+        for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
+            let cfg =
+                create_config_for_players(difficulty, Platform::Native, 4).into_measurement(42);
+            assert!(!cfg.search.enabled);
+            for lands in [
+                ["Forest", "Restless Ridgeline"],
+                ["Restless Ridgeline", "Forest"],
+            ] {
+                let (state, ids, _) = setup(
+                    &["Mountain"],
+                    &lands,
+                    &["Cultivate"],
+                    Phase::PreCombatMain,
+                    FormatConfig::standard(),
+                );
+                LAND_ANALYSES.set(0);
+                assert_ordinary_chooser(&state, &cfg, &ids, &format!("{difficulty:?} {lands:?}"));
+                assert_eq!(LAND_ANALYSES.get(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn observed_expired() {
+        let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, 4);
+        assert!(config.search.enabled && !config.execution_mode.is_measurement());
+        for lands in [
+            ["Forest", "Restless Ridgeline"],
+            ["Restless Ridgeline", "Forest"],
+        ] {
+            let (state, ids, _) = setup(
+                &["Mountain"],
+                &lands,
+                &["Cultivate"],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let score = |deadline, context: &mut RootScoringContext, admission| {
+                score_candidates_core_for_root(
+                    &RootPriorityDomain::new(&state, P0),
+                    &config,
+                    &AiSession::arc_from_game(&state),
+                    deadline,
+                    context,
+                    RootReuse::Fresh,
+                    RootScoringPass {
+                        prompt_answers: PromptAnswerValidation::EachCandidate,
+                        lands: admission,
+                    },
+                )
+            };
+            let base = score(
+                Some(Deadline::after(0)),
+                &mut RootScoringContext::default(),
+                LandAdmission::Disabled,
+            );
+            assert_eq!(
+                land_ids(&base.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>()),
+                ids
+            );
+            let mut expired = RootScoringContext::default();
+            assert_eq!(
+                score(
+                    Some(Deadline::after(0)),
+                    &mut expired,
+                    LandAdmission::Search
+                ),
+                base
+            );
+            assert_eq!(expired.accepted_depths, [None]);
+            assert_eq!(expired.land_selection, LandSelection::Ordinary);
+
+            // An already expired forecast refuses admission. Also expire the
+            // shared budget once after a successful forecast. The retry must
+            // inherit it without an override or a second injection.
+            let mut late = RootScoringContext {
+                before_rung: Some(Deadline::after(0)),
+                ..Default::default()
+            };
+            LAND_ANALYSES.set(0);
+            assert_eq!(score(None, &mut late, LandAdmission::Search), base);
+            assert_eq!(LAND_ANALYSES.get(), 1);
+            assert!(late.before_rung.is_none());
+            assert_eq!(late.accepted_depths, [None, None]);
+            assert_eq!(late.land_selection, LandSelection::Ordinary);
+        }
+    }
+
+    #[test]
+    fn picks_only_redirect_lower_lands() {
+        let (s, _, _) = setup(
+            &[],
+            &["Island", "Forest", "Swamp"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut scored = build_decision_context(&s)
+            .candidates
+            .into_iter()
+            .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+            .map(|c| (c.action, 2.0))
+            .collect::<Vec<_>>();
+        assert_eq!(scored.len(), 3);
+        scored[0].1 = 1.0;
+        scored.push((GameAction::PassPriority, 3.0));
+        let land = |index: usize| match scored[index].0 {
+            GameAction::PlayLand { object_id, .. } => object_id,
+            _ => unreachable!(),
+        };
+        let all = LandSelection::PreferHighest(vec![land(0), land(1), land(2)]);
+        // The second land isn't ranked: it keeps its draw and attracts none.
+        let partial = LandSelection::PreferHighest(vec![land(0), land(2)]);
+        for (draw, expected) in [1, 1, 2, 3].into_iter().enumerate() {
+            assert_eq!(
+                preferred_land_index(&scored, draw, &LandSelection::Ordinary),
+                draw
+            );
+            assert_eq!(preferred_land_index(&scored, draw, &all), expected);
+        }
+        for (draw, expected) in [2, 1, 2, 3].into_iter().enumerate() {
+            assert_eq!(preferred_land_index(&scored, draw, &partial), expected);
+        }
+    }
+
+    #[test]
+    fn diagnostics_preserve_choice_and_rng() {
+        let (s, ids, _) = setup(
+            &["Island"],
+            &["Island", "Dimir Guildgate"],
+            &["Divination"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let config = hard();
+        let contract = issue_chooser_contract(&s, P0);
+        let mut rng = ChaCha20Rng::seed_from_u64(7);
+        let mut other = rng.clone();
+        let ordinary =
+            choose_action_with_session(&s, P0, &config, &mut rng, &AiSession::arc_from_game(&s));
+        let diagnostic = choose_action_with_session_diagnostic(
+            &s,
+            &config,
+            &mut other,
+            &AiSession::arc_from_game(&s),
+            &contract,
+        );
+        assert_eq!(diagnostic.action, ordinary);
+        assert_eq!(rng.next_u64(), other.next_u64());
+        let receipt = diagnostic.receipt.unwrap();
+        assert_eq!(Some(receipt.selected_action), ordinary);
+        assert!(receipt.candidates.iter().any(
+            |c| matches!(c.action,GameAction::PlayLand{object_id,..} if object_id==ids[0])
+                && c.probability == Some(0.0)
+                && c.weight.is_some_and(|w| w > 0.0)
+        ));
+    }
+
+    /// Pins the worker scores, selection and receipt. WASM enriches the receipt
+    /// and binds the proposal token.
+    #[test]
+    fn parallel_worker_scores_rank_lands_but_sample_ordinary_softmax() {
+        let (s, ids, _) = setup(
+            &["Island"],
+            &["Island", "Dimir Guildgate"],
+            &["Divination"],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let config = hard();
+        let contract = issue_chooser_contract(&s, P0);
+        LAND_ANALYSES.set(0);
+        let scores = score_candidates_for_parallel_worker(&s, P0, &config, None);
+        assert_eq!(LAND_ANALYSES.get(), 1);
+        let mut free = config.clone();
+        free.policy_penalties.land_tempo_rider_penalty = 0.0;
+        let baseline = score_candidates_for_parallel_worker(&s, P0, &free, None);
+        let land_score = |rows: &[(GameAction, f64)], id| {
+            rows.iter()
+                .find_map(|(action, score)| {
+                    matches!(action, GameAction::PlayLand {object_id,..} if *object_id == id)
+                        .then_some(*score)
+                })
+                .unwrap()
+        };
+        let island = land_score(&scores, ids[0]);
+        let gate = land_score(&scores, ids[1]);
+        assert!(island < land_score(&baseline, ids[0]));
+        assert_eq!(gate, land_score(&baseline, ids[1]));
+        assert!(island < gate);
+        let mut drew_island = false;
+        for seed in 0..64 {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let mut reference = rng.clone();
+            let sampled = softmax_select_index_with(&scores, config.temperature, || {
+                reference.random::<f64>()
+            })
+            .unwrap();
+            if matches!(scores[sampled].0, GameAction::PlayLand { object_id, .. } if object_id == ids[0])
+            {
+                let selection = select_from_worker_scores(
+                    &s,
+                    &AiSession::arc_from_game(&s),
+                    &contract,
+                    scores.clone(),
+                    config.temperature,
+                    &mut rng,
+                    true,
+                );
+                assert_eq!(selection.action.as_ref(), Some(&scores[sampled].0));
+                let receipt = selection.receipt.unwrap();
+                assert_eq!(receipt.selected_action, scores[sampled].0);
+                assert_eq!(receipt.candidates.len(), scores.len());
+                let weights = scores
+                    .iter()
+                    .map(|(_, score)| ((score - gate) / config.temperature).exp())
+                    .collect::<Vec<_>>();
+                let total: f64 = weights.iter().sum();
+                for ((row, (action, _)), weight) in
+                    receipt.candidates.iter().zip(&scores).zip(weights)
+                {
+                    assert_eq!(&row.action, action);
+                    assert!((row.probability.unwrap() - weight / total).abs() < 1e-12);
+                }
+                let selected = &receipt.candidates[sampled];
+                assert!(selected.is_selected && !selected.is_top_ranked);
+                assert!(selected.probability.is_some_and(|p| p > 0.0));
+                assert!(receipt
+                    .selection_explanation
+                    .starts_with("Softmax sampled rank "));
+                drew_island = true;
+                break;
+            }
+        }
+        assert!(drew_island, "{scores:?}");
+    }
+
+    fn assert_ordinary_chooser(s: &GameState, config: &AiConfig, ids: &[ObjectId], name: &str) {
+        let mut scores = score_candidates(s, P0, config);
+        scores.sort_by(|a, b| a.0.cmp_stable(&b.0));
+        let lands = scores
+            .iter()
+            .filter(|(a, _)| matches!(a, GameAction::PlayLand { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(lands.len(), 2, "{name}");
+        assert!(ids.iter().all(|id| lands
+            .iter()
+            .any(|(a, _)| matches!(a, GameAction::PlayLand {object_id,..} if object_id == id))));
+        let contract = issue_chooser_contract(s, P0);
+        let mut below_max = false;
+        for seed in 0..64 {
+            let mut rng = ChaCha20Rng::seed_from_u64(seed);
+            let mut reference = rng.clone();
+            let sampled = softmax_select_index_with(&scores, config.temperature, || {
+                reference.random::<f64>()
+            })
+            .unwrap();
+            let chosen = choose_action_with_session_diagnostic(
+                s,
+                config,
+                &mut rng,
+                &AiSession::arc_from_game(s),
+                &contract,
+            );
+            let (action, score) = &scores[sampled];
+            assert_eq!(chosen.action.as_ref(), Some(action), "{name} {seed}");
+            let expected = crate::decision_receipt::ranked_receipt(
+                &contract,
+                &scores,
+                Some(sampled),
+                config.temperature,
+                action.clone(),
+            );
+            assert_eq!(
+                serde_json::to_vec(&chosen.receipt.unwrap()).unwrap(),
+                serde_json::to_vec(&expected).unwrap(),
+                "{name} {seed}"
+            );
+            below_max |= matches!(action, GameAction::PlayLand { .. })
+                && lands.iter().any(|(_, v)| v > score);
+        }
+        if lands[0].1 != lands[1].1 {
+            assert!(below_max, "{scores:?}");
+        }
+    }
+
+    fn check_sweep(
+        s: &GameState,
+        config: &AiConfig,
+        ids: &[ObjectId],
+        keys: &[LandKey],
+        calls: usize,
+        name: &str,
+    ) -> Vec<Vec<(&'static str, i64)>> {
+        let ctx = build_decision_context_for_semantic_owner(s, P0);
+        let services = PlannerServices::with_deadline(
+            P0,
+            config,
+            PolicyRegistry::shared(),
+            build_ai_context(s, P0, config),
+            Some(Deadline::none()),
+        );
+        let prepared = services
+            .validate_prepared_candidates(s, prepare_payment_candidates(s, ctx.candidates.clone()));
+        let mut sweep = PolicySweep::new(s, &ctx);
+        LAND_ANALYSES.set(0);
+        sweep.admit_land_preference(P0, config, services.deadline);
+        assert_eq!(LAND_ANALYSES.get(), calls, "{name}");
+        assert_eq!(sweep.land_preference.is_some(), !keys.is_empty(), "{name}");
+        let gated = gate_prepared_candidates(&mut sweep, prepared, P0, config, &services.context)
+            .into_iter()
+            .map(|g| g.candidate.action)
+            .collect::<Vec<_>>();
+        assert!(gated.contains(&GameAction::PassPriority), "{name}");
+        let mut expected = ids.to_vec();
+        expected.sort();
+        assert_eq!(land_ids(&gated), expected, "{name}");
+        sweep.assert_land_verdicts(&services.context, config, ids, keys, name)
+    }
+
+    const T: LandKey = LandKey {
+        enabled_now: Some(0),
+        tapped_left_behind: std::cmp::Reverse(0),
+        entry: LandEntry::Tapped,
+    };
+    const U: LandKey = LandKey {
+        entry: LandEntry::Untapped,
+        ..T
+    };
+    const LEFT: LandKey = LandKey {
+        tapped_left_behind: std::cmp::Reverse(1),
+        ..U
+    };
+    const ENABLE: LandKey = LandKey {
+        enabled_now: Some(1),
+        ..U
+    };
+    const ENABLE_LEFT: LandKey = LandKey {
+        tapped_left_behind: std::cmp::Reverse(1),
+        ..ENABLE
+    };
+
+    const UNKNOWN_T: LandKey = LandKey {
+        enabled_now: None,
+        ..T
+    };
+    const UNKNOWN_LEFT: LandKey = LandKey {
+        enabled_now: None,
+        ..LEFT
+    };
+
+    #[test]
+    fn hidden_mill_target_does_not_change_ranked_land_verdicts() {
+        use engine::game::scenario::P1;
+
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        for (board, basic, spell, other) in [
+            ("Island", "Swamp", "Reanimate", "Grizzly Bears"),
+            ("Swamp", "Island", "Ponder", "Progenitus"),
+        ] {
+            let sweep = |top: &str, bottom: &str| {
+                let mut s = GameScenario::new_n_player(2, 42);
+                s.at_phase(Phase::PreCombatMain);
+                s.add_real_card(P0, board, Zone::Battlefield, db());
+                s.add_real_card(P0, "Altar of the Brood", Zone::Battlefield, db());
+                let land = s.add_real_card(P0, basic, Zone::Hand, db());
+                let gate = s.add_real_card(P0, "Dimir Guildgate", Zone::Hand, db());
+                s.add_real_card(P0, spell, Zone::Hand, db());
+                s.add_real_card(P1, top, Zone::Library, db());
+                s.add_real_card(P1, bottom, Zone::Library, db());
+                check_sweep(
+                    s.build().state(),
+                    &config,
+                    &[land, gate],
+                    &[UNKNOWN_LEFT, UNKNOWN_T],
+                    1,
+                    top,
+                )
+            };
+            let facts = sweep(other, "Forest");
+            assert_eq!(facts.len(), 2);
+            assert_eq!(facts, sweep("Forest", other));
+        }
+    }
+
+    #[test]
+    fn land_entry_color_disagreement_suppresses_both_cast_counts() {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Reflecting Pool", Zone::Battlefield, db());
+        let bluff = s.add_real_card(P0, "Thriving Bluff", Zone::Hand, db());
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+        s.add_real_card(P0, "Ponder", Zone::Hand, db());
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let facts = check_sweep(
+            s.build().state(),
+            &config,
+            &[bluff, island],
+            &[UNKNOWN_T, UNKNOWN_LEFT],
+            1,
+            "Reflecting Pool",
+        );
+        assert_eq!(facts.len(), 2);
+    }
+
+    #[test]
+    fn mixed_land_cast_forecasts_suppress_both_counts() {
+        use engine::ai_support::{analyze_land_plays, LandAnalysisLimits};
+
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let golbez = s.add_real_card(P0, "Golbez, Crystal Collector", Zone::Battlefield, db());
+        let bridge = s.add_real_card(P0, "Mistvault Bridge", Zone::Hand, db());
+        let island = s.add_real_card(P0, "Island", Zone::Hand, db());
+        let ponder = s.add_real_card(P0, "Ponder", Zone::Hand, db());
+        let top = s.add_real_card(P0, "Forest", Zone::Library, db());
+        let mut runner = s.build();
+        let state = runner.state();
+        let ctx = build_decision_context_for_semantic_owner(state, P0);
+        let analysis = analyze_land_plays(
+            state,
+            P0,
+            &ctx.candidates,
+            LandAnalysisLimits {
+                max_lands: 2,
+                max_spell_sources: 3,
+            },
+            Deadline::none(),
+        )
+        .unwrap();
+        let enabled = |id| {
+            analysis
+                .lands
+                .iter()
+                .flatten()
+                .find(|f| f.land == id)
+                .unwrap()
+                .enabled_now
+                .as_deref()
+        };
+        assert_eq!(enabled(bridge), None);
+        assert_eq!(enabled(island), Some([ponder].as_slice()));
+
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let facts = check_sweep(
+            state,
+            &config,
+            &[bridge, island],
+            &[UNKNOWN_T, UNKNOWN_LEFT],
+            1,
+            "Golbez",
+        );
+        assert_eq!(facts.len(), 2);
+
+        let play = ctx.candidates.iter().find(|c| {
+            matches!(c.action, GameAction::PlayLand { object_id, .. } if object_id == bridge)
+        }).unwrap();
+        runner.act(play.action.clone()).unwrap();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, golbez);
+        // CR 701.25a: Golbez lets the actor decide where the top card goes.
+        for _ in 0..2 {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(&runner.state().waiting_for,
+            WaitingFor::SurveilChoice { player: P0, cards } if cards.as_slice() == [top]
+        ));
+    }
+
+    #[test]
+    fn ranked_keys_and_local_fallbacks() {
+        // Keys follow the hand order. An unsupported final land keeps its
+        // ordinary verdict even when the other lands have a preference.
+        type Case = (
+            &'static str,
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static [&'static str],
+            &'static [LandKey],
+        );
+        #[rustfmt::skip]
+        let cases: &[Case] = &[
+            ("free", &["Island"], &["Island", "Dimir Guildgate"], &[], &[LEFT, T]),
+            ("root cast", &["Island"], &["Island", "Dimir Guildgate"], &["Ponder"], &[]),
+            ("entry trigger", &[], &["Island", "Temple of Enlightenment"], &[], &[LEFT, T]),
+            ("immediate cast", &[], &["Island", "Temple of Enlightenment"], &["Ponder"], &[ENABLE_LEFT, T]),
+            ("partial", &[], &["Island", "Dimir Guildgate", "Blood Crypt"], &[], &[LEFT, T]),
+            ("one key", &[], &["Island", "Blood Crypt"], &[], &[]),
+            ("five", &[], &["Island", "Island", "Island", "Island", "Dimir Guildgate"], &[], &[LEFT, LEFT, LEFT, LEFT, T]),
+            ("instant", &["Island"], &["Academy Ruins", "Forest"], &["Growth Spiral"], &[U, ENABLE]),
+            ("two sources", &["Forest", "Forest"], &["Forest", "Island"], &["Rampant Growth", "Divination"], &[ENABLE, LandKey { enabled_now: Some(2), ..U }]),
+            ("threshold", &["Plains", "Forest"], &["Plains", "Razorverge Thicket"], &[], &[LEFT, U]),
+            ("reveal", &["Mountain"; 3], &["Swamp", "Foreboding Ruins"], &["Goldspan Dragon"], &[LEFT, U]),
+            ("gateway", &[], &["Forest", "Gateway Plaza"], &[], &[]),
+            ("bounce first", &[], &["Forest", "Simic Growth Chamber"], &[], &[]),
+            ("bounce later", &["Island"], &["Forest", "Simic Growth Chamber"], &[], &[LEFT, T]),
+            ("modal", &["Island"], &["Island", "Dimir Guildgate", "Bala Ged Recovery"], &[], &[LEFT, T]),
+            ("cobra choice", &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], &[LandKey { enabled_now: None, ..LEFT }, LandKey { enabled_now: None, ..T }]),
+            ("another drop", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[]),
+        ];
+        let config = hard();
+        for &(name, board, lands, spells, keys) in cases {
+            let (s, ids, _) = setup(
+                board,
+                lands,
+                spells,
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            check_sweep(&s, &config, &ids, keys, 1, name);
+            if name == "one key" {
+                assert_ordinary_chooser(&s, &config, &ids, name);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Measure known tradeoffs over both hand orders at Hard"]
+    fn known_weak_spots() {
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        // First land is the reviewer's choice. These counts are observations.
+        type Witness<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+        #[rustfmt::skip]
+        let rows: &[Witness<'_>] = &[
+            ("counterspell", &["Island"], &["Island", "Dimir Guildgate"], &["Counterspell"]),
+            ("foretell", &["Island"], &["Island", "Dimir Guildgate"], &["Augury Raven"]),
+            ("plot_only", &["Forest"], &["Forest", "Simic Guildgate"], &["Beastbond Outcaster"]),
+            ("suspend", &[], &["Island", "Dimir Guildgate"], &["Ancestral Vision"]),
+            ("suspend_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Ancestral Vision"]),
+            ("cycling_untapped", &[], &["Island", "Mountain", "Clifftop Retreat"], &["Striped Riverwinder"]),
+            ("rock_divination", &["Swamp"], &["Island", "Mountain", "Clifftop Retreat"], &["Sol Ring", "Divination"]),
+            ("rift", &["Forest"; 2], &["Mountain", "Seachrome Coast"], &["Rift Bolt"]),
+            ("rift_tie", &["Mountain"; 2], &["Mountain", "Island"], &["Rift Bolt", "Divination"]),
+            ("cathedral", &["Swamp", "Mountain", "Grizzly Bears"], &["Cathedral of War", "Blackcleave Cliffs"], &[]),
+            ("kraken", &["Island", "Island", "Kraken of the Straits"], &["Island", "Dimir Guildgate"], &[]),
+            ("raceway", &["Mountain", "Mountain", "Grizzly Bears"], &["Amonkhet Raceway", "Dimir Guildgate"], &[]),
+        ];
+        for &(name, board, lands, spells) in rows {
+            let seats = if matches!(name, "cathedral" | "kraken" | "raceway") {
+                2
+            } else {
+                4
+            };
+            let cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, seats)
+                .into_measurement(42);
+            for reverse in [false, true] {
+                let mut scenario = GameScenario::new_n_player(seats, 42);
+                scenario.at_phase(Phase::PreCombatMain);
+                for seat in 0..seats {
+                    let life = match (name, seat) {
+                        ("kraken", 1) => 6,
+                        ("cathedral" | "rift" | "rift_tie", 1) => 3,
+                        _ if seats == 2 => 20,
+                        _ => 40,
+                    };
+                    scenario.with_life(PlayerId(seat), life);
+                    for _ in 0..6 {
+                        scenario.add_real_card(PlayerId(seat), "Wastes", Zone::Library, db());
+                    }
+                }
+                for card in board {
+                    scenario.add_real_card(P0, card, Zone::Battlefield, db());
+                }
+                if name == "kraken" {
+                    scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db());
+                }
+                let mut hand = lands.iter().chain(spells).collect::<Vec<_>>();
+                if reverse {
+                    hand.reverse();
+                }
+                for card in hand {
+                    scenario.add_real_card(P0, card, Zone::Hand, db());
+                }
+                let mut runner = scenario.build();
+                let state = runner.state_mut();
+                if matches!(name, "rift" | "rift_tie") {
+                    for id in state.battlefield.clone() {
+                        state.objects.get_mut(&id).unwrap().tapped = true;
+                    }
+                }
+                let mut ordinary = score_candidates_core_for_root(
+                    &RootPriorityDomain::new(state, P0),
+                    &cfg,
+                    &AiSession::arc_from_game(state),
+                    None,
+                    &mut RootScoringContext::default(),
+                    RootReuse::Fresh,
+                    RootScoringPass {
+                        prompt_answers: PromptAnswerValidation::EachCandidate,
+                        lands: LandAdmission::Disabled,
+                    },
+                );
+                ordinary.sort_by(|a, b| a.0.cmp_stable(&b.0));
+                let mut counts = [[0; 3]; 2];
+                for seed in 0..64 {
+                    let mut rng = SmallRng::seed_from_u64(seed);
+                    let without = select_safe_action_from_scores(
+                        state,
+                        &ordinary,
+                        cfg.temperature,
+                        &mut rng.clone(),
+                    );
+                    let with = choose_action(state, P0, &cfg, &mut rng);
+                    for (bucket, action) in counts.iter_mut().zip([without, with]) {
+                        let index = match action.unwrap() {
+                            GameAction::PlayLand { object_id, .. } => {
+                                usize::from(state.objects[&object_id].name != lands[0])
+                            }
+                            _ => 2,
+                        };
+                        bucket[index] += 1;
+                    }
+                }
+                eprintln!(
+                    "{name} reverse={reverse} {:?}/other land/nonland without={:?} with={:?}",
+                    lands[0], counts[0], counts[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn excluded_domains_and_root_analysis_counts() {
+        for count in [0, 1, 2, 4, 5, 7, 8] {
+            let (s, ids, _) = setup(
+                &[],
+                &vec!["Forest"; count],
+                &[],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let expected = usize::from((2..=7).contains(&count));
+            let keys = vec![U; count * expected];
+            check_sweep(&s, &hard(), &ids, &keys, expected, "land count");
+            LAND_ANALYSES.set(0);
+            assert!(!score_candidates(&s, P0, &hard()).is_empty());
+            assert_eq!(LAND_ANALYSES.get(), expected);
+        }
+        let (s, ids, _) = setup(
+            &[],
+            &["Island", "Forest"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::two_headed_giant(),
+        );
+        assert!(s.format_config.topology().has_shared_team_turns());
+        check_sweep(&s, &hard(), &ids, &[], 1, "shared turns");
+        let (mut s, ids, _) = setup(
+            &[],
+            &["Island", "Forest"],
+            &[],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut cfg = hard();
+        cfg.search.determinization_samples = 2;
+        check_sweep(&s, &cfg, &ids, &[], 0, "determinized");
+        s.turn_decision_controller = Some(PlayerId(1));
+        engine::game::public_state::sync_waiting_for(&mut s, &WaitingFor::Priority { player: P0 });
+        check_sweep(&s, &hard(), &ids, &[], 1, "controlled");
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_real_card(P0, "Crucible of Worlds", Zone::Battlefield, db());
+        let grave = scenario.add_real_card(P0, "Island", Zone::Graveyard, db());
+        let hand = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+        check_sweep(
+            scenario.build().state(),
+            &hard(),
+            &[grave, hand],
+            &[],
+            1,
+            "graveyard",
+        );
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in ["Plains", "Swamp"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db());
+        }
+        let ban = scenario.add_real_card(P0, "Conjurer's Ban", Zone::Hand, db());
+        let banned = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+        let [island, mountain] =
+            ["Island", "Mountain"].map(|n| scenario.add_real_card(P0, n, Zone::Hand, db()));
+        let drawn = scenario.add_real_card(P0, "Wastes", Zone::Library, db());
+        let mut runner = scenario.build();
+        runner.state_mut().all_card_names = db().card_names();
+        assert!(matches!(
+            runner.cast(ban).resolve().final_waiting_for(),
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Forest".into(),
+            })
+            .unwrap();
+        assert!(
+            runner.state().stack.is_empty() && runner.state().players[0].hand.contains(&banned)
+        );
+        assert!(runner.state().players[0].hand.contains(&drawn));
+        check_sweep(
+            runner.state(),
+            &hard(),
+            &[island, mountain, drawn],
+            &[],
+            1,
+            "prohibited",
+        );
+    }
+
+    #[test]
+    fn k1_only_the_ordinary_root_analyzes() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        use tracing_subscriber::layer::SubscriberExt;
+
+        #[derive(Clone, Default)]
+        struct DecisionEvents(Arc<AtomicUsize>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DecisionEvents {
+            fn on_event(
+                &self,
+                event: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                let meta = event.metadata();
+                if meta.target() == "phase_ai::decision_trace"
+                    && *meta.level() == tracing::Level::DEBUG
+                    && meta.fields().field("top_policies").is_some()
+                {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+
+        let config = hard();
+        let mut rng = ChaCha20Rng::seed_from_u64(1);
+        for n in [0, LARGE_BOARD_FAST_PRIORITY_BATTLEFIELD_OBJECTS] {
+            let (s, ids, _) = setup(
+                &vec!["Forest"; n],
+                &["Forest", "Oran-Rief, the Vastwood"],
+                &[],
+                Phase::PreCombatMain,
+                FormatConfig::standard(),
+            );
+            let ctx = build_decision_context(&s);
+            let actions = ctx
+                .candidates
+                .iter()
+                .map(|c| c.action.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(land_ids(&actions), ids);
+            let session = AiSession::arc_from_game(&s);
+            LAND_ANALYSES.set(0);
+            if n > 0 {
+                assert!(large_board_main_phase_fast_action_from_actions(
+                    &s, P0, &actions, &config, &session
+                )
+                .is_some());
+                assert_eq!(LAND_ANALYSES.get(), 0);
+                check_sweep(&s, &config, &ids, &[], 0, "128 objects");
+                assert_eq!(LAND_ANALYSES.get(), 0);
+            }
+            let expected = usize::from(n == 0);
+            LAND_ANALYSES.set(0);
+            assert!(!score_candidates(&s, P0, &config).is_empty());
+            assert_eq!(LAND_ANALYSES.get(), expected);
+            LAND_ANALYSES.set(0);
+            assert!(choose_action(&s, P0, &config, &mut rng).is_some());
+            assert_eq!(LAND_ANALYSES.get(), expected);
+            let policies = PolicyRegistry::shared();
+            let services = PlannerServices::new_default(P0, &config, policies);
+            let candidate = ctx
+                .candidates
+                .iter()
+                .find(|c| matches!(c.action, GameAction::PlayLand { .. }))
+                .unwrap();
+            LAND_ANALYSES.set(0);
+            assert!(services
+                .tactical_score(&s, &ctx, candidate, P0, SearchDepth::Lookahead)
+                .is_finite());
+            assert_eq!(LAND_ANALYSES.get(), 0);
+            let policy = PolicyContext {
+                state: &s,
+                decision: &ctx,
+                candidate,
+                ai_player: P0,
+                config: &config,
+                context: &services.context,
+                cast_facts: None,
+                search_depth: SearchDepth::Root,
+            };
+            LAND_ANALYSES.set(0);
+            assert!(policies
+                .verdicts(&policy)
+                .iter()
+                .any(|(id, _)| *id == PolicyId::LandSequencing));
+            assert_eq!(LAND_ANALYSES.get(), 0);
+            LAND_ANALYSES.set(0);
+            let events = DecisionEvents::default();
+            let subscriber = tracing_subscriber::registry().with(events.clone());
+            tracing::subscriber::with_default(subscriber, || {
+                emit_trace_for_candidate(&s, &ctx, candidate, P0, &config, &services.context);
+            });
+            assert_eq!(events.0.load(Ordering::Relaxed), 1);
+            assert_eq!(LAND_ANALYSES.get(), 0);
+        }
+        let (s, _, _) = setup(
+            &["Mountain", "Plains", "Swamp"],
+            &[],
+            &[],
+            Phase::PostCombatMain,
+            FormatConfig::standard(),
+        );
+        let ctx = build_decision_context(&s);
+        assert!(ctx
+            .candidates
+            .iter()
+            .any(|c| c.action == GameAction::PassPriority));
+        assert!(!ctx
+            .candidates
+            .iter()
+            .any(|c| matches!(c.action, GameAction::PlayLand { .. })));
+        LAND_ANALYSES.set(0);
+        assert_eq!(
+            choose_action(&s, P0, &config, &mut rng),
+            Some(GameAction::PassPriority)
+        );
+        assert_eq!(LAND_ANALYSES.get(), 0);
     }
 }

@@ -1209,14 +1209,7 @@ fn node_acted_on(
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
-        Effect::Counter { .. } => super::counter::countered_targets(state, bound)
-            .into_iter()
-            .filter(|target| match target {
-                TargetRef::Object(id) => super::counter::countered_stack_index(state, bound, *id)
-                    .is_none_or(|index| state.stack[index].id == *id),
-                TargetRef::Player(_) => true,
-            })
-            .collect(),
+        Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)
             .into_iter()
@@ -1253,9 +1246,8 @@ fn node_acted_on(
         }
         Effect::ChangeZone { target, .. } => {
             let filter = targeting::resolve_tracked_set_sentinel(state, target.clone());
-            let ids = super::resolved_effect_object_ids(state, bound, &filter);
-            objects(crate::game::merge::expand_returned_merge_components(
-                state, bound, ids, &filter,
+            objects(super::change_zone::bound_move_members(
+                state, bound, &filter,
             ))
         }
         // CR 608.2b + CR 608.2c: "the owner of target permanent shuffles it into

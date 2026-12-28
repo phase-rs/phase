@@ -1,6 +1,7 @@
 //! CR 401.4: the owner orders the bottom pile independently of the keep.
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
+use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::interaction::derive_viewer_interaction;
 use engine::game::players::is_alive;
@@ -15,14 +16,16 @@ use engine::types::actions::GameAction::{
 };
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    ActionResult, GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+    ActionResult, GameState, PersistedGameState, PersistedRestoreFinalization, RandomDraw,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::log::LogSegment;
-use engine::types::mana::ManaColor;
+use engine::types::mana::ManaColor::{self, Black, Blue, Green, Red, White};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::Zone;
+use engine::types::zones::Zone::{self, Battlefield, Hand, Library};
+use rand::seq::SliceRandom;
 
 const THICKET: &str = "This land enters tapped.\nWhen this land enters, you may look at the top five cards of your library. If you do, reveal up to one basic land card from among them, then put that card on top of your library and the rest on the bottom in any order.\n{T}: Add {G}.";
 
@@ -349,4 +352,214 @@ fn petals_resume() {
     assert!(digs(&answer.events).is_empty());
     done(&state, &[d, c, a, b]);
     assert!(state.players[0].hand.iter().eq(&[spell]));
+}
+
+fn printed(s: &mut GameScenario, p: PlayerId, name: &str, zone: Zone) -> ObjectId {
+    s.add_real_card(p, name, zone, shared_card_db().unwrap())
+}
+
+fn table(colors: impl IntoIterator<Item = ManaColor>, n: usize) -> GameScenario {
+    let mut s = GameScenario::new_n_player(2, 366);
+    s.at_phase(Phase::PreCombatMain);
+    for color in colors {
+        s.add_basic_land(P0, color);
+    }
+    for _ in 0..n {
+        armodon(&mut s);
+    }
+    s
+}
+
+fn pile(r: &GameRunner) -> Vec<ObjectId> {
+    r.state().players[0].library.iter().copied().collect()
+}
+
+fn cream(name: &str, n: usize, responses: &[&str], owner: PlayerId) -> (GameRunner, ObjectId) {
+    let mut s = table([Green, Green, Green, Green, Green, Black, Black, Black], n);
+    let source = printed(&mut s, owner, "Cream of the Crop", Battlefield);
+    printed(&mut s, P0, "Ancient Brontodon", Battlefield);
+    let body = printed(&mut s, P0, name, Hand);
+    let spells: Vec<_> = responses
+        .iter()
+        .map(|name| printed(&mut s, P0, name, Hand))
+        .collect();
+    let mut r = s.build();
+    r.cast(body).commit();
+    r.pass_both_players();
+    assert_eq!(r.state().objects[&body].zone, Battlefield);
+    assert_eq!(r.state().stack.len(), usize::from(owner == P0));
+    for id in spells {
+        r.cast(id).target_object(body).commit();
+        r.resolve_top();
+        assert_eq!(r.state().objects[&id].zone, Zone::Graveyard);
+    }
+    (r, source)
+}
+
+fn private_keep(r: &GameRunner, expected: &[ObjectId], up: bool) {
+    let own = filter_state_for_viewer(r.state(), P0);
+    let other = filter_state_for_viewer(r.state(), P1);
+    assert!(
+        matches!(&own.waiting_for, WaitingFor::DigChoice { player: P0, cards, keep_count: 1, up_to, selectable_cards, .. }
+        if cards == expected && selectable_cards == expected && *up_to == up)
+    );
+    for id in expected {
+        assert_eq!(own.objects[id].name, r.state().objects[id].name);
+        assert_eq!(other.objects[id].name, "Hidden Card");
+    }
+}
+
+// CR 603.5 + CR 118.12: only the look is optional.
+#[test]
+fn cream_accept_decline() {
+    let (mut r, source) = cream("Trained Armodon", 5, &[], P0);
+    let ids = pile(&r);
+    let [a, b, c, d, e]: [_; 5] = ids.as_slice().try_into().unwrap();
+    r.resolve_top();
+    let hidden = filter_state_for_viewer(r.state(), P0);
+    let unseen = |id: &ObjectId| hidden.objects[id].name == "Hidden Card";
+    assert!(ids.iter().all(unseen));
+    let mut no = GameRunner::from_state(r.state().clone());
+    let decline = no.act(DecideOptionalEffect { accept: false }).unwrap();
+    assert!(digs(&decline.events).is_empty());
+    done(no.state(), &ids);
+    let rng = r.state().rng.get_word_pos();
+    check_dig(&accept_look(&mut r), source, &[source]);
+    private_keep(&r, &[a, b, c], false);
+    for bad in [vec![], vec![a, b], vec![d]] {
+        assert!(r.act(select(&bad)).is_err());
+    }
+    check_dig(&r.act(select(&[b])).unwrap(), source, &[]);
+    order(r.state(), &[a, c]);
+    assert_eq!(pile(&r), [b, a, c, d, e]);
+    check_dig(&r.act(select(&[c, a])).unwrap(), source, &[]);
+    done(r.state(), &[b, d, e, c, a]);
+    assert_eq!(r.state().rng.get_word_pos(), rng);
+    let (r, _) = cream("Trained Armodon", 5, &[], P1);
+    done(r.state(), &ids);
+}
+
+// CR 608.2h: the creature's current power, or its last known power once it has left.
+#[test]
+fn cream_bounds() {
+    let cases: [(_, _, &[&str], _); 5] = [
+        ("Wall of Wood", 3, &[], 0),
+        ("Memnite", 4, &[], 1),
+        ("Grizzly Bears", 5, &[], 2),
+        ("Grizzly Bears", 6, &["Giant Growth"], 5),
+        ("Grizzly Bears", 6, &["Giant Growth", "Murder"], 5),
+    ];
+    for (name, n, responses, seen) in cases {
+        let (mut r, source) = cream(name, n, responses, P0);
+        let ids = pile(&r);
+        check_dig(&accept_look(&mut r), source, &[source]);
+        let mut expected = ids[seen..].to_vec();
+        if seen > 0 {
+            private_keep(&r, &ids[..seen], false);
+            let mut rest = ids[..seen].to_vec();
+            let kept = rest.remove(usize::from(seen > 1));
+            r.act(select(&[kept])).unwrap();
+            expected.insert(0, kept);
+            if rest.len() > 1 {
+                order(r.state(), &rest);
+                rest.reverse();
+                r.act(select(&rest)).unwrap();
+            }
+            expected.extend(rest);
+        }
+        done(r.state(), &expected);
+    }
+}
+
+fn random_pick(r: &mut GameRunner, n: usize, keep: &[ObjectId], dest: Zone) {
+    let ids = pile(r);
+    let mut rng = r.state().rng.clone();
+    let mut rest = ids[..n].to_vec();
+    rest.retain(|id| !keep.contains(id));
+    let before = rest.clone();
+    rest.shuffle(rng.draw(RandomDraw::Placement));
+    assert_ne!(rest, before);
+    let mut expected = ids[n..].to_vec();
+    expected.extend(rest);
+    assert!(digs(&r.act(select(keep)).unwrap().events).is_empty());
+    if dest == Library {
+        expected.splice(..0, keep.iter().copied());
+        let draw = (n == 5).then(|| expected.remove(0));
+        assert!(r.state().players[0].hand.iter().copied().eq(draw));
+    } else if let [id] = keep {
+        assert_eq!(r.state().objects[id].zone, dest);
+    }
+    done(r.state(), &expected);
+    assert_eq!(r.state().rng.get_word_pos(), rng.get_word_pos());
+}
+
+// CR 305.6 + CR 121.1: five types draw the new top, even with no keep.
+#[test]
+fn nael_domain() {
+    for (n, blocked) in [(3, false), (5, false), (5, true)] {
+        let colors = [White, Blue, Black, Red, Green];
+        let mut s = table(colors[..n].iter().copied().cycle().take(5), 7);
+        let nael = printed(&mut s, P0, "Nael, Avizoa Aeronaut", Battlefield);
+        let blocker = printed(&mut s, P1, "Air Elemental", Battlefield);
+        let mut r = s.build();
+        let ids = pile(&r);
+        r.advance_to_combat();
+        r.declare_attackers(&[(nael, AttackTarget::Player(P1))])
+            .unwrap();
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.pass_both_players();
+        }
+        let block = blocked.then_some((blocker, nael));
+        r.declare_blockers(block.as_slice()).unwrap();
+        let combat = r.combat_damage();
+        assert!(r.state().players[0].hand.is_empty());
+        if blocked {
+            assert!(digs(combat.events()).is_empty());
+            done(r.state(), &ids);
+            continue;
+        }
+        assert_eq!(digs(combat.events()), [nael]);
+        private_keep(&r, &ids[..n], true);
+        assert!(r.act(select(&ids[..2])).is_err());
+        let mut pass = GameRunner::from_state(r.state().clone());
+        random_pick(&mut r, n, &ids[1..2], Library);
+        random_pick(&mut pass, n, &[], Library);
+    }
+}
+
+// CR 608.2c: "on the bottom in a random order" without "of your library".
+#[test]
+fn random_rest() {
+    const LOOT: &str = "Loot, Exuberant Explorer";
+    for (name, origin, n, hit, dest) in [
+        (LOOT, Battlefield, 6, "Craw Wurm", Battlefield),
+        ("Kaslem's Stonetree", Hand, 6, "Plains", Battlefield),
+        ("There's Coffee in that Nebula", Hand, 5, "Plains", Hand),
+    ] {
+        let mut s = table([Green, Green, Green, Green, White, White], 0);
+        let source = printed(&mut s, P0, name, origin);
+        let miss = printed(&mut s, P0, "Ancient Brontodon", Library);
+        let chosen = printed(&mut s, P0, hit, Library);
+        for _ in 0..6 {
+            printed(&mut s, P0, "Murder", Library);
+        }
+        let mut r = s.build();
+        let ids = pile(&r);
+        if origin == Battlefield {
+            r.activate(source, 0).resolve();
+            assert!(r.state().objects[&source].tapped);
+        } else {
+            r.cast(source).resolve();
+        }
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::DigChoice { player: P0, cards, selectable_cards, .. }
+            if cards == &ids[..n] && selectable_cards == &[chosen])
+        );
+        assert!(r.act(select(&[miss])).is_err());
+        let mut pass = GameRunner::from_state(r.state().clone());
+        random_pick(&mut r, n, &[chosen], dest);
+        let tapped = origin == Hand && dest == Battlefield;
+        assert_eq!(r.state().objects[&chosen].tapped, tapped);
+        random_pick(&mut pass, n, &[], dest);
+    }
 }

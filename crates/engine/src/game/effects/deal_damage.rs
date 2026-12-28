@@ -692,14 +692,16 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            0,
             is_combat,
         );
     } else {
         events.push(GameEvent::DamagePrevented {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount,
-            hits: PreventedHit::alone(source_id, amount),
+            hits: PreventedHit::alone(source_id, amount, 0, is_combat),
             is_combat: DisplayOnly::new(Some(is_combat)),
         });
     }
@@ -1096,6 +1098,7 @@ pub(crate) fn apply_damage_after_replacement(
                     // resume consumes; the shared funnel drain skips combat
                     // stashes.
                     state.pending_damage_post_counter = Some(Box::new(PendingDamagePostCounter {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         damage_delivery_owner: (!is_combat)
                             .then(current_damage_delivery_owner)
                             .flatten(),
@@ -2049,6 +2052,7 @@ fn park_player_damage_results(
     );
     state.pending_damage_post_loss =
         Some(Box::new(crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             damage_delivery_owner: (!is_combat).then(current_damage_delivery_owner).flatten(),
             source_id: ctx.source_id,
             source_incarnation: ctx.source_incarnation,
@@ -2160,6 +2164,7 @@ fn emit_damage_dealt_at_recipient(
             |recipient| recipient.incarnation,
         );
         events.push(GameEvent::DamageDealt {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount: dealt_amount,
@@ -4176,12 +4181,14 @@ fn run_damage_batch_phases(
         }
         // CR 101.4 + CR 616.1: compare the two queues before taking either
         // rider. A pause must retain the other queue's front for the answer.
+        let damage_batch_id = state.current_damage_batch_id();
         let outcome = prevention.as_mut().and_then(|entries| {
             crate::game::combat_damage::drain_prevention_prefix(
                 state,
                 entries,
                 next.map(|rider| rider.authority),
                 schedule.origin,
+                damage_batch_id,
                 events,
             )
         });
@@ -5244,7 +5251,10 @@ pub(crate) fn resolve_internal_damage_step(
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
     if !replacement::damage_may_split(state) {
-        apply_damage_to_target(state, &ctx, target, amount, false, events)?;
+        let display_id = state.allocate_damage_batch_id();
+        replacement::with_damage_result_batch(state, Some(display_id), |state| {
+            apply_damage_to_target(state, &ctx, target, amount, false, events)
+        })?;
         return Ok(None);
     }
     run_owned_hero_damage(
@@ -5736,6 +5746,7 @@ pub(crate) fn park_damage_batch(
     // CR 113.7a + CR 608.2h: the parked members resume through the parent's latch,
     // filtered per member (`member_damage_context`), exactly as they were built.
     node.trigger_source = ability.trigger_source.clone();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     node.context.parked_damage_batch =
         (parked != ParkedDamageBatch::default()).then(|| Box::new(parked));
     let pending = PendingContinuation::new(Box::new(node), state);
@@ -5943,8 +5954,9 @@ fn legacy_damage_batch_carrier(
         parent.controller,
     );
     let mut carrier = keep_chain_identity(state, node, parent);
-    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone().into();
+    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone();
     carrier.context.damage_delivery_owner = Some(owner);
+    carrier.context.damage_batch_id = pending.damage_batch_id;
     carrier.context.direct_damage_result = None;
     carrier.context.parked_damage_batch = Some(Box::new(ParkedDamageBatch {
         split: queue,
@@ -6184,7 +6196,8 @@ pub(crate) fn hold_riders_for_awaited_portion(
     }
     // CR 608.2f + CR 700.1: restore the actual owner, including inside
     // another batch. Never append a nested answer to its enclosing ledger.
-    replacement::with_damage_batch(state, &ability, |state| {
+    let display_id = *ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &ability, display_id, |state| {
         open_damage_replacements(
             state,
             ability.context.direct_damage_result.clone(),
@@ -6243,7 +6256,9 @@ pub(crate) fn hold_riders_for_awaited_portion(
             .damage_batch_ledger
             .as_ref()
             .and_then(|ledger| ledger.joined_damage_run.clone());
+        let damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
+            batch.context.damage_batch_id = damage_batch_id;
             if batch.context.parked_damage_batch.is_some()
                 || redirect.is_some()
                 || !held.is_empty()
@@ -6465,7 +6480,7 @@ fn inspect_damage_decision<T>(
     if consult.awaited.is_some() || parked.awaited_context.is_some() {
         return Err(EngineError::StaleAction);
     }
-    replacement::with_damage_batch(state, &ability, |state| {
+    replacement::with_damage_batch_context(state, &ability, None, |state| {
         open_damage_replacements(
             state,
             ability.context.direct_damage_result.clone(),
@@ -6696,7 +6711,8 @@ pub(crate) fn resolve_resume_damage_batch(
         .collect();
     let kind = *kind;
     let (resume_ability, parked) = damage_resume_parts(ability);
-    replacement::with_damage_batch(state, &resume_ability, |state| {
+    let display_id = *resume_ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &resume_ability, display_id, |state| {
         run_damage_batch(
             state,
             &resume_ability,
@@ -6800,6 +6816,7 @@ fn remaining_damage_chain(
         let mut node = keep_chain_identity(state, node, ability);
         node.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
         node.context.damage_delivery_owner = current_damage_delivery_owner();
+        node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
@@ -6906,6 +6923,7 @@ fn keep_chain_identity(
 ) -> ResolvedAbility {
     node.context = ability.context.clone();
     node.ability_index = ability.ability_index;
+    node.inherit_announced_usage_key(ability.announced_usage_key.as_deref());
     // CR 608.2f + CR 700.1: a remaining portion of a simultaneous batch keeps the guards
     // the batch read; nothing else is such a portion (`apply_parent_chain_context`).
     node.context.settled_damage_guards = replacement::settled_damage_guards(state).into();
@@ -7128,15 +7146,7 @@ pub(super) fn prepare_joined_damage_run(
 fn can_collect_joined_damage(ability: &ResolvedAbility) -> bool {
     !super::is_damage_continuation_node(ability)
         && ability.context.parked_damage_batch.is_none()
-        && !ability.optional
-        && ability.optional_for.is_none()
-        && ability.unless_pay.is_none()
-        && ability.repeat_for.is_none()
-        && ability.repeat_until.is_none()
-        && ability.player_scope.is_none()
-        && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
-        && ability.reads_chosen_group.is_none()
+        && super::is_plain_instruction(ability)
         && !awaits_resolution_recipient_choice(ability)
         && (ability.distribution.is_some()
             || crate::game::ability_utils::resolution_time_division(ability).is_none())
@@ -7400,17 +7410,12 @@ fn pause_for_resolution_division(
         )
         .map(|_| ());
     }
-    let player = ability
-        .target_chooser
-        .as_ref()
-        .and_then(|chooser| {
-            crate::game::targeting::resolve_effect_player_ref(state, ability, chooser)
-        })
-        .unwrap_or(ability.controller);
+    let player = crate::game::targeting::target_choosing_player(state, ability);
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;
     node.context.damage_delivery_owner = current_damage_delivery_owner();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
@@ -8653,22 +8658,57 @@ pub(crate) fn resolution_recipient_candidates(
         return Vec::new();
     };
     let resolved = super::resolved_object_filter(state, ability, target);
-    let objects = super::resolved_battlefield_population_ids(state, ability, target)
+    // A leg naming an already-determined player carries no card type, so as an
+    // object filter it would admit every permanent that player controls. Only
+    // the other legs describe objects.
+    let object_target = match target {
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .iter()
+                .filter(|leg| leg.bound_player_controller_ref().is_none())
+                .cloned()
+                .collect(),
+        },
+        leaf => leaf.clone(),
+    };
+    let objects = super::resolved_battlefield_population_ids(state, ability, &object_target)
         .into_iter()
         .map(TargetRef::Object);
+    // CR 608.2d: a leg naming an already-determined player ("that player or a
+    // planeswalker that player controls") is read from the resolving ability;
+    // the context-free player matcher below rejects such references.
+    let legs = match &resolved {
+        TargetFilter::Or { filters } => filters.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    let bound_players: Vec<_> = legs
+        .iter()
+        .filter_map(TargetFilter::bound_player_controller_ref)
+        .filter_map(|reference| {
+            filter::controller_ref_player(
+                state,
+                ability.source_id,
+                Some(ability.controller),
+                Some(ability),
+                &reference,
+            )
+        })
+        .collect();
     let players = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|&player| {
+            // CR 800.4: a player who has left the game is not offered.
             crate::game::players::player_exists_for_choice(state, player)
-                && filter::player_matches_target_filter_in_state(
-                    state,
-                    &resolved,
-                    player,
-                    Some(ability.controller),
-                    Some(ability.source_id),
-                )
+                && (bound_players.contains(&player)
+                    || filter::player_matches_target_filter_in_state(
+                        state,
+                        &resolved,
+                        player,
+                        Some(ability.controller),
+                        Some(ability.source_id),
+                    ))
         })
         .map(TargetRef::Player);
     objects.chain(players).collect()
@@ -9351,11 +9391,15 @@ fn collect_matching_players(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -9791,11 +9835,15 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -10742,6 +10790,43 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             let restored: (DamageOccurrence, DamageRow) = serde_json::from_value(encoded).unwrap();
             assert_eq!(restored, (hit, row));
         }
+    }
+
+    /// No printed card reads an announced key after a parked damage node; Comet, Stellar
+    /// Pup's 4–5 row is the nearest printed parking.
+    #[test]
+    fn parked_damage_node_keeps_the_chain_ability_identity() {
+        use crate::types::game_state::AbilityUsageKey;
+
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let key = AbilityUsageKey {
+            source,
+            provenance: None,
+            description: Some("Ashling the Pilgrim".to_string()),
+            fingerprint: "ashling".to_string(),
+            grant_chain: Vec::new(),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::unimplemented("chain probe", "chain probe"),
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.ability_index = Some(3);
+        ability.announced_usage_key = Some(Box::new(key.clone()));
+        let node = keep_chain_identity(
+            &state,
+            ResolvedAbility::new(
+                Effect::unimplemented("parked probe", "parked probe"),
+                vec![],
+                source,
+                PlayerId(0),
+            ),
+            &ability,
+        );
+        assert_eq!(node.ability_index, Some(3));
+        assert_eq!(node.announced_usage_key.as_deref(), Some(&key));
     }
 
     #[test]
@@ -12935,6 +13020,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
 
         let stash = |source: ObjectId, stage: DamagePostLossStage| {
             Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 source_id: source,
                 source_incarnation: None,
@@ -12985,6 +13071,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         toxic_poison: u32,
     ) -> crate::types::game_state::PendingDamagePostLoss {
         crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             source_id: source,
             source_incarnation: None,
@@ -16410,6 +16497,7 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         // resolver reads this via extract_player_from_event to identify the
         // triggering player.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(triggered_opponent),
             amount: 5,
@@ -16454,6 +16542,58 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
             state.players[other_opponent.0 as usize].life,
             life_other_before - 5,
             "non-triggering opponent must receive the source's damage"
+        );
+    }
+
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` recipients are every
+    /// player of the triggering event batch, for both player-damage effects.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn damage_to_triggering_players_hits_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(1000), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let lives_after = |effect: Effect, resolve: fn(&mut GameState, &ResolvedAbility)| {
+            let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+            state.current_trigger_event = Some(occurrence(1));
+            state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+            let ability = ResolvedAbility::new(effect, vec![], ObjectId(1000), PlayerId(0));
+            resolve(&mut state, &ability);
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            lives_after(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::TriggeringPlayer,
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_each_player(state, ability, &mut Vec::new())
+                        .expect("DamageEachPlayer resolves");
+                },
+            ),
+            [20, 17, 17, 20]
+        );
+        assert_eq!(
+            lives_after(
+                Effect::DamageAll {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    player_filter: Some(PlayerFilter::TriggeringPlayer),
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_all(state, ability, &mut Vec::new()).expect("DamageAll resolves");
+                },
+            ),
+            [20, 17, 17, 20]
         );
     }
 
@@ -17947,6 +18087,45 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         }
     }
 
+    /// "That player or a planeswalker that player controls": a union naming an
+    /// already-determined player is a described recipient only when every
+    /// planeswalker leg is that same player's.
+    #[test]
+    fn a_bound_player_and_their_planeswalkers_are_a_described_recipient() {
+        let planeswalker_of = |controller: ControllerRef| {
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker).controller(controller))
+        };
+        let union = |player: TargetFilter, object: TargetFilter| TargetFilter::Or {
+            filters: vec![player, object],
+        };
+        let chosen = ControllerRef::ChosenPlayer { index: 0 };
+        let chosen_player = TargetFilter::Typed(TypedFilter::default().controller(chosen.clone()));
+
+        for filter in [
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(chosen_player.clone(), planeswalker_of(chosen.clone())),
+        ] {
+            assert!(names_resolution_chosen_recipient(&filter), "{filter:?}");
+        }
+        for filter in [
+            union(TargetFilter::TriggeringPlayer, described_planeswalker()),
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::You),
+            ),
+            union(
+                chosen_player,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(TargetFilter::TriggeringPlayer, planeswalker_of(chosen)),
+        ] {
+            assert!(!names_resolution_chosen_recipient(&filter), "{filter:?}");
+        }
+    }
+
     /// A node awaits its recipient only while nothing is chosen: not once timed
     /// for the stack, bound, divided, sourced by a targets-positional referent,
     /// aimed at a determined recipient, or parked on its own pool.
@@ -18573,8 +18752,10 @@ mod attacked_referent_recipient_tests {
             .clear();
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: triggering_creature,
+            player: None,
             caused_by: None,
             incarnation: Some(triggering_old),
+            origin: None,
         });
         let mut ability = stamped(each_player(Some(DamageSource::TriggeringSource)), source);
         ability.trigger_source = host_latch;

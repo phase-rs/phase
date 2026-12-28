@@ -3079,6 +3079,7 @@ fn effect_zone_choice_handler_resolves_sacrifice_and_continuation() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
     state.park_ability_continuation(crate::types::game_state::PendingContinuation::new(
         Box::new(ResolvedAbility::new(
@@ -3162,6 +3163,7 @@ fn effect_zone_choice_handler_resolves_untap_selection() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     let result = apply_as_current(
@@ -3220,6 +3222,7 @@ fn effect_zone_choice_up_to_respects_min_count() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     let result = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] });

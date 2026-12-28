@@ -219,7 +219,7 @@ fn trigger_route(mode: &TriggerMode) -> Option<TriggerRoute> {
         // matcher that reads the `PlaneswalkRole` off the trigger's mode — `From`
         // and `To` bind the source to that endpoint, `Any` is source-independent.
         TriggerMode::Planeswalked { .. } => silent(match_planeswalked),
-        // CR 714.2e: "whenever the final chapter ability of a Saga you control
+        // CR 715.2e: "whenever the final chapter ability of a Saga you control
         // triggers/resolves" — one matcher reads the lifecycle axis off the
         // mode.
         TriggerMode::FinalSagaChapterAbility { .. } => silent(match_saga_chapter_ability),
@@ -485,7 +485,7 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     // Promoted trigger matchers -- Class enchantments (AFR+)
     r.insert(TriggerMode::ClassLevelGained, match_class_level_gained);
 
-    // CR 722: Monarch triggers
+    // CR 726: Monarch triggers
     r.insert(TriggerMode::BecomeMonarch, match_become_monarch);
 
     // CR 706: Die rolling triggers
@@ -569,7 +569,7 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
             match_changes_controller,
         );
     }
-    // CR 714.2e: one matcher for each lifecycle point; it reads the axis off the
+    // CR 715.2e: one matcher for each lifecycle point; it reads the axis off the
     // trigger's mode. Each point is a distinct registry key (it participates in
     // `TriggerMode`'s Hash/Eq).
     for lifecycle in [
@@ -588,7 +588,7 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     r.insert(TriggerMode::UnlockDoor, match_unlock_door);
     r.insert(TriggerMode::FullyUnlock, match_fully_unlock);
     r.insert(TriggerMode::BecomesPlotted, match_becomes_plotted);
-    // CR 726: Initiative triggers
+    // CR 727: Initiative triggers
     r.insert(TriggerMode::TakesInitiative, match_takes_initiative);
 
     // CR 104.3a: "Whenever a player loses the game" — player-loss trigger.
@@ -832,7 +832,7 @@ pub(super) fn combat_source_incarnation(
 /// token and commander status, counters). Once the source has become a new
 /// object (CR 400.7) — a resolved spell put into its owner's graveyard or
 /// exile, an Adventure back to its creature characteristics once off the
-/// stack (CR 715.3b + CR 715.4), a permanent moved by the same resolution —
+/// stack (CR 716.3b + CR 716.4), a permanent moved by the same resolution —
 /// the live object no
 /// longer describes the event, and the `DamageRecord` snapshot written when
 /// the damage was dealt answers instead. The trigger source's own departure
@@ -1399,7 +1399,7 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::PermanentTapped { object_id, .. }
         | GameEvent::PermanentUntapped { object_id }
         | GameEvent::StickerPlaced { object_id, .. } => count_one(*object_id),
-        // CR 702.140c + CR 730.2c: the merged (surviving) permanent is the subject.
+        // CR 702.140c + CR 731.2c: the merged (surviving) permanent is the subject.
         GameEvent::Mutated { merged_id, .. } => count_one(*merged_id),
         // Unstable Host/Augment combine also makes the surviving Host permanent
         // the observable subject for generic object-scoped event helpers.
@@ -1491,12 +1491,13 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::StackResolved { .. }
         | GameEvent::DamageCleared { .. }
         | GameEvent::GameOver { .. }
-        // CR 732.2: a halted-resolution notification carries no trigger subject.
+        // CR 733.2: a halted-resolution notification carries no trigger subject.
         | GameEvent::ResolutionHalted { .. }
         | GameEvent::ShortcutRepetition { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
-        // CR 733.1: no abilities trigger from an undone cast, so it names no subject.
+        | GameEvent::EmblemCreated { .. }
+        // CR 734.1: no abilities trigger from an undone cast, so it names no subject.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::ObjectIntensified { .. }
         | GameEvent::ExtraTurnCreated { .. }
@@ -1595,7 +1596,7 @@ fn count_matching_trigger_event_subjects(
         | GameEvent::StartingPlayerContest { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
-        // CR 714.2: names a Saga, but chapter-ability meta-triggers are never
+        // CR 715.2: names a Saga, but chapter-ability meta-triggers are never
         // batched ("one or more" has no reading over chapter resolutions).
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::LibraryPileDisclosed(_)
@@ -1783,7 +1784,7 @@ fn graveyard_card_observation<'a>(
             &object.keywords,
         )
     } else {
-        // CR 108.2 + CR 730.2d: the departure lacks copy status. Only
+        // CR 108.2 + CR 731.2d: the departure lacks copy status. Only
         // physical representation can be read from the later incarnation.
         if current.incarnation <= pin.incarnation || !object.component_is_represented_by_a_card() {
             return None;
@@ -1914,7 +1915,7 @@ fn zone_change_clause_matches(
         } else {
             // CR 603.6c + CR 603.10: a card put into a graveyard from
             // anywhere is observed there, even when it came from the battlefield.
-            // CR 712.8a + CR 715.4: library and graveyard use the same
+            // CR 712.6a + CR 716.4: library and graveyard use the same
             // front face and normal Adventure characteristics. Keep the
             // library snapshot usable even for a projected mill.
             if *to == Zone::Graveyard
@@ -2451,6 +2452,7 @@ pub(super) fn matching_damage_done_events(
     )
     .into_iter()
     .map(|(src, amt)| GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: src,
         target: TargetRef::Player(*player_id),
         amount: amt,
@@ -2549,10 +2551,27 @@ fn damage_done_once_source_matches(
     source_context: &TriggerSourceContext,
 ) -> bool {
     if let Some(filter) = &trigger.valid_source {
-        damage_event_source_matches(state, filter, damage, source_context)
+        (!super::filter::filter_denotes_battlefield_permanent(filter)
+            || damage_source_was_on_battlefield(state, damage))
+            && damage_event_source_matches(state, filter, damage, source_context)
     } else {
         damage.source_id == source_event_subject_id(source_context)
     }
+}
+
+/// CR 109.2 + CR 608.2h: whether the damage source was a permanent when it dealt
+/// the damage. A card whose ability deals damage from another zone ("When you
+/// cycle this card") was not; a permanent sacrificed to pay for it was.
+fn damage_source_was_on_battlefield(state: &GameState, damage: DamageEventSource<'_>) -> bool {
+    super::filter::damage_record_for_event(
+        state,
+        damage.source_id,
+        damage.source_incarnation,
+        damage.target,
+        damage.amount,
+        damage.is_combat,
+    )
+    .is_none_or(|record| record.source_zone == Zone::Battlefield)
 }
 
 /// CR 120.1 + CR 603.2c: filters the aggregate combat event to the sources
@@ -3338,11 +3357,11 @@ fn attack_target_matches(
         if !attack_target_type_matches(target, filter) {
             return false;
         }
-        // CR 725.1: "attacks the monarch" additionally requires the defending
+        // CR 726.1: "attacks the monarch" additionally requires the defending
         // player to currently hold the monarch designation. The monarch is a
         // dynamic single-player identity, so it cannot be evaluated by the pure
         // type matcher above — it is checked here against `state.monarch`. If no
-        // player is the monarch (CR 725.1), the trigger does not fire (The Spear
+        // player is the monarch (CR 726.1), the trigger does not fire (The Spear
         // of Bashenga).
         if matches!(filter, crate::types::triggers::AttackTargetFilter::Monarch) {
             let defending_player = crate::game::combat::defending_player_for_target_or(
@@ -3388,7 +3407,7 @@ pub(super) fn attack_target_type_matches(
             crate::types::triggers::AttackTargetFilter::Battle,
             crate::game::combat::AttackTarget::Battle(_)
         ) | (
-            // CR 725.1: "attacks the monarch" is a Player-type attack; the
+            // CR 726.1: "attacks the monarch" is a Player-type attack; the
             // monarch-identity constraint is applied statefully in
             // `attack_target_matches` (The Spear of Bashenga).
             crate::types::triggers::AttackTargetFilter::Monarch,
@@ -3626,7 +3645,7 @@ pub(super) fn match_counter_added(
         if !valid_player_matches(trigger, state, *actor, source_context) {
             return false;
         }
-        // CR 714.2b: Apply counter filter (type + optional threshold crossing).
+        // CR 715.2b: Apply counter filter (type + optional threshold crossing).
         if let Some(ref filter) = trigger.counter_filter {
             if filter.counter_type != *counter_type {
                 return false;
@@ -3675,11 +3694,11 @@ pub(super) fn match_counter_added(
     }
 }
 
-/// CR 714.2e: "Whenever the final chapter ability of a Saga you control
+/// CR 715.2e: "Whenever the final chapter ability of a Saga you control
 /// triggers/resolves" (Historian's Boon, Narci, Fable Singer, Tom Bombadil).
 ///
 /// The observed Saga is constrained by the trigger's ordinary `valid_card`
-/// filter ("a Saga you control"), matched with last-known information: CR 714.4
+/// filter ("a Saga you control"), matched with last-known information: CR 715.4
 /// sacrifices a Saga once its final chapter ability has left the stack, and a
 /// chapter ability may remove the Saga itself (Fable of the Mirror-Breaker III),
 /// so the permanent frequently no longer exists when this trigger is collected.
@@ -3687,7 +3706,7 @@ pub(super) fn match_counter_added(
 /// The two lifecycle points read different events because they ARE different
 /// events (CR 603.2 vs CR 608.2):
 ///
-/// * `Triggered` — chapter abilities have no event of their own. CR 714.2b
+/// * `Triggered` — chapter abilities have no event of their own. CR 715.2b
 ///   defines a chapter symbol as "When one or more lore counters are put onto
 ///   this Saga, if the number of lore counters on it was less than N and became
 ///   at least N, [effect]", so the trigger event is the same
@@ -3719,7 +3738,7 @@ pub(super) fn match_saga_chapter_ability(
             // CR 400.7: match "a Saga you control" against the SOURCE
             // incarnation's own last-known characteristics, not against whatever
             // now occupies its storage id. The Saga is routinely gone by now —
-            // CR 714.4 sacrifices it as soon as the final chapter ability leaves
+            // CR 715.4 sacrifices it as soon as the final chapter ability leaves
             // the stack — and may have been replaced by a re-entered copy.
             let subject_matches = trigger.valid_card.as_ref().is_none_or(|filter| {
                 super::filter::matches_target_filter_on_lki_snapshot(
@@ -3730,14 +3749,14 @@ pub(super) fn match_saga_chapter_ability(
                     &super::filter::FilterContext::from_trigger_source(source_context),
                 )
             });
-            // CR 714.2e: the final chapter ability is the one whose chapter
-            // symbol carries the Saga's final chapter number (CR 714.2d).
+            // CR 715.2e: the final chapter ability is the one whose chapter
+            // symbol carries the Saga's final chapter number (CR 715.2d).
             subject_matches && resolved_chapter == final_chapter
         }
         (
             AbilityLifecyclePoint::Triggered,
-            // CR 714.2b: the chapter ability's own trigger event. `actor` (who
-            // placed the counter) is irrelevant — CR 714.3c's turn-based action
+            // CR 715.2b: the chapter ability's own trigger event. `actor` (who
+            // placed the counter) is irrelevant — CR 715.3c's turn-based action
             // and any effect that adds lore both make chapter abilities trigger.
             GameEvent::CounterAdded {
                 object_id,
@@ -3752,7 +3771,7 @@ pub(super) fn match_saga_chapter_ability(
             if !valid_card_matches_with_lki(trigger, state, *object_id, source_context) {
                 return false;
             }
-            // CR 714.2b: a chapter ability triggers when the lore count "was less
+            // CR 715.2b: a chapter ability triggers when the lore count "was less
             // than N and became at least N". The same crossing arithmetic
             // `match_counter_added` performs for the Saga's own chapter triggers,
             // evaluated here against the observed Saga's final chapter number.
@@ -3766,7 +3785,7 @@ pub(super) fn match_saga_chapter_ability(
                 .unwrap_or(0);
             let previous = current.saturating_sub(*count);
             // A lore counter added to a Saga already past its final chapter
-            // (proliferate before CR 714.4 sacrifices it) crosses nothing.
+            // (proliferate before CR 715.4 sacrifices it) crosses nothing.
             saga.final_chapter_number()
                 .is_some_and(|final_chapter| previous < final_chapter && final_chapter <= current)
         }
@@ -3851,7 +3870,7 @@ pub(super) fn match_counter_removed(
         if !counter_event_subject_matches(trigger, state, *object_id, *zone, source_context) {
             return false;
         }
-        // CR 310.12b + CR 714.2b-mirror: Apply counter filter (type + optional
+        // CR 310.12b + CR 715.2b-mirror: Apply counter filter (type + optional
         // "crossed zero" threshold). Used by the Siege victory trigger
         // "When the last defense counter is removed from this permanent".
         // A threshold of Some(0) means "fire only when the current count
@@ -3893,62 +3912,43 @@ pub(super) fn match_taps(
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    let source_id = source_event_subject_id(source_context);
-    if let GameEvent::PermanentTapped {
+    let GameEvent::PermanentTapped {
         object_id,
-        caused_by,
+        player,
         incarnation,
+        ..
     } = event
+    else {
+        return false;
+    };
+    let source_id = source_event_subject_id(source_context);
+    // CR 400.7: a tap of an earlier incarnation of the trigger's own source
+    // (tapped, then exiled and returned in the same resolution) happened to a
+    // different object; the returned permanent has no relation to it. Checked
+    // ahead of both branches, so self taps and self-referential `valid_card`
+    // filters alike refuse it. A legacy event without an incarnation keeps
+    // the storage-id reading.
+    if *object_id == source_id
+        && incarnation.is_some_and(|tapped| tapped != source_context.identity.reference.incarnation)
     {
-        // CR 400.7: a tap of an earlier incarnation of the trigger's own source
-        // (tapped, then exiled and returned in the same resolution) happened to a
-        // different object; the returned permanent has no relation to it. Checked
-        // ahead of both branches, so self taps and self-referential `valid_card`
-        // filters alike refuse it. A legacy event without an incarnation keeps
-        // the storage-id reading.
-        if *object_id == source_id
-            && incarnation
-                .is_some_and(|tapped| tapped != source_context.identity.reference.incarnation)
-        {
-            return false;
-        }
-        // If valid_card is set, check the tapped object matches (e.g. "opponent's creature")
-        if trigger.valid_card.is_some() {
-            if !valid_card_matches(trigger, state, *object_id, source_context) {
-                return false;
-            }
-            // CR 701.26: "you tap an untapped creature an opponent controls" requires
-            // an external cause. Only apply caused_by gating when the trigger explicitly
-            // filters for opponent-controlled objects.
-            let requires_opponent = matches!(
-                &trigger.valid_card,
-                Some(TargetFilter::Typed(TypedFilter {
-                    controller: Some(ControllerRef::Opponent),
-                    ..
-                }))
-            );
-            if requires_opponent {
-                match caused_by {
-                    Some(cause_id) => {
-                        // The cause must be controlled by the trigger's controller
-                        let trigger_controller = source_context.source_read(state).controller();
-                        let cause_controller = state.objects.get(cause_id).map(|o| o.controller);
-                        if Some(trigger_controller) != cause_controller {
-                            return false;
-                        }
-                    }
-                    None => {
-                        // Self-initiated tap — doesn't qualify as "you tap opponent's creature"
-                        return false;
-                    }
-                }
-            }
-            true
-        } else {
-            *object_id == source_id
-        }
+        return false;
+    }
+    let tapped_matches = if trigger.valid_card.is_some() {
+        valid_card_matches(trigger, state, *object_id, source_context)
     } else {
-        false
+        *object_id == source_id
+    };
+    if !tapped_matches {
+        return false;
+    }
+    match trigger.valid_target {
+        // CR 603.2e: "becomes tapped" names no player, so anyone may have tapped it.
+        // `Player` comes from an effect that targets a player, not from the event.
+        None | Some(TargetFilter::Player) => true,
+        // CR 701.26a + CR 109.5: "whenever you tap ..." reads the recorded player.
+        // An event that recorded none matches no actor filter.
+        Some(_) => player
+            .is_some_and(|player| valid_player_matches(trigger, state, player, source_context)),
     }
 }
 
@@ -4378,29 +4378,9 @@ pub(super) fn match_becomes_target(
     // constrains the targeting source to matching stack spell characteristics.
     if let Some(source_filter) = &trigger.valid_source {
         // CR 601.2c + CR 113.8: the event records what targeted, as it was
-        // announced. A spell targeter is the spell entry carrying that
-        // announcement; an ability targeter is never a spell, even when its
-        // source is a spell on the stack (Elder Deep-Fiend's cast trigger). A
-        // legacy event without a targeter falls back to the id lookup.
+        // announced.
         let is_targeter = |entry: &&crate::types::game_state::StackEntry| {
-            let id_matches =
-                entry.id == *targeting_spell_id || entry.source_id == *targeting_spell_id;
-            let is_spell = matches!(
-                entry.kind,
-                crate::types::game_state::StackEntryKind::Spell { .. }
-            );
-            match targeter {
-                None => id_matches,
-                Some(crate::types::events::Targeter::Ability(_)) => id_matches && !is_spell,
-                Some(crate::types::events::Targeter::Spell(announcement)) => {
-                    is_spell
-                        && entry.id == *targeting_spell_id
-                        && state
-                            .objects
-                            .get(&entry.id)
-                            .is_some_and(|obj| obj.spell_announcement == Some(*announcement))
-                }
-            }
+            super::targeting::is_targeting_entry(state, entry, *targeting_spell_id, *targeter)
         };
         // First, try to find the entry on the stack (normal case)
         let targeting_entry = state.stack.iter().find(is_targeter);
@@ -4491,7 +4471,7 @@ pub(super) fn match_commit_crime(
     }
 }
 
-/// CR 719.2: Match CaseSolved events for the trigger's source object.
+/// CR 720.3b: Match CaseSolved events for the trigger's source object.
 pub(super) fn match_case_solved(
     event: &GameEvent,
     _trigger: &TriggerDefinition,
@@ -4502,7 +4482,7 @@ pub(super) fn match_case_solved(
     matches!(event, GameEvent::CaseSolved { object_id } if *object_id == source_id)
 }
 
-/// CR 716.2a: "When this Class becomes level N" triggers.
+/// CR 717.2a: "When this Class becomes level N" triggers.
 pub(super) fn match_class_level_gained(
     event: &GameEvent,
     _trigger: &TriggerDefinition,
@@ -5210,7 +5190,7 @@ fn observed_subject_matches_filter(
         }
     }
 }
-/// CR 712.14: Transformed trigger — fires when an object transforms.
+/// CR 712.11: Transformed trigger — fires when an object transforms.
 /// Uses `GameEvent::Transformed { object_id }` which carries the actual transforming object.
 /// If `valid_source` is set (e.g., `SelfRef` for "~ transforms"), only fires when the
 /// transforming object matches.
@@ -5727,10 +5707,10 @@ pub(super) fn match_manifest_dread(
     true
 }
 
-/// CR 731.1a + CR 603.2: "day becomes night" and "night becomes day" refer to the game losing
+/// CR 732.1a + CR 603.2: "day becomes night" and "night becomes day" refer to the game losing
 /// one designation and gaining the other, which is exactly the event
 /// `day_night::set_designation` emits with a `previous` designation. A first designation gained
-/// from neither (CR 731.1 + CR 702.145d/g) loses nothing and does not match.
+/// from neither (CR 732.1 + CR 702.145d/g) loses nothing and does not match.
 pub(super) fn match_day_time_changes(
     event: &GameEvent,
     _trigger: &TriggerDefinition,
@@ -6565,7 +6545,7 @@ pub(super) fn matching_you_attack_events_by_attacked_player(
         .collect()
 }
 
-/// CR 725.1: Matches when a player becomes the monarch.
+/// CR 726.1: Matches when a player becomes the monarch.
 /// Fires for "when you become the monarch" / "whenever a player becomes the monarch".
 pub(super) fn match_become_monarch(
     event: &GameEvent,
@@ -6724,9 +6704,9 @@ pub(super) fn match_specializes(
     }
 }
 
-/// CR 702.140c-d + CR 730.2: "Whenever this creature mutates" (and the rarer
+/// CR 702.140c-d + CR 731.2: "Whenever this creature mutates" (and the rarer
 /// "whenever a creature you own mutates"). Fires on a `Mutated` event. The merged
-/// permanent keeps the target creature's `ObjectId` (CR 730.2c), so the
+/// permanent keeps the target creature's `ObjectId` (CR 731.2c), so the
 /// self-referential case matches when `merged_id == source_id`. A `valid_card`
 /// filter (when present) restricts which mutating permanent triggers the ability.
 ///
@@ -6741,7 +6721,7 @@ pub(super) fn match_mutates(
 ) -> bool {
     let source_id = source_event_subject_id(source_context);
     if let GameEvent::Mutated { merged_id, .. } = event {
-        // CR 730.2c: the merged permanent IS the source for "this creature
+        // CR 731.2c: the merged permanent IS the source for "this creature
         // mutates"; the `valid_card` filter generalizes to "a creature mutates".
         *merged_id == source_id || valid_card_matches(trigger, state, *merged_id, source_context)
     } else {
@@ -7008,7 +6988,7 @@ pub(super) fn match_becomes_plotted(
     }
 }
 
-/// CR 726.2: Match "takes the initiative" events.
+/// CR 727.2: Match "takes the initiative" events.
 pub(super) fn match_takes_initiative(
     event: &GameEvent,
     trigger: &TriggerDefinition,
@@ -7803,6 +7783,7 @@ mod tests {
         let trigger = TriggerDefinition::new(TriggerMode::DamagePreventedOnce)
             .valid_target(TargetFilter::Controller);
         let event = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
@@ -7853,6 +7834,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
@@ -7871,6 +7853,7 @@ mod tests {
             assert!(
                 !match_damage_prevented(
                     &GameEvent::DamagePrevented {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         target: TargetRef::Player(other),
                         amount: 3,
@@ -7891,6 +7874,7 @@ mod tests {
             assert!(
                 !match_damage_prevented(
                     &GameEvent::DamagePrevented {
+                        damage_batch_id: Default::default(),
                         source_id: source,
                         target: TargetRef::Object(object),
                         amount: 3,
@@ -7912,6 +7896,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Object(source),
                     amount: 3,
@@ -7927,6 +7912,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 3,
@@ -7942,6 +7928,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Object(bystander),
                     amount: 3,
@@ -7972,11 +7959,12 @@ mod tests {
             Zone::Battlefield,
         );
         let event = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
             // Filled in, and still nothing a qualifier may read.
-            hits: crate::types::events::PreventedHit::alone(source, 3),
+            hits: crate::types::events::PreventedHit::alone(source, 3, 0, true),
             is_combat: crate::types::display_only::DisplayOnly::new(Some(true)),
         };
         let ctx = test_trigger_source_context(&state, source);
@@ -8036,6 +8024,7 @@ mod tests {
         assert!(
             !match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 0,
@@ -8054,6 +8043,7 @@ mod tests {
         assert!(
             match_damage_prevented(
                 &GameEvent::DamagePrevented {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(0)),
                     amount: 1,
@@ -8086,6 +8076,7 @@ mod tests {
 
         assert!(!match_damage_prevented(
             &GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 4,
@@ -8274,10 +8265,10 @@ mod tests {
     /// Issue #5249 — The Spear of Bashenga: "Whenever equipped creature attacks
     /// the monarch, ...". `AttackTargetFilter::Monarch` is a Player-type attack
     /// whose defending player must currently hold the monarch designation
-    /// (CR 725.1). The identity check is stateful (`state.monarch`), so it lives
+    /// (CR 726.1). The identity check is stateful (`state.monarch`), so it lives
     /// in `attack_target_matches`, not the pure type matcher. Attacking the
     /// monarch matches; attacking a non-monarch player does not; and with no
-    /// monarch in the game (CR 725.1) it never matches — the revert canary.
+    /// monarch in the game (CR 726.1) it never matches — the revert canary.
     #[test]
     fn attack_target_matches_monarch_requires_monarch_defender() {
         let mut state = setup();
@@ -8310,7 +8301,7 @@ mod tests {
             "attacking a non-monarch player must NOT match"
         );
 
-        // No monarch in the game (CR 725.1) → never matches, even for the
+        // No monarch in the game (CR 726.1) → never matches, even for the
         // fallback defending player.
         state.monarch = None;
         assert!(
@@ -12385,6 +12376,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::DamageDone);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: crate::types::ability::TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -12455,6 +12447,7 @@ mod tests {
         );
         let context = test_trigger_source_context(&state, source);
         let player_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12464,6 +12457,7 @@ mod tests {
             target_incarnation: None,
         };
         let blocker_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(blocker),
             amount: 1,
@@ -12473,6 +12467,7 @@ mod tests {
             target_incarnation: None,
         };
         let nonblocking_creature_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(nonblocking_creature),
             amount: 1,
@@ -12582,6 +12577,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::Any;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: pirate,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12649,6 +12645,7 @@ mod tests {
             .push(CoreType::Creature);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12707,6 +12704,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::Any;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -12969,6 +12967,7 @@ mod tests {
         };
 
         let per_source_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: attacker_a,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13219,6 +13218,7 @@ mod tests {
 
         // Damage to a creature recipient fires.
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(damaged_creature),
             amount: 2,
@@ -13237,6 +13237,7 @@ mod tests {
         // Damage to a player must NOT fire (Step 0a: type-bearing filter rejects
         // a player recipient).
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13254,6 +13255,7 @@ mod tests {
 
         // Damage to a non-creature object must NOT fire (Object arm type gate).
         let to_noncreature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(noncreature),
             amount: 2,
@@ -13304,6 +13306,7 @@ mod tests {
         )));
 
         let to_pw = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(planeswalker),
             amount: 2,
@@ -13320,6 +13323,7 @@ mod tests {
         ));
 
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13395,6 +13399,7 @@ mod tests {
 
         // Damage to a battle object fires (TargetRef::Object arm, Or's Battle leg).
         let to_battle = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(battle),
             amount: 2,
@@ -13415,6 +13420,7 @@ mod tests {
 
         // Damage to a non-battle object must NOT fire (creature matches neither leg).
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(creature),
             amount: 2,
@@ -13435,6 +13441,7 @@ mod tests {
 
         // Damage to a player still fires via the Or's Player leg.
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -13491,6 +13498,7 @@ mod tests {
         ));
 
         let to_opp = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 1,
@@ -13507,6 +13515,7 @@ mod tests {
         ));
 
         let to_opp_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(opp_creature),
             amount: 1,
@@ -13566,6 +13575,7 @@ mod tests {
 
         // Combat damage to a player fires (Player leg of the disjunction).
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -13583,6 +13593,7 @@ mod tests {
 
         // Combat damage to a creature (not a planeswalker) does not fire.
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(creature),
             amount: 3,
@@ -17540,6 +17551,7 @@ mod tests {
 
         for is_combat in [true, false] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount: 3,
@@ -17564,6 +17576,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::CombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17587,6 +17600,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17610,6 +17624,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17641,6 +17656,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17673,6 +17689,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17708,6 +17725,7 @@ mod tests {
 
         // Damage to controller (self) — should NOT match
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -17725,6 +17743,7 @@ mod tests {
 
         // Damage to opponent — should match
         let event_opp = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -17774,6 +17793,7 @@ mod tests {
 
         // Combat damage to the opponent's creature — must NOT match.
         let to_object = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(opp_creature),
             amount: 4,
@@ -17794,6 +17814,7 @@ mod tests {
 
         // Combat damage to the opponent *player* — must still match.
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 4,
@@ -17832,6 +17853,7 @@ mod tests {
         });
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 4,
@@ -17860,6 +17882,7 @@ mod tests {
 
         for amount in [5, 7, 100] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -17888,6 +17911,7 @@ mod tests {
 
         for amount in [0, 1, 99] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -17931,6 +17955,7 @@ mod tests {
 
         for (amount, expect) in [(2u32, false), (3, true), (10, true)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(source_id),
                 amount,
@@ -17986,6 +18011,7 @@ mod tests {
         // failing and the negative would be vacuous.
         for (amount, expect) in [(2u32, false), (3, true)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(99),
                 target: TargetRef::Object(source_id),
                 amount,
@@ -18034,6 +18060,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::DamageReceived);
 
         let unrelated_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(other_creature),
             amount: 3,
@@ -18053,6 +18080,7 @@ mod tests {
         );
 
         let self_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(obliterator),
             amount: 3,
@@ -18107,6 +18135,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::Typed(TypedFilter::creature()));
 
         let creature_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(victim),
             amount: 2,
@@ -18126,6 +18155,7 @@ mod tests {
         );
 
         let pits_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(death_pits),
             amount: 1,
@@ -18175,6 +18205,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
         let unrelated = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: damage_source,
             target: TargetRef::Object(other),
             amount: 3,
@@ -18224,6 +18255,7 @@ mod tests {
 
         // Opponent's source (P1) deals damage to you (P0) — fires.
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18251,6 +18283,7 @@ mod tests {
             Zone::Battlefield,
         );
         let event2 = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: own_source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18271,6 +18304,7 @@ mod tests {
 
         // Opponent source deals damage to opponent (P1) — must NOT fire (wrong player).
         let event3 = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -18362,6 +18396,7 @@ mod tests {
 
         let fires = |source_id: ObjectId| {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 3,
@@ -18400,7 +18435,7 @@ mod tests {
     /// record shape the damage pipeline writes, then moves the source to
     /// `departs_to` (CR 400.7: a new object) and gives the new object
     /// `later_types` / `later_colors`, as an Adventure restored to its
-    /// creature card would be (CR 715.4). Returns the source and the
+    /// creature card would be (CR 716.4). Returns the source and the
     /// incarnation it dealt the damage as.
     fn damage_then_depart(
         state: &mut GameState,
@@ -18501,6 +18536,7 @@ mod tests {
             (CoreType::Instant, ManaColor::Red),
         );
         let spell_damage = |source: ObjectId, incarnation: u64| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -18621,6 +18657,7 @@ mod tests {
         trigger.valid_card = Some(TargetFilter::SelfRef);
 
         let controller_damaged = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18640,6 +18677,7 @@ mod tests {
         );
 
         let self_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(vrondiss),
             amount: 1,
@@ -18675,6 +18713,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Controller);
 
         let object_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(stuffy_doll),
             amount: 3,
@@ -18694,6 +18733,7 @@ mod tests {
         );
 
         let player_damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -18746,6 +18786,7 @@ mod tests {
         ));
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: opp_source,
             target: TargetRef::Object(target),
             amount: 3,
@@ -18762,6 +18803,7 @@ mod tests {
         ));
 
         let own_event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: own_source,
             target: TargetRef::Object(target),
             amount: 3,
@@ -18790,6 +18832,7 @@ mod tests {
 
         for (amount, expect) in [(2, false), (3, true), (4, false)] {
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(0)),
                 amount,
@@ -18848,135 +18891,90 @@ mod tests {
 
     // ── Work Item 5: Tap Opponent's Creature ─────────────────────
 
-    #[test]
-    fn tap_opponent_creature_via_effect_fires() {
+    /// P0's trigger source and P1's creature.
+    fn tap_board() -> (GameState, ObjectId, ObjectId) {
         let mut state = setup();
-        // Trigger source on P0's battlefield
-        let trigger_src = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Hylda".to_string(),
-            Zone::Battlefield,
-        );
-        // Opponent's creature
-        let opp_creature = create_object(
-            &mut state,
-            CardId(2),
-            PlayerId(1),
-            "Bear".to_string(),
-            Zone::Battlefield,
-        );
-        // Your source (the thing that tapped the creature)
-        let your_source = create_object(
-            &mut state,
-            CardId(3),
-            PlayerId(0),
-            "Frost Breath".to_string(),
-            Zone::Battlefield,
-        );
-        // Add creature type to opponent's object
-        if let Some(obj) = state.objects.get_mut(&opp_creature) {
-            obj.card_types.core_types.push(CoreType::Creature);
-        }
-
-        let mut trigger = make_trigger(TriggerMode::Taps);
-        trigger.valid_card = Some(TargetFilter::Typed(
-            TypedFilter::creature().controller(ControllerRef::Opponent),
-        ));
-
-        // Tapped by your effect — should fire
-        let event = GameEvent::PermanentTapped {
-            object_id: opp_creature,
-            caused_by: Some(your_source),
-            incarnation: None,
-        };
-        assert!(match_taps(
-            &event,
-            &trigger,
-            &test_trigger_source_context(&state, trigger_src),
-            &state
-        ));
+        let [trigger_src, creature] = [(1, PlayerId(0)), (2, PlayerId(1))].map(|(card, player)| {
+            let id = create_object(
+                &mut state,
+                CardId(card),
+                player,
+                format!("Bear {card}"),
+                Zone::Battlefield,
+            );
+            let types = &mut state.objects.get_mut(&id).unwrap().card_types;
+            types.core_types.push(CoreType::Creature);
+            id
+        });
+        (state, trigger_src, creature)
     }
 
-    #[test]
-    fn tap_opponent_creature_self_initiated_does_not_fire() {
-        let mut state = setup();
-        let trigger_src = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Hylda".to_string(),
-            Zone::Battlefield,
-        );
-        let opp_creature = create_object(
-            &mut state,
-            CardId(2),
-            PlayerId(1),
-            "Bear".to_string(),
-            Zone::Battlefield,
-        );
-        if let Some(obj) = state.objects.get_mut(&opp_creature) {
-            obj.card_types.core_types.push(CoreType::Creature);
-        }
-
-        let mut trigger = make_trigger(TriggerMode::Taps);
-        trigger.valid_card = Some(TargetFilter::Typed(
-            TypedFilter::creature().controller(ControllerRef::Opponent),
-        ));
-
-        // Self-initiated tap (e.g. mana ability) — should NOT fire
-        let event = GameEvent::PermanentTapped {
-            object_id: opp_creature,
-            caused_by: None,
+    fn tap_by(object_id: ObjectId, player: Option<PlayerId>, cause: Option<ObjectId>) -> GameEvent {
+        GameEvent::PermanentTapped {
+            object_id,
+            player,
+            caused_by: cause,
             incarnation: None,
-        };
-        assert!(!match_taps(
-            &event,
-            &trigger,
-            &test_trigger_source_context(&state, trigger_src),
-            &state
-        ));
+            origin: None,
+        }
     }
 
+    /// "Whenever you tap an untapped creature an opponent controls" reads the
+    /// recorded player. Each event's cause points at the other player's permanent.
     #[test]
-    fn tap_own_creature_does_not_fire_opponent_trigger() {
-        let mut state = setup();
-        let trigger_src = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Hylda".to_string(),
-            Zone::Battlefield,
-        );
-        let own_creature = create_object(
-            &mut state,
-            CardId(2),
-            PlayerId(0),
-            "My Bear".to_string(),
-            Zone::Battlefield,
-        );
-        if let Some(obj) = state.objects.get_mut(&own_creature) {
-            obj.card_types.core_types.push(CoreType::Creature);
-        }
-
+    fn you_tap_trigger_reads_the_tapping_player() {
+        let (state, trigger_src, creature) = tap_board();
         let mut trigger = make_trigger(TriggerMode::Taps);
         trigger.valid_card = Some(TargetFilter::Typed(
             TypedFilter::creature().controller(ControllerRef::Opponent),
         ));
+        trigger.valid_target = Some(TargetFilter::Controller);
+        let context = test_trigger_source_context(&state, trigger_src);
 
-        // Tapping your own creature — doesn't match opponent filter
-        let event = GameEvent::PermanentTapped {
-            object_id: own_creature,
-            caused_by: Some(trigger_src),
-            incarnation: None,
-        };
-        assert!(!match_taps(
-            &event,
-            &trigger,
-            &test_trigger_source_context(&state, trigger_src),
-            &state
+        for (player, cause, expected) in [
+            (Some(PlayerId(0)), creature, true),
+            (Some(PlayerId(1)), trigger_src, false),
+            (None, trigger_src, false),
+        ] {
+            let event = tap_by(creature, player, Some(cause));
+            assert_eq!(
+                match_taps(&event, &trigger, &context, &state),
+                expected,
+                "{player:?}"
+            );
+        }
+        // Your own creature is not an opponent's.
+        let event = tap_by(trigger_src, Some(PlayerId(0)), None);
+        assert!(!match_taps(&event, &trigger, &context, &state));
+    }
+
+    /// "Whenever a creature an opponent controls becomes tapped" names no player.
+    #[test]
+    fn becomes_tapped_trigger_ignores_the_tapping_player() {
+        let (state, trigger_src, creature) = tap_board();
+        let mut trigger = make_trigger(TriggerMode::Taps);
+        trigger.valid_card = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::Opponent),
         ));
+        let context = test_trigger_source_context(&state, trigger_src);
+        for player in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let event = tap_by(creature, player, None);
+            assert!(match_taps(&event, &trigger, &context, &state), "{player:?}");
+        }
+    }
+
+    /// Grimoire Thief: "Whenever this creature becomes tapped, exile the top three
+    /// cards of target opponent's library face down." `Player` describes the effect's
+    /// target, so an event with no recorded player still matches.
+    #[test]
+    fn becomes_tapped_trigger_with_a_player_target_ignores_the_tapping_player() {
+        let (state, trigger_src, _) = tap_board();
+        let mut trigger = make_trigger(TriggerMode::Taps);
+        trigger.valid_card = Some(TargetFilter::SelfRef);
+        trigger.valid_target = Some(TargetFilter::Player);
+        let context = test_trigger_source_context(&state, trigger_src);
+        let event = tap_by(trigger_src, None, None);
+        assert!(match_taps(&event, &trigger, &context, &state));
     }
 
     #[test]
@@ -19009,8 +19007,10 @@ mod tests {
         // Opponent taps their own creature (self-initiated) — should still fire
         let event = GameEvent::PermanentTapped {
             object_id: any_creature,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event,
@@ -19029,8 +19029,10 @@ mod tests {
         );
         let event2 = GameEvent::PermanentTapped {
             object_id: any_creature,
+            player: None,
             caused_by: Some(opp_source),
             incarnation: None,
+            origin: None,
         };
         assert!(match_taps(
             &event2,
@@ -19358,6 +19360,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19380,6 +19383,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(2),
             target: TargetRef::Object(ObjectId(3)),
             amount: 5,
@@ -19402,6 +19406,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamage);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Object(ObjectId(2)),
             amount: 2,
@@ -19424,6 +19429,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamageAll);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19446,6 +19452,7 @@ mod tests {
         let trigger = make_trigger(TriggerMode::ExcessDamageAll);
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 2,
@@ -19469,6 +19476,7 @@ mod tests {
         trigger.damage_kind = DamageKindFilter::NoncombatOnly;
 
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(ObjectId(2)),
             amount: 5,
@@ -19522,6 +19530,7 @@ mod tests {
         ));
 
         let matching = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(opponent_creature),
             amount: 5,
@@ -19531,6 +19540,7 @@ mod tests {
             target_incarnation: None,
         };
         let non_matching = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(99),
             target: TargetRef::Object(own_creature),
             amount: 5,
@@ -19597,6 +19607,7 @@ mod tests {
         trigger.valid_target = Some(TargetFilter::Typed(TypedFilter::creature()));
 
         let to_creature = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(creature),
             amount: 2,
@@ -19606,6 +19617,7 @@ mod tests {
             target_incarnation: None,
         };
         let to_planeswalker = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Object(planeswalker),
             amount: 2,
@@ -19615,6 +19627,7 @@ mod tests {
             target_incarnation: None,
         };
         let to_player = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,

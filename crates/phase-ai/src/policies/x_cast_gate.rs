@@ -48,8 +48,9 @@ use engine::game::keywords::{effective_keyword_instances, object_has_effective_k
 use engine::game::max_x_value;
 use engine::game::object_reads::Reader;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, Effect, QuantityExpr,
-    QuantityRef, ReplacementDefinition, ReplacementMode, TargetChoiceTiming, TargetFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, Effect,
+    QuantityExpr, QuantityRef, ReplacementDefinition, ReplacementMode, TargetChoiceTiming,
+    TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -70,6 +71,7 @@ use crate::tactical_gate::{cast_may_fire_trigger, target_filter_is_proven_disjoi
 use super::context::PolicyContext;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::self_cost::{residual_effects_at_x_zero, ResidualVerdict};
+use super::self_protection_classify::is_self_protection_effect;
 use super::x_reference;
 
 pub struct XCastGatePolicy;
@@ -215,6 +217,9 @@ fn no_op_at_x_zero(
     for (definition, walk) in walks {
         for effect in walk.effects() {
             if x_reference::effect_matches_in_walk(walk, effect, x_reference::effect_references_x) {
+                if grant_at_x_zero(effect) == ZeroProof::Meaningful {
+                    return None;
+                }
                 let amount =
                     x_reference::effect_quantity(effect).filter(|amount| amount.contains_x());
                 let proven_zero =
@@ -414,7 +419,7 @@ fn prove_spell_root_at_x_zero(
                 // X can live outside the scalar payload: for example, a fixed
                 // counter count can still use an X-filtered target. The modal
                 // gate must fail open unless the scalar X behavior is proven.
-                _ => Some((XDependency::XDependent, ZeroProof::Unknown)),
+                _ => Some((XDependency::XDependent, grant_at_x_zero(effect))),
             }
         } else {
             None
@@ -446,6 +451,60 @@ fn prove_spell_root_at_x_zero(
         ResidualVerdict::TrivialAtXZero => (dependency, proof),
         ResidualVerdict::MeaningfulAtXZero => (dependency, ZeroProof::Meaningful),
         ResidualVerdict::Unknown => (dependency, ZeroProof::Unknown),
+    }
+}
+
+/// What a continuous grant sized by X is worth at X=0. Setting the AI's own creatures to
+/// X/X is worth nothing (Biomass Mutation, Chimeric Staff), and neither is +X/+X with a
+/// combat keyword. Base power and toughness of X plus 1 (Fractalize) or hexproof (Tyvar's
+/// Stand) still count.
+fn grant_at_x_zero(effect: &Effect) -> ZeroProof {
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = effect
+    else {
+        return ZeroProof::Unknown;
+    };
+    let mut meaningful = is_self_protection_effect(effect);
+    let mut known = true;
+    for granted in static_abilities {
+        let recipients = match &granted.affected {
+            Some(TargetFilter::ParentTarget) => target.as_ref(),
+            affected => affected.as_ref(),
+        };
+        if granted.mode != StaticMode::Continuous
+            || recipients.is_none_or(x_reference::target_filter_references_x)
+        {
+            return ZeroProof::Unknown;
+        }
+        let on_own_creatures = match recipients {
+            Some(TargetFilter::SelfRef) => true,
+            Some(TargetFilter::Typed(filter)) => filter.controller == Some(ControllerRef::You),
+            _ => false,
+        };
+        for modification in &granted.modifications {
+            match modification {
+                ContinuousModification::AddKeyword { .. } => {}
+                ContinuousModification::AddDynamicPower { value }
+                | ContinuousModification::AddDynamicToughness { value }
+                    if x_reference::quantity_is_proven_zero_at_x_zero(value) => {}
+                ContinuousModification::SetPowerDynamic { value }
+                | ContinuousModification::SetToughnessDynamic { value } => {
+                    meaningful |= !(on_own_creatures
+                        && x_reference::quantity_is_proven_zero_at_x_zero(value));
+                }
+                _ => known = false,
+            }
+        }
+    }
+    if meaningful {
+        ZeroProof::Meaningful
+    } else if known {
+        ZeroProof::ProvenZero
+    } else {
+        ZeroProof::Unknown
     }
 }
 
@@ -755,7 +814,7 @@ fn gate_verdict(ctx: &PolicyContext<'_>, stack: &mut StackForecast<'_>) -> Optio
             };
             (verdict, reason, *object_id, x_manacost)
         }
-        // CR 722.3c: the copy waiting in exile is the spell that is cast. Casting
+        // CR 723.3c: the copy waiting in exile is the spell that is cast. Casting
         // it costs no card, so nothing is lost by a later cast.
         GameAction::CastPreparedCopy { source } => {
             let copy = state
@@ -1096,7 +1155,9 @@ mod tests {
             qty: QuantityRef::CostXPaid,
         };
         let static_def = StaticDefinition::continuous()
-            .affected(TargetFilter::Typed(TypedFilter::creature()))
+            .affected(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            ))
             .modifications(vec![
                 ContinuousModification::SetPowerDynamic {
                     value: cost_x_paid(),

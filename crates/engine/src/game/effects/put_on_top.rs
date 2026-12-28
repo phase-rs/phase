@@ -267,7 +267,7 @@ pub fn resolve(
         let effective_filter =
             crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
-        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4);
+        // CR 731.3c: the members, then the components this reader finds (D2, D7, D4);
         // the library retain below keeps the reader's own zone scope.
         let scans_object_map = !matches!(
             effective_filter,
@@ -454,6 +454,7 @@ pub fn resolve(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
+                entry_withheld: None,
             });
             return Ok(());
         }
@@ -544,6 +545,7 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         });
         return Ok(());
     }

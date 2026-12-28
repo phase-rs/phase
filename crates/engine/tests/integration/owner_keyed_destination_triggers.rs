@@ -3585,7 +3585,7 @@ fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
     let mammoth = scenario.add_real_card(P0, "Kazandu Mammoth", Zone::Hand, db);
     let rain = scenario.add_real_card(P0, "Stone Rain", Zone::Hand, db);
     let mut runner = scenario.build();
-    // CR 712.12 + CR 712.8f: play the land face.
+    // CR 712.9 + CR 712.6e: play the land face.
     let card_id = runner.state().objects[&mammoth].card_id;
     runner
         .act(GameAction::PlayLand {
@@ -3600,7 +3600,7 @@ fn crawling_infestation_sees_the_front_face_of_a_destroyed_mdfc_land() {
     );
     add_mana(&mut runner, P0, ManaType::Red, 3);
     cast_until_resolved(&mut runner, rain, &[mammoth]);
-    // CR 712.8a: the graveyard sees only the front face.
+    // CR 712.6a: the graveyard sees only the front face.
     assert!(runner.state().graveyard_of(P0).contains(&mammoth));
     assert_eq!(
         runner.state().objects[&mammoth].card_types.core_types,
@@ -4070,7 +4070,7 @@ fn graveyard_arrival_uses_only_the_pinned_residence_and_requires_a_card() {
         }));
         check(&state, expected);
         if !copy {
-            // CR 730.2d: the merged permanent's top component can mask this card.
+            // CR 731.2d: the merged permanent's top component can mask this card.
             for top_token in [false, true] {
                 let mut merged = state.clone();
                 let object = merged.objects.get_mut(&id).unwrap();
@@ -4410,6 +4410,7 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
     object.push_printed_trigger(elsewhere);
     let mut parent = scout.clone();
     *parent.execute.as_mut().unwrap().effect = Effect::CreateEmblem {
+        kind: Default::default(),
         statics: vec![],
         triggers: vec![scout.clone(), first],
     };

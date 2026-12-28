@@ -23,7 +23,7 @@ pub(super) fn handle_declare_attackers(
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 805.10b + CR 723.5: the share is keyed to the decision owner the
+    // CR 805.10b + CR 724.5: the share is keyed to the decision owner the
     // boundary already authorized — the submitter's own seat, or the
     // controlled seat under turn-decision control. It is never re-derived
     // from the connection here: re-deriving returned WrongPlayer whenever
@@ -136,6 +136,10 @@ fn commit_validated_staged_attack_declaration(
     state.staged_attack_declarations.clear();
     state.cached_attack_target_support = None;
 
+    // CR 506.7: answered from the declaration itself, before a cost or a tap can
+    // change it.
+    let required_attackers = super::combat::required_attackers(state, attacks);
+
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
     // Propaganda, Sphere of Safety, …) and lock the aggregate total. If any tax
     // applies, pause WITHOUT tapping/committing — snapshot the (already-validated)
@@ -154,13 +158,14 @@ fn commit_validated_staged_attack_declaration(
             pending: CombatTaxPending::Attack {
                 attacks: snap_attacks,
                 bands: snap_bands,
+                required_attackers,
             },
         });
     }
 
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
-    super::combat::commit_attack_declaration(state, attacks, bands, events);
+    super::combat::commit_attack_declaration(state, attacks, bands, &required_attackers, events);
     continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
 }
 
@@ -427,6 +432,9 @@ pub(super) fn apply_attack_enlist(
         return Ok(());
     };
     let snapshot = CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics());
+    // CR 702.154a + CR 109.5: "you may tap up to one untapped creature you control":
+    // the attacking creature's controller pays.
+    let payer = attack_cost_decider(state, attacker);
 
     // CR 508.1g + CR 702.154b + CR 701.26a: the enlisted creature is tapped to
     // pay an optional attack cost, so route it through the single tap-cost
@@ -435,7 +443,7 @@ pub(super) fn apply_attack_enlist(
     // which already excludes such creatures at the offer layer. Unlike the
     // attacker-declaration tap (CR 508.1f), this tap IS a cost and is not exempt.
     let tap_event_start = events.len();
-    crate::game::restrictions::tap_permanent_for_cost(state, tapped, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, payer, tapped, events)?;
 
     let enlisted = GameEvent::CreatureEnlisted {
         attacker,
@@ -592,7 +600,7 @@ pub(super) fn handle_declare_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: why a staged block split is voided.
+/// CR 509.1c + CR 734.1 + CR 805.10d: why a staged block split is voided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BlockSplitVoidCause {
     /// A defender declined a block tax no tax-free declaration can advance.
@@ -640,7 +648,7 @@ fn restore_block_declaration_backup(
     }
 }
 
-/// CR 509.1c + CR 733.1 + CR 805.10d: void a staged block split. The
+/// CR 509.1c + CR 734.1 + CR 805.10d: void a staged block split. The
 /// descriptor (every provisional declaration and payment) is dropped, so
 /// nothing staged is retained for the abandoned split; the survivors then
 /// re-declare from the authoritative base via the ordinary drive.
@@ -824,7 +832,11 @@ pub(super) fn handle_pay_combat_tax(
         // is never required to pay). No tap, no partial commit, no
         // `declined_taxed_attackers` filter — rebuild a fresh `DeclareAttackers`
         // prompt so the active player re-declares.
-        CombatTaxPending::Attack { attacks, bands: _ } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands: _,
+            required_attackers: _,
+        } => {
             let dropped: Vec<ObjectId> = attacks.iter().map(|(r, _)| r.object_id).collect();
             events.push(GameEvent::CombatTaxDeclined { player, dropped });
             let _ = context;
@@ -905,7 +917,7 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 509.1d + CR 733.1 + CR 805.10d: a taxed block accept on a shared
+    // CR 509.1d + CR 734.1 + CR 805.10d: a taxed block accept on a shared
     // team turn stages the whole split through the payment-transaction
     // authority instead of committing seat by seat, so a later decline that
     // strands the split reopens with every provisional payment canceled —
@@ -985,13 +997,21 @@ fn accept_combat_tax(
         total_mana_value: total_cost.mana_value(),
     });
     match pending {
-        CombatTaxPending::Attack { attacks, bands } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands,
+            required_attackers,
+        } => {
             // CR 508.1k + CR 400.7: commit the already-validated snapshot,
             // keeping only current-incarnation, still-team-controlled refs.
             // Requirements/restrictions/taxes are NOT re-evaluated.
             let declaration_start = events.len();
             let committed = super::combat::commit_attack_declaration_from_snapshot(
-                state, &attacks, &bands, events,
+                state,
+                &attacks,
+                &bands,
+                &required_attackers,
+                events,
             );
             continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }
@@ -1029,7 +1049,7 @@ fn accept_combat_tax(
             // with the declaration (CR 509.1f forbids partial payments). In a
             // shared-turn combined declaration a teammate's payment stays
             // provisional until the combined declaration completes; voiding
-            // the split cancels it (CR 733.1). An empty survivor list lands
+            // the split cancels it (CR 734.1). An empty survivor list lands
             // as an empty declaration — never back through validation, where
             // a live floor (e.g. menace gained mid-payment) would see the
             // frozen pair and strand the paid tax.
