@@ -712,7 +712,9 @@ describe("commit-owned cast and arrival", () => {
     const { container } = render(<div />);
     const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
     const RISE = X + 1;
-    const rise = gameObjectFactory.withId(RISE).named(printedRise.name).sorcery()
+    const caster = 1;
+    const finalPasser = 0;
+    const rise = gameObjectFactory.withId(RISE).named(printedRise.name).sorcery().ownedBy(caster)
       .withCost(printedRise.mana_cost.shards, printedRise.mana_cost.generic)
       .colored(...printedRise.color_identity)
       .params({
@@ -723,7 +725,7 @@ describe("commit-owned cast and arrival", () => {
         printed_ref: { oracle_id: printedRise.scryfall_oracle_id, face_name: printedRise.name },
         display_visible_to_viewer: true,
       });
-    const base = buildGameState();
+    const base = buildGameState({ active_player: caster, next_object_id: RISE + 1 });
     const pre: GameState = {
       ...base,
       objects: buildObjectMap(
@@ -731,25 +733,27 @@ describe("commit-owned cast and arrival", () => {
         rise.params({ zone: "Stack", incarnation: 1 }).build(),
       ),
       stack: [buildStackEntry({
-        id: RISE, source_id: RISE, controller: 0,
+        id: RISE, source_id: RISE, controller: caster,
         kind: { type: "Spell", data: { card_id: RISE, ability: { targets: [] }, actual_mana_spent: 9 } },
       })],
       battlefield: [],
-      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
-      priority_player: 0,
-      players: base.players.map((player) => player.id === 0 ? { ...player, graveyard: [X] } : player),
+      // The active player cast Rise and already passed; the opponent's pass resolves it.
+      priority_pass_count: 1,
+      waiting_for: buildPriorityWaitingFor({ data: { player: finalPasser } }),
+      priority_player: finalPasser,
+      players: base.players.map((player) => player.id === finalPasser ? { ...player, graveyard: [X] } : player),
     };
     const post: GameState = {
       ...base,
       objects: buildObjectMap(
-        elves.onBattlefield().params({ incarnation: 2, display_visible_to_viewer: true }).build(),
-        rise.params({ zone: "Graveyard", incarnation: 2 }).build(),
+        elves.onBattlefield().controlledBy(caster).params({ incarnation: 2, display_visible_to_viewer: true }).build(),
+        rise.inGraveyard().params({ incarnation: 2 }).build(),
       ),
       stack: [],
       battlefield: [X],
-      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
-      priority_player: 0,
-      players: base.players.map((player) => player.id === 0 ? { ...player, graveyard: [RISE] } : player),
+      waiting_for: buildPriorityWaitingFor({ data: { player: caster } }),
+      priority_player: caster,
+      players: base.players.map((player) => player.id === caster ? { ...player, graveyard: [RISE] } : player),
     };
     const arrival = { type: "ZoneChanged", data: {
       object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
@@ -775,7 +779,7 @@ describe("commit-owned cast and arrival", () => {
     renderOverlay();
     let run!: Promise<void>;
     await act(async () => {
-      run = dispatchAction(pass, 0);
+      run = dispatchAction(pass, finalPasser);
     });
     // The resolving spell's stack exit can animate before the arrival commits.
     for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
@@ -783,7 +787,7 @@ describe("commit-owned cast and arrival", () => {
     }
     expect(useGameStore.getState().gameState).toBe(post);
     await run;
-    expect(submitAction).toHaveBeenCalledExactlyOnceWith(pass, 0);
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(pass, finalPasser);
     const tile = landingSurface();
     tile.dataset.permanentCard = String(X);
     container.append(tile);
