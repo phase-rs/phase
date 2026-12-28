@@ -903,6 +903,130 @@ fn jon_goad_and_sacrifice_ban_outlast_jon() {
     }
 }
 
+/// Pass priority until the active player is asked to declare blockers.
+fn pass_priority_until_blockers(runner: &mut GameRunner) {
+    for _ in 0..20 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareBlockers { .. } => return,
+            other => panic!("expected priority or blockers, found {other:?}"),
+        }
+    }
+    panic!("declare-blockers never arrived");
+}
+
+/// CR 603.2 + CR 121.1: Jon's second ability fires when a creature P0 owns
+/// but doesn't control attacks, and P0 draws a card. A creature P0 owns and
+/// controls, and a creature P0 doesn't own, attack with no draw.
+#[test]
+fn jons_draw_fires_only_for_owned_uncontrolled_attackers() {
+    let (mut scenario, jon, bear) = jon_scenario();
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Forest"; 10]);
+    }
+    let p1_bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let p0_spare = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    target_p2_and(&mut runner, bear);
+    resolve_jon_trigger(&mut runner, jon);
+    assert_eq!(runner.state().objects[&bear].controller, P2);
+
+    // The donated bear attacks P1: Jon's trigger fires and P0 draws a card.
+    next_turn(&mut runner, P2);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&bear),
+        "the donated bear may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(bear, AttackTarget::Player(P1))])
+        .expect("the donated bear attacks P1");
+    let top = runner
+        .state()
+        .stack
+        .last()
+        .expect("a trigger is on the stack");
+    assert_eq!(top.source_id, jon, "Jon's draw trigger is on the stack");
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before + 1,
+        "P0 draws for the donated bear's attack"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+
+    // P0 attacks with its own spare: owned and controlled, so no draw.
+    // (Jon stays home untapped so P0 can still block later.)
+    next_turn(&mut runner, P0);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&p0_spare),
+        "P0's spare may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(p0_spare, AttackTarget::Player(P1))])
+        .expect("P0's spare attacks P1");
+    assert!(
+        runner.state().stack.is_empty(),
+        "no trigger for P0's own attack: {:?}",
+        runner.state().stack
+    );
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before,
+        "no draw when P0 attacks with a creature it owns and controls"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+
+    // P0's end step: Jon triggers again; reach it past damage and
+    // postcombat priority, then give it no creature.
+    for _ in 0..60 {
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => break,
+            other => panic!("expected priority or Jon's targets, found {other:?}"),
+        }
+    }
+    current_target_prompt(&runner, "Jon recipient slot again");
+    choose_target(&mut runner, Some(TargetRef::Player(P1)));
+    current_target_prompt(&runner, "Jon object run again");
+    choose_target(&mut runner, None);
+    resolve_jon_trigger(&mut runner, jon);
+
+    // P1 attacks with its own bear: not owned by P0, so no draw.
+    next_turn(&mut runner, P1);
+    let hand_before = runner.state().players[0].hand.len();
+    let attackers = attack_prompt(&mut runner);
+    assert!(
+        attackers.contains(&p1_bear),
+        "P1's bear may attack: {attackers:?}"
+    );
+    runner
+        .declare_attackers(&[(p1_bear, AttackTarget::Player(P0))])
+        .expect("P1's bear attacks P0");
+    assert!(
+        runner.state().stack.is_empty(),
+        "no trigger for another player's own attack: {:?}",
+        runner.state().stack
+    );
+    pass_priority_until_blockers(&mut runner);
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before,
+        "no draw when the attacker isn't owned by P0"
+    );
+    runner.declare_blockers(&[]).expect("no blockers");
+    next_turn(&mut runner, P2);
+    assert_priority_and_empty_stack(&runner, "draw trigger");
+}
+
 /// CR 113.10 + CR 613.1f + CR 613.7: Jon's creature "gains" the ability that it
 /// can't be sacrificed, so P2's later Dress Down ("Creatures lose all
 /// abilities.") removes it, and P2 may sacrifice the bear to Village Rites. The

@@ -17265,6 +17265,36 @@ fn parse_single_subject<'a>(text: &'a str, ctx: &mut ParseContext) -> (TargetFil
     .parse(text)
     {
         let (filter, rest) = parse_type_phrase_folding_with_ctx(after, ctx);
+        // CR 108.3 + CR 102.3: "you own but don't control" — ownership without
+        // control (Jon Irenicus, Shattered One: "a creature you own but don't
+        // control attacks"). The folder yields `Owned { controller: You }` and
+        // leaves the control negation over; scope the controller to an
+        // opponent of the trigger source's controller. Narrow: only an
+        // `Owned{You}` filter with no controller yet takes this branch, so
+        // every other subject keeps today's parse.
+        if let Ok((after_negation, ())) = alt((
+            value((), tag::<_, _, OracleError<'_>>("but don't control")),
+            value((), tag("but do not control")),
+        ))
+        .parse(rest.trim_start())
+        {
+            if let TargetFilter::Typed(typed) = &filter {
+                if typed.controller.is_none()
+                    && typed.properties.iter().any(|prop| {
+                        matches!(
+                            prop,
+                            FilterProp::Owned {
+                                controller: ControllerRef::You
+                            }
+                        )
+                    })
+                {
+                    let mut scoped = typed.clone();
+                    scoped.controller = Some(ControllerRef::Opponent);
+                    return (TargetFilter::Typed(scoped), after_negation);
+                }
+            }
+        }
         // CR 508.1b: a postnominal "attacking you / your opponents / one of your
         // opponents" scopes the subject creature by the player it attacks
         // (Seifer, Balamb Rival). `parse_trigger_condition` admits it only for
