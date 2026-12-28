@@ -1418,3 +1418,210 @@ fn as_enters_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
         assert_eq!(o.shuffles, 1, "{}: {o:?}", spec.name);
     }
 }
+
+// Leaving a card unfound in a search of several zones (CR 701.23b + CR 400.2).
+
+const KASSANDRA: &str = r####"Haste
+When Kassandra enters, search your graveyard, hand, and library for a card named The Spear of Leonidas, put it onto the battlefield, then shuffle.
+Whenever a creature you control with a legendary Equipment attached to it deals combat damage to a player, draw a card."####;
+const SPEAR: &str = r####"Whenever equipped creature attacks, choose one —
+• Bull Rush — It gains double strike until end of turn.
+• Summon — Create Phobos, a legendary 3/2 red Horse creature token.
+• Revelation — Discard two cards, then draw two cards.
+Equip {2}"####;
+const DOOMSDAY: &str = r####"Search your library and graveyard for five cards and exile the rest. Put the chosen cards on top of your library in any order. You lose half your life, rounded up."####;
+
+/// Passes priority and accepts a printed "may" up to the search prompt, returning the offered cards
+/// and the number to find.
+fn reach_search(runner: &mut GameRunner, obs: &mut Obs, found: ObjectId) -> (Vec<ObjectId>, usize) {
+    for _ in 0..20 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::SearchChoice { cards, count, .. } => return (cards, count),
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            other => panic!("unexpected prompt before the search: {other:?}"),
+        };
+        let result = runner.act(action).expect("advance to the search");
+        count_events(obs, &result.events, found);
+    }
+    panic!("the search prompt was never reached");
+}
+
+/// Submits `pick` at the open search prompt and drives the resolution to its end.
+fn finish_search(runner: &mut GameRunner, obs: &mut Obs, found: ObjectId, pick: Vec<ObjectId>) {
+    let result = runner
+        .act(GameAction::SelectCards { cards: pick })
+        .expect("the selection is legal");
+    count_events(obs, &result.events, found);
+    drive(runner, found, obs, true, false);
+    assert!(obs.stuck.is_none(), "{obs:?}");
+    assert!(obs.completed, "the resolution completed: {obs:?}");
+}
+
+fn refuses(runner: &mut GameRunner, pick: Vec<ObjectId>) {
+    let error = runner
+        .act(GameAction::SelectCards { cards: pick })
+        .expect_err("the selection must be refused");
+    assert!(
+        format!("{error:?}").contains("Must select exactly"),
+        "{error:?}"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
+        "a refused selection leaves the prompt open"
+    );
+}
+
+fn move_to(runner: &mut GameRunner, card: ObjectId, zone: Zone) {
+    if runner.state().objects[&card].zone != zone {
+        assert!(!move_object_for_test(
+            runner.state_mut(),
+            ZoneMoveRequest::pregame(card, zone),
+            &mut Vec::new()
+        ));
+    }
+}
+
+/// Liliana's Scorn cast up to its search, with one Liliana, Death Mage in each of `zones`.
+fn scorn_search(zones: &[Zone]) -> (GameRunner, Obs, Vec<ObjectId>) {
+    let spec = spec_named("Liliana's Scorn");
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    scn.add_card_to_library_top(P0, "Cover Two");
+    let copies: Vec<_> = zones
+        .iter()
+        .map(|_| add_found(&mut scn, spec.found))
+        .collect();
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, spec.name, false, spec.oracle)
+        .with_mana_cost(mana_cost(spec))
+        .id();
+    let target = scn.add_creature(P1, "Opp Bear", 2, 2).id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    for (card, zone) in copies.iter().zip(zones) {
+        move_to(&mut runner, *card, *zone);
+    }
+    let _ = runner.cast(spell).target_object(target).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, copies[0]);
+    assert_eq!(count, 1);
+    assert_eq!(offered.len(), copies.len(), "every copy is offered");
+    assert!(copies.iter().all(|card| offered.contains(card)));
+    (runner, obs, copies)
+}
+
+/// CR 701.23b: the library is hidden and the search states a name, so the card there may be left.
+#[test]
+fn multi_zone_search_may_leave_a_library_card_unfound() {
+    let (mut runner, mut obs, copies) = scorn_search(&[Zone::Library]);
+    finish_search(&mut runner, &mut obs, copies[0], vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Library), "{obs:?}");
+    assert_eq!(obs.searched, 1, "{obs:?}");
+    assert_eq!(obs.shuffles, 1, "{obs:?}");
+}
+
+/// CR 400.2: a match in a searched graveyard must be found, also with another match in the library.
+#[test]
+fn multi_zone_search_must_find_a_graveyard_match() {
+    for zones in [&[Zone::Graveyard][..], &[Zone::Graveyard, Zone::Library]] {
+        let (mut runner, mut obs, copies) = scorn_search(zones);
+        refuses(&mut runner, vec![]);
+        finish_search(&mut runner, &mut obs, copies[0], vec![copies[0]]);
+        assert_eq!(obs.found_zone, Some(Zone::Hand), "{zones:?}: {obs:?}");
+    }
+}
+
+/// Kassandra, Eagle Bearer cast up to her enters search, with The Spear of Leonidas in `zone`.
+fn kassandra_search(zone: Zone, muzzled: bool) -> (GameRunner, Obs, ObjectId) {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    scn.add_card_to_library_top(P0, "Cover Two");
+    if muzzled {
+        scn.add_artifact_from_oracle(P1, "Mindlock Orb", MINDLOCK);
+    }
+    let spear = scn
+        .add_artifact_to_hand_from_oracle(P0, "The Spear of Leonidas", SPEAR)
+        .with_subtypes(vec!["Equipment"])
+        .as_legendary()
+        .with_mana_cost(printed_cost(2, &[ManaCostShard::Red]))
+        .id();
+    let kassandra = scn
+        .add_creature_to_hand_from_oracle(P0, "Kassandra, Eagle Bearer", 2, 2, KASSANDRA)
+        .with_subtypes(vec!["Human", "Assassin", "Warrior"])
+        .as_legendary()
+        .with_mana_cost(printed_cost(1, &[ManaCostShard::Red, ManaCostShard::White]))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    move_to(&mut runner, spear, zone);
+    let _ = runner.cast(kassandra).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, spear);
+    assert_eq!(offered, vec![spear]);
+    assert_eq!(count, 1);
+    (runner, obs, spear)
+}
+
+/// CR 701.23b: the same choice exists for a search printed with "and".
+#[test]
+fn and_search_may_leave_a_library_card_unfound() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Library, false);
+    finish_search(&mut runner, &mut obs, spear, vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Library), "{obs:?}");
+    assert_eq!(obs.shuffles, 1, "{obs:?}");
+}
+
+/// CR 400.2 + CR 701.23b: the hand is hidden too. With Mindlock Orb the graveyard and hand are the
+/// searched zones, and a card in hand may be left there.
+#[test]
+fn search_without_the_library_may_leave_a_hand_card_unfound() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Hand, true);
+    finish_search(&mut runner, &mut obs, spear, vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Hand), "{obs:?}");
+    assert_eq!(obs.searched, 0, "{obs:?}");
+}
+
+/// CR 400.2: the graveyard card must be found.
+#[test]
+fn and_search_must_find_a_graveyard_card() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Graveyard, false);
+    refuses(&mut runner, vec![]);
+    finish_search(&mut runner, &mut obs, spear, vec![spear]);
+    assert_eq!(obs.found_zone, Some(Zone::Battlefield), "{obs:?}");
+}
+
+/// CR 701.23b covers stated qualities only: Doomsday's "five cards" stays exact.
+#[test]
+fn multi_zone_search_without_a_stated_quality_stays_exact() {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    for name in ["One", "Two", "Three", "Four", "Five", "Six"] {
+        scn.add_card_to_library_top(P0, name);
+    }
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, "Doomsday", false, DOOMSDAY)
+        .with_mana_cost(printed_cost(0, &[ManaCostShard::Black; 3]))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    let _ = runner.cast(spell).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, spell);
+    assert_eq!(count, 5);
+    assert_eq!(offered.len(), 6);
+    refuses(&mut runner, vec![]);
+    refuses(&mut runner, offered[..4].to_vec());
+    runner
+        .act(GameAction::SelectCards {
+            cards: offered[..5].to_vec(),
+        })
+        .expect("five cards are legal");
+}

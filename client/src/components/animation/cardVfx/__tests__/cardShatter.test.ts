@@ -1,4 +1,4 @@
-import { type BufferGeometry, Mesh, Points, Scene, Texture } from "three";
+import { type BufferGeometry, Mesh, Points, Scene, type ShaderMaterial, Texture, type Vector4 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -82,9 +82,51 @@ describe("card shatter", () => {
     expect(onDone).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps every pass off the boxes it is given, by the canvas's current pixels, and leaves main's shaders alone without any", () => {
+    const passes = (effectHost: EffectHost) => effectHost.scene.children[0].children as Mesh<BufferGeometry, ShaderMaterial>[];
+    const plain = host();
+    createCardShatter(plain, params()).update(1000);
+    for (const { material } of passes(plain)) {
+      expect(material.fragmentShader).not.toContain("keptClear");
+      expect(material.uniforms.uKeepClear).toBeUndefined();
+    }
+
+    const kept = host();
+    const canvas = { width: 1600 };
+    const shatter = createCardShatter(kept, params({
+      keepClear: { boxes: () => [{ left: 100, top: 40, right: 300, bottom: 90 }], canvas },
+    }));
+    const boxes = () => passes(kept).map(({ material }) => (material.uniforms.uKeepClear.value as Vector4[])[0].toArray());
+    shatter.update(1000);
+    expect(passes(kept)).toHaveLength(3);
+    // A canvas 800 × 600 px at pixel ratio 2, y up from its bottom edge.
+    expect(boxes()).toEqual(Array(3).fill([200, 1020, 600, 1120]));
+    for (const { material } of passes(kept)) expect(material.fragmentShader).toContain("if (keptClear()) discard;");
+    canvas.width = 800;
+    shatter.update(1016);
+    expect(boxes()).toEqual(Array(3).fill([100, 510, 300, 560]));
+  });
+
+  it("says once that its first frame is drawn, and stops when cancelled", () => {
+    const onFirstFrame = vi.fn();
+    let cancelled = false;
+    const shatter = createCardShatter(host(), params({ onFirstFrame, cancelled: () => cancelled }));
+    expect(onFirstFrame).not.toHaveBeenCalled();
+    shatter.update(1000);
+    expect(onFirstFrame).not.toHaveBeenCalled();
+    shatter.rendered?.();
+    expect(shatter.update(1016)).toBe(true);
+    shatter.rendered?.();
+    expect(onFirstFrame).toHaveBeenCalledTimes(1);
+    cancelled = true;
+    expect(shatter.update(1032)).toBe(false);
+  });
+
   it("V8-5: a silent dispose reports nothing", () => {
     const onDone = vi.fn();
-    createCardShatter(host(), params({ onDone })).dispose(true);
+    const onLost = vi.fn();
+    createCardShatter(host(), params({ onDone, onLost })).dispose(true);
+    expect(onLost).toHaveBeenCalledTimes(1);
     expect(onDone).not.toHaveBeenCalled();
   });
 
@@ -98,12 +140,15 @@ describe("card shatter", () => {
     expect(group.children.map((child) => child.name)).toEqual(names);
   });
 
-  it("V8-7: the warm-up declares the shard, shadow and flake passes", () => {
+  it("V8-7: the warm-up declares the shard, shadow and flake passes, and those that keep clear", () => {
     const warm = cardShatterKind.warmUp(host());
     expect(warm.map((object) => object.name)).toEqual([
       "card-shatter-warmup",
       "card-shatter-shadow-warmup",
       "card-shatter-flakes-warmup",
+      "card-shatter-kept-clear-warmup",
+      "card-shatter-shadow-kept-clear-warmup",
+      "card-shatter-flakes-kept-clear-warmup",
     ]);
     expect(warm[0]).toBeInstanceOf(Mesh);
     expect(warm[2]).toBeInstanceOf(Points);

@@ -196,7 +196,7 @@ fn reconstruct_initial_state_for_version(
             }
         }
     }
-    // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
+    // CR 733.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
     state.set_match_config(header.match_config);
@@ -2036,7 +2036,7 @@ fn admit_recorded_pass(
     {
         return Err(desync(format!(
             "recording predates replay format version {OWNED_PRIORITY_PASS_FORMAT_VERSION}: \
-             this pass would be attributed differently under team control (CR 805.8 + CR 723.5)"
+             this pass would be attributed differently under team control (CR 805.8 + CR 724.5)"
         )));
     }
     Ok(())
@@ -2258,7 +2258,7 @@ mod tests {
     }
 
     /// The window `seat` holds offers the responder's printed Bolt, to whoever
-    /// submits for `seat` (CR 723.5: a controller answers for the controlled
+    /// submits for `seat` (CR 724.5: a controller answers for the controlled
     /// seat).
     fn assert_bolt_answers_window(state: &GameState, seat: PlayerId, response: ObjectId) {
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: seat });

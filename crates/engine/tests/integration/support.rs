@@ -202,6 +202,21 @@ pub fn assert_no_damage_to(events: &[GameEvent], target: TargetRef) {
     );
 }
 
+/// The permanents that left the battlefield in `events`, in that order.
+pub fn battlefield_departures(events: &[GameEvent]) -> Vec<ObjectId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                ..
+            } => Some(*object_id),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Resolve the current stack through public actions and return every event those
 /// actions emit. Stops at an interactive prompt the generic helper must not
 /// answer on behalf of the test.
@@ -502,7 +517,7 @@ pub fn offered_shortcut_count(state: &GameState) -> u32 {
     }
 }
 
-/// CR 732.2b + CR 732.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
+/// CR 733.2b + CR 733.2c: P0 proposes `n` repetitions and P1 accepts; returns the take's events.
 pub fn accept_shortcut(runner: &mut GameRunner, n: u32) -> Vec<GameEvent> {
     runner
         .act(GameAction::DeclareShortcut {

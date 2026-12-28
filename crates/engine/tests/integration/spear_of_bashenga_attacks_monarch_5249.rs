@@ -5,7 +5,7 @@
 //! degraded to a bare `Attacks` with no attack-target scope — it fired on EVERY
 //! attack and prompted for a destroy target regardless of who was the monarch.
 //! The fix adds `AttackTargetFilter::Monarch`, a Player-type attack whose
-//! defending player must currently hold the monarch designation (CR 725.1),
+//! defending player must currently hold the monarch designation (CR 726.1),
 //! checked statefully in `attack_target_matches` against `state.monarch`.
 //!
 //! These integration tests drive the real combat pipeline and discriminate all
@@ -13,11 +13,11 @@
 //!   1. Attack the monarch (P1) → the trigger fires and reaches the stack.
 //!   2. Attack a non-monarch player → the trigger does NOT fire (the reported
 //!      bug; this is the revert canary).
-//!   3. No monarch in the game → the trigger does NOT fire (CR 725.1).
+//!   3. No monarch in the game → the trigger does NOT fire (CR 726.1).
 //!
 //! CR references:
 //!   - CR 508.1a: The active player chooses which creatures will attack.
-//!   - CR 725.1: The monarch is a designation a player can have; there is no
+//!   - CR 726.1: The monarch is a designation a player can have; there is no
 //!     monarch until an effect creates one.
 
 use engine::game::combat::AttackTarget;
@@ -124,7 +124,7 @@ fn spear_of_bashenga_does_not_fire_when_attacking_non_monarch() {
     );
 }
 
-/// With no monarch in the game (CR 725.1), the trigger must not fire even though
+/// With no monarch in the game (CR 726.1), the trigger must not fire even though
 /// the equipped creature attacks a player.
 #[test]
 fn spear_of_bashenga_does_not_fire_with_no_monarch() {
@@ -138,7 +138,7 @@ fn spear_of_bashenga_does_not_fire_with_no_monarch() {
     assert_eq!(
         stack_triggers_from(&runner, spear),
         0,
-        "with no monarch (CR 725.1) the trigger must not fire, got stack {:?}",
+        "with no monarch (CR 726.1) the trigger must not fire, got stack {:?}",
         runner.stack_names()
     );
 }

@@ -451,6 +451,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "-1/-1",
+      "putCounters": "カウンター",
       "ringBearer": "指輪",
       "keep": "キープ"
     }
@@ -466,6 +467,7 @@
       "saddle": "騎乗",
       "station": "配備",
       "blight": "枯死",
+      "putCounters": "カウンターを置く",
       "ringBearer": "選択",
       "keep": "キープ"
     },
@@ -476,6 +478,8 @@
       "protectedObject": "{{object}}を守るために支払う",
       "blightCounters_one": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを1個置く",
       "blightCounters_other": "あなたがコントロールするクリーチャー1体の上に-1/-1カウンターを{{count}}個置く",
+      "putCounters_one": "あなたがコントロールするパーマネント1つの上に{{counter}}カウンターを1個置く",
+      "putCounters_other": "あなたがコントロールするパーマネント1つの上に{{counter}}カウンターを{{count}}個置く",
       "rangeCount_one": "{{action}}パーマネント{{min}}〜{{count}}個",
       "rangeCount_other": "{{action}}パーマネント{{min}}〜{{count}}個",
       "upToCount_one": "{{action}}パーマネント最大{{count}}個",
@@ -2353,6 +2357,63 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "choose": "コストを選択",
+    "cast": {
+      "mana": "マナ・コストを使う",
+      "decline": "このコストを選ばない",
+      "base": "{{cost}}のコストを使う",
+      "waive": "マナ・コストを支払わずに唱える",
+      "other": "代替コストを使う",
+      "energy": "エネルギーを{{amount}}点支払う",
+      "evidence": "証拠収集{{amount}}を行う",
+      "life_one": "ライフを{{count}}点支払う",
+      "life_few": "ライフを{{count}}点支払う",
+      "life_many": "ライフを{{count}}点支払う",
+      "life_other": "ライフを{{count}}点支払う",
+      "color": {
+        "one": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        },
+        "two": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        }
+      },
+      "you": {
+        "title": "{{spell}}をどう唱えますか？",
+        "one": "あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "two": "あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する"
+      },
+      "player": {
+        "title": "{{player}}は{{spell}}をどう唱えますか？",
+        "one": "{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "two": "{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する"
+      }
+    },
+    "tapAnyNumberOfCreatures": "アンタップ状態のクリーチャーを望む数だけタップする",
     "offspring": {
       "question": "新生コスト{{cost}}を支払いますか？",
       "pay": "新生コストを支払う",

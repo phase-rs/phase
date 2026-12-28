@@ -13,7 +13,7 @@
 //! `GameRunner`, accumulates those events into a running [`ResourceVector`] as
 //! actions are driven, and takes a state-readable `snapshot` at iteration
 //! boundaries. The per-iteration [`ResourceVector::delta`] it produces therefore
-//! has *both* halves populated — the measurement a CR 732.2a net-progress
+//! has *both* halves populated — the measurement a CR 733.2a net-progress
 //! detector (PR-2) consumes.
 //!
 //! It drives the runner only through [`LoopProbe::act`], reading each action's events and
