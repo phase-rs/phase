@@ -51991,12 +51991,11 @@ fn wrap_in_color_choice(def: &mut AbilityDefinition) {
             // carries exact source authority into `WaitingFor::NamedChoice`;
             // answering it then routes through `bind_named_choice`, which writes
             // `ChosenAttribute::Color` onto the granting source and re-runs
-            // layers. The grant itself latches this resolution's answer
+            // layers. A grant latches this resolution's answer
             // (`choose::resolution_chosen_color`) and does not depend on
-            // persistence; `FilterProp::IsChosenColor` readers do. The same
-            // `persist: true` is what makes
-            // `FilterProp::IsChosenColor` — a fail-closed read of the source's
-            // `ChosenAttribute::Color` — able to match anything at all.
+            // persistence. An object filter's `FilterProp::IsChosenColor` does:
+            // it is a fail-closed read of the source's `ChosenAttribute::Color`,
+            // so without `persist: true` it matches nothing.
             persist: true,
             selection: crate::types::ability::TargetSelectionMode::Chosen,
         }),
