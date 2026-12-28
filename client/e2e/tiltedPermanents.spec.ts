@@ -1423,7 +1423,15 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
-    await page.waitForTimeout(5000);
+    // The seats are fitted in small steps after the load, on a busy machine for longer than any fixed wait: tap once they hold.
+    test.slow();
+    await page.evaluate(() => { (window as unknown as { held?: unknown }).held = undefined; });
+    await page.waitForFunction(() => {
+      const seen = window as unknown as { held?: { at: string; since: number } };
+      const at = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="player-area-"] > [style*=zoom]'), (seat) => seat.style.zoom).join();
+      if (seen.held?.at !== at) seen.held = { at, since: performance.now() };
+      return at !== "" && performance.now() - seen.held.since > 3000;
+    }, undefined, { polling: 100, timeout: 60_000 });
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
       const seen = new Set<string>();

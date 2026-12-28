@@ -14,7 +14,10 @@ use draft_core::pack_source::PackSource;
 use draft_core::session;
 use draft_core::set_pool::LimitedSetPool;
 use draft_core::types::*;
-use draft_core::view::{filter_for_player, DraftPlayerView};
+use draft_core::view::{
+    filter_for_player, lobby_source_view, visible_pack_set_codes_for_source, DraftPlayerView,
+    DraftSourceView,
+};
 use engine::database::CardDatabase;
 use phase_ai::config::AiDifficulty;
 use session_cell::LocalOwner;
@@ -234,6 +237,106 @@ struct SetPackSequence {
     sequence: Vec<String>,
 }
 
+/// Minimal set-pool descriptor carrying only the canonical set code.
+///
+/// Shared between full draft start (`LimitedSetPool`) and pre-start lobby
+/// metadata projection (`PoolCodeEntry`) so both run the exact same sequence
+/// validation and case-canonicalization rules.
+trait PoolCode {
+    fn pool_code(&self) -> &str;
+}
+
+impl PoolCode for LimitedSetPool {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+#[derive(Deserialize)]
+struct PoolCodeEntry {
+    code: String,
+}
+
+impl PoolCode for PoolCodeEntry {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+/// Validate a uniform set sequence and canonicalize its codes against `pools`.
+/// Single authority shared by `ResolvedSetSelection::resolve` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_uniform_set_codes<P: PoolCode>(
+    pools: &[P],
+    sequence: &[String],
+    expected_packs: Option<u8>,
+) -> Result<(Vec<String>, u8, Vec<usize>), String> {
+    let named = u8::try_from(sequence.len())
+        .ok()
+        .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
+        .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
+
+    // A sequence SHORTER than the event's pack count repeats its last entry
+    // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
+    // by, and it is how a single-set draft stays a one-element sequence
+    // instead of the same code copied once per booster. A LONGER sequence
+    // names boosters the event never opens, so it is the caller's error
+    // rather than a silent truncation.
+    let pack_count = expected_packs.unwrap_or(named);
+    if named > pack_count {
+        return Err(format!(
+            "This event opens {pack_count} packs, but {named} sets were named"
+        ));
+    }
+
+    // Resolve every named set against the supplied pools up front, so a set
+    // with no pool data names itself here instead of surfacing as a short
+    // pack mid-draft.
+    let indices = sequence
+        .iter()
+        .map(|code| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(code))
+                .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Carry the pools' own casing into the source, so the per-pack set
+    // codes the view publishes match the codes on the cards it deals.
+    let codes: Vec<String> = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((codes, pack_count, indices))
+}
+
+/// Validate and canonicalize Chaos candidate set codes against `pools`.
+/// Single authority shared by `preflight_chaos_pools` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_chaos_candidate_codes<P: PoolCode>(
+    pools: &[P],
+    candidate_codes: &[String],
+) -> Result<(Vec<String>, Vec<usize>), String> {
+    if candidate_codes.is_empty() {
+        return Err("A Chaos draft must name at least one candidate set".to_string());
+    }
+    let indices = candidate_codes
+        .iter()
+        .map(|candidate| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(candidate))
+                .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let canonical_codes = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((canonical_codes, indices))
+}
+
 /// A set-backed draft's source, pack shape, and generator, resolved from the
 /// selection the client sent. Single authority for turning a `SetPackSequence`
 /// into the three things every set-backed entry point needs.
@@ -260,40 +363,10 @@ impl ResolvedSetSelection {
     /// this directly, since its sequence arrives inside a `PoolInput` frame
     /// rather than as a JSON string of its own.
     fn resolve(mut selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
-        let named = u8::try_from(selection.sequence.len())
-            .ok()
-            .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
-            .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
-
-        // A sequence SHORTER than the event's pack count repeats its last entry
-        // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
-        // by, and it is how a single-set draft stays a one-element sequence
-        // instead of the same code copied once per booster. A LONGER sequence
-        // names boosters the event never opens, so it is the caller's error
-        // rather than a silent truncation.
-        let pack_count = expected_packs.unwrap_or(named);
-        if named > pack_count {
-            return Err(format!(
-                "This event opens {pack_count} packs, but {named} sets were named"
-            ));
-        }
+        let (codes, pack_count, indices) =
+            resolve_uniform_set_codes(&selection.pools, &selection.sequence, expected_packs)?;
 
         exclude_removed_cards_from_pools(&mut selection.pools)?;
-
-        // Resolve every named set against the supplied pools up front, so a set
-        // with no pool data names itself here instead of surfacing as a short
-        // pack mid-draft.
-        let indices = selection
-            .sequence
-            .iter()
-            .map(|code| {
-                selection
-                    .pools
-                    .iter()
-                    .position(|pool| pool.code.eq_ignore_ascii_case(code))
-                    .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
 
         // Every booster must have a size MTGJSON agrees on; pack 1's is the
         // session's nominal one.
@@ -302,12 +375,6 @@ impl ResolvedSetSelection {
         }
         let cards_per_pack = set_cards_per_pack(&selection.pools[indices[0]])?;
 
-        // Carry the pools' own casing into the source, so the per-pack set
-        // codes the view publishes match the codes on the cards it deals.
-        let codes: Vec<String> = indices
-            .iter()
-            .map(|&index| selection.pools[index].code.clone())
-            .collect();
         let generator =
             PackGenerator::for_sequence(selection.pools, &codes).map_err(|e| e.to_string())?;
 
@@ -329,13 +396,10 @@ fn preflight_chaos_pools(
     pools: &[LimitedSetPool],
     candidate_codes: &[String],
 ) -> Result<(Vec<String>, u8), String> {
-    let mut canonical_codes = Vec::with_capacity(candidate_codes.len());
+    let (canonical_codes, indices) = resolve_chaos_candidate_codes(pools, candidate_codes)?;
     let mut cards_per_pack = None;
-    for candidate in candidate_codes {
-        let pool = pools
-            .iter()
-            .find(|pool| pool.code.eq_ignore_ascii_case(candidate))
-            .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))?;
+    for index in indices {
+        let pool = &pools[index];
         let size = set_cards_per_pack(pool)?;
         if let Some(expected) = cards_per_pack {
             if expected != size {
@@ -347,7 +411,6 @@ fn preflight_chaos_pools(
         } else {
             cards_per_pack = Some(size);
         }
-        canonical_codes.push(pool.code.clone());
     }
     let cards_per_pack = cards_per_pack
         .ok_or_else(|| "A Chaos draft must name at least one candidate set".to_string())?;
@@ -1280,10 +1343,10 @@ fn companion_backed_inner(
     )
 }
 
-/// The deck workspace's addition capabilities and the repair a saved workspace
-/// needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
-/// database-free, so every route -- local, P2P host and guest, native server --
-/// asks it synchronously on its own view and workspace.
+/// Resolve workspace addition capacity, repairs, and Deck counts synchronously
+/// (`draft_core::workspace::resolve_workspace_policy`). The installed card
+/// database, when available, supplies basic-land classifications beyond the
+/// built-in name list.
 #[wasm_bindgen]
 pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> {
     workspace_policy_inner(request_json)
@@ -1298,7 +1361,9 @@ fn workspace_policy_inner(
     let request: draft_core::workspace::DraftWorkspacePolicyRequest =
         serde_json::from_str(request_json)
             .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
-    Ok(draft_core::workspace::resolve_workspace_policy(&request))
+    Ok(CARD_DB.with(|cell| {
+        draft_core::workspace::resolve_workspace_policy_with_db(&request, cell.borrow().as_ref())
+    }))
 }
 
 /// The exact virtual-addition edit that applies a suggestion through the
@@ -1371,6 +1436,32 @@ fn workspace_analysis_inner(
         cell.borrow()
             .as_ref()
             .map(|db| draft_core::workspace::analyze_workspace_deck(db, &request))
+            .ok_or_else(|| "Card database is not loaded".to_string())
+    })
+}
+
+/// The engine's projection and signed impact of committing candidate pack
+/// card(s) and any activated draft-effect card(s) onto a pool
+/// (`draft_core::workspace::analyze_pick_preview`), read against the installed
+/// card database. Stateless with respect to any draft session.
+#[wasm_bindgen]
+pub fn analyze_pick_preview(request_json: &str) -> Result<JsValue, JsValue> {
+    pick_preview_analysis_inner(request_json)
+        .map(|analysis| to_js(&analysis))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `analyze_pick_preview`.
+fn pick_preview_analysis_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftPickPreviewAnalysis, String> {
+    let request: draft_core::workspace::DraftPickPreviewRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse pick preview request: {error}"))?;
+    CARD_DB.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|db| draft_core::workspace::analyze_pick_preview(db, &request))
             .ok_or_else(|| "Card database is not loaded".to_string())
     })
 }
@@ -2092,18 +2183,13 @@ fn check_exact_cube_additions(
     addable: &DeckAddableCards,
     db: Option<&CardDatabase>,
 ) -> Result<(), String> {
-    use engine::types::card_type::{CoreType, Supertype};
-    // CR 100.2b: exact Limited decks may add only basic lands to the opened pool.
+    // CR 100.2b + CR 205.4c: exact Limited decks may add only basic lands to the opened pool.
     for name in addable
         .custom
         .iter()
         .filter(|name| addable.is_addable(name))
     {
-        let face = db.and_then(|db| db.get_face_by_name(name));
-        if !face.is_some_and(|face| {
-            face.card_type.supertypes.contains(&Supertype::Basic)
-                && face.card_type.core_types.contains(&CoreType::Land)
-        }) {
+        if !db.is_some_and(|db| draft_core::workspace::is_basic_land_name(db, name)) {
             return Err("Premier Cube may only add basic lands".into());
         }
     }
@@ -2314,6 +2400,160 @@ fn parse_tournament_format(tournament_format: &str) -> Result<TournamentFormat, 
         "SingleElimination" => Ok(TournamentFormat::SingleElimination),
         _ => Err("tournament_format must be Swiss or SingleElimination".to_string()),
     }
+}
+
+fn parse_pod_policy(pod_policy: &str) -> Result<PodPolicy, String> {
+    match pod_policy {
+        "Competitive" => Ok(PodPolicy::Competitive),
+        "Casual" => Ok(PodPolicy::Casual),
+        _ => Err("pod_policy must be Competitive or Casual".to_string()),
+    }
+}
+
+fn admit_cube_distribution(distribution: PackDistribution) -> Result<(), String> {
+    match distribution {
+        PackDistribution::AllAtOnce => Err("Sealed events require a Set pool".to_string()),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => Ok(()),
+    }
+}
+
+fn validate_cube_pack_count(pack_count: u8) -> Result<u8, String> {
+    if (1..=MAX_PACK_COUNT).contains(&pack_count) {
+        Ok(pack_count)
+    } else {
+        Err(format!(
+            "Cube pack_count must be an integer between 1 and {MAX_PACK_COUNT}"
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LobbySetPoolInput {
+    Sequence {
+        pools: Vec<PoolCodeEntry>,
+        sequence: Vec<String>,
+    },
+    Legacy {
+        set_pool_json: String,
+    },
+}
+
+impl LobbySetPoolInput {
+    fn into_pools_and_sequence(self) -> Result<(Vec<PoolCodeEntry>, Vec<String>), String> {
+        match self {
+            Self::Sequence { pools, sequence } => Ok((pools, sequence)),
+            Self::Legacy { set_pool_json } => {
+                let pool: PoolCodeEntry = serde_json::from_str(&set_pool_json)
+                    .map_err(|e| format!("Failed to parse set pool: {e}"))?;
+                let code = pool.code.clone();
+                Ok((vec![pool], vec![code]))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "data")]
+enum LobbyPoolInput {
+    Set(LobbySetPoolInput),
+    Chaos {
+        pools: Vec<PoolCodeEntry>,
+        candidate_codes: Vec<String>,
+    },
+    Cube {
+        #[serde(default)]
+        cube_name: String,
+        cube_draft_settings: CubeDraftSettings,
+    },
+}
+
+/// Engine-owned pre-start lobby projection for a P2P pod.
+///
+/// Resolves source metadata (with Chaos redaction), pack count, visible pack
+/// set codes, and pick clock classification through the same engine authorities
+/// used at draft start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct DraftLobbyMetadataDto {
+    source: DraftSourceView,
+    pack_count: u8,
+    pack_set_codes: Vec<String>,
+    pick_clock: PickClockClassification,
+}
+
+#[wasm_bindgen]
+pub fn draft_lobby_metadata(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<JsValue, JsValue> {
+    let dto = draft_lobby_metadata_inner(pool_input_json, kind, pod_policy)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_js(&dto))
+}
+
+fn draft_lobby_metadata_inner(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<DraftLobbyMetadataDto, String> {
+    let draft_kind = draft_kind_from_wire(kind)?;
+    let pod_policy = parse_pod_policy(pod_policy)?;
+    let procedure = draft_kind.procedure();
+    let pool_input: LobbyPoolInput = serde_json::from_str(pool_input_json)
+        .map_err(|e| format!("Failed to parse pool input: {e}"))?;
+
+    let (source, pack_count) = match pool_input {
+        LobbyPoolInput::Set(set_input) => {
+            let (pools, sequence) = set_input.into_pools_and_sequence()?;
+            let (codes, pack_count, _) =
+                resolve_uniform_set_codes(&pools, &sequence, Some(procedure.packs_per_player))?;
+            (
+                DraftSource::Set {
+                    layout: SetLayout::UniformByRound { codes },
+                },
+                pack_count,
+            )
+        }
+        LobbyPoolInput::Chaos {
+            pools,
+            candidate_codes,
+        } => {
+            let (canonical_codes, _) = resolve_chaos_candidate_codes(&pools, &candidate_codes)?;
+            let source = DraftSource::Set {
+                layout: SetLayout::Chaos {
+                    candidate_codes: canonical_codes,
+                    assignments: Vec::new(),
+                },
+            };
+            (source, procedure.packs_per_player)
+        }
+        LobbyPoolInput::Cube {
+            cube_name,
+            cube_draft_settings,
+        } => {
+            admit_cube_distribution(procedure.distribution)?;
+            let pack_count = validate_cube_pack_count(cube_draft_settings.pack_count)?;
+            (
+                DraftSource::Cube {
+                    id: "custom-cube".to_string(),
+                    name: cube_name,
+                },
+                pack_count,
+            )
+        }
+    };
+
+    procedure
+        .validate_source(&source)
+        .map_err(|e| e.to_string())?;
+
+    Ok(DraftLobbyMetadataDto {
+        source: lobby_source_view(&source),
+        pack_count,
+        pack_set_codes: visible_pack_set_codes_for_source(&source, pack_count),
+        pick_clock: PickClockClassification::for_p2p(draft_kind, pod_policy),
+    })
 }
 
 /// The numeric `kind` the JS bridge sends, and the single authority for it.
@@ -2633,13 +2873,7 @@ fn create_multiplayer_draft_inner(
 
     let tournament_format = parse_tournament_format(tournament_format)?;
 
-    let pod_policy = match pod_policy {
-        "Competitive" => PodPolicy::Competitive,
-        "Casual" => PodPolicy::Casual,
-        _ => {
-            return Err("pod_policy must be Competitive or Casual".to_string());
-        }
-    };
+    let pod_policy = parse_pod_policy(pod_policy)?;
 
     settings.admit_legacy(pod_policy)?;
 
@@ -2776,16 +3010,8 @@ fn create_multiplayer_draft_inner(
         } => {
             // A cube pool has no unopened-pack distribution, so an all-at-once
             // kind cannot be run from one.
-            match draft_kind.procedure().distribution {
-                PackDistribution::AllAtOnce => {
-                    return Err("Sealed events require a Set pool".to_string());
-                }
-                // A shared stack is built by shuffling every opened pack
-                // together, and a cube source generates packs just as a set
-                // source does — so Winston-from-cube is permitted and this arm
-                // falls through with the pick-and-pass one.
-                PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => {}
-            }
+            admit_cube_distribution(draft_kind.procedure().distribution)?;
+            validate_cube_pack_count(settings.pack_count)?;
             let entries = parse_cube_list(&cube_list_text).map_err(|errors| {
                 format!(
                     "Failed to parse cube list: {}",
@@ -4972,6 +5198,7 @@ mod llm_draft_resolution_tests {
                     colors: Vec::new(),
                     cmc: 1,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -5561,6 +5788,7 @@ mod create_multiplayer_draft_tests {
             colors: vec![color.to_string()],
             cmc: 1,
             type_line: "Creature".to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -5754,6 +5982,7 @@ mod create_multiplayer_draft_tests {
                             (Some(_), true) => "Creature — Fixture".to_string(),
                             (Some(_), false) => "Instant".to_string(),
                         },
+                        land_kind: None,
                         draft_effect: None,
                     }
                 })
@@ -6764,6 +6993,7 @@ mod create_multiplayer_draft_tests {
                 addable_cards: view.addable_cards.clone(),
                 grantable_commander_fillers: view.grantable_commander_fillers.clone(),
                 virtual_copies: swamps.clone(),
+                ..Default::default()
             },
             mode: DraftWorkspaceSuggestionMode::AutoLands,
             requested: p2p
@@ -6783,6 +7013,151 @@ mod create_multiplayer_draft_tests {
             .sum();
         assert_eq!(kept + added, u32::from(suggested), "{plan:?}");
         clear_state();
+    }
+
+    /// CR 205.4c: the workspace policy classifies a Deck basic by the installed
+    /// card database's Basic supertype, not by a printed-name list. An importable
+    /// basic whose name is not a printed basic (Barry's Land) and a snow basic
+    /// must both be listed for removal while card details are unavailable.
+    #[test]
+    fn workspace_policy_classifies_importable_basics_from_the_card_database() {
+        use draft_core::workspace::DraftWorkspaceLandKind;
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use std::collections::HashMap;
+
+        let cards = serde_json::json!({
+            "barry's land": CardFace {
+                name: "Barry's Land".into(),
+                oracle_text: Some("{T}: Add {C}.".into()),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Cloud".into()],
+                },
+                ..Default::default()
+            },
+            "snow-covered wastes": CardFace {
+                name: "Snow-Covered Wastes".into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic, Supertype::Snow],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec![],
+                },
+                ..Default::default()
+            },
+            "savannah": CardFace {
+                name: "Savannah".into(),
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Forest".into(), "Plains".into()],
+                },
+                ..Default::default()
+            },
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+
+        let policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": ["Barry's Land", "Snow-Covered Wastes", "Savannah"],
+            })
+            .to_string(),
+        )
+        .expect("the workspace policy resolves");
+        let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+            "Barry's Land is a Basic Land — Cloud",
+        );
+        assert_eq!(
+            by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+        );
+        assert_eq!(
+            by_name.get("Savannah"),
+            Some(&None),
+            "Savannah is not basic"
+        );
+
+        let analysis = workspace_analysis_inner(
+            &serde_json::json!({
+                "physical_deck": [
+                    { "instance_id": "c1", "name": "Barry's Land", "set_code": "CUBE", "collector_number": "1", "rarity": "cube" },
+                    { "instance_id": "c2", "name": "Snow-Covered Wastes", "set_code": "CUBE", "collector_number": "2", "rarity": "cube" },
+                    { "instance_id": "c3", "name": "Savannah", "set_code": "CUBE", "collector_number": "3", "rarity": "cube" },
+                ],
+                "authorized_addition_names": ["Island"],
+            })
+            .to_string(),
+        )
+        .expect("workspace analysis resolves");
+        let analysis_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = analysis
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .map(|row| (row.name.as_str(), row.land_kind))
+            .collect();
+        assert_eq!(
+            analysis_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Savannah"),
+            Some(&Some(DraftWorkspaceLandKind::Nonbasic))
+        );
+
+        // Now simulate a P2P guest with NO local card database: the host's
+        // imported cube copies carry `land_kind`, so forwarding them into
+        // `deck_basic_lands` classifies Barry's Land even with `CARD_DB = None`.
+        let imported = CARD_DB.with(|cell| {
+            let entries = draft_core::cube::parse_cube_list(
+                "1 Barry's Land\n1 Snow-Covered Wastes\n1 Savannah",
+            )
+            .expect("cube list parses");
+            draft_core::cube::cube_cards_from_entries(&entries, cell.borrow().as_ref().unwrap())
+                .expect("cube imports")
+        });
+        clear_state();
+        let guest_policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": imported.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                "deck_basic_lands": imported
+                    .iter()
+                    .filter(|c| c.land_kind == Some(DraftWorkspaceLandKind::Basic))
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        )
+        .expect("db-free guest workspace policy resolves");
+        let guest_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = guest_policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            guest_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            guest_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(guest_by_name.get("Savannah"), Some(&None));
     }
 
     #[test]
@@ -7984,6 +8359,7 @@ mod create_multiplayer_draft_tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -8596,6 +8972,7 @@ mod create_multiplayer_draft_tests {
                 _ => "Creature — Zombie",
             }
             .into(),
+            land_kind: None,
             draft_effect: None,
         };
         let ordinary = physical("ordinary", CORPSE, "ISD", "126");
@@ -8750,6 +9127,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec![],
                 cmc: 5,
                 type_line: "Legendary Creature — Shapeshifter".into(),
+                land_kind: None,
                 draft_effect: None,
             });
         });
@@ -9202,6 +9580,7 @@ mod create_multiplayer_draft_tests {
                 } else {
                     "Creature — Human".to_string()
                 },
+                land_kind: None,
                 draft_effect: None,
             })
             .collect()
@@ -9393,6 +9772,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec!["B".to_string()],
                 cmc: 1,
                 type_line: "Sorcery".to_string(),
+                land_kind: None,
                 draft_effect: None,
             },
         );
@@ -10195,6 +10575,7 @@ mod local_fifo_runtime_tests {
                     colors: Vec::new(),
                     cmc: 4,
                     type_line: "Artifact Creature — Construct".to_string(),
+                    land_kind: None,
                     draft_effect: Some(DraftEffect::AdditionalPick),
                 };
             }
@@ -11167,6 +11548,7 @@ mod local_fifo_runtime_tests {
                                 colors: vec!["B".into()],
                                 cmc: 2,
                                 type_line: "Creature — Zombie".into(),
+                                land_kind: None,
                                 draft_effect: None,
                             }
                         })
@@ -11377,6 +11759,7 @@ mod local_fifo_runtime_tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -13536,12 +13919,215 @@ mod workspace_bridge_tests {
             json!([0, 0, 0, 0, 0, 0, 0])
         );
         assert_eq!(
+            analysis["statistics"]["color_sources"],
+            json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
             analysis["additions"],
             json!([{
                 "name": "Academy Ruins",
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
-                "basic_land": false, "land": true, "snow": false, "spell_stack": null
+                "basic_land": false, "land": true, "snow": false,
+                "mana_colors": [false, false, false, false, false],
+                "spell_stack": null
             }])
         );
+
+        let preview_request = json!({
+            "pool": [{
+                "instance_id": "wastes", "name": "Wastes", "set_code": "OGW",
+                "collector_number": "183", "rarity": "common"
+            }],
+            "candidate_cards": [{
+                "instance_id": "ruins", "name": "Academy Ruins", "set_code": "TSP",
+                "collector_number": "269", "rarity": "rare"
+            }],
+            "activated_effect_ids": []
+        })
+        .to_string();
+        let preview = serde_json::to_value(
+            pick_preview_analysis_inner(&preview_request).expect("preview loaded"),
+        )
+        .unwrap();
+        assert_eq!(preview["projected"]["total"], json!(2));
+        assert_eq!(
+            preview["impact"]["curve_deltas"],
+            json!([0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            preview["impact"]["section_deltas"],
+            json!([
+                { "kind": "creatures", "delta": 0 },
+                { "kind": "noncreature_spells", "delta": 0 },
+                { "kind": "lands", "delta": 1 }
+            ])
+        );
+    }
+
+    #[test]
+    fn draft_lobby_metadata_projects_uniform_legacy_chaos_and_cube_with_clock() {
+        use draft_core::view::SetLayoutView;
+        // Uniform multi-set with case canonicalization and short-sequence expansion.
+        let uniform = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "pools": [{ "code": "ISD" }, { "code": "DKA" }],
+                    "sequence": ["isd", "dka"]
+                }
+            })
+            .to_string(),
+            2, // Traditional
+            "Competitive",
+        )
+        .expect("uniform lobby metadata");
+        assert_eq!(uniform.pack_count, 3);
+        assert_eq!(
+            uniform.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["ISD".to_string(), "DKA".to_string()],
+                },
+            }
+        );
+        assert_eq!(uniform.pack_set_codes, vec!["ISD", "DKA", "DKA"]);
+        assert_eq!(uniform.pick_clock, PickClockClassification::Timed);
+
+        // Historical single-set save shape `{ set_pool_json }` (F4).
+        let legacy_sealed = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "set_pool_json": json!({ "code": "TDM" }).to_string()
+                }
+            })
+            .to_string(),
+            3, // Sealed
+            "Casual",
+        )
+        .expect("legacy single-set lobby metadata");
+        assert_eq!(legacy_sealed.pack_count, 6);
+        assert_eq!(
+            legacy_sealed.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["TDM".to_string()],
+                },
+            }
+        );
+        assert_eq!(legacy_sealed.pack_set_codes, vec!["TDM"; 6]);
+        assert_eq!(
+            legacy_sealed.pick_clock,
+            PickClockClassification::Inapplicable
+        );
+
+        // Chaos: canonical candidates, all assignments redacted, empty pack_set_codes.
+        let chaos = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "CMR" }, { "code": "CLB" }],
+                    "candidate_codes": ["cmr", "clb"]
+                }
+            })
+            .to_string(),
+            4, // CommanderDraft
+            "Casual",
+        )
+        .expect("chaos lobby metadata");
+        assert_eq!(chaos.pack_count, 3);
+        assert_eq!(
+            chaos.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::Chaos {
+                    candidate_codes: vec!["CMR".to_string(), "CLB".to_string()],
+                    current_pack_code: None,
+                    completed_own_pack_codes: None,
+                    actual_set_codes: None,
+                },
+            }
+        );
+        assert!(chaos.pack_set_codes.is_empty());
+        assert_eq!(chaos.pick_clock, PickClockClassification::Untimed);
+
+        // Chaos is refused on Winston (shared stack) just like at draft start.
+        assert!(draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "ISD" }],
+                    "candidate_codes": ["ISD"]
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .is_err());
+
+        // Cube: custom pack count, custom-cube expansion, Winston timed clock.
+        let cube = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "1 Lightning Bolt",
+                    "cube_name": "Vintage Cube",
+                    "cube_draft_settings": {
+                        "pod_size": 2,
+                        "pack_count": 4,
+                        "cards_per_pack": 15,
+                        "min_deck_size": 40,
+                        "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                    }
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .expect("cube lobby metadata");
+        assert_eq!(cube.pack_count, 4);
+        assert_eq!(
+            cube.source,
+            DraftSourceView::Cube {
+                id: "custom-cube".to_string(),
+                name: "Vintage Cube".to_string(),
+            }
+        );
+        assert_eq!(cube.pack_set_codes, vec!["custom-cube"; 4]);
+        assert_eq!(cube.pick_clock, PickClockClassification::Timed);
+
+        // Cube rejections: Sealed + Cube, fractional pack_count, zero, > MAX_PACK_COUNT, > 255.
+        for (kind, pack_count) in [
+            (3u8, json!(3)),   // Sealed + Cube
+            (2u8, json!(2.5)), // Fractional (F5)
+            (2u8, json!(0)),   // Zero
+            (2u8, json!(9)),   // Above MAX_PACK_COUNT (8)
+            (2u8, json!(300)), // Above u8 wire ceiling (255)
+        ] {
+            let err = draft_lobby_metadata_inner(
+                &json!({
+                    "type": "Cube",
+                    "data": {
+                        "cube_list_text": "1 Lightning Bolt",
+                        "cube_name": "Bad Cube",
+                        "cube_draft_settings": {
+                            "pod_size": 2,
+                            "pack_count": pack_count,
+                            "cards_per_pack": 15,
+                            "min_deck_size": 40,
+                            "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                        }
+                    }
+                })
+                .to_string(),
+                kind,
+                "Competitive",
+            );
+            assert!(
+                err.is_err(),
+                "expected rejection for kind={kind} pack_count={pack_count}"
+            );
+        }
     }
 }

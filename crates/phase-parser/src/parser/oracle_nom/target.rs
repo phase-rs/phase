@@ -652,6 +652,9 @@ pub fn parse_cost_self_reference(input: &str) -> OracleResult<'_, TargetFilter> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CostChannel {
     /// Everything before the colon of an activated ability (CR 602.1a).
+    /// A variable "Exile X <type> cards from your graveyard" leg is the
+    /// announced-X marker `EXILE_COST_X` (CR 107.3a + CR 601.2b), here and on
+    /// [`Self::SpellAdditionalCost`].
     ActivatedAbility,
     /// The source's additional, alternative, and keyword costs.
     /// This and `ActivatedAbility` share the source-relative reading of bare
@@ -670,9 +673,9 @@ pub(crate) enum CostChannel {
     /// A cost the source's own text imposes as an *additional cost to cast a
     /// spell* (CR 118.8): the body of an "As an additional cost to cast this
     /// spell, …" line, read by `oracle_casting::parse_additional_cost_line`.
-    /// A variable "Exile X <type> cards from your graveyard" leg is the
-    /// announced-X marker `EXILE_COST_X` (CR 107.3a + CR 601.2b). Sacrifice
-    /// costs on this channel can carry a positive minimum (CR 118.8).
+    /// Its "Exile X <type> cards from your graveyard" leg announces X as an
+    /// activation's does. Sacrifice costs on this channel can carry a positive
+    /// minimum (CR 118.8).
     /// Every pronoun rule is identical to `SourceCost` and `ActivatedAbility`.
     SpellAdditionalCost,
     /// An optional payment a resolving ability's own instruction offers

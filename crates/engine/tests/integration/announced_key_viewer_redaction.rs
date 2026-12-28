@@ -1349,3 +1349,105 @@ fn nested_paused_granted_mana_snapshots_project_no_hidden_lineage() {
         "the stack must be empty after the inline activations"
     );
 }
+
+/// Verbatim Oracle text (Ashling the Pilgrim).
+const ASHLING_TEXT: &str = "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third time \
+this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals that \
+much damage to each creature and each player.";
+
+/// Verbatim Oracle text (Scythecat Cub).
+const SCYTHECAT_CUB_TEXT: &str = "Trample\nLandfall — Whenever a land you control enters, put a \
++1/+1 counter on target creature you control. If this is the second time this ability has \
+resolved this turn, double the number of +1/+1 counters on that creature instead.";
+
+/// CR 602.2a + CR 602.5c: an activated ability's resolution count is keyed by
+/// its announced usage key, so no viewer projection carries it; a triggered
+/// ability's slot-keyed count stays.
+#[test]
+fn projection_keeps_only_slot_keyed_resolution_counts() {
+    use engine::types::game_state::AbilityResolutionKey;
+    use std::collections::HashMap;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..2)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let ashling = scenario
+        .add_creature(P0, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .from_oracle_text(ASHLING_TEXT)
+        .id();
+    let cub = scenario
+        .add_creature_from_oracle(P0, "Scythecat Cub", 2, 2, SCYTHECAT_CUB_TEXT)
+        .id();
+    let land = scenario.add_land_to_hand(P0, "Plains").id();
+    let mut runner = scenario.build();
+    runner.activate(ashling, 0).resolve();
+    runner.advance_until_stack_empty();
+    let card_id = runner.state().objects[&land].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        })
+        .expect("the land is playable");
+    if let WaitingFor::TriggerTargetSelection { .. } = &runner.state().waiting_for {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(cub)),
+            })
+            .expect("the Cub is a legal target");
+    }
+    runner.advance_until_stack_empty();
+
+    let entries = |map: &im::HashMap<AbilityResolutionKey, u32>| -> HashMap<_, _> {
+        map.iter()
+            .map(|(key, count)| (key.clone(), *count))
+            .collect()
+    };
+    let slot = AbilityResolutionKey::Indexed {
+        source: cub,
+        ability_index: 0,
+    };
+    let authoritative = entries(&runner.state().ability_resolutions_this_turn);
+    assert_eq!(
+        authoritative.get(&slot),
+        Some(&1),
+        "reach: the landfall trigger counted under its slot"
+    );
+    assert_eq!(
+        authoritative
+            .iter()
+            .filter(
+                |(key, count)| matches!(key, AbilityResolutionKey::Activated(usage)
+                if usage.source == ashling)
+                    && **count == 1
+            )
+            .count(),
+        1,
+        "reach: Ashling's resolution counted under its usage key"
+    );
+    assert_eq!(authoritative.len(), 2, "reach: no other resolution counted");
+
+    for viewer in [P0, P1, unseated()] {
+        let filtered = filter_state_for_viewer(runner.state(), viewer);
+        assert_eq!(
+            entries(&filtered.ability_resolutions_this_turn),
+            HashMap::from([(slot.clone(), 1)]),
+            "{viewer:?} sees exactly the slot-keyed count"
+        );
+    }
+
+    let round_tripped: engine::types::game_state::GameState =
+        serde_json::from_str(&serde_json::to_string(runner.state()).expect("serializes"))
+            .expect("deserializes");
+    assert_eq!(
+        entries(&round_tripped.ability_resolutions_this_turn),
+        authoritative,
+        "save/restore must retain every resolution count"
+    );
+}

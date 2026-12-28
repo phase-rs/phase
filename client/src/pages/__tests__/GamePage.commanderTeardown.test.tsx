@@ -171,15 +171,22 @@ vi.mock("../../stores/multiplayerStore", () => ({
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
-vi.mock("../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-  useCanActForWaitingState: () => true,
-  waitingPlayer: () => null,
-  // The mounted priority-attention controller reads the local seat for the
-  // authorized-submitter check.
-  getPlayerId: () => 0,
-}));
+vi.mock("../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+    useCanActForWaitingState: () => true,
+    waitingPlayer: () => null,
+    // The mounted priority-attention controller reads the local seat for the
+    // authorized-submitter check.
+    getPlayerId: () => 0,
+  };
+});
 
 vi.mock("../../hooks/useIsMobile", () => ({
   useIsMobile: () => false,

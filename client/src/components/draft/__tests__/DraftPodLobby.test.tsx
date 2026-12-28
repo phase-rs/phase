@@ -1,9 +1,15 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DraftPlayerView, PackDistribution, SeatPublicView } from "../../../adapter/draft-adapter";
+import { P2PDraftGuest, type DraftGuestEvent } from "../../../adapter/p2p-draft-guest";
 import type { NativeDraftReadings, StartAdmission } from "../../../adapter/server-draft-adapter";
 import { useConnectivityStore } from "../../../stores/connectivityStore";
 import { DRAFT_OFFLINE_ERROR, DRAFT_START_SEATS_UNFILLED, type DraftTransport } from "../../../stores/multiplayerDraftStore";
+import { createDraftPeerSession } from "../../../network/draftPeerSession";
+import { DRAFT_PROTOCOL_VERSION, type DraftP2PMessage } from "../../../network/draftProtocol";
+import { FakeDataConnection } from "../../../network/__tests__/fakeDataConnection";
+import type { TransportConnection } from "../../../network/transport";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mocks = vi.hoisted(() => ({
@@ -42,11 +48,18 @@ const mocks = vi.hoisted(() => ({
     // The engine-published distribution. The Start gate reads it to decide
     // whether bot fill can pad the pod at all; `null` until the procedure loads.
     packDistribution: "PickAndPass" as PackDistribution | null,
+    poolMode: "set" as "set" | "cube",
+    setDraftMode: "uniform" as "uniform" | "chaos",
+    cubeForm: null as { cubeName: string; settings: { pack_count: number } } | null,
+    packsPerPlayer: null as number | null,
+    postDraftPlay: null as "CompleteImmediately" | "TournamentPairings" | null,
     config: {
       setCode: "dft",
       setName: "Draft Set",
       kind: "Premier",
       podSize: 4,
+      tournamentFormat: undefined as "Swiss" | "SingleElimination" | undefined,
+      podPolicy: undefined as "Competitive" | "Casual" | undefined,
     },
   },
 }));
@@ -98,6 +111,13 @@ vi.mock("../../../stores/draftPodStore", async (importOriginal) => {
   };
 });
 vi.mock("../../../services/copyText", () => ({ copyText: mocks.copyText }));
+
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../../adapter/draft-adapter")>(),
+  ...(await import("../../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 import { DraftPodLobby } from "../DraftPodLobby";
 
@@ -166,19 +186,37 @@ describe("DraftPodLobby", () => {
   });
 
   it("names the draft kind in prose rather than as a raw enum", () => {
-    mocks.podState.config.kind = "CommanderDraft";
+    mocks.multiplayerState.view = {
+      status: "Lobby",
+      kind: "CommanderDraft",
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Casual",
+      pick_clock: "Untimed",
+      post_draft_play: "CompleteImmediately",
+      tournament_format: "Swiss",
+      seats: [],
+    } as unknown as DraftPlayerView;
     render(<DraftPodLobby onLeave={vi.fn()} />);
 
     // Reach guard: the header rendered, so the string below is a real reading.
     expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
-    // REVERT-FAILING: BASE interpolates `config.kind` directly, producing
-    // "CommanderDraft Draft" once Commander Draft is selectable.
     expect(screen.getByText(/Commander Draft/)).toBeInTheDocument();
     expect(screen.queryByText(/CommanderDraft/)).toBeNull();
   });
 
   it("still names the pre-existing kinds from the same map", () => {
-    mocks.podState.config.kind = "Premier";
+    mocks.multiplayerState.view = {
+      status: "Lobby",
+      kind: "Premier",
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Competitive",
+      pick_clock: "Timed",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+      seats: [],
+    } as unknown as DraftPlayerView;
     render(<DraftPodLobby onLeave={vi.fn()} />);
 
     expect(screen.getByText(/Premier Draft/)).toBeInTheDocument();
@@ -766,5 +804,604 @@ describe("DraftPodLobby on a native pod", () => {
     // seats read as bots, as bot fill promises them.
     expect(startButton()).toBeEnabled();
     expect(screen.queryAllByText("Bot")).toHaveLength(2);
+  });
+
+  it("derives a native host's and native guest's lobby banner from the server view, not host setup defaults", () => {
+    mocks.podState.config.kind = "Premier";
+    mocks.podState.config.setName = "Stale Local Set";
+    mocks.multiplayerState.view = {
+      status: "Lobby",
+      kind: "Sealed",
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+      distribution: "AllAtOnce",
+      pack_count: 6,
+      pod_policy: "Casual",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+      seats: [seat(0, "Host"), seat(1, "Guest")],
+    } as DraftPlayerView;
+    mocks.multiplayerState.nativeReadings = readings([0, 1], "Admitted");
+
+    for (const role of ["host", "guest"] as const) {
+      mocks.multiplayerState.role = role;
+      mocks.multiplayerState.seatIndex = role === "host" ? 0 : 1;
+      cleanup();
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("TDM — Sealed Draft")).toBeInTheDocument();
+      expect(screen.getByText("6 packs")).toBeInTheDocument();
+      expect(screen.getByText("Casual")).toBeInTheDocument();
+      expect(screen.getByText("Swiss")).toBeInTheDocument();
+      expect(screen.queryByText(/Premier Draft/)).toBeNull();
+      expect(screen.queryByText(/Stale Local Set/)).toBeNull();
+      // Sealed has no per-pick timer, so the policy badge does not claim untimed picks.
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+    }
+  });
+
+  it("does not infer Timed/Untimed pick clocks from pod_policy on native pick-and-pass pods", () => {
+    for (const [policy, expected] of [
+      ["Casual", "Casual"],
+      ["Competitive", "Competitive"],
+    ] as const) {
+      mocks.multiplayerState.role = "guest";
+      mocks.multiplayerState.seatIndex = 1;
+      mocks.multiplayerState.view = {
+        status: "Lobby",
+        kind: "Premier",
+        source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+        distribution: "PickAndPass",
+        pack_count: 3,
+        pod_policy: policy,
+        post_draft_play: "TournamentPairings",
+        tournament_format: "Swiss",
+        seats: [seat(0, "Host"), seat(1, "Guest")],
+      } as DraftPlayerView;
+      mocks.multiplayerState.nativeReadings = readings([0, 1], "Admitted");
+      cleanup();
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("TDM — Premier Draft")).toBeInTheDocument();
+      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(screen.queryByText(/Timed picks/)).toBeNull();
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+    }
+  });
+
+  it("shows no fabricated Premier Draft header on a native pod before the server view arrives", () => {
+    mocks.podState.config.kind = "Premier";
+    mocks.podState.config.setName = "Stale Local Set";
+    show(null, null);
+
+    expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+    expect(screen.queryByText(/Stale Local Set/)).toBeNull();
+  });
+});
+
+describe("DraftPodLobby authoritative guest banner", () => {
+  const baseState = { ...mocks.multiplayerState };
+  const basePod = { ...mocks.podState, config: { ...mocks.podState.config } };
+
+  function guestView(overrides: Partial<DraftPlayerView>): DraftPlayerView {
+    return {
+      status: "Lobby",
+      kind: "Premier",
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Competitive",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+      seats: [
+        {
+          seat_index: 0,
+          display_name: "Host",
+          is_bot: false,
+          connected: true,
+          has_submitted_deck: false,
+          pick_status: "NotDrafting",
+        },
+        {
+          seat_index: 1,
+          display_name: "Guest",
+          is_bot: false,
+          connected: true,
+          has_submitted_deck: false,
+          pick_status: "NotDrafting",
+        },
+      ],
+      ...overrides,
+    } as DraftPlayerView;
+  }
+
+  beforeEach(() => {
+    Object.assign(mocks.multiplayerState, {
+      role: "guest",
+      transport: "p2p",
+      seatIndex: 1,
+      joined: 2,
+      total: 4,
+      error: null,
+      nativeReadings: null,
+      view: null,
+    });
+    // Guests never populate local pod setup; it stays on the store's Premier default.
+    mocks.podState.config = {
+      setCode: "",
+      setName: "",
+      kind: "Premier",
+      podSize: 8,
+      tournamentFormat: "Swiss",
+      podPolicy: "Competitive",
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    Object.assign(mocks.multiplayerState, baseState);
+    Object.assign(mocks.podState, basePod, { config: { ...basePod.config } });
+  });
+
+  it("shows Sealed format, set, pack count, and policy with no clock badge when pick_clock is Inapplicable", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "Sealed",
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+      distribution: "AllAtOnce",
+      pack_count: 6,
+      pod_policy: "Casual",
+      pick_clock: "Inapplicable",
+      tournament_format: "Swiss",
+      post_draft_play: "TournamentPairings",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("TDM — Sealed Draft")).toBeInTheDocument();
+    expect(screen.getByText("6 packs")).toBeInTheDocument();
+    expect(screen.getByText("Casual")).toBeInTheDocument();
+    expect(screen.getByText("Swiss")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+    expect(screen.queryByText("Timed picks")).toBeNull();
+    expect(screen.queryByText("Untimed picks")).toBeNull();
+  });
+
+  it("shows Traditional multi-set lineup, Competitive policy, Timed picks clock, and Single Elimination for a guest", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "Traditional",
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["ISD", "DKA", "AVR"] } } } },
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Competitive",
+      pick_clock: "Timed",
+      tournament_format: "SingleElimination",
+      post_draft_play: "TournamentPairings",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("ISD · DKA · AVR — Traditional Draft")).toBeInTheDocument();
+    expect(screen.getByText("3 packs")).toBeInTheDocument();
+    expect(screen.getByText("Competitive")).toBeInTheDocument();
+    expect(screen.getByText("Timed picks")).toBeInTheDocument();
+    expect(screen.getByText("Single Elimination")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+  });
+
+  it("shows Commander Draft with Chaos candidates, Untimed picks clock, and omits tournament rounds when post-draft play completes immediately", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "CommanderDraft",
+      source: {
+        type: "Set",
+        data: {
+          layout: {
+            Chaos: {
+              candidate_codes: ["CMR", "CLB"],
+              current_pack_code: null,
+              completed_own_pack_codes: null,
+              actual_set_codes: null,
+            },
+          },
+        },
+      },
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Casual",
+      pick_clock: "Untimed",
+      post_draft_play: "CompleteImmediately",
+      tournament_format: "Swiss",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Chaos (CMR · CLB) — Commander Draft")).toBeInTheDocument();
+    expect(screen.getByText("3 packs")).toBeInTheDocument();
+    expect(screen.getByText("Casual")).toBeInTheDocument();
+    expect(screen.getByText("Untimed picks")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+    expect(screen.queryByText("Swiss")).toBeNull();
+  });
+
+  it("shows Winston Cube name, pack count, Competitive policy, and Timed picks for a guest", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "Winston",
+      source: { type: "Cube", data: { id: "custom-cube", name: "Vintage Cube" } },
+      distribution: { SharedStackPiles: { pile_count: 3 } },
+      pack_count: 4,
+      pod_policy: "Competitive",
+      pick_clock: "Timed",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Vintage Cube — Winston Draft")).toBeInTheDocument();
+    expect(screen.getByText("4 packs")).toBeInTheDocument();
+    expect(screen.getByText("Competitive")).toBeInTheDocument();
+    expect(screen.getByText("Timed picks")).toBeInTheDocument();
+    expect(screen.getByText("Swiss")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+  });
+
+  it("labels an unnamed or whitespace-named Cube pod with the localized Cube label instead of custom-cube", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "Premier",
+      source: { type: "Cube", data: { id: "custom-cube", name: "   " } },
+      pack_set_codes: ["custom-cube", "custom-cube", "custom-cube"],
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Casual",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Cube — Premier Draft")).toBeInTheDocument();
+    expect(screen.queryByText(/custom-cube/)).toBeNull();
+  });
+
+  it("shows the engine-expanded pack lineup for a short mixed UniformByRound sequence", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "Premier",
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["ISD", "DKA"] } } } },
+      pack_set_codes: ["ISD", "DKA", "DKA"],
+      distribution: "PickAndPass",
+      pack_count: 3,
+      pod_policy: "Competitive",
+      pick_clock: "Timed",
+      post_draft_play: "TournamentPairings",
+      tournament_format: "Swiss",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("ISD · DKA · DKA — Premier Draft")).toBeInTheDocument();
+    expect(screen.getByText("3 packs")).toBeInTheDocument();
+  });
+
+  it("ignores unknown kind, pod_policy, and tournament_format values instead of crashing or mislabelling", () => {
+    mocks.multiplayerState.view = guestView({
+      kind: "toString" as never,
+      pod_policy: "UnknownPolicy" as never,
+      tournament_format: "RoundRobin" as never,
+      pack_set_codes: "not-an-array" as never,
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+      pack_count: 3,
+      pick_clock: "Timed",
+      post_draft_play: "TournamentPairings",
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
+    expect(screen.getByText("3 packs")).toBeInTheDocument();
+    expect(screen.queryByText(/Draft$/)).toBeNull();
+    expect(screen.queryByText(/Casual/)).toBeNull();
+    expect(screen.queryByText(/Competitive/)).toBeNull();
+    expect(screen.queryByText("Single Elimination")).toBeNull();
+    expect(screen.queryByText("Swiss")).toBeNull();
+  });
+
+  it("never falls back to draftPodStore.config when a guest has no view yet", () => {
+    mocks.multiplayerState.view = null;
+    mocks.podState.config.kind = "Premier";
+    mocks.podState.config.setName = "Stale Local Set";
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
+    expect(screen.queryByText(/Premier Draft/)).toBeNull();
+    expect(screen.queryByText(/Stale Local Set/)).toBeNull();
+  });
+});
+
+describe("DraftPodLobby clock classification and older P2P host compatibility (F1 & F3)", () => {
+  const baseState = { ...mocks.multiplayerState };
+  const basePod = { ...mocks.podState, config: { ...mocks.podState.config } };
+
+  beforeEach(() => {
+    Object.assign(mocks.multiplayerState, {
+      role: "guest",
+      transport: "p2p",
+      seatIndex: 1,
+      joined: 2,
+      total: 4,
+      error: null,
+      nativeReadings: null,
+      view: null,
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    Object.assign(mocks.multiplayerState, baseState);
+    Object.assign(mocks.podState, basePod, { config: { ...basePod.config } });
+  });
+
+  /** Merge-base P2PDraftHost.buildLobbyView payload: hardcoded Competitive/Swiss, no pick_clock/post_draft_play/source. */
+  function mergeBaseLobbyViewPayload() {
+    return {
+      status: "Lobby",
+      kind: "Traditional",
+      launch_capability: "None",
+      distribution: "PickAndPass",
+      commanders_required: 0,
+      current_pack_number: 0,
+      pick_number: 0,
+      pass_direction: "Left",
+      current_pack: null,
+      required_pick_count: 0,
+      pick_selection_mode: "Direct",
+      pool: [],
+      draft_effects: [],
+      pool_groups: { sections: [] },
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "NotDrafting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+      ],
+      cards_per_pack: 14,
+      pack_sizes: [14, 14, 14],
+      pack_set_codes: ["", "", ""],
+      pack_pick_steps: [0, 0, 0],
+      pick_steps_per_pack: 0,
+      pack_count: 3,
+      min_deck_size: 40,
+      addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+      timer_remaining_ms: null,
+      standings: [],
+      current_round: 0,
+      next_pairing_round: 1,
+      tournament_format: "Swiss",
+      pod_policy: "Competitive",
+      pairings: [],
+      match_config: { match_type: "Bo3" },
+    };
+  }
+
+  class LinkedDraftConnection extends FakeDataConnection {
+    other?: LinkedDraftConnection;
+    override send(bytes: unknown) {
+      expect(bytes).toBeInstanceOf(Uint8Array);
+      void this.other?.simulateData(bytes);
+    }
+  }
+
+  /**
+   * Drives a wire-encoded welcome or reconnect acknowledgement all the way
+   * through `P2PDraftGuest.initialize()` — protocol check, Draft27
+   * compatibility admission, recovery identity persistence, and `viewUpdated`
+   * publication — and returns the exact view published by the guest.
+   */
+  async function admitGuestViewThroughFirstContact(
+    contact: "welcome" | "reconnect",
+    rawView: unknown,
+  ): Promise<DraftPlayerView> {
+    const left = new LinkedDraftConnection();
+    const right = new LinkedDraftConnection();
+    left.other = right;
+    right.other = left;
+    const hostConn = left as unknown as TransportConnection;
+    const guestConn = right as unknown as TransportConnection;
+
+    const hostSession = createDraftPeerSession(hostConn);
+    hostSession.onMessage((msg) => {
+      if (contact === "welcome" && msg.type === "draft_join") {
+        void hostSession.send({
+          type: "draft_welcome",
+          draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+          draftToken: "tok-admitted",
+          seatIndex: 1,
+          view: rawView,
+          draftCode: "POD1",
+          workspaceState: null,
+        } as unknown as DraftP2PMessage);
+      } else if (contact === "reconnect" && msg.type === "draft_reconnect") {
+        void hostSession.send({
+          type: "draft_reconnect_ack",
+          draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+          seatIndex: 1,
+          view: rawView,
+          draftCode: "POD1",
+          workspaceState: null,
+        } as unknown as DraftP2PMessage);
+      }
+    });
+
+    const guest = new P2PDraftGuest(
+      {} as never,
+      "phase2-ABCDE",
+      guestConn,
+      contact === "reconnect"
+        ? { kind: "reconnect", roomCode: "ABCDE", displayName: "Guest", draftToken: "tok-admitted" }
+        : { kind: "new", roomCode: "ABCDE", displayName: "Guest" },
+    );
+    const events: DraftGuestEvent[] = [];
+    guest.onEvent((event) => events.push(event));
+
+    await guest.initialize(undefined, 1);
+
+    const expectedAdmissionEvent = contact === "welcome" ? "joined" : "reconnected";
+    expect(events.some((event) => event.type === expectedAdmissionEvent)).toBe(true);
+    const viewEvent = events.find((event) => event.type === "viewUpdated");
+    expect(viewEvent).toBeDefined();
+    if (!viewEvent || viewEvent.type !== "viewUpdated") {
+      throw new Error("expected guest viewUpdated publication");
+    }
+
+    guest.dispose();
+    hostSession.close();
+    return viewEvent.view;
+  }
+
+  it.each(["welcome", "reconnect"] as const)(
+    "F3: admits a merge-base %s through P2PDraftGuest without misleading policy, clock, or count badges, while a current host renders them",
+    async (contact) => {
+      const legacyView = await admitGuestViewThroughFirstContact(contact, mergeBaseLobbyViewPayload());
+      mocks.multiplayerState.view = legacyView;
+      const { unmount } = render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Traditional Draft")).toBeInTheDocument();
+      // The merge-base host derived pack_count from the procedure (wrong for a
+      // Cube) and hardcoded Competitive/Swiss without publishing pick_clock, so
+      // every one of those fields is unverified and must not render.
+      expect(screen.queryByText("3 packs")).toBeNull();
+      expect(screen.queryByText(/Competitive/)).toBeNull();
+      expect(screen.queryByText(/Timed picks/)).toBeNull();
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+      expect(screen.queryByText("Swiss")).toBeNull();
+      unmount();
+
+      // Current host publishes explicit source, policy, pick_clock, and post_draft_play -> badges render accurately.
+      const currentView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TDM"] } } } },
+        pack_set_codes: ["TDM", "TDM", "TDM"],
+        pod_policy: "Casual",
+        pick_clock: "Untimed",
+        post_draft_play: "TournamentPairings",
+        tournament_format: "SingleElimination",
+      });
+      mocks.multiplayerState.view = currentView;
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("TDM — Traditional Draft")).toBeInTheDocument();
+      expect(screen.getByText("3 packs")).toBeInTheDocument();
+      expect(screen.getByText("Casual")).toBeInTheDocument();
+      expect(screen.getByText("Untimed picks")).toBeInTheDocument();
+      expect(screen.getByText("Single Elimination")).toBeInTheDocument();
+    },
+  );
+
+  it.each(["welcome", "reconnect"] as const)(
+    "F1: admits a legacy four-pack Cube %s with no unverified pack count, while a current four-pack Cube view displays 4 packs",
+    async (contact) => {
+      // Merge-base host published procedure.packs_per_player (3) even for a
+      // four-pack Traditional Cube pod and omitted source and pick_clock.
+      const legacyCubeView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        kind: "Traditional",
+        pack_count: 3,
+      });
+      mocks.multiplayerState.view = legacyCubeView;
+      const { unmount } = render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Traditional Draft")).toBeInTheDocument();
+      expect(screen.queryByText("3 packs")).toBeNull();
+      expect(screen.queryByText("4 packs")).toBeNull();
+      expect(screen.queryByText(/Competitive/)).toBeNull();
+      expect(screen.queryByText(/Timed picks/)).toBeNull();
+      expect(screen.queryByText(/Untimed picks/)).toBeNull();
+      unmount();
+
+      // Current host publishes the four-pack Cube setting through the engine
+      // projection, so guest admission renders the real count and badges.
+      const currentCubeView = await admitGuestViewThroughFirstContact(contact, {
+        ...mergeBaseLobbyViewPayload(),
+        kind: "Traditional",
+        pack_count: 4,
+        pack_sizes: [15, 15, 15, 15],
+        pack_pick_steps: [0, 0, 0, 0],
+        source: { type: "Cube", data: { id: "custom-cube", name: "Vintage Cube" } },
+        pack_set_codes: ["custom-cube", "custom-cube", "custom-cube", "custom-cube"],
+        pod_policy: "Competitive",
+        pick_clock: "Timed",
+        post_draft_play: "TournamentPairings",
+        tournament_format: "Swiss",
+      });
+      mocks.multiplayerState.view = currentCubeView;
+      render(<DraftPodLobby onLeave={vi.fn()} />);
+
+      expect(screen.getByText("Vintage Cube — Traditional Draft")).toBeInTheDocument();
+      expect(screen.getByText("4 packs")).toBeInTheDocument();
+      expect(screen.getByText("Competitive")).toBeInTheDocument();
+      expect(screen.getByText("Timed picks")).toBeInTheDocument();
+      expect(screen.getByText("Swiss")).toBeInTheDocument();
+    },
+  );
+
+  it("F3: translates published native pick_clock independently of pod_policy and omits clock when unknown", () => {
+    mocks.multiplayerState.transport = "native";
+    mocks.multiplayerState.role = "guest";
+
+    // Native Casual pod with a fixed pick timer -> Casual + Timed picks.
+    mocks.multiplayerState.view = {
+      ...mergeBaseLobbyViewPayload(),
+      pod_policy: "Casual",
+      pick_clock: "Timed",
+      post_draft_play: "TournamentPairings",
+    } as unknown as DraftPlayerView;
+    const { unmount: u1 } = render(<DraftPodLobby onLeave={vi.fn()} />);
+    expect(screen.getByText("Casual")).toBeInTheDocument();
+    expect(screen.getByText("Timed picks")).toBeInTheDocument();
+    u1();
+
+    // Native Competitive pod with timer_seconds=0 -> Competitive + Untimed picks.
+    mocks.multiplayerState.view = {
+      ...mergeBaseLobbyViewPayload(),
+      pod_policy: "Competitive",
+      pick_clock: "Untimed",
+      post_draft_play: "TournamentPairings",
+    } as unknown as DraftPlayerView;
+    const { unmount: u2 } = render(<DraftPodLobby onLeave={vi.fn()} />);
+    expect(screen.getByText("Competitive")).toBeInTheDocument();
+    expect(screen.getByText("Untimed picks")).toBeInTheDocument();
+    u2();
+
+    // Older native server omitting pick_clock -> preserves real native policy, omits clock claim.
+    mocks.multiplayerState.view = {
+      ...mergeBaseLobbyViewPayload(),
+      pod_policy: "Casual",
+      post_draft_play: "TournamentPairings",
+    } as unknown as DraftPlayerView;
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+    expect(screen.getByText("Casual")).toBeInTheDocument();
+    expect(screen.queryByText("Timed picks")).toBeNull();
+    expect(screen.queryByText("Untimed picks")).toBeNull();
+  });
+
+  it("never falls back to draftPodStore.config on a host before the authoritative view is published", () => {
+    mocks.multiplayerState.role = "host";
+    mocks.multiplayerState.transport = "p2p";
+    mocks.multiplayerState.view = null;
+    Object.assign(mocks.podState, {
+      poolMode: "cube",
+      cubeForm: { cubeName: "Unvalidated Cube", settings: { pack_count: 2.5 } },
+      config: {
+        setCode: "custom-cube",
+        setName: "Unvalidated Cube",
+        kind: "Traditional",
+        podSize: 8,
+        podPolicy: "Competitive",
+        tournamentFormat: "Swiss",
+      },
+    });
+
+    render(<DraftPodLobby onLeave={vi.fn()} />);
+
+    expect(screen.getByText("Draft Pod Lobby")).toBeInTheDocument();
+    expect(screen.queryByText(/Unvalidated Cube/)).toBeNull();
+    expect(screen.queryByText(/2\.5 packs/)).toBeNull();
+    expect(screen.queryByText(/Traditional Draft/)).toBeNull();
   });
 });
