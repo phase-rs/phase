@@ -9842,6 +9842,47 @@ pub(super) fn required_attackers(
         .collect()
 }
 
+/// CR 506.7: consume the restore evidence that the save did not record which attackers
+/// had to attack, and refuse the save when an ability the game can use asks.
+///
+/// CR 603.4: the question is only ever printed as a trigger's "if" condition, about the
+/// creature the event names, so trigger conditions are what the scan reads.
+pub(crate) fn validate_legacy_attack_requirements(
+    state: &mut GameState,
+    outside: super::effects::deal_damage::OutsideCards<'_>,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    use super::effects::deal_damage::{game_has_history_reader, HistoryReaderProbe};
+    use crate::types::ability::{
+        filter_grammar_any, FilterGrammarNode, FilterProp, TriggerCondition,
+    };
+
+    if !std::mem::take(&mut state.legacy_unrecorded_attack_requirements) {
+        return Ok(());
+    }
+    let probe = HistoryReaderProbe {
+        static_condition: None,
+        trigger_condition: Some(|leaf| {
+            matches!(
+                leaf,
+                TriggerCondition::EventDamageSourceMatchesFilter { filter }
+                    | TriggerCondition::EventObjectMatchesFilter { filter }
+                    | TriggerCondition::SourceMatchesFilter { filter }
+                    | TriggerCondition::ZoneChangeObjectMatchesFilter { filter, .. }
+                    if filter_grammar_any(filter, &|node| matches!(
+                        node,
+                        FilterGrammarNode::Prop(FilterProp::HadToAttackThisCombat)
+                    ))
+            )
+        }),
+        outside: Some(outside),
+    };
+    if game_has_history_reader(state, probe) {
+        Err(crate::types::game_state::PersistedRestoreError::LegacyAttackRequirementsNotRestorable)
+    } else {
+        Ok(())
+    }
+}
+
 impl AttackDeclarationConstraints {
     /// CR 508.1a–d: build the model from live state.
     pub(crate) fn build(state: &GameState) -> Self {

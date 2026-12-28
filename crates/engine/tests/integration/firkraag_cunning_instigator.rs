@@ -17,18 +17,27 @@
 //!   - CR 506.7: "had to attack" is answered when attackers are declared.
 //!   - CR 508.4c: a creature put onto the battlefield attacking was not declared.
 //!   - CR 603.4: the condition is checked again on resolution.
+//!   - A save from a release that did not record the answer is refused when Firkraag's
+//!     ability could need it.
 
 use std::collections::HashSet;
 
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CombatTaxPending, GameState, PersistedGameState, WaitingFor};
+use engine::types::game_state::{
+    with_recovered_payment_board, CombatTaxPending, GameState, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
@@ -704,4 +713,238 @@ fn the_answer_is_locked_before_an_attack_cost_is_paid() {
     finish_combat(&mut runner);
     assert_eq!(runner.life(P1), 17);
     assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
+/// The runner's game as this release saves it.
+fn current_save(runner: &GameRunner) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the state saves")
+}
+
+/// The save as a release that did not record who had to attack would have written it.
+fn old_save(runner: &GameRunner) -> serde_json::Value {
+    let mut save = current_save(runner);
+    save["state"]["combat"]
+        .as_object_mut()
+        .expect("reach guard: a combat is saved")
+        .remove("required_attacker_incarnations_this_combat")
+        .expect("the current save always has the record");
+    if let Some(declaration) = save
+        .pointer_mut("/state/waiting_for/data/pending/data")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        declaration
+            .remove("required_attackers")
+            .expect("the current save always has the answer");
+    }
+    save
+}
+
+fn restore(save: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save decodes")
+        .into_game_state()
+}
+
+fn restored(save: serde_json::Value) -> GameRunner {
+    GameRunner::from_state(restore(save).expect("the save restores"))
+}
+
+const REFUSED: Option<PersistedRestoreError> =
+    Some(PersistedRestoreError::LegacyAttackRequirementsNotRestorable);
+
+/// Juggernaut under P0's control, declared attacking P1.
+fn juggernaut_attacks(scenario: GameScenario) -> GameRunner {
+    let mut scenario = scenario;
+    let juggernaut = scenario
+        .add_creature_from_oracle(P0, "Juggernaut", 5, 3, JUGGERNAUT)
+        .as_artifact_creature()
+        .id();
+    let mut runner = scenario.build();
+    declare(&mut runner, &[(juggernaut, AttackTarget::Player(P1))]);
+    runner
+}
+
+/// CR 506.7: an old save made after the declaration cannot say Juggernaut had to
+/// attack, so Firkraag's ability would miss it. The same game saved now keeps it.
+#[test]
+fn an_old_save_made_after_attackers_were_declared_is_refused() {
+    let (scenario, firkraag) = firkraag_table(2);
+    let runner = juggernaut_attacks(scenario);
+    assert_eq!(restore(old_save(&runner)).err(), REFUSED);
+
+    let mut runner = restored(current_save(&runner));
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 15);
+    assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
+/// CR 506.7: the board a paused payment falls back to is a game too.
+#[test]
+fn an_old_recovery_board_is_refused() {
+    let (scenario, _) = firkraag_table(2);
+    let runner = juggernaut_attacks(scenario);
+    let state = with_recovered_payment_board(runner.state().clone());
+    let mut save =
+        serde_json::to_value(PersistedGameState::capture(state)).expect("the state saves");
+    assert_eq!(restore(save.clone()).err(), None);
+
+    save["state"]["payment_transaction"]["recovered"]["state"]["combat"]
+        .as_object_mut()
+        .expect("reach guard: the recovery board has the combat")
+        .remove("required_attacker_incarnations_this_combat")
+        .expect("the current save always has the record");
+    assert_eq!(restore(save).err(), REFUSED);
+}
+
+/// Nothing in this game asks whether a creature had to attack, so the old save loses
+/// nothing.
+#[test]
+fn an_old_save_without_a_card_that_asks_loads() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let runner = juggernaut_attacks(scenario);
+    let mut runner = restored(old_save(&runner));
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 15);
+}
+
+/// CR 506.7: the question is answered when attackers are declared, so an old save made
+/// before that has nothing missing.
+#[test]
+fn an_old_save_made_before_attackers_were_declared_loads() {
+    let (mut scenario, firkraag) = firkraag_table(2);
+    let juggernaut = scenario
+        .add_creature_from_oracle(P0, "Juggernaut", 5, 3, JUGGERNAUT)
+        .as_artifact_creature()
+        .id();
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ),
+        "reach guard: the declaration is next"
+    );
+
+    let mut runner = restored(old_save(&runner));
+    runner
+        .declare_attackers(&[(juggernaut, AttackTarget::Player(P1))])
+        .expect("the attack is legal");
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 15);
+    assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
+/// CR 506.7 + CR 508.1h: P0 attacks into Propaganda with Juggernaut, which had to
+/// attack, or with Grizzly Bears, which did not. A current save records either answer.
+/// An old one records none, and matters only if Firkraag is there to ask.
+#[test]
+fn an_old_save_made_while_an_attack_cost_is_pending_is_refused() {
+    for (required, firkraag_there) in [(true, true), (false, true), (true, false)] {
+        let (mut scenario, firkraag) = if firkraag_there {
+            let (scenario, firkraag) = firkraag_table(2);
+            (scenario, Some(firkraag))
+        } else {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            (scenario, None)
+        };
+        let attacker = if required {
+            scenario
+                .add_creature_from_oracle(P0, "Juggernaut", 5, 3, JUGGERNAUT)
+                .as_artifact_creature()
+                .id()
+        } else {
+            scenario.add_creature(P0, "Grizzly Bears", 2, 2).id()
+        };
+        scenario.add_enchantment_from_oracle(P1, "Propaganda", PROPAGANDA);
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+        }
+        let mut runner = scenario.build();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+            .expect("the attack is legal");
+        let WaitingFor::CombatTaxPayment {
+            pending: CombatTaxPending::Attack {
+                required_attackers, ..
+            },
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected the tax, got {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(required_attackers.len(), usize::from(required));
+
+        let old = restore(old_save(&runner)).err();
+        assert_eq!(old, if firkraag_there { REFUSED } else { None });
+
+        let mut runner = restored(current_save(&runner));
+        runner
+            .act(GameAction::PayCombatTax { accept: true })
+            .expect("two Islands pay {2}");
+        finish_combat(&mut runner);
+        assert_eq!(runner.life(P1), if required { 15 } else { 18 });
+        if let Some(firkraag) = firkraag {
+            assert_eq!(payoffs(&runner, firkraag), usize::from(required));
+        }
+    }
+}
+
+/// Drops the "had to attack" condition from every trigger, as a release that could not
+/// read it saved the card. Returns how many it dropped.
+fn without_the_condition(save: &mut serde_json::Value) -> usize {
+    match save {
+        serde_json::Value::Object(fields) => fields
+            .iter_mut()
+            .map(|(key, value)| {
+                if key == "condition" && value.to_string().contains("HadToAttackThisCombat") {
+                    *value = serde_json::Value::Null;
+                    1
+                } else {
+                    without_the_condition(value)
+                }
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter_mut().map(without_the_condition).sum(),
+        _ => 0,
+    }
+}
+
+/// An old release's Firkraag does not ask. The card database gives it the current
+/// ability during the restore, so the check has to come after that.
+#[test]
+fn an_old_save_is_refused_when_the_card_database_adds_the_question() {
+    let db = crate::support::shared_card_db().expect("the integration card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Firkraag, Cunning Instigator", Zone::Battlefield, db);
+    let runner = juggernaut_attacks(scenario);
+    let mut save = old_save(&runner);
+    assert!(
+        without_the_condition(&mut save) >= 1,
+        "reach guard: the saved card asked"
+    );
+    assert_eq!(
+        restore(save.clone()).err(),
+        None,
+        "reach guard: the saved card no longer asks"
+    );
+
+    let refused = serde_json::from_value::<PersistedGameState>(save)
+        .expect("the save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("the save prepares")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        });
+    assert_eq!(refused.err(), REFUSED);
 }

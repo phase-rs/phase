@@ -19555,8 +19555,10 @@ pub enum CombatTaxPending {
         bands: Vec<Vec<crate::types::identifiers::ObjectIncarnationRef>>,
         /// CR 506.7: which of the attackers had to attack, as answered when they were
         /// declared. Carried, not recomputed: paying the cost can remove the effect
-        /// that required the attack. A legacy save has none.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        /// that required the attack. Written even when empty, so a save from a release
+        /// that did not record the answer can be told apart
+        /// (`attack_cost_lacks_requirement_answer`).
+        #[serde(default)]
         required_attackers: Vec<ObjectIncarnationRef>,
     },
     /// CR 400.7 + CR 509.1d: Both sides of each proposed block pair are
@@ -21837,6 +21839,86 @@ fn flag_legacy_unrecorded_damage_last_turn(value: &mut serde_json::Value) {
             "legacy_unrecorded_damage_last_turn".into(),
             serde_json::Value::Bool(true),
         );
+    }
+}
+
+/// CR 506.7 + CR 508.1h: whether the save holds an attack declaration paused on its
+/// cost without the answer to which attackers had to attack. The current writer
+/// always emits it. The declaration sits in the prompt or in a mana ability's resume,
+/// so it is found by shape. Journal records are past prompts and are not read.
+fn attack_cost_lacks_requirement_answer(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(object) => {
+            let unanswered = object.get("type").and_then(serde_json::Value::as_str)
+                == Some("Attack")
+                && object
+                    .get("data")
+                    .and_then(serde_json::Value::as_object)
+                    .is_some_and(|data| {
+                        data.contains_key("attacks")
+                            && data.contains_key("bands")
+                            && !data.contains_key("required_attackers")
+                    });
+            unanswered
+                || object.iter().any(|(key, child)| {
+                    key != "resolved_rules_journal" && attack_cost_lacks_requirement_answer(child)
+                })
+        }
+        serde_json::Value::Array(values) => values.iter().any(attack_cost_lacks_requirement_answer),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod unrecorded_attack_requirement_tests {
+    use super::*;
+
+    /// CR 508.1h + CR 508.1i: the paused declaration is found in the prompt and in a
+    /// mana ability's resume, and an empty answer is an answer.
+    #[test]
+    fn an_unanswered_attack_cost_is_found_in_every_carrier_but_the_journal() {
+        let pending = CombatTaxPending::Attack {
+            attacks: Vec::new(),
+            bands: Vec::new(),
+            required_attackers: Vec::new(),
+        };
+        let prompt = WaitingFor::CombatTaxPayment {
+            player: PlayerId(0),
+            context: CombatTaxContext::Attacking,
+            total_cost: ManaCost::NoCost,
+            per_creature: Vec::new(),
+            pending: pending.clone(),
+        };
+        let resume = ManaAbilityResume::CombatTaxPayment {
+            player: PlayerId(0),
+            context: CombatTaxContext::Attacking,
+            total_cost: ManaCost::NoCost,
+            per_creature: Vec::new(),
+            pending,
+        };
+        let carriers = [
+            (serde_json::to_value(prompt).unwrap(), "/data/pending/data"),
+            (
+                serde_json::to_value(resume).unwrap(),
+                "/CombatTaxPayment/pending/data",
+            ),
+        ];
+        for (mut carrier, declaration) in carriers {
+            assert!(!attack_cost_lacks_requirement_answer(&carrier));
+            carrier
+                .pointer_mut(declaration)
+                .and_then(serde_json::Value::as_object_mut)
+                .expect("reach guard: the carrier holds the declaration")
+                .remove("required_attackers")
+                .expect("an empty answer is written");
+            assert!(attack_cost_lacks_requirement_answer(&carrier));
+            assert!(!attack_cost_lacks_requirement_answer(
+                &serde_json::json!({ "resolved_rules_journal": [carrier] })
+            ));
+        }
     }
 }
 
@@ -29423,6 +29505,13 @@ pub enum PersistedRestoreError {
     /// a manual mana undo.
     #[error("RESTORE_INCOMPATIBLE_TAP_HISTORY: This saved game was made by an earlier version of the game that did not record how many of {object_id:?}'s taps this turn still count (it may have changed zones, or a mana tap of it may have been undone). An ability in this game, or a card it can bring in, may need that history, so the game cannot be continued. Load a save from before that permanent was first tapped this turn or start a new game.")]
     LegacyObjectTapTallyNotRestorable { object_id: ObjectId },
+    /// CR 506.7 + CR 508.1d: a save written before attack declarations recorded which
+    /// attackers had to attack, with such a declaration made or waiting on its cost.
+    /// The effects that required the attack may be gone, so the answer cannot be
+    /// rebuilt from the board. Refused only when the game contains an ability that
+    /// asks (`combat::validate_legacy_attack_requirements`).
+    #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
+    LegacyAttackRequirementsNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -29858,6 +29947,19 @@ impl PreparedPersistedGameState {
                 &mut checkpoint.state,
                 self.checkpoint_unattributed_tap_counts,
                 Some(outside),
+            )?;
+        }
+        // CR 506.7: like the tap counts, decided on both boards once the callback
+        // has brought in any reader the saved definitions lacked.
+        crate::game::combat::validate_legacy_attack_requirements(&mut state, outside)?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+        {
+            crate::game::combat::validate_legacy_attack_requirements(
+                &mut checkpoint.state,
+                outside,
             )?;
         }
         // CR 608.2i: either board may become authoritative. The callback can
@@ -42588,6 +42690,11 @@ declare_game_state! {
     /// Never admit a serialized marker as authority for field presence.
     #[serde(skip)]
     pub(crate) missing_player_damage_history: bool,
+    /// Decode-only evidence, consumed after printed faces are restored: attackers were
+    /// declared, or their attack cost was pending, and the save did not record which
+    /// of them had to attack (CR 506.7).
+    #[serde(skip)]
+    pub(crate) legacy_unrecorded_attack_requirements: bool,
 
     /// CR 601.2c + CR 601.2i: a spell announcement's trigger carrier, held here
     /// for the duration of ONE reducer action and returned to whichever
@@ -45698,6 +45805,13 @@ impl GameStateDecode {
         // Defaults must not turn unknown old attack authority into a recorded
         // ended relation. Preserve these input-presence facts through decoding.
         let missing_player_damage_history = value.get("player_damage_history").is_none();
+        let attack_requirements_absent = value
+            .get("combat")
+            .and_then(serde_json::Value::as_object)
+            .is_some_and(|combat| {
+                !combat.contains_key("required_attacker_incarnations_this_combat")
+            });
+        let attack_cost_unanswered = attack_cost_lacks_requirement_answer(&value);
         let attack_map_present = value
             .get("combat")
             .is_none_or(|combat| combat.is_null() || combat.get("attacked_permanents").is_some());
@@ -45716,6 +45830,13 @@ impl GameStateDecode {
             .map(ResolutionStateWire::into_game_state)
             .map_err(|error| error.to_string())?;
         state.missing_player_damage_history = missing_player_damage_history;
+        // `attackers` answers for a save older than the declaration ledger.
+        state.legacy_unrecorded_attack_requirements = attack_cost_unanswered
+            || (attack_requirements_absent
+                && state.combat.as_ref().is_some_and(|combat| {
+                    !combat.attacking_incarnations_this_combat.is_empty()
+                        || !combat.attackers.is_empty()
+                }));
         state.validate_restored_life_setup()?;
         Self::restore_life_change_positions(&mut state)?;
         validate_restored_attack_authority(&state, attack_map_present, &departure_targets_present)?;
@@ -53979,6 +54100,7 @@ impl GameState {
             legacy_unmarked_placement_queue: false,
             legacy_unrecorded_damage_last_turn: false,
             missing_player_damage_history: false,
+            legacy_unrecorded_attack_requirements: false,
             in_flight_spell_trigger_carrier: None,
             announcement_event_scope: AnnouncementEventScope::Unowned,
             ring_level: HashMap::new(),
@@ -58858,6 +58980,7 @@ impl GameState {
             legacy_unmarked_placement_queue: _,
             legacy_unrecorded_damage_last_turn: _,
             missing_player_damage_history: _,
+            legacy_unrecorded_attack_requirements: _,
             in_flight_spell_trigger_carrier: _,
             announcement_event_scope: _,
             ring_level: _,
@@ -60426,6 +60549,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         legacy_unmarked_placement_queue: _,
         legacy_unrecorded_damage_last_turn: _,
         missing_player_damage_history: _,
+        legacy_unrecorded_attack_requirements: _,
         in_flight_spell_trigger_carrier: _,
         announcement_event_scope: _,
         ring_level: _,

@@ -63,6 +63,14 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
         }));
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "legacy_unrecorded_attack_requirements",
+            "classification": "out_of_reachable_closure",
+            "reason": "Persistence ingress records field absence and consumes it after rehydration. No rules-resolution writer."
+        }));
     // The decode-only previous-turn damage-history carrier records field absence
     // at persistence ingress and is consumed after rehydration; no rules-resolution
     // writer.
