@@ -11,7 +11,7 @@ import type { CardVfxSpec } from "../../../components/animation/cardVfx/cardVfxS
 import { flightVeilCovers, useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
+import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { batch, stepsOf } from "../../../test/preventedDamageBatches.ts";
 import { type AnimationEvent, type StepEffect } from "../../types.ts";
@@ -1524,15 +1524,24 @@ it("bursts on the life total itself when no card flies to it", () => {
 describe("commit-owned spell landing", () => {
   it.each([
     { from: "Library", anchor: "data-library-pile", key: "0" },
+    { from: "Graveyard", anchor: "data-graveyard-pile", key: "0" },
+    { from: "Exile", anchor: "data-exile-pile", key: "0" },
     { from: "Command", anchor: "data-command-card", key: String(X) },
   ] as const)("lands a land played from $from after the matching commit", ({ from, anchor, key }) => {
-    const before = { ...boardObject(X, from), incarnation: 1 };
-    const after: GameObject = { ...before, zone: "Battlefield", incarnation: 2, played_from_zone: from };
+    const prefs = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
+    onTestFinished(() => { usePreferencesStore.setState(prefs); });
+    const before = gameObjectFactory.land().withId(X).named("Plains").params({
+      zone: from, incarnation: 1, display_visible_to_viewer: from !== "Library",
+      printed_ref: { oracle_id: "fixture-no-shard", face_name: "Plains" },
+    }).build();
+    const after: GameObject = { ...before, zone: "Battlefield", incarnation: 2, played_from_zone: from, display_visible_to_viewer: true };
     const pre = gameState(before);
     const post = gameState(after);
     seed(pre, post);
     const pile = document.createElement("div");
     pile.setAttribute(anchor, key);
+    pile.dataset.groupedIds = String(X);
     pile.getBoundingClientRect = () => new DOMRect(125, 230, 80, 112);
     Object.defineProperty(pile, "offsetWidth", { value: 80 });
     Object.defineProperty(pile, "offsetHeight", { value: 112 });
@@ -1561,6 +1570,45 @@ describe("commit-owned spell landing", () => {
     }, { presentedEvents: [event] });
     takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
     expect(spawnCastArc.mock.calls[0]?.[3].from).toMatchObject({ x: 165, y: 286 });
+    expect(spawnCastArc.mock.calls[0]?.[3].artAim).toEqual(expect.any(Function));
+  });
+
+  it.each([false, true])("only offers an own-art close for a lone public arrival (second entrant: %s)", (otherArrives) => {
+    const prefs = usePreferencesStore.getState();
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
+    onTestFinished(() => { usePreferencesStore.setState(prefs); });
+    const before = gameObjectFactory.land().withId(X).inHand().named("Plains").params({
+      display_visible_to_viewer: false, incarnation: 1,
+    }).build();
+    const after: GameObject = { ...before, zone: "Battlefield", incarnation: 2, display_visible_to_viewer: true,
+      printed_ref: { oracle_id: "fixture-no-shard", face_name: before.name } };
+    const event = { type: "ZoneChanged", data: {
+      object_id: X, from: "Hand", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    const second = { ...event, data: { ...event.data, object_id: Y } };
+    const post = gameState(after, ...(otherArrives ? [{ ...after, id: Y }] : []));
+    // A hidden hand does not expose startFace, even though the release pose is known.
+    seed(gameState(before), post);
+    rememberReleaseFromElement(X, releasedElement());
+    const effect = effectFor(event);
+    const spawnCastArc = vi.fn<ClassicPresenter["spawnCastArc"]>();
+    presentEffect(effect, {
+      stepEffects: [effect], owningStepMs: 0, snapshotSeq: 5, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: { ...recordingClassic([]), spawnCastArc },
+      cardVfx: createCardVfxPresenter(() => null),
+    });
+    const surface = releasedElement();
+    useGameStore.getState().commitEngineSnapshot({
+      state: post, seq: 5, legalResult: buildLegalActionsResult(),
+    }, { presentedEvents: otherArrives ? [event, second] : [event] });
+    takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 5, surface);
+    const board = spawnCastArc.mock.calls[0]?.[3];
+    board?.onSettled?.(); // The mock has no renderer to release the flight's veil.
+    expect(spawnCastArc.mock.calls[0]?.[0]).toBeNull();
+    expect(board?.endFace?.cardName).toBe(after.name);
+    if (otherArrives) expect(board?.artAim).toBeUndefined();
+    else expect(board?.artAim).toEqual(expect.any(Function));
   });
 
   it("launches a dragged land from the release pose, not its old hand slot", () => {

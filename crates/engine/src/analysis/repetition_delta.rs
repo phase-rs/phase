@@ -674,6 +674,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.1f: a Layer-6 ability cache, rebuilt by `layers::evaluate_layers`.
+        remote_ability_layer_recipients: _,
         // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
         started_static_effects: _,
         day_night,
@@ -7208,6 +7210,12 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
             }
             // CR 733.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {
