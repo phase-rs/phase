@@ -55,6 +55,7 @@
 5b	crates/engine/src/game/effects/stack_reach.rs	node_acted_on	resolve_fight_fighters.ok	1
 5b	crates/engine/src/game/effects/stack_reach.rs	node_acted_on	selected_owner_move_objects.ok	1
 5b	crates/engine/src/game/effects/stack_reach.rs	proposed_events	resolve_fight_fighters.ok	1
+5b	crates/engine/src/game/effects/vote.rs	drain_active_vote_ballot	let Ok = drive_per_vote_tally	1
 5b	crates/engine/src/game/elimination.rs	eliminate_players	let Err = resume_after_elimination	1
 5b	crates/engine/src/game/engine.rs	continuation_retains_revealed_cards	read_choice_result_at.is_ok_and	1
 5b	crates/engine/src/game/engine_replacement.rs	apply_copy_target_choice	let _ = apply_precomputed_copy_values	1
