@@ -34011,6 +34011,58 @@ mod land_root_tests {
     }
 
     #[test]
+    fn timing_expiration_and_empty_support() {
+        let (st, lands, _) = setup(
+            &["Forest"],
+            &[CHAMBER],
+            &[ELVES],
+            Phase::PreCombatMain,
+            FormatConfig::standard(),
+        );
+        let mut cfg = create_config_for_players(AiDifficulty::Hard, Platform::Native, 4);
+        let run = |config: &AiConfig, root: &mut RootScoringContext| {
+            LAND_ANALYSES.set(0);
+            TIMING_CHECKS.set(0);
+            score_candidates_core_for_root(
+                &RootPriorityDomain::new(&st, P0),
+                config,
+                &AiSession::arc_from_game(&st),
+                None,
+                root,
+                RootReuse::Fresh,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+            )
+        };
+        let mut late = RootScoringContext {
+            before_rung: Some(Deadline::after(0)),
+            ..Default::default()
+        };
+        let scores = run(&cfg, &mut late);
+        assert_eq!(late.accepted_depths, [None]);
+        assert_eq!((LAND_ANALYSES.get(), TIMING_CHECKS.get()), (1, 1));
+        assert!(scores
+            .iter()
+            .any(|(a, _)| matches!(a, GameAction::CastSpell { .. })));
+        assert!(scores
+            .iter()
+            .all(|(a, _)| !matches!(a, GameAction::PlayLand { .. })));
+        let rejected: Vec<_> = scores
+            .into_iter()
+            .map(|(a, _)| (a, f64::NEG_INFINITY))
+            .collect();
+        assert!(rejected.len() >= 2);
+        assert!(softmax_select_index_with(&rejected, 1.0, || unreachable!()).is_some());
+        assert_eq!(softmax_select_index_with(&[], 1.0, || unreachable!()), None);
+        cfg.search.time_budget_ms = Some(0);
+        let early = run(&cfg, &mut RootScoringContext::default());
+        assert_eq!((LAND_ANALYSES.get(), TIMING_CHECKS.get()), (0, 0));
+        assert_eq!(
+            land_ids(&early.into_iter().map(|(a, _)| a).collect::<Vec<_>>()),
+            lands
+        );
+    }
+
+    #[test]
     fn timing_charge_bounds() {
         use crate::policies::context::LAND_WORK;
         for (lands, spells, analyses) in [
@@ -34356,7 +34408,6 @@ mod land_root_tests {
                 &measurement,
                 &mut services,
             )
-            .ok()
             .unwrap();
             assert_eq!(result.scores, scores);
             assert_eq!(root.accepted_depths, [result.accepted_depth]);

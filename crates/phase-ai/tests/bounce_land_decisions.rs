@@ -1807,11 +1807,78 @@ mod timing {
     }
 
     #[test]
+    fn independent_activations_do_not_count_as_casts() {
+        use engine::ai_support::TacticalClass;
+        for (name, zone) in [
+            ("Elvish Spirit Guide", Hand),
+            ("Evolving Wilds", Battlefield),
+        ] {
+            for with_spell in [false, true] {
+                let (mut s, _, h) = setup(&[F], &[CHAMBER]);
+                let source = add(&mut s, P0, name, zone);
+                let spell = with_spell.then(|| add(&mut s, P0, ELVES, Hand));
+                add(&mut s, P0, ISLAND, Library);
+                libraries(&mut s);
+                let r = s.build();
+                let st = r.state();
+                let c = issued(st);
+                let activation = c.candidates.iter().find(|row|
+                    matches!(row.action, GameAction::ActivateAbility { source_id, .. } if source_id == source)
+                ).unwrap();
+                assert_eq!(
+                    activation.metadata.tactical_class == TacticalClass::Mana,
+                    zone == Hand
+                );
+                if let Some(id) = spell {
+                    assert!(cast(st, id).is_some());
+                    held(st, h[0]);
+                } else {
+                    assert!(!c
+                        .candidates
+                        .iter()
+                        .any(|row| matches!(row.action, GameAction::CastSpell { .. })));
+                    assert_eq!(first(st), land(st, h[0]));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_budget_chooser_and_diagnostics_agree() {
+        for name in [CHAMBER, ISLAND] {
+            let (s, _, h) = setup(&[F], &[name, ELVES]);
+            let r = s.build();
+            let st = r.state();
+            let c = issued(st);
+            let mut plain = SmallRng::seed_from_u64(42);
+            let mut diagnostic = plain.clone();
+            let action = choose_action_with_issued_contract(
+                st,
+                &expired(),
+                &mut plain,
+                &AiSession::arc_from_game(st),
+                &c,
+            );
+            let result = choose_action_with_session_diagnostic(
+                st,
+                &expired(),
+                &mut diagnostic,
+                &AiSession::arc_from_game(st),
+                &c,
+            );
+            assert_eq!(action, Some(land(st, h[0])));
+            assert_eq!(result.action, action);
+            assert_eq!(result.receipt.unwrap().selected_action, action.unwrap());
+            assert_eq!(plain.next_u64(), diagnostic.next_u64());
+        }
+    }
+
+    #[test]
     fn additional_drop() {
         let (s, _, h) = setup(&["Exploration"], &[F, CHAMBER, ELVES]);
         let mut r = s.build();
         assert!(forecast(r.state()).is_none());
-        eprintln!("Exploration first {:?}", first(r.state()));
+        assert_eq!(first(r.state()), land(r.state(), h[1]));
         play(&mut r, h[0]);
         // CR 305.2a: the extra allowance leaves a second legal play.
         assert!(issued(r.state()).contains_action(r.state(), &land(r.state(), h[1])));
@@ -1821,7 +1888,20 @@ mod timing {
         done(&r);
         let later = first(r.state());
         eprintln!("Exploration second {second:?} later {later:?}");
-        assert_ne!(second, land(r.state(), h[1]));
+        assert!(matches!(second, GameAction::CastSpell { object_id, .. } if object_id == h[2]));
+        assert_eq!(later, land(r.state(), h[1]));
+        enter(&mut r, h[1]);
+        assert_eq!(r.state().lands_played_this_turn, 2);
+        r.resolve_top();
+        contract(r.state(), P0, h[1], &h[..2]);
+        r.act(select(h[0])).unwrap();
+        done(&r);
+
+        let (s, _, h) = setup(&[], &[F, CHAMBER, ELVES]);
+        let mut r = s.build();
+        play(&mut r, h[0]);
+        assert!(cast(r.state(), h[2]).is_some());
+        assert!(!issued(r.state()).contains_action(r.state(), &land(r.state(), h[1])));
     }
 
     #[test]
