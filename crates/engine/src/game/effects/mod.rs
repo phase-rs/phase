@@ -20755,11 +20755,15 @@ pub(crate) fn this_way_cause_for_action(
         | EffectKind::Bounce
         | EffectKind::BounceAll => destination.and_then(this_way_cause_for_zone),
         EffectKind::ExileTop | EffectKind::ExileFromTopUntil => Some(ThisWayCause::Exiled),
+        // CR 701.26a: a tap names its producer action. A seam that can hold a member
+        // the instruction did not tap checks the member itself first
+        // (`this_way_cause_for_resolved`).
+        EffectKind::Tap => Some(ThisWayCause::Tapped),
         // CR 608.2c: a coercion (mass MustAttack) names no "<verb>ed this way" set —
         // "those creatures" is a bare frozen population, so its members carry no
         // cause and are matched only by the punisher's `caused_by: None`.
         EffectKind::GenericEffect => None,
-        // Reveals, taps, counter producers (the exile-rider case is lifted out
+        // Reveals, counter producers (the exile-rider case is lifted out
         // by `this_way_cause_for_resolved`), the RevealUntil kept card, and any
         // other producer do not name a "<verb>ed this way" set — leave them
         // unstamped (matched only by `caused_by: None`).

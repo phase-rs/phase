@@ -21646,7 +21646,8 @@ impl TapCreaturesAggregate {
 /// set must satisfy, for a `TapCreatures` cost.
 ///
 /// `Count { count }` is the fixed-number form (Conspire's "tap two creatures",
-/// Convoke-style "tap N creatures"). `Aggregate { stat, comparator, value,
+/// Convoke-style "tap N creatures"). `AnyNumber` is the unrestricted "tap any
+/// number of untapped creatures" form (Burn at the Stake). `Aggregate { stat, comparator, value,
 /// collective }` is the "tap any number of creatures with total power N or
 /// greater" form used by Crew (CR 702.122a), Saddle (CR 702.171a), and
 /// Teamwork (CR 702.194a).
@@ -21668,6 +21669,10 @@ pub enum TapCreaturesRequirement {
     AnnouncedX,
     /// CR 107.3f: bind to the number selected during resolution.
     ResolutionX,
+    /// CR 107.1c: "tap any number of untapped creatures you control" (Burn at
+    /// the Stake, Explosive Singularity). The payer picks any subset, including
+    /// none, and no X is defined by the count.
+    AnyNumber,
     Aggregate {
         stat: TapCreaturesAggregateStat,
         comparator: Comparator,
@@ -21694,7 +21699,7 @@ impl Default for TapCreaturesRequirement {
     }
 }
 
-/// CR 107.3a + CR 208.1: the three mutually exclusive selection semantics a
+/// CR 107.3a + CR 208.1: the mutually exclusive selection semantics a
 /// `TapCreatures` cost can carry. Computed once from `TapCreaturesRequirement`
 /// at registration time (`TapCreaturesRequirement::selection_mode`) and carried
 /// verbatim through `WaitingFor::PayCost` to the completion handler, so no seam
@@ -21712,6 +21717,9 @@ pub enum TapCreaturesSelectionMode {
     /// mode is `VariableX` — the completion handler binds the resolving
     /// ability's X to the chosen count.
     VariableX,
+    /// CR 107.1c: "Tap any number of untapped … you control". Any subset,
+    /// including the empty one. Never binds X.
+    AnyNumber,
     /// CR 208.1 Crew (CR 702.122a) / Saddle (CR 702.171a) / Teamwork
     /// (CR 702.194a): any subset whose total positive power satisfies the
     /// comparator. Never binds X.
@@ -21739,7 +21747,7 @@ impl TapCreaturesRequirement {
     pub fn fixed_count(&self) -> Option<u32> {
         match self {
             Self::Count { count } => Some(*count),
-            Self::AnnouncedX | Self::ResolutionX | Self::Aggregate { .. } => None,
+            Self::AnnouncedX | Self::ResolutionX | Self::AnyNumber | Self::Aggregate { .. } => None,
         }
     }
 
@@ -21747,7 +21755,9 @@ impl TapCreaturesRequirement {
     pub fn bind_announced_x(&self, count: u32) -> Self {
         match self {
             Self::AnnouncedX => Self::count(count),
-            Self::Count { .. } | Self::ResolutionX | Self::Aggregate { .. } => *self,
+            Self::Count { .. } | Self::ResolutionX | Self::AnyNumber | Self::Aggregate { .. } => {
+                *self
+            }
         }
     }
 
@@ -21764,6 +21774,7 @@ impl TapCreaturesRequirement {
         match self {
             Self::AnnouncedX => None,
             Self::ResolutionX => Some(TapCreaturesSelectionMode::VariableX),
+            Self::AnyNumber => Some(TapCreaturesSelectionMode::AnyNumber),
             Self::Count { .. } => Some(TapCreaturesSelectionMode::Fixed),
             Self::Aggregate {
                 stat,
@@ -21935,6 +21946,22 @@ pub struct ChosenCardsToLibraryCost<'a> {
     pub position: &'a LibraryPosition,
 }
 
+/// CR 118.1 + CR 122.1: typed view of an effect-as-cost whose payer chooses one
+/// permanent they control and puts counters on it ("put a -1/-1 counter on a
+/// creature you control": Lethal Sting, Scarscale Ritual). Single recognizer
+/// ([`AbilityCost::counters_on_chosen_permanent_cost`]): payability, the prompt
+/// and the payment all read this view, so they can't disagree on the shape.
+///
+/// Not a Blight cost: CR 701.68a gives "blight" the same instruction, but a
+/// player who pays this cost has not blighted (CR 701.68d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CountersOnChosenPermanentCost<'a> {
+    pub counter_type: &'a CounterType,
+    /// How many counters go on the one chosen permanent; at least 1.
+    pub count: u32,
+    pub filter: &'a TargetFilter,
+}
+
 /// CR 107.3a and CR 701.68a: the number of counters for a Blight cost.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "BlightCountWire", into = "BlightCountWire")]
@@ -22043,9 +22070,14 @@ fn serialize_tap_creatures<S: serde::Serializer>(
         // Compatibility: `Tap` is the historical default, so only the new
         // `Untap` direction is emitted on the wire.
         direction: direction.is_untap().then_some(direction),
-        tap_display: matches!(requirement, TapCreaturesRequirement::Count { count: 1 })
-            .then(|| TapOneDisplay::from_filter(filter))
-            .flatten(),
+        // "Tap an untapped creature" or "tap any number of untapped creatures":
+        // `requirement` tells the client which of the two it labels.
+        tap_display: matches!(
+            requirement,
+            TapCreaturesRequirement::Count { count: 1 } | TapCreaturesRequirement::AnyNumber
+        )
+        .then(|| TapOneDisplay::from_filter(filter))
+        .flatten(),
     }
     .serialize(serializer)
 }
@@ -22969,7 +23001,8 @@ impl AbilityCost {
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
     /// shape outside `supports_effect_cost_payment`,
-    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are limits of **this engine's payment
+    /// `is_self_library_position_cost`, `chosen_cards_to_library_cost` and
+    /// `counters_on_chosen_permanent_cost` are limits of **this engine's payment
     /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be
@@ -22983,16 +23016,17 @@ impl AbilityCost {
     /// payment path; this is a second such site and the `EffectCost` fallback in
     /// `costs.rs` a third. Widening it without revisiting all three silently
     /// changes what this read-out claims.
-    /// `is_self_library_position_cost` and `chosen_cards_to_library_cost` are
-    /// each read by both this arm and the `costs.rs` payment arm, so the two
-    /// cannot disagree on those shapes.
+    /// `is_self_library_position_cost`, `chosen_cards_to_library_cost` and
+    /// `counters_on_chosen_permanent_cost` are each read by both this arm and the
+    /// `costs.rs` payment arm, so the two cannot disagree on those shapes.
     pub fn payability_verdict_is_resource_based(&self) -> bool {
         match self {
             // The dry run has a real arm for the shapes
             // `supports_effect_cost_payment` admits (PutCounter{SelfRef} /
             // Mana{Fixed} / Draw by a context-ref player) and for the
-            // activation-only library shapes `is_self_library_position_cost`
-            // and `chosen_cards_to_library_cost` admit; a shape that reaches the
+            // library shapes `is_self_library_position_cost` and
+            // `chosen_cards_to_library_cost` and the chosen-permanent counter shape
+            // `counters_on_chosen_permanent_cost` admit; a shape that reaches the
             // payment-path fallback is refused on every board.
             // `supports_cumulative_upkeep_payment`
             // below delegates to the same predicate, but as a MATCH GUARD
@@ -23005,6 +23039,7 @@ impl AbilityCost {
                 self.supports_effect_cost_payment()
                     || self.is_self_library_position_cost()
                     || self.chosen_cards_to_library_cost().is_some()
+                    || self.counters_on_chosen_permanent_cost().is_some()
             }
             // CR 702.24a: cumulative upkeep is "put an age counter on this
             // permanent. Then you may pay [cost] for each age counter on it" —
@@ -23276,6 +23311,41 @@ impl AbilityCost {
             zone,
             filter,
             position,
+        })
+    }
+
+    /// CR 118.1 + CR 122.1: single recognizer for the effect cost whose payer
+    /// chooses one permanent they control and puts counters on it. It stays
+    /// outside `supports_effect_cost_payment`, the resolution and
+    /// cumulative-upkeep boundary, because it needs a payer choice.
+    ///
+    /// Fails closed on everything the payer has no prompt for: a permanent the
+    /// payer doesn't control (Sheltering Ancient's "a creature an opponent
+    /// controls") and a count that is not a positive literal.
+    pub fn counters_on_chosen_permanent_cost(&self) -> Option<CountersOnChosenPermanentCost<'_>> {
+        let AbilityCost::EffectCost { effect } = self else {
+            return None;
+        };
+        let Effect::PutCounter {
+            counter_type,
+            count: QuantityExpr::Fixed { value },
+            target: filter,
+        } = effect.as_ref()
+        else {
+            return None;
+        };
+        let TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::You),
+            ..
+        }) = filter
+        else {
+            return None;
+        };
+        let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+        Some(CountersOnChosenPermanentCost {
+            counter_type,
+            count,
+            filter,
         })
     }
 
@@ -55757,6 +55827,49 @@ mod tests {
         assert!(!dynamic_depth.payability_verdict_is_resource_based());
     }
 
+    /// CR 118.1 + CR 122.1: `counters_on_chosen_permanent_cost` admits a fixed number
+    /// of counters on a permanent its payer controls (Lethal Sting). It refuses
+    /// Sheltering Ancient's "a creature an opponent controls", a cumulative upkeep
+    /// cost with no prompt, and a cost on its own source, which needs none. No
+    /// printed card has a zero count; the nearest is Lethal Sting.
+    #[test]
+    fn counters_on_chosen_permanent_cost_admits_only_the_payers_permanents() {
+        let cost = |target: TargetFilter, value| AbilityCost::EffectCost {
+            effect: Box::new(Effect::PutCounter {
+                counter_type: CounterType::Minus1Minus1,
+                count: QuantityExpr::Fixed { value },
+                target,
+            }),
+        };
+        let creature = |controller| -> TargetFilter {
+            TypedFilter::new(TypeFilter::Creature)
+                .controller(controller)
+                .into()
+        };
+        let mine = creature(ControllerRef::You);
+        let admitted = cost(mine.clone(), 1);
+        assert_eq!(
+            admitted.counters_on_chosen_permanent_cost(),
+            Some(CountersOnChosenPermanentCost {
+                counter_type: &CounterType::Minus1Minus1,
+                count: 1,
+                filter: &mine,
+            })
+        );
+        assert!(admitted.payability_verdict_is_resource_based());
+        assert!(
+            !admitted.supports_effect_cost_payment(),
+            "the resolution and cumulative-upkeep boundary is not widened"
+        );
+        for refused in [
+            cost(creature(ControllerRef::Opponent), 1),
+            cost(TargetFilter::SelfRef, 1),
+            cost(mine, 0),
+        ] {
+            assert_eq!(refused.counters_on_chosen_permanent_cost(), None);
+        }
+    }
+
     /// CR 118.1 + CR 401.4: `chosen_cards_to_library_cost` admits exactly a fixed
     /// number of the payer's own hand or graveyard cards going to the top
     /// (Penance) or bottom (Battlefield Scrounger). "No controller" is Jötun
@@ -56984,13 +57097,18 @@ mod tests {
     }
 
     #[test]
-    fn tap_x_requirement_roundtrip_preserves_binding_time() {
+    fn tap_requirement_roundtrip_preserves_binding_time() {
         for (requirement, tag, mode) in [
             (TapCreaturesRequirement::AnnouncedX, "announced_x", None),
             (
                 TapCreaturesRequirement::ResolutionX,
                 "resolution_x",
                 Some(TapCreaturesSelectionMode::VariableX),
+            ),
+            (
+                TapCreaturesRequirement::AnyNumber,
+                "any_number",
+                Some(TapCreaturesSelectionMode::AnyNumber),
             ),
         ] {
             let cost = AbilityCost::TapCreatures {

@@ -8648,6 +8648,7 @@ fn scan_ability_cost(cost: &AbilityCost, mode: ScanMode) -> Axes<'_> {
                 TapCreaturesRequirement::Count { count: _ }
                 | TapCreaturesRequirement::AnnouncedX
                 | TapCreaturesRequirement::ResolutionX
+                | TapCreaturesRequirement::AnyNumber
                 | TapCreaturesRequirement::Aggregate {
                     stat: _,
                     comparator: _,
