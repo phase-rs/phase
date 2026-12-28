@@ -71,11 +71,13 @@
 //! front faces, so a loop that needs a back face, as Kefka, Ruler of Ruin's with Niv-Mizzet, Parun
 //! does, is not counted either.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
-//! A repetition leaves the seat no fewer tokens, permanents it controls but does not own, untapped
-//! permanents, counters on permanents, energy counters, cards in hand or floating mana, so a loop
-//! that also taps lands is counted only once those are tapped. One paid with anything else, such as
-//! life, -1/-1 counters, or cards from the library, graveyard or exile, is counted even though it
-//! cannot go on for ever.
+//! A repetition returns the package's cards and the names of the seat's other nontoken permanents,
+//! with at least as many tokens and borrowed permanents, untapped permanents, counters on
+//! permanents, cards in each zone but the library, mana of each type, energy counters, and spells
+//! and abilities on the stack, so a loop that also taps lands is counted only once those are tapped.
+//! A run that uses up only something else, such as life, the library or the package's untapped
+//! cards, or that puts -1/-1 counters on the seat's creatures, is counted even though it cannot go
+//! on for ever.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
 
@@ -111,6 +113,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameState, LoopDetectionMode, StackEntryKind, WaitingFor};
+use engine::types::mana::ManaType;
 use engine::types::match_config::MatchConfig;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -1689,7 +1692,10 @@ enum Supply {
     Counter(CounterType),
     /// By name, because a drawn card refills a hand to the same size.
     Hand(String),
-    Mana,
+    /// Cards of the graveyard, exile or the command zone. Not by name, because a loop that mills
+    /// its own fuel swaps them.
+    Cards(Zone),
+    Mana(ManaType),
     Energy,
     /// The source and text of a spell or ability on the stack: paid for, and still to come.
     Stack(Option<String>, Option<String>),
@@ -1710,10 +1716,9 @@ impl Snapshot {
     fn of(state: &GameState, seat: PlayerId, cards: &BTreeSet<String>) -> Self {
         let (mut package, mut others) = (Vec::new(), Vec::new());
         let player = &state.players[usize::from(seat.0)];
-        let mut supplies = BTreeMap::from([
-            (Supply::Mana, player.mana_pool.total()),
-            (Supply::Energy, player.energy as usize),
-        ]);
+        let mut supplies = BTreeMap::from([(Supply::Energy, player.energy as usize)]);
+        let floating = ManaType::ALL.map(|kind| (kind, player.mana_pool.count_color(kind)));
+        supplies.extend(floating.map(|(kind, count)| (Supply::Mana(kind), count)));
         let mut supply = |kind, count| *supplies.entry(kind).or_default() += count;
         for entry in &state.stack {
             let source = state.objects.get(&entry.source_id);
@@ -1745,8 +1750,12 @@ impl Snapshot {
             if object.owner != seat || object.is_token {
                 continue;
             }
-            if object.zone == Zone::Hand {
-                supply(Supply::Hand(name()), 1);
+            match object.zone {
+                Zone::Hand => supply(Supply::Hand(name()), 1),
+                Zone::Graveyard | Zone::Exile | Zone::Command => {
+                    supply(Supply::Cards(object.zone), 1);
+                }
+                Zone::Library | Zone::Battlefield | Zone::Stack => {}
             }
             if cards.contains(&object.name) {
                 package.push((name(), object.zone, object.controller));
@@ -4200,7 +4209,6 @@ mod tests {
         use engine::types::ability::TargetRef;
         use engine::types::counter::CounterType;
         use engine::types::game_state::{CastPaymentMode, LayersDirty, ManaChoice};
-        use engine::types::mana::ManaType;
         use std::sync::OnceLock;
 
         const HELIOD_PACKAGE: [&str; 2] = ["Heliod, Sun-Crowned", "Walking Ballista"];
@@ -4440,19 +4448,29 @@ mod tests {
                 );
             }
 
-            /// P0 casts `name` from its hand.
+            /// P0 casts `name` from wherever it may.
             fn cast(&mut self, name: &str, answers: &[GameAction]) {
-                let mut spells = self.state.objects.values();
-                let spell = spells
-                    .find(|object| object.name == name && object.zone == Zone::Hand)
-                    .unwrap_or_else(|| panic!("{name} is in hand"));
-                let cast = GameAction::CastSpell {
-                    object_id: spell.id,
-                    card_id: spell.card_id,
-                    targets: vec![],
-                    payment_mode: CastPaymentMode::Auto,
-                };
+                let mut casts = legal_actions(&self.state).into_iter();
+                let cast = casts
+                    .find(|action| match action {
+                        GameAction::CastSpell { object_id, .. } => {
+                            self.state.objects[object_id].name == name
+                        }
+                        _ => false,
+                    })
+                    .unwrap_or_else(|| panic!("{name} can be cast"));
                 self.play(cast, answers);
+            }
+
+            /// P0 taps each of its lands for mana.
+            fn float_lands(&mut self) {
+                let untapped = |state: &GameState| {
+                    let mut actions = legal_actions_full(state).2.into_values().flatten();
+                    actions.find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+                };
+                while let Some(tap) = untapped(&self.state) {
+                    self.act(tap);
+                }
             }
 
             /// Ghave trades a +1/+1 counter of `bearer` for a Saproling.
@@ -4745,12 +4763,8 @@ mod tests {
                 let state = board(2, LoopDetectionMode::Interactive, &listed);
                 let mut script = Script::new(state, &package);
                 let step = Step::of(&script.state);
-                let untapped = |state: &GameState| {
-                    let mut actions = legal_actions_full(state).2.into_values().flatten();
-                    actions.find(|action| matches!(action, GameAction::TapLandForMana { .. }))
-                };
-                while let Some(tap) = untapped(&script.state).filter(|_| float) {
-                    script.act(tap);
+                if float {
+                    script.float_lands();
                 }
                 let floating = script.state.players[0].mana_pool.total();
                 assert_eq!(floating, if float { 6 } else { 0 }, "reach guard");
@@ -4771,6 +4785,103 @@ mod tests {
                 assert_eq!(script.count(), 0, "float: {float}");
                 assert_eq!(script.violations(), [], "float: {float}");
             }
+        }
+
+        /// Ashnod's Altar gives back two mana for the Skeleton's {1}{B}, so the total stays and only
+        /// the black mana runs down.
+        #[test]
+        fn spent_black_mana_is_no_repetition() {
+            let package = [
+                "Ashnod's Altar",
+                "Reassembling Skeleton",
+                "Pitiless Plunderer",
+            ];
+            let listed = [
+                (P0, package[0], Zone::Battlefield, 1),
+                (P0, package[1], Zone::Battlefield, 1),
+                (P0, package[2], Zone::Library, 1),
+                (P0, "Swamp", Zone::Battlefield, 6),
+            ];
+            let state = board(2, LoopDetectionMode::Interactive, &listed);
+            let mut script = Script::new(state, &package);
+            script.float_lands();
+            let skeleton = named(&script.state, P0, "Reassembling Skeleton");
+            let altar = named(&script.state, P0, "Ashnod's Altar");
+            for _ in 0..3 {
+                script.act(ability(&script.state, altar, "Sacrifice a creature"));
+                script.play(sacrifice(skeleton), &[]);
+                script.play(ability(&script.state, skeleton, "Return this card"), &[]);
+                assert_eq!(
+                    script.state.objects[&skeleton].zone,
+                    Zone::Battlefield,
+                    "reach guard"
+                );
+                let floating = script.state.players[0].mana_pool.total();
+                assert_eq!(floating, 6, "reach guard");
+            }
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Cathodion's own mana pays its escape. Milling P1 leaves nine Islands to exile and no more;
+        /// milling P0 replaces them.
+        #[test]
+        fn only_a_loop_that_refills_the_graveyard_repeats() {
+            let package = ["Altar of Dementia", "Cathodion", "Underworld Breach"];
+            for (milled, loop_detection, count) in [
+                (P1, LoopDetectionMode::Interactive, 0),
+                (P0, LoopDetectionMode::Off, 3),
+            ] {
+                let mut listed = vec![
+                    (P0, "Island", Zone::Graveyard, 9),
+                    (P0, "Island", Zone::Library, 4),
+                ];
+                listed.extend(package.map(|card| (P0, card, Zone::Battlefield, 1)));
+                let state = board(2, loop_detection, &listed);
+                let mut script = Script::new(state, &package);
+                let altar = named(&script.state, P0, "Altar of Dementia");
+                let cathodion = named(&script.state, P0, "Cathodion");
+                for _ in 0..3 {
+                    let mill = ability(&script.state, altar, "Sacrifice a creature");
+                    let answers = [sacrifice(cathodion), target(TargetRef::Player(milled))];
+                    script.play(mill, &answers);
+                    script.cast("Cathodion", &[]);
+                }
+                let zones = script
+                    .state
+                    .objects
+                    .values()
+                    .filter(|card| card.owner == P0);
+                let left = zones.filter(|card| card.zone == Zone::Graveyard).count();
+                assert_eq!(left, count as usize * 3, "reach guard");
+                assert_eq!(permanents(&script.state, "Cathodion"), 1, "reach guard");
+                assert_eq!(script.count(), count, "{milled:?}");
+                assert_eq!(script.violations().len(), usize::from(count > 0));
+            }
+        }
+
+        /// Animar makes each Eternal Scourge free, so only the exiled cards run down.
+        #[test]
+        fn cards_spent_from_exile_are_no_repetition() {
+            let mut listed = vec![
+                (P0, "Animar, Soul of Elements", Zone::Battlefield, 1),
+                (P0, "Eternal Scourge", Zone::Exile, 3),
+            ];
+            listed.extend(ALTAR_PACKAGE.map(|card| (P0, card, Zone::Battlefield, 1)));
+            let mut state = board(2, LoopDetectionMode::Interactive, &listed);
+            let animar = named(&state, P0, "Animar, Soul of Elements");
+            let object = state.objects.get_mut(&animar).expect("on the board");
+            let counters = object.counters_mut(Reader::Outside);
+            counters.insert(CounterType::Plus1Plus1, 3);
+            let mut script = Script::new(state, &ALTAR_PACKAGE);
+            for _ in 0..3 {
+                script.cast("Eternal Scourge", &[]);
+                let scourge = permanent(&script.state, "Eternal Scourge");
+                script.altar(scourge);
+            }
+            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
         }
 
         /// Ghave with its five +1/+1 counters, a Swamp for its first {1}, and P0's `others`, each its
