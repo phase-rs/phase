@@ -644,6 +644,7 @@ mod pako_fetch_counters;
 mod palace_jailer;
 mod palantir_of_orthanc;
 mod panther_habit_equipped_prevention_scope;
+mod paradigm_copy_cast_triggers;
 mod parapet_thrasher;
 mod park_heights_pegasus_draw_condition_runtime;
 mod parked_draw_payment_and_staged_population_concessions;
