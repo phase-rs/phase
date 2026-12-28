@@ -8057,9 +8057,10 @@ pub enum CombatRelationSubject {
     /// (She-Hulk, Wallbreaker; Spined Sliver). Unlike `ParentTarget`, which
     /// reads ANNOUNCED targets, this reads the UNANNOUNCED event narrowing, so
     /// it applies exactly where no target slot was opened. Yields nothing
-    /// outside a trigger resolution or for a non-block event; the subject is
-    /// pinned to its live battlefield incarnation (a departed subject's count
-    /// is moot — its sibling effect target is gone with it).
+    /// outside a trigger resolution or for a non-block event. The subject is
+    /// pinned to the incarnation the event stamped and answers from its last
+    /// known pairings once it left (CR 608.2h); only an event with no stamp pins
+    /// the live battlefield incarnation.
     EventParentTarget,
 }
 

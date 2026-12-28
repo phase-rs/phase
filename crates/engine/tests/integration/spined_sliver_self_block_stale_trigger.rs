@@ -2,14 +2,14 @@
 //! until end of turn for each creature blocking it."
 //!
 //! CR 400.7: when the blocked attacker is also the trigger's source, the
-//! firing pin seeded at stack placement must survive resolution — the
-//! narrowed declaration event carries IDs only, so re-seeding at resolution
-//! would read the returned object's live incarnation and let the stale
-//! trigger pump a different game object reusing the storage id. Both the
+//! firing pin seeded at stack placement must survive resolution. The firing
+//! event stamps the same incarnation, so re-seeding from it answers alike; a
+//! live read would let the stale trigger pump a different game object
+//! reusing the storage id. Both the
 //! recipient and the count validate the preserved pin, so the stale trigger
 //! pumps nothing.
 //!
-//! Revert guard: without pin preservation, the original trigger re-pins the
+//! Revert guard: with neither the pin nor the stamp, the original trigger pins the
 //! returned Sliver and counts its Saproling blocker, pumping a second +1/+1
 //! (4/4 instead of the legal 3/3).
 
