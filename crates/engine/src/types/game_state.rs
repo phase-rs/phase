@@ -27141,6 +27141,7 @@ impl GameState {
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
+        self.player_action_order = PlayerActionOrder::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -39140,6 +39141,15 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PlayerActionOrder {
+    /// CR 608.2e: finish the action for all players before the next one.
+    #[default]
+    EachAction,
+    /// Earlier recordings keep draw and similar continuations inside each seat's action.
+    EachSeat,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41676,6 +41686,9 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub stored_face_cleanup_rules: StoredFaceCleanupRules,
+    /// Fixed when the game is set up. Older recordings use their original order.
+    #[serde(skip)]
+    pub player_action_order: PlayerActionOrder,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -53753,6 +53766,7 @@ impl GameState {
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
+            player_action_order: PlayerActionOrder::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -58646,6 +58660,7 @@ impl GameState {
             card_identity_rules: _,
             copied_card_data: _,
             stored_face_cleanup_rules: _,
+            player_action_order: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -60173,6 +60188,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_identity_rules: _,
         copied_card_data: _,
         stored_face_cleanup_rules: _,
+        player_action_order: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -62660,6 +62676,19 @@ mod tests {
             live.stored_face_cleanup_rules,
             StoredFaceCleanupRules::EndsWithObject
         );
+    }
+
+    #[test]
+    fn a_saved_replay_continues_with_todays_player_action_order() {
+        let mut replay = GameState::new_two_player(42);
+        assert_eq!(replay.player_action_order, PlayerActionOrder::EachAction);
+        replay.player_action_order = PlayerActionOrder::EachSeat;
+        let resumed = PersistedGameState::capture(replay)
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("the saved game prepares")
+            .finalize_after_rehydration(|_| Ok(()))
+            .expect("the saved game resumes");
+        assert_eq!(resumed.player_action_order, PlayerActionOrder::EachAction);
     }
 
     fn nonland_explore_completion() -> ExploreCompletion {

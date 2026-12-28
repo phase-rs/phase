@@ -1,8 +1,8 @@
 //! Dandân wheels: a card that makes every player move zones and then draw is one
 //! all-players move phase, one shuffle of the shared pile, and a draw dealt one
 //! card at a time from the active player (CR 701.24a, CR 608.2c, CR 121.2c as
-//! modified by the format's `DealOrder`). A format with separate libraries keeps
-//! one wheel per player.
+//! modified by the format's `DealOrder`). Separate libraries are all shuffled
+//! before the first draw (CR 608.2e).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::scenario::{GameRunner, Outcome, P0, P1};
@@ -254,11 +254,11 @@ fn w1e_end_the_turn_follows_the_last_dealt_card() {
 }
 
 // ---------------------------------------------------------------------------
-// W2: separate libraries keep one wheel per player
+// W2: separate libraries shuffle before the draw round
 // ---------------------------------------------------------------------------
 
 #[test]
-fn w2_separate_libraries_shuffle_and_draw_per_player() {
+fn w2_separate_libraries_shuffle_before_the_draw_round() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, spell, ..) = wheel_game(
         db,
@@ -274,6 +274,7 @@ fn w2_separate_libraries_shuffle_and_draw_per_player() {
 
     let events = outcome.events();
     assert_eq!(shufflers(events), [P0, P1], "one shuffle per library");
+    assert!(shuffle_positions(events)[1] < draw_positions(events)[0]);
     let order = draw_order(events);
     let mut expected = vec![P0; 7];
     expected.extend([P1; 7]);

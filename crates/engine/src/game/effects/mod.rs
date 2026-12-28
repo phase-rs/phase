@@ -62,7 +62,7 @@ use crate::types::game_state::{
     MayTriggerAutoChoiceKey, MemberOrderPurpose, PendingContinuation, PendingCostMoveResume,
     PendingDiscardBatchCompletion, PendingPlayerScopeReveal, PendingPlayerScopeSacrificeChoice,
     PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
-    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
+    PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance, PlayerActionOrder,
     RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
     RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
     ResolutionPaymentOrigin, ReturnResultOccurrenceId, ScopedLibrarySearchCompletion,
@@ -16311,9 +16311,8 @@ fn is_player_scope_local_continuation(
     child: &Effect,
     scope: &PlayerFilter,
 ) -> bool {
-    // CR 608.2c + CR 701.55a: an owner-relative draw, top-card instruction or
-    // villainous choice follows the terminal shuffle inside that owner's
-    // published iteration, not as an unbound tail after the owner scope ends.
+    // CR 608.2c + CR 701.55a: owner-relative continuations can inherit the
+    // player bound by the preceding shuffle.
     if is_owner_library_shuffle_scope(scope)
         && matches!(
             (parent, child),
@@ -16339,14 +16338,8 @@ fn is_player_scope_local_continuation(
     {
         return true;
     }
-    // CR 109.5 + CR 608.2c: Compound-subject distribution — when the parent
-    // and child effects of a player_scope-tagged ability both reference an
-    // iteration-bound recipient (`OriginalController` or `ScopedPlayer`), the
-    // pair is the parser-emitted "you and that player each <body>" chain
-    // (Master of Ceremonies). Both halves must run inside the SAME scoped
-    // iteration (so their recipients rebind together) — never detached as the
-    // unscoped tail. Detecting via recipient filter rather than effect kind
-    // keeps the rule generic across body families (Token, Draw, etc.).
+    // CR 109.5 + CR 608.2c: compound-subject effects such as "you and that
+    // player each draw" can inherit the same iteration to bind both recipients.
     if effect_has_iteration_bound_recipient(parent) && effect_has_iteration_bound_recipient(child) {
         return true;
     }
@@ -16384,11 +16377,7 @@ fn is_player_scope_local_continuation(
         return true;
     }
 
-    // CR 608.2c + CR 701.24c: The Great Aurora class has no single origin:
-    // its exact typed population combines the scoped player's hand with every
-    // permanent that player owns. Keep that population's terminal shuffle in
-    // the same player iteration so its following EventContextAmount draw reads
-    // the per-player move count.
+    // CR 701.24c: keep the terminal shuffle with its owner-scoped move.
     if matches!(
         (parent, child),
         (
@@ -16407,10 +16396,8 @@ fn is_player_scope_local_continuation(
         return scope_keeps_scoped_whole_hand_shuffle_local(scope);
     }
 
-    // CR 608.2c + CR 701.24a: "<each subject> shuffles the cards from their hand
-    // and graveyard into their library, then draws" is one per-player
-    // instruction. Keep every parser-marked origin move, the terminal shuffle,
-    // and its fixed or EventContextAmount draw in the current iteration.
+    // CR 701.24a: keep the origin moves with their terminal shuffle.
+    // CR 608.2e: the scope splitter decides whether the draw is its own round.
     let scoped_shuffle = |effect: &Effect| {
         matches!(
             effect,
@@ -16480,13 +16467,8 @@ fn standalone_view(node: &ResolvedAbility) -> ResolvedAbility {
     alone
 }
 
-/// CR 400.1 as modified by a shared-library format + CR 701.24a + CR 608.2c: the
-/// parsed per-player wheel ("each player moves their <zones> into their library,
-/// then draws N") is one all-players move phase, one shuffle of the single pile,
-/// and a separate scoped draw. Re-tagging the shuffle as the next printed
-/// instruction makes the scope driver detach it, with the draw behind it, from
-/// the per-seat move template; the draw keeps its own scope and `ContinuationStep`
-/// link so the dealer sees a bare scoped draw. `None` leaves the chain as parsed.
+/// CR 400.1 as modified by a shared-library format + CR 608.2e: all moves
+/// finish before one shuffle of the shared pile. The scoped draw follows it.
 fn shared_library_wheel_split(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -16625,23 +16607,15 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
     }
 }
 
-/// CR 109.5 + CR 115.10 + CR 119.3: Detect that an effect's recipient is bound
-/// to the surrounding `player_scope` iteration — either `OriginalController`
-/// (CR 109.5: the printed ability controller, fixed) or `ScopedPlayer` (CR
-/// 115.10: the per-iteration acting player). Used to keep parser-distributed
-/// chains inside the scoped template: compound-subject "you and that player
-/// each ..." distribution, and per-opponent decline-consequence bodies. A
-/// `ScopedPlayer`-recipient `LoseLife` is the same iteration-bound recipient
-/// class as `Draw`/`Discard`/`Mill`/`Token` — not a separate pattern.
+/// CR 109.5 + CR 115.10: these effects use the scope's acting player or the
+/// original ability controller as their recipient.
 fn effect_has_iteration_bound_recipient(effect: &Effect) -> bool {
     let recipient = match effect {
         Effect::Token { owner, .. } => owner,
         Effect::Draw { target, .. }
         | Effect::Discard { target, .. }
         | Effect::Mill { target, .. } => target,
-        // CR 119.3 + CR 115.10: a directed LoseLife whose recipient is the
-        // scoped opponent or the printed controller is iteration-bound exactly
-        // like Draw/Discard/Mill — keep its continuation inside the scope.
+        // CR 119.3 + CR 115.10: a directed life loss can use the scoped player.
         Effect::LoseLife { target, .. } => match target.as_ref() {
             Some(t) => t,
             None => return false,
@@ -16652,6 +16626,42 @@ fn effect_has_iteration_bound_recipient(effect: &Effect) -> bool {
         recipient,
         TargetFilter::OriginalController | TargetFilter::ScopedPlayer
     )
+}
+
+/// CR 608.2e: a step that acts on each player and names the scope again starts
+/// its own round after the current action finishes for every player.
+fn starts_next_player_action(next: &ResolvedAbility, scope: &PlayerFilter) -> bool {
+    next.player_scope.as_ref() == Some(scope) && effect_has_iteration_bound_recipient(&next.effect)
+}
+
+/// Earlier recordings kept these continuations inside each seat's iteration.
+fn per_seat_action_order(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    scope: &PlayerFilter,
+) -> Option<ResolvedAbility> {
+    if state.player_action_order == PlayerActionOrder::EachAction {
+        return None;
+    }
+
+    let mut legacy = ability.clone();
+    let mut node = &mut legacy;
+    while let Some(next) = node.sub_ability.as_deref_mut() {
+        if next.sub_link != SubAbilityLink::ContinuationStep
+            || next
+                .player_scope
+                .as_ref()
+                .is_some_and(|next_scope| next_scope != scope)
+            || !is_player_scope_local_continuation(&node.effect, &next.effect, scope)
+        {
+            break;
+        }
+        if starts_next_player_action(next, scope) {
+            next.player_scope = None;
+        }
+        node = next;
+    }
+    Some(legacy)
 }
 
 /// CR 109.5 + CR 608.2c: does this chain node name the player a surrounding
@@ -17048,7 +17058,8 @@ fn detach_after_player_scope_local_chain(
     let next_is_local_continuation = next.sub_link == SubAbilityLink::ContinuationStep
         && !child_scope_is_distinct
         && is_player_scope_local_continuation(&node.effect, &next.effect, scope)
-        && !next_is_scoped_search_shuffle_tail;
+        && !next_is_scoped_search_shuffle_tail
+        && !starts_next_player_action(&next, scope);
     // CR 608.2c + CR 118.12: a resolution step of a per-seat gated instruction
     // ("For each opponent who doesn't, that player loses 2 life and you draw a
     // card" — Braids, Arisen Nightmare; "If they do, untap this creature and
@@ -33987,8 +33998,9 @@ fn resolve_chain_body(
         // intentionally detaches a final searched-this-way shuffle, but it can
         // also detach arbitrary delivery riders; only the former is explicitly
         // preserved by the scoped simultaneous-search completion.
-        let wheel = shared_library_wheel_split(state, ability, scope);
-        let ability = wheel.as_ref().unwrap_or(ability);
+        let adjusted = shared_library_wheel_split(state, ability, scope)
+            .or_else(|| per_seat_action_order(state, ability, scope));
+        let ability = adjusted.as_ref().unwrap_or(ability);
         let shuffle_then_place = shuffle_then_place_completion(ability);
         let scoped_search_delivery_is_safe =
             scoped_library_search::has_only_detachable_shuffle_tail(ability);
@@ -83992,6 +84004,135 @@ mod tests {
                 .expect("chain is long enough");
         }
         node
+    }
+
+    fn scoped_player_action_chains() -> [(&'static str, ResolvedAbility, usize); 3] {
+        let mut wheel = days_undoing_ability();
+        chain_node(&mut wheel, 3).sub_ability = None;
+        let draw = || {
+            ResolvedAbility::new(
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::ScopedPlayer,
+                },
+                vec![],
+                ObjectId(100),
+                PlayerId(0),
+            )
+        };
+        let follow = |effect| {
+            let mut head = draw();
+            head.player_scope = Some(PlayerFilter::All);
+            let mut child = ResolvedAbility::new(effect, vec![], ObjectId(100), PlayerId(0));
+            child.player_scope = Some(PlayerFilter::All);
+            head.sub_ability = Some(Box::new(child));
+            head
+        };
+        [
+            ("shuffle then draw", wheel, 3),
+            (
+                "draw then discard",
+                follow(Effect::Discard {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::ScopedPlayer,
+                    selection: crate::types::ability::CardSelectionMode::Chosen,
+                    unless_filter: None,
+                    filter: None,
+                    min_count: 0,
+                }),
+                1,
+            ),
+            (
+                "draw then lose life",
+                follow(Effect::LoseLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    target: Some(TargetFilter::ScopedPlayer),
+                }),
+                1,
+            ),
+        ]
+    }
+
+    #[test]
+    fn own_scope_starts_the_next_player_action() {
+        let scope = PlayerFilter::All;
+        for (label, mut ability, depth) in scoped_player_action_chains() {
+            let original_child = chain_node(&mut ability, depth).effect.clone();
+            for child_scope in [None, Some(PlayerFilter::Opponent), Some(scope.clone())] {
+                chain_node(&mut ability, depth).player_scope = child_scope.clone();
+                let (mut template, tail) = split_player_scope_chain(&ability, &scope);
+                if depth == 3 {
+                    assert!(matches!(
+                        template.effect,
+                        Effect::ChangeZoneAll {
+                            origin: Some(Zone::Hand),
+                            ..
+                        }
+                    ));
+                    assert!(matches!(
+                        chain_node(&mut template, 1).effect,
+                        Effect::ChangeZoneAll {
+                            origin: Some(Zone::Graveyard),
+                            ..
+                        }
+                    ));
+                    assert!(matches!(
+                        chain_node(&mut template, 2).effect,
+                        Effect::Shuffle { .. }
+                    ));
+                }
+                // CR 608.2e: a separately scoped child starts its own round.
+                if child_scope.is_some() {
+                    let tail =
+                        tail.unwrap_or_else(|| panic!("{label}: {child_scope:?} must detach"));
+                    assert_eq!(tail.player_scope, child_scope);
+                    assert_eq!(tail.effect, original_child);
+                    assert!(chain_node(&mut template, depth - 1).sub_ability.is_none());
+                } else {
+                    assert!(tail.is_none(), "{label}: the unscoped child stays");
+                    let child = chain_node(&mut template, depth);
+                    assert_eq!(child.effect, original_child);
+                    assert!(child.player_scope.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_replay_keeps_player_action_continuations_per_seat() {
+        let scope = PlayerFilter::All;
+        let current = GameState::new_two_player(42);
+        let mut legacy = current.clone();
+        legacy.player_action_order = PlayerActionOrder::EachSeat;
+        let aurora = crate::parser::oracle_effect::parse_effect_chain(
+            "Each player shuffles all cards from their hand and all permanents they own into their library, then draws that many cards. Each player may put any number of land cards from their hand onto the battlefield. Exile The Great Aurora.",
+            AbilityKind::Spell,
+        );
+        let aurora = build_resolved_from_def(&aurora, ObjectId(100), PlayerId(0));
+        for (label, ability, depth) in scoped_player_action_chains().into_iter().chain([(
+            "owner shuffle then counted draw",
+            aurora,
+            2,
+        )]) {
+            assert!(per_seat_action_order(&current, &ability, &scope).is_none());
+            let mut adjusted = per_seat_action_order(&legacy, &ability, &scope).unwrap();
+            let child = chain_node(&mut adjusted, depth);
+            assert_eq!(child.player_scope, None, "{label}");
+            let expected_effect = child.effect.clone();
+            let (mut template, tail) = split_player_scope_chain(&adjusted, &scope);
+            assert_eq!(
+                chain_node(&mut template, depth).effect,
+                expected_effect,
+                "{label}"
+            );
+            if depth == 2 {
+                let tail = tail.expect("the separate land choice follows the draw");
+                assert_eq!(tail.player_scope, Some(scope.clone()));
+                assert_eq!(tail.sub_link, SubAbilityLink::SequentialSibling);
+            } else {
+                assert!(tail.is_none(), "{label}");
+            }
+        }
     }
 
     /// CR 400.1 + CR 701.24a: over a shared library the shuffle is the only

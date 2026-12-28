@@ -133,7 +133,12 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 22 applies stack-exit exile through replacement ordering and
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
 /// earlier recordings when a new choice or a changed destination can affect play.
-pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
+/// Version 23 finishes each action for every player before starting the next
+/// (CR 608.2e). Earlier recordings retain their per-seat continuations.
+pub const REPLAY_FORMAT_VERSION: u32 = PLAYER_ACTION_ORDER_FORMAT_VERSION;
+
+/// First format version with separately scoped actions resolved in rounds.
+pub const PLAYER_ACTION_ORDER_FORMAT_VERSION: u32 = 23;
 
 /// First format version with the shared stack-exit exile replacement.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 22;

@@ -1,5 +1,4 @@
-//! All-player private-zone wheels keep every move, shuffle, and draw local to
-//! the player whose iteration is resolving.
+//! All players move and shuffle their own cards before the draw round.
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -20,9 +19,8 @@ const P2: PlayerId = PlayerId(2);
 const ECHO_OF_EONS_ORACLE: &str =
     "Each player shuffles their hand and graveyard into their library, then draws seven cards.";
 
-/// CR 608.2c + CR 701.24a: Echo of Eons resolves one complete private-zone
-/// wheel for each player. Both origin moves, the terminal shuffle, and the draw
-/// use the current iteration's player rather than the spell controller.
+/// CR 608.2e: Echo of Eons finishes every player's moves and shuffle before the
+/// draw round. Both rounds act on each player rather than the spell controller.
 #[test]
 fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
     let parsed = parse_effect_chain(ECHO_OF_EONS_ORACLE, AbilityKind::Spell);
@@ -121,6 +119,25 @@ fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
         .collect();
     shuffled_players.sort_by_key(|player| player.0);
     assert_eq!(shuffled_players, vec![P0, P1, P2]);
+    let last_shuffle = outcome
+        .events()
+        .iter()
+        .rposition(|event| {
+            matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )
+        })
+        .unwrap();
+    let first_draw = outcome
+        .events()
+        .iter()
+        .position(|event| matches!(event, GameEvent::CardDrawn { .. }))
+        .unwrap();
+    assert!(last_shuffle < first_draw);
 
     for player in [P0, P1, P2] {
         assert_eq!(
