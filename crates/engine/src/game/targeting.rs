@@ -3457,6 +3457,25 @@ fn announced_spell_controller(
     })
 }
 
+/// CR 608.2h + CR 400.7: the exit record of the prevented event's damage source, once that
+/// incarnation has left. `None` while it is still there, or when no record of it survives:
+/// every reader then reads the current object.
+pub(crate) fn departed_prevented_source(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<(u64, &crate::types::game_state::LKISnapshot)> {
+    let incarnation = state.post_replacement_event_source_incarnation()?;
+    if state
+        .objects
+        .get(&source_id)
+        .is_some_and(|object| object.incarnation == incarnation)
+    {
+        return None;
+    }
+    crate::game::filter::exit_lki_for_incarnation(state, source_id, incarnation)
+        .map(|lki| (incarnation, lki))
+}
+
 pub(crate) fn resolve_event_context_target_for_event_or_state(
     state: &GameState,
     filter: &TargetFilter,
@@ -3795,7 +3814,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         // window — caller should never reach this filter from elsewhere.
         TargetFilter::PostReplacementSourceController => {
             let source_obj_id = state.post_replacement_event_source()?;
-            let controller = state.objects.get(&source_obj_id)?.controller;
+            let controller = match departed_prevented_source(state, source_obj_id) {
+                Some((_, lki)) => lki.controller,
+                None => state.objects.get(&source_obj_id)?.controller,
+            };
             Some(TargetRef::Player(controller))
         }
         // CR 615.5 + CR 120.1: "Comeuppance deals that much damage to that
@@ -6976,6 +6998,7 @@ mod tests {
                 source: None,
                 applied: HashSet::new(),
                 event_source: Some(c0),
+                event_source_incarnation: None,
                 event_target: None,
                 event_amount: None,
                 damage_offered: None,
@@ -7029,6 +7052,7 @@ mod tests {
                 applied: HashSet::new(),
                 event_target: Some(TargetRef::Object(c1)),
                 event_source: None,
+                event_source_incarnation: None,
                 event_amount: None,
                 damage_offered: None,
                 controller: None,

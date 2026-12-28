@@ -1866,11 +1866,11 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
             }
 
             // Penalize non-lethal removal on a tapped opponent creature pre-combat.
-            // A tapped creature can't block — there's no combat lane to open, so
+            // If its tapped status bars blocking, there's no combat lane to open, so
             // non-lethal removal has no urgency advantage over casting post-combat.
             // Lethal removal is exempt: killing a tapped creature still removes a
             // future threat (it untaps next turn and can attack/block).
-            if object.tapped
+            if combat::tapped_status_bars_block(ctx.state, object)
                 && players::is_opponent(ctx.state, ctx.ai_player, object.controller)
                 && matches!(ctx.state.phase, Phase::PreCombatMain)
             {

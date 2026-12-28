@@ -302,7 +302,7 @@ export function useKeyboardShortcuts({
 
         case "Enter": {
           e.preventDefault();
-          if (e.repeat) break;
+          if (e.repeat || waitingFor?.type === "MulliganDecision" || waitingFor?.type === "OpeningHandBottomCards") break;
           // Toggle auto-pass: if the engine says a request can be cancelled,
           // cancel it; otherwise set an UntilTurnBoundary session ending at the
           // current turn's end.

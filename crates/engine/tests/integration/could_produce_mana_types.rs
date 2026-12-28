@@ -569,7 +569,12 @@ fn reflecting_pool_reads_a_seekers_ordinal_against_its_next_resolution() {
             runner
                 .state()
                 .ability_resolutions_this_turn
-                .get(&(seeker, 0))
+                .get(&engine::types::game_state::AbilityResolutionKey::Activated(
+                    Box::new(
+                        engine::game::restrictions::ability_usage_key(runner.state(), seeker, 0)
+                            .expect("reach-guard: the ability resolves to a usage key"),
+                    )
+                ))
                 .copied(),
             (prior > 0).then_some(prior),
             "reach-guard: the Seeker's resolution ledger"

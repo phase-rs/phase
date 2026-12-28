@@ -1281,6 +1281,12 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // CR 509.1a + CR 609.4: "Tapped <creatures> can block[ as though they were
+    // untapped]" (Masako the Humorless, Siege Elemental).
+    if let Some(def) = parse_can_block_while_tapped(&tp, &text) {
+        return Some(def);
+    }
+
     // CR 510.1c + CR 609.4 + CR 611.3a: "[As long as <cond>, ]for each <creature class>
     // you control, you may have that creature assign its combat damage as though it
     // weren't blocked" (Siege Behemoth, Zilortha, Ruxa). Must run before the inverted

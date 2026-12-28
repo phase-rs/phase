@@ -1207,8 +1207,8 @@ fn sanctum_guardian_needs_its_target() {
     }
 }
 
-/// Honorable Passage protects its target. Its second sentence deals no damage today: it reads
-/// the prevented amount as the spell resolves, before anything is prevented.
+/// Honorable Passage protects its target, and deals the prevented damage from a red source to
+/// that source's controller.
 #[test]
 fn honorable_passage_protects_its_target() {
     let mut scenario = board();
@@ -1244,7 +1244,7 @@ fn honorable_passage_protects_its_target() {
     assert_eq!(zone_of(&runner, bolt), Zone::Graveyard);
     assert_eq!(prevented(&events), 3);
     assert_eq!(damage_on(&runner, giant), 0);
-    assert_eq!(lives(&runner), [20, 20, 20]);
+    assert_eq!(lives(&runner), [20, 17, 20]);
 }
 
 // ---------------------------------------------------------------------------

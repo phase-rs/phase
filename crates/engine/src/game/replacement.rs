@@ -1072,6 +1072,8 @@ pub(crate) enum DamageRiderDrain {
 /// (`replaced_event_amount`; "that many", `PostReplacementDrain::event_amount`).
 struct ReplacedEventContext {
     source: Option<ObjectId>,
+    /// CR 400.7: the incarnation of `source` that would have dealt the damage.
+    source_incarnation: Option<u64>,
     target: Option<TargetRef>,
     amount: Option<u32>,
     damage_offered: Option<u32>,
@@ -1243,6 +1245,7 @@ fn mandatory_post_drain(
 ) -> PostReplacementDrain {
     let ReplacedEventContext {
         source: event_source,
+        source_incarnation: event_source_incarnation,
         target: event_target,
         amount: event_amount,
         damage_offered,
@@ -1252,6 +1255,7 @@ fn mandatory_post_drain(
         source: Some(source),
         applied,
         event_source,
+        event_source_incarnation,
         event_target,
         // CR 614.6 + CR 615.5: the amount this replacement replaced or prevented, latched as it
         // applied (`replaced_event_amount`).
@@ -3868,11 +3872,7 @@ fn shield_has_inline_runtime_rider(
 /// CR 615.5 + CR 120.1: True when a prevention `runtime_execute` rider reflects
 /// against the PER-EVENT prevented damage source — a `PostReplacementDamageSource`
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
-/// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
-/// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_shield` and routes them through the per-event stash where
-/// each prevented event supplies its own damage source. Walks the whole rider
-/// chain.
+/// gate (Comeuppance). Walks the whole rider chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
     if matches!(
         &rider.condition,
@@ -3898,13 +3898,22 @@ fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
         .is_some_and(rider_reflects_per_event_damage_source)
 }
 
-/// CR 615.5 + CR 120.1: True when the shield identified by `rid` carries a
-/// per-event-source-reflecting `runtime_execute` rider (Comeuppance). Such a
-/// rider cannot ride the aggregate batch path (which pins a single chosen
-/// source) — it keeps its per-event stash + inline drain so each reflection
-/// binds its own damage source and prevented amount. The shield's PUBLIC
-/// prevented amount still aggregates into the combat batch tally (CR 615.13);
-/// `fire_batch_prevention_riders` emits the aggregate event but does not
+/// CR 615.5 + CR 609.7a: a rider that reads its damage source cannot ride the aggregate
+/// batch path while the shield can meet several sources (Comeuppance). Against one chosen
+/// source the batch has one dealer, so the aggregate path owns the rider and it happens
+/// once for the whole prevented instance (Shadowbane).
+fn shield_needs_per_event_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    def.chosen_damage_source.is_none()
+        && state
+            .replacement_rider(def)
+            .is_some_and(rider_reflects_per_event_damage_source)
+}
+
+/// CR 615.5 + CR 120.1: True when the shield identified by `rid` keeps its
+/// `runtime_execute` rider per event (`shield_needs_per_event_rider`) — its per-event
+/// stash + inline drain binds each reflection's own damage source and prevented amount.
+/// The shield's PUBLIC prevented amount still aggregates into the combat batch tally
+/// (CR 615.13); `fire_batch_prevention_riders` emits the aggregate event but does not
 /// re-fire the rider.
 pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: ReplacementId) -> bool {
     let repl = if rid.source == ObjectId(0) {
@@ -3916,8 +3925,7 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.and_then(|r| state.replacement_rider(r))
-        .is_some_and(rider_reflects_per_event_damage_source)
+    repl.is_some_and(|r| shield_needs_per_event_rider(state, r))
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: accumulate one prevention application
@@ -4968,8 +4976,8 @@ fn damage_done_applier(
     // entire next instance, including every simultaneous combat recipient.
     // The generic `consume_on_apply` arms consume immediately; the batch ledger
     // keeps only this source's remaining portions eligible. CR 615.5: Aggregate
-    // the runtime rider's amount, while template/source-reflecting riders retain
-    // their existing per-event continuation path.
+    // the runtime rider's amount, while template riders, and source-reading riders
+    // of a shield with no chosen source, keep their per-event continuation path.
     //
     // CR 120.8: A 0-damage event is not damage at all — it has no event to
     // replace. The shield must not "prevent" it (no DamagePrevented, no
@@ -8457,6 +8465,17 @@ fn chosen_damage_source_admits(
             },
         ) => chosen_source_matches(state, chosen, *source_id, *source_incarnation),
         _ => true,
+    }
+}
+
+/// CR 400.7c + CR 609.7a: the incarnation a chosen source deals its damage as: the chosen
+/// one, or the permanent a chosen permanent spell became.
+pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
+    let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);
+    if is_permanent_spell_successor(state, chosen, became) {
+        became.incarnation
+    } else {
+        chosen.incarnation
     }
 }
 
@@ -12219,6 +12238,7 @@ fn hold_unpreventable_counter_removal(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12243,6 +12263,7 @@ fn hold_unpreventable_counter_removal(
         });
     let replaced = ReplacedEventContext {
         source: Some(*source_id),
+        source_incarnation: *source_incarnation,
         target: Some(target.clone()),
         amount: Some(if legacy_amount { *amount } else { 0 }),
         damage_offered: Some(*amount),
@@ -12386,6 +12407,7 @@ fn queue_unpreventable_prevention_rider(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12408,6 +12430,7 @@ fn queue_unpreventable_prevention_rider(
         event.applied_set().clone(),
         ReplacedEventContext {
             source: Some(*source_id),
+            source_incarnation: *source_incarnation,
             target: Some(target.clone()),
             amount: Some(0),
             damage_offered: Some(*amount),
@@ -12453,7 +12476,10 @@ fn queue_batch_prevention_rider(
     // key only when the printed application is source-led.
     let prevention_application = application.map(|(key, scope)| {
         match scope {
-            PreventionApplicationScope::PerRecipient => drain.event_source = None,
+            PreventionApplicationScope::PerRecipient => {
+                drain.event_source = None;
+                drain.event_source_incarnation = None;
+            }
             PreventionApplicationScope::PerSource => {}
         }
         key
@@ -18484,9 +18510,7 @@ fn apply_replacement_with(
                 let batched_combat_shield = !unpreventable_prevention
                     && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
-                    && !state
-                        .replacement_rider(repl_def)
-                        .is_some_and(rider_reflects_per_event_damage_source)
+                    && !shield_needs_per_event_rider(state, repl_def)
                     && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {
@@ -18916,6 +18940,14 @@ fn apply_replacement_with(
     // source's controller draws cards" follow-ups (Swans of Bryn Argoll class).
     let proposed_damage_source = match &proposed {
         ProposedEvent::Damage { source_id, .. } => Some(*source_id),
+        _ => None,
+    };
+    // CR 400.7 + CR 608.2h: the incarnation of that source, for riders that read it
+    // after it has left.
+    let proposed_damage_source_incarnation = match &proposed {
+        ProposedEvent::Damage {
+            source_incarnation, ..
+        } => *source_incarnation,
         _ => None,
     };
     let proposed_event_target = match &proposed {
@@ -19358,6 +19390,11 @@ fn apply_replacement_with(
                             } else {
                                 None
                             },
+                            source_incarnation: if grouped_prevention {
+                                proposed_damage_source_incarnation
+                            } else {
+                                None
+                            },
                             // CR 614.6 + CR 608.2d: carry the replaced Draw's
                             // affected player (the drawing player) so an "any
                             // other player may" execute (Zur's Weirding) can
@@ -19449,6 +19486,7 @@ fn apply_replacement_with(
                         replacement_applied.clone(),
                         ReplacedEventContext {
                             source: proposed_damage_source,
+                            source_incarnation: proposed_damage_source_incarnation,
                             target: proposed_event_target.clone(),
                             damage_offered: prevention_offered_amount(
                                 state,
@@ -26718,10 +26756,14 @@ fn continue_replacement_impl(
             (
                 ReplacementBranch::Execute,
                 ProposedEvent::Damage {
-                    source_id, target, ..
+                    source_id,
+                    source_incarnation,
+                    target,
+                    ..
                 },
             ) => ReplacedEventContext {
                 source: Some(*source_id),
+                source_incarnation: *source_incarnation,
                 target: Some(target.clone()),
                 damage_offered: prevention_offered_amount(state, rid, event_quantity(&proposed)),
                 amount: replaced_event_amount(
@@ -26733,6 +26775,7 @@ fn continue_replacement_impl(
             },
             _ => ReplacedEventContext {
                 source: None,
+                source_incarnation: None,
                 target: None,
                 amount: None,
                 damage_offered: None,
@@ -26770,6 +26813,7 @@ fn continue_replacement_impl(
                     source: Some(rid.source),
                     applied: applied_after,
                     event_source: replaced.source,
+                    event_source_incarnation: replaced.source_incarnation,
                     event_target: replaced.target,
                     event_amount: replaced.amount,
                     damage_offered: replaced.damage_offered,
@@ -27518,6 +27562,7 @@ mod tests {
                 HashSet::new(),
                 ReplacedEventContext {
                     source: Some(source),
+                    source_incarnation: None,
                     target: Some(TargetRef::Player(recipient)),
                     amount: Some(prevented),
                     damage_offered: Some(offered),
@@ -34266,6 +34311,7 @@ mod tests {
                     source: None,
                     applied: HashSet::new(),
                     event_source: None,
+                    event_source_incarnation: None,
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     damage_offered: None,
