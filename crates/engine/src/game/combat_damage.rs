@@ -297,8 +297,8 @@ fn return_exiled_before_combat_batch(
         triggers::TriggerCollectionRequester::Ordinary,
         &consumed,
     );
-    // CR 603.7: the return's own delivery claimed the entry after collecting only its
-    // ordinary triggers, so this batch's delayed scan reads every event of it.
+    // CR 603.7: the return's own delivery collected only ordinary triggers, so
+    // this batch's delayed scan reads every event of the return.
     delayed_events.extend_from_slice(&all_events[returns_before..]);
     pending.extend(triggers::collect_triggers_for_batch(state, &returned));
     claim_combat_batch_events_for_ordinary_collection(state, all_events, returns_before);
