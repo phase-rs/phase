@@ -1,4 +1,4 @@
-use crate::game::game_record::{DamageAttribution, DamageNoteDealer};
+use crate::game::game_record::{DamageAttribution, DamageNoteDealer, ShownDamageDealers};
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -4082,10 +4082,27 @@ fn run_damage_batch_phases(
     } else {
         DamageAttribution::for_resolution(state, ability)
     };
+    // CR 120.4b + CR 120.4c + CR 120.3f: joining results for one gain
+    // doesn't partition a hit. Read in the committed, merged delivery order.
+    let mut dealers = if lifelink.is_some()
+        && state
+            .damage_batch_ledger
+            .as_ref()
+            .is_some_and(|ledger| ledger.damage_partition == DamageBatchSplit::Intact)
+    {
+        attribution.read_batch(
+            state,
+            replaced
+                .iter()
+                .map(|(ctx, event)| (ctx.controller, Some(event))),
+        )
+    } else {
+        ShownDamageDealers::new()
+    };
     for (index, (ctx, event)) in replaced.iter().enumerate() {
         let delivered = if let Some(results) = &mut lifelink {
             let remaining = &replaced[index..];
-            if stage_split_gains_before_result(state, remaining, results, events) {
+            if stage_split_gains_before_result(state, remaining, results, &mut dealers, events) {
                 if state.game_end.is_some() {
                     return Ok(DamageTail::Caller);
                 }
@@ -4106,7 +4123,13 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            apply_committed_split_damage(state, ctx, event, events)
+            let dealer = dealers.get(index).and_then(Option::as_ref);
+            let before = state.resolution_stack.last_post_replacement_frame_id();
+            let result = apply_committed_split_damage(state, ctx, event, dealer, events);
+            if state.resolution_stack.last_post_replacement_frame_id() != before {
+                dealers.clear();
+            }
+            result
         } else {
             if let ProposedEvent::Damage { target, .. } = event {
                 if !recipient_present(state, target) {
@@ -4139,7 +4162,7 @@ fn run_damage_batch_phases(
         }
     }
     if let Some(results) = &mut lifelink {
-        if stage_split_gains_before_result(state, &[], results, events) {
+        if stage_split_gains_before_result(state, &[], results, &mut dealers, events) {
             if state.game_end.is_some() {
                 return Ok(DamageTail::Caller);
             }
@@ -4508,6 +4531,7 @@ fn apply_committed_split_damage(
     state: &mut GameState,
     context: &DamageContext,
     proposal: &ProposedEvent,
+    dealer: Option<&crate::game::game_record::ShownDamageDealer>,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
     let mut context = context.clone();
@@ -4534,7 +4558,14 @@ fn apply_committed_split_damage(
             return DamageResult::Applied(*amount);
         }
     }
-    apply_damage_after_replacement(state, &context, proposal.clone(), false, events)
+    apply_damage_after_replacement_with_dealer(
+        state,
+        &context,
+        proposal,
+        false,
+        dealer.map(DamageNoteDealer::Shown),
+        events,
+    )
 }
 
 fn damage_result_rank(state: &GameState, proposal: &ProposedEvent) -> Option<usize> {
@@ -4552,6 +4583,7 @@ fn stage_split_gains_before_result(
     state: &mut GameState,
     remaining: &[(DamageContext, ProposedEvent)],
     results: &mut SplitLifelinkResults,
+    dealers: &mut ShownDamageDealers,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     use crate::game::combat_damage::{
@@ -4599,7 +4631,8 @@ fn stage_split_gains_before_result(
         }
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(gain) => results.staged.push(gain),
-            GainStageOutcome::Suppressed | GainStageOutcome::SettledInline => {}
+            GainStageOutcome::Suppressed => {}
+            GainStageOutcome::SettledInline => dealers.clear(),
             GainStageOutcome::Paused(reason) => {
                 if matches!(reason, GainStagePause::ReplacementChoice) {
                     results.awaiting = Some(gain.controller);
@@ -5277,6 +5310,9 @@ pub(crate) fn run_object_damage_batch(
     let partition = partition_original_damage(state, &mut portions);
     if partition == DamageBatchSplit::Split {
         schedule.split = DamageBatchSplit::Split;
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.damage_partition = partition;
+        }
     }
     let portions = portions
         .into_iter()

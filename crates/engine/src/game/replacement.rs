@@ -4388,6 +4388,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -5262,6 +5269,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -10267,6 +10275,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -24282,6 +24296,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24732,6 +24747,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -25205,7 +25221,6 @@ fn append_combat_split_portions(
     use super::combat::DamageTarget;
     let entry = pass.entries.get(parent).cloned();
     for portion in take_combat_split_portions(state) {
-        pass.split = DamageBatchSplit::Split;
         let target = match portion.target {
             TargetRef::Object(object) => DamageTarget::Object(object),
             TargetRef::Player(player) => DamageTarget::Player(player),
@@ -25620,9 +25635,6 @@ impl CombatOrders {
                 same_combat_credit(&pass.entries, &self.slots, a, b)
             })
             .expect("the combat decision was checked against these offers");
-        if !lineage.is_empty() {
-            pass.split = DamageBatchSplit::Split;
-        }
         let mut children = HashMap::new();
         for (parent, child) in lineage {
             let slot = self.slots[&parent];
@@ -32440,6 +32452,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -32515,6 +32528,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(

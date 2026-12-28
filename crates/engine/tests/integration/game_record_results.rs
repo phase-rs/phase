@@ -3810,6 +3810,8 @@ fn a_whole_harms_way_redirect_names_the_attacker_for_the_lethal_hit() {
     );
 
     attack_player(&mut runner, &[bears], P1);
+    // CR 614.9 + CR 120.3a + CR 704.5a: the same Bears deal all 2 to P0,
+    // whose life falls to zero; P1 takes none.
     assert_over(&runner, false);
     let state = runner.state();
     assert_eq!(runner.life(P1), 2, "no residual damage reached P1");
@@ -4770,6 +4772,8 @@ fn two_players_out_in_one_check_each_name_their_own_card() {
     play_out_combat(&mut runner);
     assert_over(&runner, false);
     let state = runner.state();
+    // CR 510.2 + CR 120.3a + CR 704.5a: both attackers deal damage
+    // simultaneously, taking their respective defenders to zero life.
     for (player, name, source, amount) in [
         (P1, "Grizzly Bears", bears, 2),
         (P2, "Hill Giant", giant, 3),
@@ -5829,6 +5833,8 @@ fn a_lifelinking_orcish_artillery_names_its_lethal_hit_and_gains_five_once() {
             _ => None,
         })
         .collect();
+    // CR 120.3f + CR 702.15b: one lifelink source gains its controller
+    // life for both portions in addition to their other results.
     assert_eq!(
         gains,
         [(5, Some(artillery))],
@@ -5854,6 +5860,7 @@ fn a_lifelinking_orcish_artillery_names_its_lethal_hit_and_gains_five_once() {
     );
     assert_over(&runner, false);
     let state = runner.state();
+    // CR 120.3a + CR 704.5a: both players lose life; only P1 reaches zero.
     assert_eq!(runner.life(P0), 22, "20 - 3 + 5");
     assert_eq!(runner.life(P1), 0, "the 2 damage dealt by Orcish Artillery");
     let left = departed_player(state, P1);

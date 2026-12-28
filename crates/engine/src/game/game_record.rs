@@ -25,6 +25,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
 use crate::types::object_data::DisplaySource;
 use crate::types::player::PlayerId;
+use crate::types::proposed_event::ProposedEvent;
 use crate::types::zones::Zone;
 
 /// CR 104.3 + CR 800.4a: record the players in `leaving`, who leave in one event. `losses`
@@ -227,15 +228,42 @@ impl DamageAttribution {
         }
     }
 
+    /// CR 120.4b + CR 120.4c: read the public faces after replacements, before
+    /// any simultaneous result can dirty layers. Never park these readings.
+    pub(super) fn read_batch<'a>(
+        self,
+        state: &GameState,
+        hits: impl Iterator<Item = (PlayerId, Option<&'a ProposedEvent>)>,
+    ) -> ShownDamageDealers {
+        if matches!(self, Self::Unnamed) || state.loss_notes.get().is_none() {
+            return ShownDamageDealers::new();
+        }
+        hits.map(|(controller, event)| {
+            let event @ ProposedEvent::Damage {
+                target: TargetRef::Player(_),
+                amount,
+                ..
+            } = event?
+            else {
+                return None;
+            };
+            if *amount == 0 {
+                return None;
+            }
+            self.dealer(event, controller, *amount)?.read(state)
+        })
+        .collect()
+    }
+
     pub(super) fn dealer(
         self,
-        event: &crate::types::proposed_event::ProposedEvent,
+        event: &ProposedEvent,
         controller: PlayerId,
         damage: u32,
     ) -> Option<DamageDealer<'_>> {
         let (
             Self::Live,
-            crate::types::proposed_event::ProposedEvent::Damage {
+            ProposedEvent::Damage {
                 source_id,
                 source_incarnation: Some(incarnation),
                 source_name: Some(name),
@@ -282,10 +310,13 @@ impl DamageDealer<'_> {
     }
 }
 
+/// Indexed in final delivery order. A substitute can invalidate the unread tail.
+pub(super) type ShownDamageDealers = smallvec::SmallVec<[Option<ShownDamageDealer>; 2]>;
+
 pub(super) enum DamageNoteDealer<'a> {
-    /// Noncombat keeps the live read at synchronous life settlement.
+    /// Independent hits read at synchronous life settlement.
     Live(DamageDealer<'a>),
-    /// Combat shares its pre-result read with the commander note.
+    /// Simultaneous hits share their pre-result read with any commander note.
     Shown(&'a ShownDamageDealer),
 }
 

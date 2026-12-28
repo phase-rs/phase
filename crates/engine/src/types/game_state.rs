@@ -47601,6 +47601,9 @@ pub(crate) struct DamageBatchLedger {
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
     pub(crate) split_portions: Option<Vec<crate::types::ability::SplitDamagePortion>>,
+    /// Display attribution only: a residual or pooled origins, not merely
+    /// a redirected child or a schedule that gathers lifelink.
+    pub(crate) damage_partition: crate::types::ability::DamageBatchSplit,
 }
 
 /// Who owns a player-counter or energy change (on its own or nested under a
