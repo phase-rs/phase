@@ -115,6 +115,92 @@ function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status });
 }
 
+describe("speculative landing metadata", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["prototype", false], ["transform", false], ["normal", true],
+  ] as const)("warms a printing only when the resident %s layout allows a crop", async (layout, shouldWarm) => {
+    const { loadScryfallData, warmCardPrintingMetadata, printingsShardUrl } = await loadScryfallModule();
+    const oracle = "cccccccc-0000-4000-8000-000000000000";
+    const entry = { ...validCardEntry(), oracle_id: oracle, layout };
+    const shard = printingsShardUrl(printingsShardKey(oracle)!);
+    const fetch = vi.fn(async (url: string) => url === __SCRYFALL_DATA_URL__
+      ? jsonResponse({ [oracle]: entry })
+      : url === shard ? jsonResponse({ [oracle]: [validPrintingEntry()] }) : jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+    expect(await loadScryfallData()).toEqual({ [oracle]: entry });
+    fetch.mockClear();
+
+    await warmCardPrintingMetadata(oracle, () => true);
+    expect(fetch.mock.calls).toEqual(shouldWarm ? [[shard]] : []);
+  });
+
+  it("serves both ordinary readers that join immediately after a speculative skip", async () => {
+    const { warmCardPrintingMetadata, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+    const oracle = "cccccccc-0000-4000-8000-000000000000";
+    const shard = printingsShardUrl(printingsShardKey(oracle)!);
+    const printing = validPrintingEntry();
+    const fetch = vi.fn(async (url: string) =>
+      url === shard ? jsonResponse({ [oracle]: [printing] }) : jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+
+    let ordinary: Promise<PrintingEntry[][]> | undefined;
+    let online = true;
+    const warming = warmCardPrintingMetadata(oracle, () => {
+      if (online) return true;
+      // The slot checks this guard just before skipping, so these callers run
+      // after the skip decision but before ordinary promise-settlement cleanup.
+      queueMicrotask(() => {
+        ordinary = Promise.all([loadOraclePrintings(oracle), loadOraclePrintings(oracle)]);
+      });
+      return false;
+    });
+    online = false;
+
+    await warming;
+    expect(await ordinary).toEqual([[printing], [printing]]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(shard);
+  });
+
+  it("drops an offline queued read without poisoning a later online retry", async () => {
+    const { warmCardPrintingMetadata, loadOraclePrintings, printingsShardUrl } = await loadScryfallModule();
+    const blockerA = "aaaaaaaa-0000-4000-8000-000000000000";
+    const blockerB = "bbbbbbbb-0000-4000-8000-000000000000";
+    const oracle = "cccccccc-0000-4000-8000-000000000000";
+    const shard = (id: string) => printingsShardUrl(printingsShardKey(id)!);
+    let unblock!: () => void;
+    const held = new Promise<void>((resolve) => { unblock = resolve; });
+    let fail = true;
+    const fetch = vi.fn(async (url: string) => {
+      if (url !== shard(oracle)) {
+        await held;
+        return jsonResponse({});
+      }
+      return fail ? jsonResponse({}, 503) : jsonResponse({ [oracle]: [validPrintingEntry()] });
+    });
+    vi.stubGlobal("fetch", fetch);
+    const a = loadOraclePrintings(blockerA);
+    const b = loadOraclePrintings(blockerB);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    let online = true;
+    const allowed = () => online;
+    const queued = warmCardPrintingMetadata(oracle, allowed);
+    online = false;
+    unblock();
+    await Promise.all([a, b, queued]);
+    expect(fetch).not.toHaveBeenCalledWith(shard(oracle));
+
+    online = true;
+    await warmCardPrintingMetadata(oracle, allowed);
+    expect(fetch).toHaveBeenCalledWith(shard(oracle));
+    fail = false;
+    await warmCardPrintingMetadata(oracle, allowed);
+    expect(await loadOraclePrintings(oracle)).toEqual([validPrintingEntry()]);
+    expect(fetch.mock.calls.filter(([url]) => url === shard(oracle))).toHaveLength(2);
+  });
+});
+
 function rejectedJsonResponse(): Response {
   return Object.assign(new Response("", { status: 200 }), {
     json: vi.fn().mockRejectedValue(new Error("invalid JSON")),
@@ -4077,6 +4163,29 @@ describe("localized card art", () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it("skips printing metadata only when resident German art replaces the shown front", async () => {
+    const mod = await loadScryfallModule();
+    const warRoom = { ...placeholderWarRoom().entry, faces: WAR_ROOM_ROWS[0]!.faces };
+    const art = {
+      [WITNESS_ORACLE]: { [WITNESS_EN]: localizedArt(WITNESS_DE) },
+      // A different War Room printing has German art, but the shown one does not.
+      [WAR_ROOM_ORACLE]: { [WAR_ROOM_ROWS[1]!.id]: localizedArt(WAR_ROOM_DE) },
+    };
+    const fetch = vi.fn(async (url: string) => url === __SCRYFALL_DATA_URL__
+      ? jsonResponse({ [WITNESS_ORACLE]: WITNESS_DATA, [WAR_ROOM_ORACLE]: warRoom })
+      : localeArtFixtureResponse(art, url) ?? jsonResponse({}, 404));
+    vi.stubGlobal("fetch", fetch);
+    await mod.loadScryfallData();
+    await mod.loadLocaleArt("de", WITNESS_ORACLE);
+    await mod.loadLocaleArt("de", WAR_ROOM_ORACLE);
+    fetch.mockClear();
+
+    await mod.warmCardPrintingMetadata(WITNESS_ORACLE, () => true);
+    expect(fetch).not.toHaveBeenCalled();
+    await mod.warmCardPrintingMetadata(WAR_ROOM_ORACLE, () => true);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(mod.printingsShardUrl(printingsShardKey(WAR_ROOM_ORACLE)!));
+  });
 
   it("localizes a printing of the requested oracle from its shard, never a whole map", async () => {
     const mod = await loadScryfallModule();

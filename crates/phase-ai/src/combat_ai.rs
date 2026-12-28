@@ -9,8 +9,8 @@ use engine::game::combat::{
     collect_blocker_allowed_statics, collect_blocker_restriction_statics,
     creatures_not_held_by_defender, declare_blockers_for_player, has_banding,
     has_bands_with_other_damage_assignment_group, min_blockers_required_from_precomputed,
-    pending_combat_tax_is_affordable, validate_block_declaration_for_apply, AttackTarget,
-    BlockRestrictions, CombatTaxPosture,
+    pending_combat_tax_is_affordable, tapped_status_bars_block,
+    validate_block_declaration_for_apply, AttackTarget, BlockRestrictions, CombatTaxPosture,
 };
 use engine::game::combat_damage::combat_damage_amount;
 use engine::game::commander::commander_lethal_headroom;
@@ -1402,6 +1402,7 @@ struct CombatValue {
     normalized: f64,
 }
 
+/// Opponents' creatures whose tapped status doesn't bar blocking, by controller.
 fn group_untapped_creature_blockers(
     state: &GameState,
     player: PlayerId,
@@ -1417,7 +1418,7 @@ fn group_untapped_creature_blockers(
         if object.controller != player
             && opponents.contains(&object.controller)
             && object.card_types.core_types.contains(&CoreType::Creature)
-            && !object.tapped
+            && !tapped_status_bars_block(state, object)
         {
             groups
                 .entry(object.controller)
@@ -1430,6 +1431,7 @@ fn group_untapped_creature_blockers(
     groups
 }
 
+/// `defender`'s creatures whose tapped status doesn't bar blocking.
 pub(crate) fn untapped_creature_blockers(state: &GameState, defender: PlayerId) -> Vec<ObjectId> {
     state
         .battlefield
@@ -1438,8 +1440,8 @@ pub(crate) fn untapped_creature_blockers(state: &GameState, defender: PlayerId) 
             let object = state.objects.get(&id)?;
             (object.controller == defender
                 && object.card_types.core_types.contains(&CoreType::Creature)
-                && !object.tapped)
-                .then_some(id)
+                && !tapped_status_bars_block(state, object))
+            .then_some(id)
         })
         .collect()
 }
@@ -3588,7 +3590,7 @@ fn choose_blockers_with_forecast(
             let obj = state.objects.get(&id)?;
             if obj.controller == player
                 && obj.card_types.core_types.contains(&CoreType::Creature)
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
             {
                 Some(id)
             } else {
@@ -4594,7 +4596,7 @@ fn crackback_damage(
             let obj = state.objects.get(&id)?;
             if obj.controller != player
                 || !obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.tapped
+                || tapped_status_bars_block(state, obj)
             {
                 return None;
             }
@@ -4868,7 +4870,7 @@ fn can_attack(state: &GameState, obj_id: ObjectId) -> bool {
 }
 
 /// Returns true when the AI can deal lethal damage this turn by attacking:
-/// - All opponent creatures are tapped (no blockers available)
+/// - Tapped status bars every opponent creature from blocking (no blockers available)
 /// - For some opponent, the damage assigned by the AI's creatures that can attack that
 ///   player >= that player's life total
 ///
@@ -4887,13 +4889,13 @@ pub fn is_lethal_attack_available(state: &GameState, ai_player: PlayerId) -> boo
     if min_opp_life <= 0 {
         return false;
     }
-    // Check if ANY opponent creature is untapped (would be a potential blocker).
+    // Check if tapped status leaves ANY opponent creature free to block.
     let any_untapped_blocker = opponents.iter().any(|&opp| {
         state.battlefield.iter().any(|&id| {
             state.objects.get(&id).is_some_and(|o| {
                 o.controller == opp
                     && o.card_types.core_types.contains(&CoreType::Creature)
-                    && !o.tapped
+                    && !tapped_status_bars_block(state, o)
             })
         })
     });
@@ -14795,6 +14797,62 @@ Whenever this creature attacks while you have the most life or are tied for most
                 damage,
                 "{card}"
             );
+        }
+    }
+
+    /// CR 509.1a: P0's ready Hill Giant faces P1's tapped creatures at 3 life.
+    fn hill_giant_against_tapped(blockers: &[(&str, i32, i32, &str)]) -> (GameState, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let giant = scenario.add_creature(PlayerId(0), "Hill Giant", 3, 3).id();
+        let tapped: Vec<ObjectId> = blockers
+            .iter()
+            .map(|&(name, power, toughness, text)| {
+                scenario
+                    .add_creature_from_oracle(PlayerId(1), name, power, toughness, text)
+                    .id()
+            })
+            .collect();
+        let mut state = scenario.build().state().clone();
+        state.players[1].life = 3;
+        for id in tapped {
+            state.objects.get_mut(&id).unwrap().tapped = true;
+        }
+        engine::game::layers::evaluate_layers(&mut state);
+        (state, giant)
+    }
+
+    const MASAKO: (&str, i32, i32, &str) = (
+        "Masako the Humorless",
+        2,
+        1,
+        "Flash\nTapped creatures you control can block as though they were untapped.",
+    );
+
+    /// CR 509.1a + CR 609.4: a tapped Masako can block, so the attack isn't a
+    /// sure kill; tapped Grizzly Bears can't.
+    #[test]
+    fn lethal_attack_counts_blockers_that_can_block_while_tapped() {
+        for (blocker, lethal) in [(MASAKO, false), (("Grizzly Bears", 2, 2, ""), true)] {
+            let (state, _) = hill_giant_against_tapped(&[blocker]);
+            assert_eq!(
+                is_lethal_attack_available(&state, PlayerId(0)),
+                lethal,
+                "{}",
+                blocker.0
+            );
+        }
+    }
+
+    /// CR 509.1a + CR 609.4: facing lethal, the AI blocks with tapped creatures
+    /// only when Masako permits it.
+    #[test]
+    fn choose_blockers_uses_creatures_that_can_block_while_tapped() {
+        let wurm = ("Craw Wurm", 6, 4, "");
+        for (blockers, blocks) in [(&[MASAKO, wurm][..], true), (&[wurm][..], false)] {
+            let (state, giant) = hill_giant_against_tapped(blockers);
+            let chosen = choose_blockers(&state, PlayerId(1), &[giant]);
+            assert_eq!(!chosen.is_empty(), blocks, "{chosen:?}");
         }
     }
 

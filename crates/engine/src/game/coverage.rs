@@ -2390,9 +2390,13 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::AttackedThisTurn { .. } => "attacked this turn".into(),
         QuantityRef::DescendedThisTurn => "descended this turn".into(),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
-            format!("loyalty abilities activated this turn ({player:?})")
-        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => match source {
+            None => format!("loyalty abilities activated this turn ({player:?})"),
+            Some(filter) => format!(
+                "loyalty abilities of {} activated this turn ({player:?})",
+                fmt_target(filter)
+            ),
+        },
         QuantityRef::CardsCycled {
             scope,
             window,
@@ -6192,6 +6196,19 @@ fn fmt_modification(m: &crate::types::ability::ContinuousModification) -> String
         ContinuousModification::GrantTrigger { .. } => "grant trigger".into(),
         ContinuousModification::GrantReplacement { .. } => "grant replacement".into(),
         ContinuousModification::RemoveAllAbilities => "remove all abilities".into(),
+        // CR 113.10: mirrors the `retain printed ability N` label — same printed
+        // slot vocabulary, opposite direction. Labels the PARSE-TIME slot, which
+        // is what card data carries; the announcement-bound `ability` is
+        // never present in an exported definition. An unstamped removal (no
+        // printed activated-ability slot) is labelled so it reads as a no-op
+        // rather than as a removal of slot 0.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index,
+            ability: _,
+        } => match ability_index {
+            Some(index) => format!("remove printed ability {index}"),
+            None => "remove printed ability (unbound)".into(),
+        },
         ContinuousModification::AddType { core_type } => {
             format!("add type {}", fmt_core_type(core_type))
         }
@@ -7162,7 +7179,9 @@ fn append_effect_static_carrier_items(
             static_registry,
             token_static_traversal,
         )),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 children.push(build_static_item(
                     stat,
@@ -10239,7 +10258,9 @@ fn visit_effect_static_carrier_modifications(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => visit_static_modifications(static_def, visit),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 visit_static_modifications(stat, visit);
             }
@@ -10597,7 +10618,9 @@ fn effect_static_carriers_have_unimplemented_parts(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => static_has_unimplemented_parts(static_def),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics.iter().any(static_has_unimplemented_parts)
                 || triggers.iter().any(trigger_has_unimplemented_parts)
         }
@@ -10749,7 +10772,9 @@ fn collect_effect_static_carrier_missing_parts(
             token_static_traversal,
             missing,
         ),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             check_statics(
                 statics,
                 trigger_registry,
@@ -11551,6 +11576,14 @@ fn modification_is_supported(
             static_registry,
             token_static_traversal,
         ),
+        // CR 113.10 + CR 609.3: a "loses this ability" removal the parser could
+        // not bind to a printed activated-ability slot is never bound at
+        // announcement, so it removes nothing at runtime. Report it as a gap
+        // rather than as a supported removal.
+        ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: _,
+        } => false,
         _ => true,
     }
 }
@@ -11633,7 +11666,9 @@ fn effect_static_carriers_are_supported(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => statics_supported(std::slice::from_ref(static_def.as_ref())),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics_supported(statics)
                 && triggers.iter().all(|trigger| {
                     is_trigger_supported(
@@ -12431,7 +12466,9 @@ fn extract_effect_static_carrier_features(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => extract_static_features(static_def, features, token_static_traversal),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 extract_static_features(stat, features, token_static_traversal);
             }
@@ -15265,6 +15302,10 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                 effective_lower.contains("can block creatures with shadow")
                     && effective_lower.contains("as though")
             }
+            // CR 509.1a + CR 609.4: "Tapped creatures [you control] can block".
+            StaticMode::CanBlockWhileTapped => {
+                effective_lower.contains("tapped creature") && effective_lower.contains("can block")
+            }
             // CR 614.1b + CR 614.10: "Skip your [step] step" is a
             // step-specific replacement effect, so coverage must match the
             // parsed `Phase` rather than any syntactically similar skip line.
@@ -15304,6 +15345,12 @@ fn audit_card_lines(oracle_text: &str, face: &CardFace) -> Vec<SemanticFinding> 
                     StaticMode::CanBlockShadow => {
                         effective_lower.contains("can block creatures with shadow")
                             && effective_lower.contains("as though")
+                    }
+                    // CR 509.1a + CR 609.4: mirror predicate for the tapped
+                    // block permission nested under a GenericEffect.
+                    StaticMode::CanBlockWhileTapped => {
+                        effective_lower.contains("tapped creature")
+                            && effective_lower.contains("can block")
                     }
                     _ => false,
                 })
@@ -25180,6 +25227,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![static_def()],
                     triggers: vec![token_trigger_with_static(static_def())],
                 },

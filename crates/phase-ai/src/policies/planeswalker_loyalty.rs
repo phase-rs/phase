@@ -408,6 +408,7 @@ mod tests {
             7,
             -7,
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: Vec::new(),
                 triggers: Vec::new(),
             },

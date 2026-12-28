@@ -33,7 +33,9 @@ use super::{
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{bind_controller_phrase, DemonstrativeObjectPin};
+use crate::parser::oracle_ir::context::{
+    bind_controller_phrase, DemonstrativeObjectPin, RelativeOpponent,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -321,6 +323,38 @@ fn parse_library_owner_or_opponent_scope<'a>(
         .parse(input)
         .ok()
         .map(|(tail, _)| (tail, TargetFilter::Opponent))
+}
+
+/// CR 603.2c + CR 608.2c: "[card|cards] of each of those opponents' libraries",
+/// where the enclosing "one or more" trigger head introduced several opponents
+/// (`ParseContext::plural_opponent_antecedent`). Like the `Opponent` row above, the
+/// returned `PlayerMatching` owner is a parse-only scope sentinel that
+/// `lift_distributive_exile_top_scope` erases, so only the exile surface that runs
+/// the lift reads this row.
+fn parse_event_players_library_suffix<'a>(
+    remainder: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, TargetFilter)> {
+    let player = match ctx.plural_opponent_antecedent? {
+        RelativeOpponent::TriggeringPlayer => PlayerFilter::TriggeringPlayer,
+    };
+    let (tail, _) = (
+        alt((
+            tag::<_, _, OracleError<'_>>("cards of "),
+            tag::<_, _, OracleError<'_>>("card of "),
+        )),
+        tag("each of those "),
+        tag("opponents'"),
+        tag(" libraries"),
+    )
+        .parse(remainder)
+        .ok()?;
+    Some((
+        tail,
+        TargetFilter::PlayerMatching {
+            player: Box::new(player),
+        },
+    ))
 }
 
 /// CR 701.20a + CR 701.20e: Step over the head noun of a dig instruction — the
@@ -13149,14 +13183,30 @@ pub(super) fn parse_shuffle_ast(
             )
             .parse(lower)
             .is_ok();
-            // CR 701.24c + CR 400.6: a quantified typed phrase may leave an
-            // unbound remainder ("each card not put onto the battlefield this
-            // way" — Guess Who it Is!) or span owners whose population is not
-            // yet bound (Teferi, Temporal Pilgrim -12). Do not widen it to a
-            // battlefield-wide ChangeZoneAll; park the clause as unsupported.
+            // CR 701.24c + CR 400.6: a quantified phrase is a population. It is
+            // movable only when its "they control" names a player an earlier
+            // clause announced (Teferi, Temporal Pilgrim -12). Otherwise park
+            // the clause rather than widen it to a battlefield-wide move.
             if all {
-                return Some(ShuffleImperativeAst::Unimplemented {
-                    text: text.to_string(),
+                let (population, rest) = parse_target_with_ctx(&target_phrase, ctx);
+                let announced = matches!(
+                    &population,
+                    TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::DeclaredPlayer { .. }),
+                        ..
+                    })
+                );
+                return Some(if announced && rest.trim().is_empty() {
+                    ShuffleImperativeAst::TargetedChangeZoneToLibrary {
+                        target: population,
+                        origin: Some(Zone::Battlefield),
+                        all: true,
+                        multi_target: None,
+                    }
+                } else {
+                    ShuffleImperativeAst::Unimplemented {
+                        text: text.to_string(),
+                    }
                 });
             }
             return Some(ShuffleImperativeAst::ChangeZoneToLibrary {
@@ -14992,8 +15042,11 @@ pub(super) fn parse_exile_ast(
         // put-onto-battlefield path). It maps "your" → Controller, "that
         // player's"/"their" → the relative player (`TriggeringPlayer` for
         // DamageDone), "target opponent's" → Typed{Opponent}, "target player's"
-        // → Player, "each player's" → ScopedPlayer.
-        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx) {
+        // → Player, "each player's" → ScopedPlayer. "each of those opponents'"
+        // is this surface's own row (`parse_event_players_library_suffix`).
+        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx)
+            .or_else(|| parse_event_players_library_suffix(remainder, ctx))
+        {
             // CR 406.3: Detect the "face down" suffix Oracle text uses to
             // mark hidden-information exiles (Necropotence / Bomat Courier
             // / Asmodeus the Archfiend / Knowledge Vault class). The

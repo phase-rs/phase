@@ -1063,8 +1063,8 @@ pub(crate) mod projection_fixtures {
     /// horizon is unreachable.
     ///
     /// Resolution: give P1 a **tapped** creature. `opponent_blockers` in
-    /// `combat_ai` filters on `!obj.tapped`, so it is invisible to (i); the
-    /// projected P1 untap step untaps it, so it satisfies (ii).
+    /// `combat_ai` filters on `tapped_status_bars_block`, so it is invisible to
+    /// (i); the projected P1 untap step untaps it, so it satisfies (ii).
     ///
     /// Both libraries are stocked because the traversal crosses into P1's turn
     /// and P1's draw step reads one card (CR 500.1 phase order; `should_skip_draw`

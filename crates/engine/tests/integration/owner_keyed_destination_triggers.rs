@@ -4410,6 +4410,7 @@ fn legacy_graveyard_limit_is_scoped_to_the_same_definition_including_nested_gran
     object.push_printed_trigger(elsewhere);
     let mut parent = scout.clone();
     *parent.execute.as_mut().unwrap().effect = Effect::CreateEmblem {
+        kind: Default::default(),
         statics: vec![],
         triggers: vec![scout.clone(), first],
     };
