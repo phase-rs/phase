@@ -33013,6 +33013,18 @@ fn replace_target_with_parent(effect: &mut Effect) {
         {
             *target = TargetFilter::ParentTarget;
         }
+        // CR 608.2c + CR 120.1: "Choose up to one target creature an opponent
+        // controls. Each creature you control with a +1/+1 counter on it deals
+        // damage equal to its power to that creature" (Nissa's Judgment) names the
+        // target the earlier instruction announced. `TriggeringSource` is only the
+        // context-free reading of that demonstrative (CR 608.2k: an object the
+        // trigger condition named). Every other recipient is the clause's own.
+        Effect::EachSourceDealsDamage {
+            recipient: EachDamageRecipient::Shared(target @ TargetFilter::TriggeringSource),
+            ..
+        } => {
+            *target = TargetFilter::ParentTarget;
+        }
         // CR 201.5 + CR 700.7 + CR 608.2c: in "attach it to this creature" the anaphor
         // is the ATTACHMENT; a self-referential HOST (`SelfRef`: "this creature", "~")
         // names the source, never the parent target. Collapsing it made both operands
