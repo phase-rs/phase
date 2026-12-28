@@ -22,6 +22,7 @@ import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { BossCardZone, CommanderCardZone, ConspiracyCardZone } from "./CommanderCardZone.tsx";
 import { CommandZone } from "./CommandZone.tsx";
 import { KEEP_TAP_SIZE } from "../board/useFitSeatZoom.ts";
+import { useCommanderReturnTile } from "./useCommanderReturnTile.ts";
 
 /** A resize can unmount this dock and mount the same one elsewhere (the board below 1024px, the
  *  rail above it) in one commit. Whatever in it held focus hands focus to the same control of the
@@ -223,6 +224,8 @@ function CompactCommandDock({
   const closeTimerRef = useRef<number | null>(null);
   const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
   const firstCard = commanders[0] ?? conspiracies?.[0] ?? bosses?.[0];
+  // The closed dock has only one picture. Never phase a partner's picture in its place.
+  useCommanderReturnTile(anchorRef, firstCard);
   const displayName = useLocalizedCardName(firstCard?.name ?? null) ?? firstCard?.name ?? "";
   const imageProps = firstCard ? objectImageProps(firstCard) : null;
   const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useCardImage(
@@ -333,34 +336,38 @@ function CompactCommandDock({
         title={label}
         aria-expanded={open}
       >
-        {firstCard && isLoading ? (
-          <span className="h-full w-full animate-pulse rounded-lg bg-gray-700" />
-        ) : firstCard && src ? (
-          <span className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-lg bg-black/70">
-            <CardFoilImage
-              ownerFace={ownerFace}
-              foilObjectId={firstCard?.id}
-              src={src}
-              {...getCardImageSrcSetProps(src, rungs)}
-              alt={displayName}
-              className="h-full w-full object-contain"
-              draggable={false}
-              onError={() => advanceFailedSource?.(src)}
-            />
+        <span key={firstCard?.id} className="relative block h-full w-full overflow-hidden rounded-lg" data-commander-return-place="">
+          <span className="relative flex h-full w-full items-center justify-center" data-commander-return-art={firstCard && isLoading ? "loading" : ""}>
+            {firstCard && isLoading ? (
+              <span className="h-full w-full animate-pulse rounded-lg bg-gray-700" />
+            ) : firstCard && src ? (
+              <span className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-lg bg-black/70">
+                <CardFoilImage
+                  ownerFace={ownerFace}
+                  foilObjectId={firstCard?.id}
+                  src={src}
+                  {...getCardImageSrcSetProps(src, rungs)}
+                  alt={displayName}
+                  className="h-full w-full object-contain"
+                  draggable={false}
+                  onError={() => advanceFailedSource?.(src)}
+                />
+              </span>
+            ) : firstCard ? (
+              // The dock's zoom already scales this tile; the fallback must not zoom
+              // its name a second time.
+              <span className="contents [--screen-scale:1]">
+                <CardArtFallback
+                  name={displayName}
+                  variant="artCrop"
+                  className="h-full w-full rounded-lg"
+                />
+              </span>
+            ) : (
+              <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
+            )}
           </span>
-        ) : firstCard ? (
-          // The dock's zoom already scales this tile; the fallback must not zoom
-          // its name a second time.
-          <span className="contents [--screen-scale:1]">
-            <CardArtFallback
-              name={displayName}
-              variant="artCrop"
-              className="h-full w-full rounded-lg"
-            />
-          </span>
-        ) : (
-          <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
-        )}
+        </span>
       </button>
       {totalCards > 1 && (
         <span className="pointer-events-none absolute left-0 top-0 rounded-br bg-amber-700 px-1 text-[9px] font-bold text-amber-100">

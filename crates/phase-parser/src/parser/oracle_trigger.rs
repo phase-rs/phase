@@ -10,6 +10,7 @@ use nom::multi::{many0, many1, many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
+use super::oracle_effect::animation::sizes_animation_by_quantity;
 use super::oracle_effect::conditions::{
     parse_phase_name_set, source_saddled_filter, split_leading_conditional,
 };
@@ -20,7 +21,8 @@ use super::oracle_effect::parse_effect_chain_ir;
 use super::oracle_effect::{
     attach_terminal_die_result_branches_before_finalization, condition_text_is_rehomeable,
     lower_effect_chain_ir, parse_effect_chain_ir_ability_root, parse_player_relative_clause,
-    parse_where_x_is, rebind_event_context_amount_counts_in_ability, target_filter_controller_ref,
+    parse_where_x_is, rebind_event_context_amount_counts_in_ability,
+    subject_binds_it_to_event_object, target_filter_controller_ref,
     try_parse_reanimator_aura_etb_effect_ir, try_parse_reanimator_aura_grant_etb_effect_ir,
     try_parse_trigger_source_owner_shuffle,
 };
@@ -2436,7 +2438,8 @@ pub(crate) fn parse_trigger_line_with_index_ir(
             None
         };
 
-    let if_pronoun_ref = trigger_object_pronoun_ref_for_intervening_if(&if_condition);
+    let if_pronoun_ref =
+        anaphors.source_pronoun_pin(&partial_def, if_condition.as_ref(), &effect_lower);
     let demonstrative_object_ref = anaphors.demonstrative_pin(&partial_def);
     let mut effect_ctx = ParseContext {
         subject: Some(trigger_subject.clone()),
@@ -2472,6 +2475,11 @@ pub(crate) fn parse_trigger_line_with_index_ir(
         // in your graveyard, return it") supplies a nearer source reference than
         // the trigger condition. Choosing that reference is a parser heuristic
         // grounded in English grammar, not a rule defined by CR 608.2k.
+        //
+        // The pin covers an intervening-`if` whose leaf is listed in
+        // `condition_names_source`. `HasCounters` and source-scoped
+        // `QuantityComparison` also name the source but are not listed, because
+        // no printed card needs them.
         //
         // The two were previously ordered condition-first. That was unobservable
         // while `parse_effect_chain_ir` discarded this field wholesale (see the
@@ -16205,6 +16213,53 @@ pub(crate) struct TriggerConditionAnaphors {
 }
 
 impl TriggerConditionAnaphors {
+    /// The source as a bare pronoun's antecedent, when it is nearer than the
+    /// event's object. CR 608.2k lets an effect refer to an object the trigger
+    /// condition names; choosing the nearer of two is the English reading of the
+    /// text (CR 608.2c), not a ranking the rules define.
+    ///
+    /// Pins when the intervening-"if" puts the source off the battlefield, or
+    /// when the pronoun would name the event's object and the source is named
+    /// after that object: by the intervening-"if", or in a spell-cast condition
+    /// ("a spell that targets ~", "while ~ is exiled").
+    pub(crate) fn source_pronoun_pin(
+        &self,
+        definition: &TriggerDefinition,
+        if_condition: Option<&TriggerCondition>,
+        body_lower: &str,
+    ) -> Option<TargetFilter> {
+        if if_condition.is_some_and(pins_source_off_battlefield) {
+            return Some(TargetFilter::SelfRef);
+        }
+        let binds_event_object = match &self.object_pronoun_ref {
+            Some(filter) => *filter == TargetFilter::TriggeringSource,
+            None => subject_binds_it_to_event_object(Some(&self.subject)),
+        };
+        // Held back while an animation keeps the Enchantment type it should
+        // replace (CR 205.1a, #9648), so the condition stays true: a state
+        // trigger would fire again without end (CR 603.8), and a size read from
+        // the event would be reset by every later one.
+        if !binds_event_object
+            || definition.mode == TriggerMode::StateCondition
+            || sizes_animation_by_quantity(body_lower)
+        {
+            return None;
+        }
+        let source_named_later = match if_condition {
+            Some(condition) => condition_names_source(condition),
+            None => {
+                definition.mode == TriggerMode::SpellCast
+                    && (targets_the_source(definition.valid_card.as_ref())
+                        || matches!(
+                            &definition.condition,
+                            Some(condition @ TriggerCondition::EventTime { .. })
+                                if condition_names_source(condition)
+                        ))
+            }
+        };
+        source_named_later.then_some(TargetFilter::SelfRef)
+    }
+
     pub(crate) fn demonstrative_pin(
         &self,
         definition: &TriggerDefinition,
@@ -16997,29 +17052,120 @@ fn trigger_plural_object_pronoun_ref_for_intervening_if(
         .map(|_| TargetFilter::ExiledBySource)
 }
 
-/// CR 608.2k: When an intervening-if pins the trigger source off the
-/// battlefield (`SourceInZone` not Battlefield), object anaphors in the effect
-/// body refer to the source card, not the event's `valid_card`.
-fn trigger_object_pronoun_ref_for_intervening_if(
-    if_condition: &Option<TriggerCondition>,
-) -> Option<TargetFilter> {
-    fn pins_source_off_battlefield(condition: &TriggerCondition) -> bool {
-        match condition {
-            TriggerCondition::SourceInZone { zone } => *zone != Zone::Battlefield,
-            TriggerCondition::And { conditions } | TriggerCondition::Or { conditions } => {
-                conditions.iter().any(pins_source_off_battlefield)
-            }
-            TriggerCondition::Not { condition } | TriggerCondition::EventTime { condition } => {
-                pins_source_off_battlefield(condition)
-            }
-            _ => false,
-        }
-    }
+/// Whether an intervening-if puts the trigger source in a zone other than the
+/// battlefield, so object anaphors in the body name the source card.
+fn pins_source_off_battlefield(condition: &TriggerCondition) -> bool {
+    condition.any_leaf(|leaf| {
+        matches!(leaf, TriggerCondition::SourceInZone { zone } if *zone != Zone::Battlefield)
+    })
+}
 
-    if_condition
-        .as_ref()
-        .filter(|condition| pins_source_off_battlefield(condition))
-        .map(|_| TargetFilter::SelfRef)
+/// "... a spell that targets ~": the spell filter names the source.
+fn targets_the_source(spell: Option<&TargetFilter>) -> bool {
+    let Some(TargetFilter::Typed(spell)) = spell else {
+        return false;
+    };
+    spell.properties.iter().any(
+        |prop| matches!(prop, FilterProp::Targets { filter } if **filter == TargetFilter::SelfRef),
+    )
+}
+
+/// Whether a trigger condition tests the ability's own source.
+///
+/// `DealtDamageBySourceThisTurn`, `DealtDamageThisTurnBySource` and
+/// `PlacedByAbilitySource` mention the source but describe the event's object.
+/// `HasCounters` and a source-scoped `QuantityComparison` also name the source;
+/// they are not listed because no printed card needs them.
+fn condition_names_source(condition: &TriggerCondition) -> bool {
+    condition.any_leaf(|leaf| match leaf {
+        TriggerCondition::SourceMatchesFilter { .. }
+        | TriggerCondition::SourceIsTapped
+        | TriggerCondition::SourceInZone { .. }
+        | TriggerCondition::SourceIsAttacking { .. }
+        | TriggerCondition::SourceIsTransformed
+        | TriggerCondition::SourceIsFaceUp
+        | TriggerCondition::SourceIsFaceDown
+        | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceEnteredThisTurn
+        | TriggerCondition::SourceAttackedThisCombat
+        | TriggerCondition::SourceBlockedThisCombat => true,
+        TriggerCondition::GainedLife { .. }
+        | TriggerCondition::LostLife
+        | TriggerCondition::Descended
+        | TriggerCondition::ControlsType { .. }
+        | TriggerCondition::NoSpellsCastLastTurn
+        | TriggerCondition::TwoOrMoreSpellsCastLastTurn
+        | TriggerCondition::DuringPlayersTurn { .. }
+        | TriggerCondition::ChoseOtherRingBearer
+        | TriggerCondition::ChoseRingBearer
+        | TriggerCondition::EchoDue
+        | TriggerCondition::MinCoAttackers { .. }
+        | TriggerCondition::SolveConditionMet
+        | TriggerCondition::ClassLevelGE { .. }
+        | TriggerCondition::AttractionVisitRoll { .. }
+        | TriggerCondition::WasCast { .. }
+        | TriggerCondition::WasPlayed
+        | TriggerCondition::AdditionalCostPaid { .. }
+        | TriggerCondition::CastVariantPaid { .. }
+        | TriggerCondition::CastVariantPaidPersistent { .. }
+        | TriggerCondition::ActivatedAbilityIsNonMana
+        | TriggerCondition::LoyaltyCountersRemovedAtLeast { .. }
+        | TriggerCondition::DealtDamageBySourceThisTurn
+        | TriggerCondition::DealtDamageThisTurnBySource { .. }
+        | TriggerCondition::FirstTimeObjectTappedThisTurn
+        | TriggerCondition::TappedByAttackDeclaration
+        | TriggerCondition::FirstTimeObjectCountersAddedThisTurn
+        | TriggerCondition::WasType { .. }
+        | TriggerCondition::LifeTotalGE { .. }
+        | TriggerCondition::ControlCount { .. }
+        | TriggerCondition::ControlsNone { .. }
+        | TriggerCondition::AttackedThisTurn
+        | TriggerCondition::FirstCombatPhaseOfTurn
+        | TriggerCondition::CastSpellThisTurn { .. }
+        | TriggerCondition::QuantityComparison { .. }
+        | TriggerCondition::QuantityQuality { .. }
+        | TriggerCondition::HasMaxSpeed
+        | TriggerCondition::IsMonarch { .. }
+        | TriggerCondition::IsPoisoned { .. }
+        | TriggerCondition::IsDefendingPlayer { .. }
+        | TriggerCondition::HasBoon { .. }
+        | TriggerCondition::IsInitiative
+        | TriggerCondition::NoMonarch
+        | TriggerCondition::WasStartingPlayer { .. }
+        | TriggerCondition::SpellCastWithVariantThisTurn { .. }
+        | TriggerCondition::HasCityBlessing
+        | TriggerCondition::HasEnduringStory
+        | TriggerCondition::CompletedDungeon { .. }
+        | TriggerCondition::CounterAddedThisTurn
+        | TriggerCondition::LostLifeLastTurn
+        | TriggerCondition::DefendingPlayerControlsNone { .. }
+        | TriggerCondition::TributeNotPaid
+        | TriggerCondition::CastDuringPhase { .. }
+        | TriggerCondition::CurrentPhaseIs { .. }
+        | TriggerCondition::CastTimingPermission { .. }
+        | TriggerCondition::ManaColorSpent { .. }
+        | TriggerCondition::ManaSpentCondition { .. }
+        | TriggerCondition::HadCounters { .. }
+        | TriggerCondition::ControlsCommander { .. }
+        | TriggerCondition::IsRenowned { .. }
+        | TriggerCondition::HasCounters { .. }
+        | TriggerCondition::ZoneChangeObjectMatchesFilter { .. }
+        | TriggerCondition::ZoneChangeObjectIsTapped
+        | TriggerCondition::EventDamageSourceMatchesFilter { .. }
+        | TriggerCondition::EventObjectMatchesFilter { .. }
+        | TriggerCondition::DamagedPlayerIsEventSourceOwner
+        | TriggerCondition::ChosenLabelIs { .. }
+        | TriggerCondition::AttackersDeclaredCount { .. }
+        | TriggerCondition::ExceptFirstDrawInDrawStep
+        | TriggerCondition::PlacedByAbilitySource
+        | TriggerCondition::AddedManaWithThisAbilityThisTurn
+        | TriggerCondition::TriggeringSpellTargetsFilter { .. }
+        | TriggerCondition::TriggeringSpellMatchesFilter { .. }
+        | TriggerCondition::And { .. }
+        | TriggerCondition::Or { .. }
+        | TriggerCondition::Not { .. }
+        | TriggerCondition::EventTime { .. } => false,
+    })
 }
 
 /// CR 608.2c: Rewrite a trigger body's self-return anaphor from `ParentTarget`
@@ -17903,6 +18049,15 @@ fn parse_damage_to_qualifier_with_rest(
         ),
     ))
     .parse(rest)
+}
+
+/// CR 608.2c + CR 603.7a: "to that player" at a clause end names the player the
+/// creating spell or ability chose (Great Train Heist). Read only under
+/// `TriggerConditionScope::Delayed`; the caller binds it as `ParentTarget`.
+fn parse_damage_to_that_player(after_damage: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = (tag::<_, _, OracleError<'_>>("to "), tag("that player"))
+        .parse(after_damage.trim_start())?;
+    nom_primitives::peek_clause_terminator(rest)
 }
 
 /// CR 603.1 + CR 603.2: A relative clause in a damage trigger's recipient
@@ -18959,6 +19114,11 @@ fn try_parse_event(
                 // guard inside the combinator declines "creature or player" /
                 // "creature or opponent", which fall through to the player axis.
                 def.valid_target = Some(filter);
+            } else if ctx.trigger_condition_scope == TriggerConditionScope::Delayed
+                && parse_damage_to_that_player(after_damage).is_ok()
+            {
+                // CR 603.2 + CR 603.7a: only damage to the chosen player matches.
+                def.valid_target = Some(TargetFilter::ParentTarget);
             } else if let Some(filter) = parse_damage_to_qualifier(after_damage) {
                 // Ordinary player recipient ("to a player" / "to an opponent" /
                 // …) — unchanged from the pre-Taii behavior.
