@@ -10217,6 +10217,7 @@ impl LegacyReplacementTailsWire {
                         source: self.post_replacement_source,
                         applied: self.post_replacement_applied,
                         event_source: self.post_replacement_event_source,
+                        event_source_incarnation: None,
                         event_target: self.post_replacement_event_target,
                         // The split-slot wire shape predates the CR 614.1a
                         // substitution amount; no damage substitution existed.
