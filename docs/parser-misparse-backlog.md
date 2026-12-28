@@ -924,7 +924,6 @@ per-player target announcement.
 - Fight for the Throne
 - Filigree Fracture
 - Finale of Devastation
-- Firkraag, Cunning Instigator
 - Firmament Sage
 - First Response
 - Flutterfox
@@ -1772,7 +1771,6 @@ per-player target announcement.
 - Gliding Licid
 - Glimpse of Tomorrow
 - Goblin Machinist
-- Goblin Ringleader
 - Goblin Swine-Rider
 - Goldmane Griffin
 - Grave Defiler
@@ -3662,7 +3660,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Beast, Erudite Aerialist
 - Beasts of Bogardan
 - Blue Scarab
-- Bonds of Faith
 - Bonecache Overseer
 - Brass Knuckles
 - Bride's Gown

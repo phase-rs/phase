@@ -1909,7 +1909,7 @@ fn apply_action_boundary_core(
                     |player| EngineError::LifeChangeUnrepresentable { player },
                 ));
             }
-            // CR 733.2: the caster keeps the priority they had. A cast that a resolving effect
+            // CR 734.2: the caster keeps the priority they had. A cast that a resolving effect
             // offered (CR 608.2g) began without it.
             priority_kept =
                 (!casting::resolution_cast_is_in_flight(state, &pending)).then_some(player);
@@ -2154,7 +2154,7 @@ fn apply_action_boundary_core(
             let settled_entry_continuation_is_parked =
                 matches!(result.waiting_for, WaitingFor::Priority { .. })
                     && !state.deferred_entry_events.is_empty();
-            // CR 117.5 + CR 733.2: before a player receives priority after a reversed cast, the
+            // CR 117.5 + CR 734.2: before a player receives priority after a reversed cast, the
             // game performs what a concession during its payments left (state-based actions,
             // triggers).
             if ((resumed_combat_damage
@@ -2659,7 +2659,7 @@ fn parked_token_replacement_repair(
 /// scanning only `result.events[scan_from..]`, whose top runs an owed final
 /// part (`run_spell_final_part_if_due`) and whose drain puts the batch on the
 /// stack. `owed` is a player who receives priority after that batch, whoever the
-/// active player is (CR 733.2). The caller restores its own snapshot on `Err`.
+/// active player is (CR 734.2). The caller restores its own snapshot on `Err`.
 fn run_boundary_convergence_pipeline(
     state: &mut GameState,
     result: &mut ActionResult,
@@ -17647,6 +17647,20 @@ fn apply_non_priority_pass_action(
                             &mut events,
                         )?
                     }
+                    // CR 122.1: Put counters on the chosen permanent (Lethal Sting).
+                    PayCostKind::PutCounters {
+                        counter_type,
+                        count: counters,
+                    } => casting_costs::handle_put_counters_for_cost(
+                        state,
+                        *player,
+                        *pending_cast.clone(),
+                        counter_type.clone(),
+                        *counters,
+                        choices,
+                        &chosen,
+                        &mut events,
+                    )?,
                     // CR 601.2h + CR 701.13: Exile a battlefield permanent the player
                     // controls as an additional/alternative cost (Food Chain class).
                     PayCostKind::ExilePermanent { filter } => {
@@ -17814,7 +17828,7 @@ fn apply_non_priority_pass_action(
                     &mut events,
                 )?,
                 // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
-                // mana ability's cost can't move a card to a library), RemoveCounter, and Behold
+                // mana ability's cost can't move a card to a library), RemoveCounter, PutCounters, and Behold
                 // do not have mana-ability cost handlers wired today. If a
                 // future mana ability uses one of these CR-valid cost shapes,
                 // add the corresponding mana-ability handler instead of
@@ -17823,6 +17837,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::Reveal { shared_quality: _ }
                 | PayCostKind::ExileFromZone { .. }
                 | PayCostKind::PutIntoLibrary { .. }
+                | PayCostKind::PutCounters { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileAggregate { .. }
@@ -17891,6 +17906,7 @@ fn apply_non_priority_pass_action(
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
                 | PayCostKind::PutIntoLibrary { .. }
+                | PayCostKind::PutCounters { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::ExileMaterials { .. }
@@ -33087,6 +33103,7 @@ mod minted_battlefield_set_tests {
             blocker_to_attacker: [(id, vec![id])].into(),
             creature_attacked_defenders_this_combat: [(id, HashSet::from([PlayerId(1)]))].into(),
             attacking_incarnations_this_combat: [pin(id)].into(),
+            required_attacker_incarnations_this_combat: [pin(id)].into(),
             creature_blocked_attackers_this_combat: [BlockHistoryPair {
                 blocker: pin(id),
                 attacker: pin(id),

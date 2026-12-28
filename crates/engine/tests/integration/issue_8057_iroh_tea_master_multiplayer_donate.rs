@@ -1500,14 +1500,14 @@ fn village_rites_is_paid_with_sludge_monster_named_before_the_bear() {
     }
 }
 
-/// CR 601.2h + CR 733.1: P2 casts Village Rites, naming Hill Giant for casualty and then the bear,
+/// CR 601.2h + CR 734.1: P2 casts Village Rites, naming Hill Giant for casualty and then the bear,
 /// which can be sacrificed only because P1's Sludge Monster took its ability away. While P2 chooses
 /// which enchantment exiles one of the two (CR 616.1), P1 concedes, and Sludge Monster leaves the
 /// game. Or P0 concedes, and the bear leaves, which P0 owns. "Unpayable costs can't be paid", so
 /// the cast is reversed with what was already paid for it, and only the concession stays: Super
 /// Shredder ("Whenever another permanent leaves the battlefield, put a +1/+1 counter on Super
 /// Shredder.") triggers for the permanents that left with the player, and not for Hill Giant.
-/// P2 "retains" priority, also during P1's turn (CR 733.2).
+/// P2 "retains" priority, also during P1's turn (CR 734.2).
 #[test]
 fn village_rites_is_reversed_when_a_concession_makes_the_bear_unpayable() {
     let db = shared_card_db().expect("fixture database");
@@ -1701,7 +1701,7 @@ fn pass_until_p2_is_offered_a_cast(runner: &mut GameRunner) {
     panic!("P2 is offered nothing: {:?}", runner.state().waiting_for);
 }
 
-/// CR 608.2g + CR 733.1: P2 casts Village Rites while Bloodbraid Elf's cascade or Geological
+/// CR 608.2g + CR 734.1: P2 casts Village Rites while Bloodbraid Elf's cascade or Geological
 /// Appraiser's discover resolves. Both check its mana value before P2 pays for it. P0 concedes
 /// while P2 chooses what exiles Hill Giant, and the bear leaves, which P0 owns. The cast is
 /// reversed, and the ability goes on with a card that wasn't cast: cascade puts it on the bottom
@@ -1833,7 +1833,7 @@ fn p2_chooses_between(runner: &GameRunner) -> Vec<&str> {
     }
 }
 
-/// CR 603.2 + CR 733.1: P0 concedes while P2 chooses what exiles Hill Giant for Plumb the Forbidden,
+/// CR 603.2 + CR 734.1: P0 concedes while P2 chooses what exiles Hill Giant for Plumb the Forbidden,
 /// and the bear leaves, so the cast is reversed. Only the cast: Plumb the Forbidden goes into P2's
 /// hand, and 8 Treasures enter. Reckless Fireweaver ("Whenever an artifact you control enters, this
 /// creature deals 1 damage to each opponent.") triggers for each of them, although P2 first chooses

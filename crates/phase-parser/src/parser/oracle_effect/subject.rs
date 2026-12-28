@@ -7025,9 +7025,8 @@ fn build_recipient_qualified_grant_clause(
 /// Continuous-clause builder. Unstated durations default to Permanent for
 /// Suspend grants, "loses this ability" on the source itself (CR 113.10),
 /// in-addition-to-types grants, Licid attachable subtypes, clauses that set
-/// characteristics (`modifications_set_characteristics`), grants made up of
-/// quoted triggers and quoted statics another object gains, and pure
-/// `GrantTrigger` grants (CR 611.2a).
+/// characteristics (`modifications_set_characteristics`), and grants made up of
+/// quoted triggers and quoted statics another object gains (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,

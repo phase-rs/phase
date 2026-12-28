@@ -48622,7 +48622,11 @@ macro_rules! mass_population_filter_arms {
             | Effect::PutCounterAll { target, .. }
             | Effect::DoublePTAll { target, .. } => Some(target),
             Effect::ExploreAll { filter } => Some(filter),
-            Effect::SetTapState {
+            Effect::RemoveFromCombat {
+                target,
+                scope: EffectScope::All,
+            }
+            | Effect::SetTapState {
                 target,
                 scope: EffectScope::All,
                 ..

@@ -37,7 +37,7 @@ pub(super) fn not_owned_by(controller: ControllerRef) -> FilterProp {
     }
 }
 
-/// CR 108.3 + CR 102.2 + CR 102.3: "you don't control" — controlled by anyone
+/// CR 109.5 + CR 102.2 + CR 102.3: "you don't control" — controlled by anyone
 /// other than the ability's controller, teammates included, which is not the
 /// same set as "an opponent controls" in a team game.
 pub(super) fn not_controlled_by() -> FilterProp {

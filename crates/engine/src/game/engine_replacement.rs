@@ -1260,7 +1260,7 @@ pub(crate) fn settle_replacement_after_departure(
         effects::deal_damage::reconcile_damage_decision(state, &mut resumed)
             .map(|()| replacement_departure_settlement(state))
     } else if let Some(interrupted) = interrupted {
-        // CR 601.2h + CR 733.1: a cast whose sacrifices can't go on after the departure is
+        // CR 601.2h + CR 734.1: a cast whose sacrifices can't go on after the departure is
         // reversed by the caller. Until then the payment stays paused where it was.
         let paused = state.clone();
         let lifecycle = super::lifecycle::enter_action_frame();
@@ -2291,7 +2291,7 @@ fn finish_replacement_execute_epilogue(
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
         && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
-        // CR 800.4a + CR 701.68a + CR 734.1: losing the recipient abandons
+        // CR 800.4a + CR 734.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
         if matches!(
             cost_boundary,
@@ -2467,7 +2467,6 @@ fn handle_replacement_choice_inner(
             ProposedEvent::AddCounter {
                 placement: crate::types::proposed_event::CounterPlacement::Object {
                     object_id,
-                    counter_type: crate::types::counter::CounterType::Minus1Minus1,
                     ..
                 },
                 ..
@@ -4491,7 +4490,7 @@ fn handle_replacement_choice_inner(
                     return Ok(wf);
                 }
             }
-            // CR 601.2h: a prevented Blight placement leaves this casting cost unpaid.
+            // CR 601.2h: a prevented counter placement leaves this casting cost unpaid.
             if pending_cast_blight.is_some() {
                 let cast = state
                     .pending_cast

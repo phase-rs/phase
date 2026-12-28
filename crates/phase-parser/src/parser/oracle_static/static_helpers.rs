@@ -2386,9 +2386,9 @@ pub(crate) fn accept_enforceable_condition(
 ///   and the whole-predicate `Continuous` default beneath it that carries the
 ///   trailing `"unless"` rider (Heroic Defiance).
 /// - `oracle_static::grammar::parse_enchanted_equipped_predicate`'s PATTERN 3b
-///   source-hosted restriction companion, which gates a peeled "Otherwise"
-///   restriction conjunct on the complement of the head condition (Burden of
-///   Proof).
+///   "Otherwise" companions, grants and source-hosted restrictions alike, which
+///   it gates on the complement of the head condition (Burden of Proof, Bonds of
+///   Faith).
 pub(crate) fn attach_gated_condition(
     def: &mut StaticDefinition,
     condition: StaticCondition,

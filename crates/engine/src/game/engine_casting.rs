@@ -555,7 +555,7 @@ pub(super) fn restore_sparse_cast_fields(
     Ok(())
 }
 
-/// CR 733.1: whether the open cast can still be reversed, given what this action did since
+/// CR 734.1: whether the open cast can still be reversed, given what this action did since
 /// `journal_start`. "Players may not reverse actions that moved cards to a library", and the
 /// inverse has to take back every payment.
 pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -> bool {
@@ -566,7 +566,7 @@ pub(super) fn open_cast_is_reversible(state: &GameState, journal_start: usize) -
         && !cast_has_library_barrier(state, journal_start)
 }
 
-/// CR 616.1 + CR 733.1: the inverse begins with the action that makes the first payment. Until
+/// CR 616.1 + CR 734.1: the inverse begins with the action that makes the first payment. Until
 /// then, notes at the end of each action whether anything waits for a choice, a mana ability
 /// included. An inverse that begins there can't take it back.
 pub(super) fn note_cast_undo_start(state: &mut GameState) {
@@ -815,7 +815,7 @@ pub(super) fn preserve_independent_cast_action(
         return Ok(());
     }
     if !root.cost_mutations {
-        // CR 616.1 + CR 733.1: a payment that waited for a choice can go on when a player leaves.
+        // CR 616.1 + CR 734.1: a payment that waited for a choice can go on when a player leaves.
         // The inverse begins after this action, so it can't take that payment back.
         // CR 601.2g: if the cast still waits for its mana payment, only a mana ability went on, and
         // the rest of that ability is no payment for the spell.

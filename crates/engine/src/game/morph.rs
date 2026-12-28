@@ -962,6 +962,7 @@ pub(crate) fn handle_turn_face_up_cost_selection(
         }
         crate::types::game_state::PayCostKind::ExileFromZone { .. }
         | crate::types::game_state::PayCostKind::PutIntoLibrary { .. }
+        | crate::types::game_state::PayCostKind::PutCounters { .. }
         | crate::types::game_state::PayCostKind::ExilePermanent { .. }
         | crate::types::game_state::PayCostKind::UnattachFrom { .. }
         | crate::types::game_state::PayCostKind::ExileMaterials { .. }

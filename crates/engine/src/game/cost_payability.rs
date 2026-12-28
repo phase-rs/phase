@@ -1555,6 +1555,7 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Behold { .. }
         | PayCostKind::ExileAggregate { .. } => return waiting_for,
@@ -2542,8 +2543,20 @@ impl AbilityCostLegPayability for AbilityCost {
             // effect-cost the recipient view does not recognize has no payer, so
             // it is never offered (CR 601.2h: unpayable costs can't be paid). A
             // cost that puts chosen cards into the library needs that many
-            // eligible cards.
+            // eligible cards, and one that puts counters on a chosen permanent
+            // needs a permanent that can get them.
             AbilityCost::EffectCost { effect } => {
+                if let Some(leg) = self.counters_on_chosen_permanent_cost() {
+                    return super::effects::counters::counter_cost_recipients(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        leg,
+                    )
+                    .next()
+                    .is_some();
+                }
                 if let Some(leg) = self.chosen_cards_to_library_cost() {
                     return super::casting::find_eligible_exile_for_cost_targets(
                         state,
@@ -2740,6 +2753,8 @@ fn has_enough_tap_creatures(
         TapCreaturesRequirement::Count { count } => eligible.len() >= *count as usize,
         // CR 107.3a + CR 601.2b: the offer precedes the announcement.
         TapCreaturesRequirement::AnnouncedX => true,
+        // CR 107.1c: "any number" includes zero, so no board refuses it.
+        TapCreaturesRequirement::AnyNumber => true,
         TapCreaturesRequirement::ResolutionX => false,
         TapCreaturesRequirement::Aggregate {
             stat: TapCreaturesAggregateStat::TotalPower,
