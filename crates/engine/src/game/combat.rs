@@ -29039,51 +29039,31 @@ mod tests {
         assert!(attacks_non_owner.is_ok());
     }
 
-    /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to,
-    /// even if a restriction stopped it from obeying. A requirement naming only a player
-    /// who can't be attacked required nothing. No printed pair isolates this (Xantcha,
-    /// Sleeper Agent has the restriction with a generic requirement).
+    /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to. A
+    /// requirement naming only a player who has left the game required nothing.
     #[test]
-    fn required_attackers_ignore_restrictions_but_not_missing_defenders() {
+    fn required_attackers_ignore_missing_defenders() {
         let mut state = setup_multiplayer_combat(4);
         state.eliminated_players.push(PlayerId(3));
-        let lure = |player: u8| {
-            StaticDefinition::new(StaticMode::MustAttackDefender {
-                defender: PlayerId(player).into(),
-            })
+        let mut lured_to = |player: u8| {
+            let bear = create_creature(&mut state, PlayerId(0), "Lured Bear", 2, 2);
+            state
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::MustAttackDefender {
+                    defender: PlayerId(player).into(),
+                }));
+            bear
         };
-        let barred = create_creature(&mut state, PlayerId(1), "Owner-Restricted Bear", 2, 2);
-        let obj = state.objects.get_mut(&barred).unwrap();
-        obj.controller = PlayerId(0);
-        obj.static_definitions.push(lure(1));
-        obj.static_definitions.push(
-            StaticDefinition::new(StaticMode::CantAttack)
-                .affected(TargetFilter::SelfRef)
-                .attack_defended(Some(crate::types::triggers::AttackTargetFilter::Owner)),
-        );
-        let stray = create_creature(&mut state, PlayerId(0), "Lured Bear", 2, 2);
-        state
-            .objects
-            .get_mut(&stray)
-            .unwrap()
-            .static_definitions
-            .push(lure(3));
-
-        let mut at_owner = state.clone();
-        assert!(
-            declare_attackers(
-                &mut at_owner,
-                &[(barred, AttackTarget::Player(PlayerId(1)))],
-                &mut vec![],
-            )
-            .is_err(),
-            "reach guard: the restriction stops the required attack"
-        );
+        let required = lured_to(2);
+        let stray = lured_to(3);
 
         declare_attackers(
             &mut state,
             &[
-                (barred, AttackTarget::Player(PlayerId(2))),
+                (required, AttackTarget::Player(PlayerId(2))),
                 (stray, AttackTarget::Player(PlayerId(2))),
             ],
             &mut vec![],
@@ -29095,7 +29075,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .required_attacker_incarnations_this_combat,
-            HashSet::from([ObjectIncarnationRef::from_object(&state.objects[&barred])])
+            HashSet::from([ObjectIncarnationRef::from_object(&state.objects[&required])])
         );
     }
 

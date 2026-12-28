@@ -46,6 +46,7 @@ const JUGGERNAUT: &str =
 const DISRUPT_DECORUM: &str = "Goad all creatures you don't control. (Until your next turn, those creatures attack each combat if able and attack a player other than you if able.)";
 const ALLURING_SIREN: &str =
     "{T}: Target creature an opponent controls attacks you this turn if able.";
+const FORM_OF_THE_DRAGON: &str = "At the beginning of your upkeep, this enchantment deals 5 damage to any target.\nAt the beginning of each end step, your life total becomes 5.\nCreatures without flying can't attack you.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const GOBLIN_ASSAULT: &str = "At the beginning of your upkeep, create a 1/1 red Goblin creature token with haste.\nGoblin creatures attack each combat if able.";
 const RAGING_GOBLIN: &str =
@@ -494,6 +495,37 @@ fn a_creature_required_to_attack_one_player_had_to_attack() {
     assert_eq!(payoffs(&runner, firkraag), 1);
 }
 
+/// CR 506.7 + CR 508.1d: Alluring Siren requires the Bears to attack P1, and Form of
+/// the Dragon stops them. They attack P2 instead, and they still had to attack.
+#[test]
+fn a_creature_stopped_from_obeying_a_requirement_still_had_to_attack() {
+    let (mut scenario, firkraag) = firkraag_table(3);
+    let siren = scenario
+        .add_creature_from_oracle(P1, "Alluring Siren", 1, 1, ALLURING_SIREN)
+        .id();
+    scenario.add_enchantment_from_oracle(P1, "Form of the Dragon", FORM_OF_THE_DRAGON);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 gets priority");
+    runner.activate(siren, 0).target_object(bears).resolve();
+    runner.advance_to_combat();
+    let rejected = runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect_err("Form of the Dragon stops the required attack");
+    assert!(
+        format!("{rejected:?}").contains("can't attack Player(PlayerId(1))"),
+        "{rejected:?}"
+    );
+
+    declare(&mut runner, &[(bears, AttackTarget::Player(P2))]);
+    finish_combat(&mut runner);
+    assert_eq!(runner.life(P1), 20);
+    assert_eq!(runner.life(P2), 18);
+    assert_eq!(payoffs(&runner, firkraag), 1);
+}
+
 /// CR 603.4 + CR 506.4: Juggernaut is in its owner's hand when the trigger resolves,
 /// and it still had to attack this combat.
 #[test]
@@ -608,8 +640,10 @@ fn a_creature_that_entered_attacking_did_not_have_to_attack() {
 
 /// CR 506.7 + CR 508.1h-j: Propaganda pauses the declaration after "had to attack" is
 /// answered. The answer survives a save, and Goblin Assault leaving during the pause
-/// does not change it. No printed payment removes that enchantment here, so the test
-/// moves it, standing in for a cost that does.
+/// does not change it. The test moves the enchantment itself, standing in for a payment
+/// that removes the requirement: Skirk Prospector ("Sacrifice a Goblin: Add {R}.")
+/// sacrificing Goblin Rabblemaster ("Other Goblin creatures you control attack each
+/// combat if able.").
 #[test]
 fn the_answer_is_locked_before_an_attack_cost_is_paid() {
     let (mut scenario, firkraag) = firkraag_table(2);
