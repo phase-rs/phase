@@ -44,6 +44,7 @@ import {
   type CardLunge,
 } from "../../animation/attackLungeLedger.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { heldPictureFor } from "../../stores/pileLossStore.ts";
 import { elementInCardPreview } from "../../utils/cardHoverProbe.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -893,6 +894,8 @@ export const PermanentCard = memo(function PermanentCard({
     settleTapTurn(activeTapTurn.sequence, restingRotate);
   }, [activeTapTurn, tapTurnPending, tapAngle, restingRotate, settleTapTurn]);
   const instantMoves = useContext(InstantMovesContext);
+  // A pile that lost its front card mounts a new tile in the same place: it starts turned, not turning.
+  const [replacesPileTile] = useState(() => heldPictureFor(objectId) !== undefined);
   const cardTransition = useMemo<Transition>(() => {
     const spring = PERMANENT_SPRING;
     // Reduced motion and game speed zero move a card to its new place at once,
@@ -1363,6 +1366,7 @@ export const PermanentCard = memo(function PermanentCard({
           : {}),
         marginBottom: roomBelowPx > 0 ? `calc(${roomBelowPx}px * var(--deco-scale, var(--screen-scale)))` : undefined,
       }}
+      initial={replacesPileTile ? false : undefined}
       animate={{
         rotate: declarativeRotate,
         opacity: tapOpacity,
@@ -1483,7 +1487,7 @@ export const PermanentCard = memo(function PermanentCard({
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
-            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} heldPictureOf={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           </div>
 
