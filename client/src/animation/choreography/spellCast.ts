@@ -112,10 +112,10 @@ export const presentBoardFlight = (
   };
   const arrived = post?.objects[objectId];
   const newTravel = context.cardVfx.available && !still;
-  const pileFlight = newTravel && pileArrival !== undefined;
-  const viewer = pileFlight ? getPlayerId() : undefined;
-  const perspective = pileFlight ? getPerspectivePlayerId() : undefined;
-  // One validity guard for a timely or delayed New pile flight: a later
+  const movingPileArrival = !still && pileArrival !== undefined;
+  const viewer = movingPileArrival ? getPlayerId() : undefined;
+  const perspective = movingPileArrival ? getPerspectivePlayerId() : undefined;
+  // One validity guard for moving pile flights: a later
   // same-incarnation commit that withdraws the face or visibility cancels it.
   const sameArrival: BoardArcRequest["stillThere"] = (game) => {
     const object = game?.objects[objectId];
@@ -125,7 +125,7 @@ export const presentBoardFlight = (
       && object.name === arrived.name && object.printed_ref?.oracle_id === arrived.printed_ref?.oracle_id
       && object.printed_ref?.face_name === arrived.printed_ref?.face_name;
   };
-  const arrivalGuard: BoardArcRequest["stillThere"] = pileFlight ? sameArrival : stillThere;
+  const arrivalGuard: BoardArcRequest["stillThere"] = movingPileArrival ? sameArrival : stillThere;
   const accepts: BoardArcRequest["accepts"] = (game, presentedEvents) =>
     game === post && !!presentedEvents?.has(event) && arrivalGuard(game);
   const waitForAim = route.to === "Hand"
