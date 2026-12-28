@@ -2358,7 +2358,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::AddPendingEntersModifications { rider } => {
             Axes::CONSERVATIVE.or(scan_pending_enters(rider, mode))
         }
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             let acc = statics.iter().fold(Axes::CONSERVATIVE, |acc, sd| {
                 acc.or(scan_resolved_continuous_static(sd, mode))
             });
@@ -4431,7 +4433,7 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc
         }
         QuantityRef::DescendedThisTurn => Axes::history_of(HistoryMember::PlayerDescendedThisTurn),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             let mut acc = Axes {
                 event: false,
                 sibling: SiblingReads::None,
@@ -4441,6 +4443,13 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
                 that_player: false,
             };
             acc = acc.or(scan_player_scope(player));
+            if let Some(x) = source {
+                acc = acc.or(scan_target_filter(
+                    x,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
             acc
         }
         QuantityRef::CardsCycled { scope, window, .. } => {
@@ -10026,6 +10035,7 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep

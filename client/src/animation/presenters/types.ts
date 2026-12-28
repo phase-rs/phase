@@ -5,6 +5,7 @@
 // DOM presentation and above the card VFX layer.
 
 import type { GameEvent, GameState, ObjectId, PlayerId, TargetRef, Zone } from "../../adapter/types.ts";
+import type { ArrivalArtAim } from "../arrivalArt.ts";
 import type { BoardFlightLayer, BoardFlightMode, BoardFlightTiming } from "../boardMotion.ts";
 import type { MeldForgePiece } from "../../components/animation/MeldForgeAnimation.tsx";
 import type { TilePictureRequest } from "../cardTurn.ts";
@@ -114,6 +115,7 @@ export interface BoardLaunchPlacement {
 }
 
 export interface BoardArcRequest {
+  artAim?: ArrivalArtAim;
   objectId: ObjectId;
   /** The card's owner: the seat whose hand row's plate and strip clip the flight. */
   ownerId?: PlayerId;

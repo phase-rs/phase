@@ -2101,6 +2101,7 @@ fn tamiyo_emblem_allows_free_cast_from_hand() {
     .expect("Tamiyo emblem static should parse");
     let ability = engine::types::ability::ResolvedAbility::new(
         Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![emblem_static],
             triggers: Vec::new(),
         },

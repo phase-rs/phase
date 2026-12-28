@@ -4003,6 +4003,13 @@ fn pay_selected_mana_ability_exile_cost(
         cursor.selected_exile_remaining = Some(selected.to_vec());
     }
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        cursor
+            .selected_exile_remaining
+            .iter()
+            .flat_map(|remaining| remaining.iter().copied()),
+    );
     while let Some(object_id) = cursor
         .selected_exile_remaining
         .as_ref()
@@ -4019,7 +4026,7 @@ fn pay_selected_mana_ability_exile_cost(
             .as_mut()
             .expect("selected exile cursor was checked above")
             .remove(0);
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(object_id, Zone::Exile, pending.source_id),
             events,
@@ -9037,6 +9044,7 @@ mod tests {
             (
                 "CreateEmblem",
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![granting_static(draw_one())],
                     triggers: vec![],
                 },

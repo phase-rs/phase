@@ -294,10 +294,14 @@ fn move_evidence_costs(
         | CollectEvidenceResume::Effect { .. }
         | CollectEvidenceResume::Resolution { .. } => None,
     };
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_index).copied(),
+    );
     for index in start_index..chosen.len() {
         let request = ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id);
         match state.with_optional_rules_execution_node(node, |state| {
-            zone_pipeline::move_object(state, request, events)
+            zone_pipeline::move_object_with_prepared_exit_layers(state, request, events)
         }) {
             ZoneMoveResult::Done => {}
             ZoneMoveResult::NeedsChoice(_) => {

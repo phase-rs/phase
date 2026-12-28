@@ -483,6 +483,7 @@ fn captures_take_the_live_printing() {
     // The emblem source of a face-up planeswalker.
     let ability = ResolvedAbility::new(
         Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![],
             triggers: vec![],
         },
