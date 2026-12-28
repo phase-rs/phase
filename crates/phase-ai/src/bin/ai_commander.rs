@@ -48,18 +48,23 @@
 //!
 //! Optional shortcut telemetry: `--shortcut-telemetry` turns loop detection on (CR 732.2a) and
 //! prints one `PODLAB-SHORTCUT` line per game: each `data/combo-seeds.json` package a seat's deck
-//! holds (the turn it was assembled, its first performed repetition), each shortcut offer with its
-//! answers, and the violations found. `--shortcut-check` implies it, prints a `SHORTCUT-CHECK FAIL`
-//! line per violation, and exits 4 when a run that otherwise completed has one:
+//! holds (whether undetected loops are watched for it, the turn it was assembled, its first performed
+//! repetition), each shortcut offer with its answers, and the violations found. `--shortcut-check`
+//! implies it, prints a `SHORTCUT-CHECK FAIL` line per violation, and exits 4 when a run that
+//! otherwise completed has one:
 //! - a seat repeated a package's loop in one step more often than an offer needs, and got none;
 //! - a proposer declined an offer that names it the winner;
 //! - a responder shortened at the zero place without a proven answer, or did not play the answer.
 //!
-//! `--shortcut-check` ends with a `Shortcut check covered` line: how many of the games assembled a
-//! package, performed a repetition, and saw an offer. A run that otherwise passed with neither a
-//! repetition nor an offer prints `SHORTCUT-CHECK EXERCISED NOTHING` and exits 5.
+//! `--shortcut-check` ends with a `Shortcut check covered` line: how many of the games finished,
+//! assembled a package, assembled one that is not watched, performed a repetition, and saw an offer.
+//! A run that otherwise passed with neither a repetition nor an offer prints
+//! `SHORTCUT-CHECK EXERCISED NOTHING` and exits 5.
+//! A single game cut short by the action cap or a stall exits 2 or 3. A batch never does: its cut
+//! games are the ones the covered line leaves out of its finished count.
 //!
-//! Undetected loops are watched only for packages of two or more cards.
+//! Undetected loops are watched only when two of the package's cards use an activated or triggered
+//! ability of their own; a loop such as Midnight Guard with Splinter Twin is not watched.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
@@ -89,6 +94,7 @@ use engine::game::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
 };
 use engine::game::{evaluate_deck_compatibility, DeckCompatibilityRequest};
+use engine::types::ability::AbilityKind;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
@@ -639,7 +645,7 @@ fn run(cli: CliArgs) -> i32 {
     harness_combo_table::print_provenance(&combos);
     if shortcut_check {
         println!(
-            "Shortcut check: undetected loops are watched only for packages of two or more cards"
+            "Shortcut check: undetected loops are watched only when two of the package's cards use an activated or triggered ability of their own"
         );
     }
 
@@ -805,7 +811,10 @@ fn run(cli: CliArgs) -> i32 {
         |games| games.iter().map(|game| game.seed).collect(),
     );
     let mut report_rows = Vec::new();
-    let mut shortcuts = ShortcutRun::default();
+    let mut shortcuts = ShortcutRun {
+        games: report_seeds.len(),
+        ..ShortcutRun::default()
+    };
     let exit_code = if pod_report.is_some() {
         if let Some(measurement) = &pre_screen_shortfall {
             report_rows.extend(report_seeds.iter().map(|seed| PodGameRow {
@@ -878,16 +887,7 @@ fn run(cli: CliArgs) -> i32 {
             serde_json::json!(violation)
         );
     }
-    let ShortcutRun {
-        games,
-        assembled,
-        repeated,
-        offered,
-        ..
-    } = shortcuts;
-    println!(
-        "Shortcut check covered {games} games: {assembled} with an assembled package, {repeated} with a performed repetition, {offered} with an offer"
-    );
+    println!("{}", shortcuts.covered());
     let exit_code = shortcuts.exit_code(exit_code);
     if exit_code == EXERCISED_NOTHING {
         println!(
@@ -911,9 +911,14 @@ const EXERCISED_NOTHING: i32 = 5;
 #[derive(Default)]
 struct ShortcutRun {
     failures: Vec<ShortcutFailure>,
+    /// The games the run set out to play; one that panics reports nothing else here.
     games: usize,
+    /// Games that reached their end.
+    finished: usize,
     /// Games with an assembled package.
     assembled: usize,
+    /// Games with an assembled package that is not watched for undetected loops.
+    unwatched: usize,
     /// Games with a performed repetition.
     repeated: usize,
     /// Games with an offer.
@@ -921,10 +926,11 @@ struct ShortcutRun {
 }
 
 impl ShortcutRun {
-    fn record(&mut self, seed: u64, table: u32, report: ShortcutReport) {
+    fn record(&mut self, seed: u64, table: u32, outcome: RunOutcome, report: ShortcutReport) {
         let any = |seen: fn(&PackageWatch) -> bool| usize::from(report.packages.iter().any(seen));
-        self.games += 1;
+        self.finished += usize::from(outcome == RunOutcome::Completed);
         self.assembled += any(|package| package.assembled_turn.is_some());
+        self.unwatched += any(|package| package.assembled_turn.is_some() && !package.watched);
         self.repeated += any(|package| package.first_repetition.is_some());
         self.offered += usize::from(!report.offers.is_empty());
         self.failures.extend(
@@ -939,7 +945,22 @@ impl ShortcutRun {
         );
     }
 
-    /// An abort or a stall keeps its own code, because its game was cut short.
+    fn covered(&self) -> String {
+        let Self {
+            games,
+            finished,
+            assembled,
+            unwatched,
+            repeated,
+            offered,
+            ..
+        } = self;
+        format!(
+            "Shortcut check covered {games} games ({finished} finished): {assembled} with an assembled package, {unwatched} with an assembled package not watched for undetected loops, {repeated} with a performed repetition, {offered} with an offer"
+        )
+    }
+
+    /// A single game's abort or stall keeps its own code, because the game was cut short.
     fn exit_code(&self, run: i32) -> i32 {
         if run != 0 {
             run
@@ -975,7 +996,7 @@ fn run_games<'a>(
     match batch_games {
         None => {
             let played = play_one_game(&table_context(0), seed, difficulty);
-            shortcuts.record(seed, 0, played.shortcuts);
+            shortcuts.record(seed, 0, played.outcome, played.shortcuts);
             report_rows.push(PodGameRow {
                 seed,
                 measurement: finish_measurement(
@@ -1008,7 +1029,7 @@ fn run_games<'a>(
                         .map_or_else(String::new, |table| format!(" table={table}"));
                     println!("--- GAME seed={seed} difficulty={seat_diff:?}{named_table} ---");
                     let played = play_one_game(&table_context(game.table()), seed, seat_diff);
-                    shortcuts.record(seed, game.table(), played.shortcuts);
+                    shortcuts.record(seed, game.table(), played.outcome, played.shortcuts);
                     report_rows.push(PodGameRow {
                         seed,
                         measurement: finish_measurement(
@@ -1576,8 +1597,8 @@ fn record_watched_cards(
     }
 }
 
-/// The most repetitions of a package one period of its loop closes. The engine offers once a period
-/// has been performed, so a seat past this in one step has repeated a loop it was not offered.
+/// The most repetitions any loop of the engine's combo corpus had closed when its offer came. A seat
+/// past this in one step without an offer has a loop the engine missed.
 const OFFER_NEEDS: u32 = 2;
 
 /// The packages of `data/combo-seeds.json`, each by its cards' front-face names.
@@ -1649,22 +1670,29 @@ impl Step {
 }
 
 /// What a performed repetition returns to: where each of a seat's package cards is and who controls
-/// it, and the names of the seat's other permanents, so sacrificing fodder is no repetition. Tokens
-/// are left out, because a loop may make or spend them.
-#[derive(Debug, PartialEq, Eq)]
+/// it, the names of the seat's other permanents, and at least as many of each of its tokens, so
+/// sacrificing fodder is no repetition.
+#[derive(Debug)]
 struct Snapshot {
     package: Vec<(String, Zone, PlayerId)>,
     others: Vec<String>,
+    /// The seat's tokens on the battlefield by name, apart because a loop may make more of them.
+    tokens: BTreeMap<String, usize>,
 }
 
 impl Snapshot {
     fn of(state: &GameState, seat: PlayerId, cards: &BTreeSet<String>) -> Self {
         let (mut package, mut others) = (Vec::new(), Vec::new());
+        let mut tokens = BTreeMap::new();
         for object in state.objects.values() {
-            if object.owner != seat || object.is_token {
+            if object.owner != seat {
                 continue;
             }
-            if cards.contains(&object.name) {
+            if object.is_token {
+                if object.zone == Zone::Battlefield {
+                    *tokens.entry(object.name.clone()).or_default() += 1;
+                }
+            } else if cards.contains(&object.name) {
                 package.push((object.name.clone(), object.zone, object.controller));
             } else if object.zone == Zone::Battlefield {
                 others.push(object.name.clone());
@@ -1672,7 +1700,20 @@ impl Snapshot {
         }
         package.sort();
         others.sort();
-        Self { package, others }
+        Self {
+            package,
+            others,
+            tokens,
+        }
+    }
+
+    fn returns_to(&self, old: &Self) -> bool {
+        self.package == old.package
+            && self.others == old.others
+            && old
+                .tokens
+                .iter()
+                .all(|(name, count)| self.tokens.get(name) >= Some(count))
     }
 }
 
@@ -1694,8 +1735,12 @@ impl Repetitions {
 
     /// Takes the checkpoint of a priority, or counts the repetition it completes.
     fn reach(&mut self, snapshot: Snapshot) {
-        match self.checkpoints.iter().find(|(old, _)| *old == snapshot) {
-            // The earliest equal checkpoint has the most cards acted, so it alone is kept.
+        match self
+            .checkpoints
+            .iter()
+            .find(|(old, _)| snapshot.returns_to(old))
+        {
+            // The earliest checkpoint returned to has the most cards acted, so it alone is kept.
             Some((_, acted)) if acted.len() < 2 => {}
             Some(_) => {
                 self.count += 1;
@@ -1711,6 +1756,8 @@ impl Repetitions {
 struct PackageWatch {
     seat: PlayerId,
     cards: BTreeSet<String>,
+    /// Whether undetected loops are watched for the package: two of its cards must be able to act.
+    watched: bool,
     /// The turn the seat had cast or played every card of the package.
     assembled_turn: Option<u32>,
     first_repetition: Option<Step>,
@@ -1798,6 +1845,22 @@ struct ShortcutWatch {
     report: ShortcutReport,
 }
 
+/// Whether at least two of the package's cards have an activated or triggered ability of their own.
+fn two_cards_can_act(state: &GameState, package: &SeatPackage) -> bool {
+    let able: HashSet<&str> = state
+        .objects
+        .values()
+        .filter(|object| object.owner == package.seat && package.cards.contains(&object.name))
+        .filter(|object| {
+            let mut abilities = object.base_abilities.iter();
+            !object.base_trigger_definitions.is_empty()
+                || abilities.any(|ability| ability.kind == AbilityKind::Activated)
+        })
+        .map(|object| object.name.as_str())
+        .collect();
+    able.len() >= 2
+}
+
 impl ShortcutWatch {
     fn new(state: &GameState, packages: &[SeatPackage]) -> Self {
         let mut watch = Self {
@@ -1808,9 +1871,10 @@ impl ShortcutWatch {
             report: ShortcutReport {
                 packages: packages
                     .iter()
-                    .map(|SeatPackage { seat, cards }| PackageWatch {
-                        seat: *seat,
-                        cards: cards.clone(),
+                    .map(|package| PackageWatch {
+                        seat: package.seat,
+                        cards: package.cards.clone(),
+                        watched: two_cards_can_act(state, package),
                         assembled_turn: None,
                         first_repetition: None,
                         played: BTreeSet::new(),
@@ -1952,7 +2016,8 @@ impl ShortcutWatch {
         if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return;
         }
-        for package in &mut self.report.packages {
+        let packages = self.report.packages.iter_mut();
+        for package in packages.filter(|package| package.watched) {
             package
                 .repetitions
                 .reach(Snapshot::of(state, package.seat, &package.cards));
@@ -3939,6 +4004,7 @@ mod tests {
             packages: vec![PackageWatch {
                 seat: PlayerId(0),
                 cards: BTreeSet::new(),
+                watched: true,
                 assembled_turn: None,
                 first_repetition: None,
                 played: BTreeSet::new(),
@@ -3976,8 +4042,8 @@ mod tests {
             }],
             ..offered()
         };
-        // Each row: the games' reports, the (games, assembled, repeated, offered) counts, and the
-        // exit code of a completed run.
+        // Each row: the finished games' reports, the (finished, assembled, repeated, offered)
+        // counts, and the exit code of a completed run.
         for (reports, counts, code) in [
             (vec![], (0, 0, 0, 0), 5),
             (vec![idle(), assembled()], (2, 1, 0, 0), 5),
@@ -3987,16 +4053,34 @@ mod tests {
         ] {
             let mut run = ShortcutRun::default();
             for report in reports {
-                run.record(1, 0, report);
+                run.record(1, 0, RunOutcome::Completed, report);
             }
             assert_eq!(
-                (run.games, run.assembled, run.repeated, run.offered),
+                (run.finished, run.assembled, run.repeated, run.offered),
                 counts
             );
             assert_eq!(
                 [0, 2, 3].map(|exit| run.exit_code(exit)),
                 [code, 2, 3],
                 "{counts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_covered_line_counts_a_game_cut_short_as_unfinished() {
+        for cut_short in [RunOutcome::Aborted, RunOutcome::Stalled] {
+            let mut run = ShortcutRun {
+                games: 2,
+                ..ShortcutRun::default()
+            };
+            for outcome in [RunOutcome::Completed, cut_short] {
+                run.record(1, 0, outcome, ShortcutReport::default());
+            }
+            let covered = run.covered();
+            assert!(
+                covered.starts_with("Shortcut check covered 2 games (1 finished): "),
+                "{cut_short:?}: {covered}"
             );
         }
     }
@@ -4052,7 +4136,7 @@ mod tests {
         use engine::game::scenario::{GameScenario, P0, P1};
         use engine::game::scenario_db::GameScenarioDbExt;
         use engine::game::turn_control::authorized_submitter_for_player;
-        use engine::types::ability::{AbilityKind, TargetRef};
+        use engine::types::ability::TargetRef;
         use engine::types::counter::CounterType;
         use engine::types::game_state::{CastPaymentMode, LayersDirty, ManaChoice};
         use engine::types::mana::ManaType;
@@ -4329,8 +4413,6 @@ mod tests {
             script
         }
 
-        /// The Squirrels are tokens, which no snapshot holds, so only the need for two package
-        /// cards to act keeps the outlet from counting.
         #[test]
         fn a_sacrifice_outlet_alone_is_no_repetition() {
             let feeder = (P0, "Carrion Feeder", Zone::Battlefield, 1);
@@ -4387,6 +4469,83 @@ mod tests {
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
             assert_eq!(script.violations(), []);
+        }
+
+        #[test]
+        fn sacrificed_tokens_are_no_repetition() {
+            let mut grown = oak_board(
+                LoopDetectionMode::Off,
+                &[
+                    (P0, "Phyrexian Altar", Zone::Battlefield, 1),
+                    (P0, "Pitiless Plunderer", Zone::Battlefield, 1),
+                    (P0, "Reassembling Skeleton", Zone::Graveyard, 1),
+                ],
+            );
+            grown.grow_oak(|state| permanents(state, "Squirrel") >= 3);
+            let oak = named(&grown.state, P0, "Scurry Oak");
+            grown.settle(
+                &[
+                    GameAction::DecideOptionalEffect { accept: false },
+                    target(TargetRef::Object(oak)),
+                ],
+                idle,
+            );
+            assert_eq!(permanents(&grown.state, "Squirrel"), 3, "reach guard");
+            let mut script = Script::new(grown.state, &ALTAR_PACKAGE);
+            let step = Step::of(&script.state);
+            for _ in 0..3 {
+                let squirrel = named(&script.state, P0, "Squirrel");
+                script.altar(squirrel);
+            }
+            assert_eq!(permanents(&script.state, "Squirrel"), 0, "reach guard");
+            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(Step::of(&script.state), step, "reach guard: one step");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Splinter Twin's only ability is one it grants, so Midnight Guard alone can act.
+        #[test]
+        fn a_package_is_watched_when_two_of_its_cards_can_act() {
+            for (package, watched) in [
+                (["Midnight Guard", "Splinter Twin"], false),
+                (OAK_PACKAGE, true),
+            ] {
+                let listed = package.map(|card| (P0, card, Zone::Library, 1));
+                let state = board(2, LoopDetectionMode::Off, &listed);
+                let mut report = Script::new(state, &package).watch.into_report();
+                assert_eq!(
+                    serde_json::json!(report)["packages"][0]["watched"],
+                    serde_json::json!(watched),
+                    "{package:?}"
+                );
+                report.packages[0].assembled_turn = Some(1);
+                let mut run = ShortcutRun::default();
+                run.record(1, 0, RunOutcome::Completed, report);
+                let unwatched = usize::from(!watched);
+                assert!(
+                    run.covered().contains(&format!(
+                        " {unwatched} with an assembled package not watched"
+                    )),
+                    "{package:?}: {}",
+                    run.covered()
+                );
+            }
+        }
+
+        /// Splinter Twin lets Grizzly Bears act beside Midnight Guard, by an ability not its own.
+        #[test]
+        fn an_unwatched_package_performs_no_repetition() {
+            // Splinter Twin enters while the Bears are alone, so it enchants them.
+            let listed = ["Grizzly Bears", "Splinter Twin", "Midnight Guard"]
+                .map(|card| (P0, card, Zone::Battlefield, 1));
+            let state = board(2, LoopDetectionMode::Off, &listed);
+            let bears = named(&state, P0, "Grizzly Bears");
+            let mut script = Script::new(state, &["Grizzly Bears", "Midnight Guard"]);
+            let copy = ability(&script.state, bears, "Create a token");
+            script.play(copy, &[]);
+            assert_eq!(permanents(&script.state, "Grizzly Bears"), 2, "reach guard");
+            assert_eq!(script.count(), 0);
         }
 
         #[test]
