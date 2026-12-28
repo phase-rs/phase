@@ -1,8 +1,6 @@
 use crate::game::engine::EngineError;
-use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::CounterPlacementProhibitions;
-use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
+use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
@@ -37,20 +35,18 @@ pub(crate) fn place_blight_cost(
     count: u32,
     events: &mut Vec<GameEvent>,
 ) -> super::counters::CounterAdditionOutcome {
-    super::counters::place_counter_addition(
+    super::counters::place_cost_counters(
         state,
         player,
         recipient,
         CounterType::Minus1Minus1,
         count,
-        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
-        crate::types::proposed_event::CounterCause::Other,
         events,
     )
 }
 
-/// CR 118.3 + CR 701.68b: the creatures `player` can put `count` counters of
-/// `counter_type` on as a cost, or blight: those they control that exist (CR 702.26b: a phased-out creature is treated as
+/// CR 701.68a + CR 701.68b: the creatures `player` can blight for `count`: those
+/// they control that exist (CR 702.26b: a phased-out creature is treated as
 /// though it doesn't exist, CR 702.26d: though it stays on the battlefield)
 /// and that the counters can be put on (CR 614.17). The "can't" effects are
 /// found once per scan and matched read-only through the replacement
@@ -58,11 +54,10 @@ pub(crate) fn place_blight_cost(
 /// cloned and the replacement index is neither rebuilt nor consulted. The real
 /// placement still runs the pipeline, so CR 616.1 ordering among Doubling
 /// Season, Vorinclex and Vizier of Remedies is chosen when the counters are put.
-pub(crate) fn counter_cost_creatures(
+pub(crate) fn blightable_creatures(
     state: &GameState,
     player: PlayerId,
     count: u32,
-    counter_type: CounterType,
 ) -> impl Iterator<Item = ObjectId> + '_ {
     let prohibitions = CounterPlacementProhibitions::active(state);
     state.battlefield.iter().copied().filter(move |id| {
@@ -75,7 +70,7 @@ pub(crate) fn counter_cost_creatures(
                     state,
                     player,
                     *id,
-                    counter_type.clone(),
+                    CounterType::Minus1Minus1,
                     count,
                     crate::types::proposed_event::CounterCause::Other,
                 )
@@ -83,60 +78,27 @@ pub(crate) fn counter_cost_creatures(
     })
 }
 
-/// The creatures `candidates` holds that can receive a counter cost's payment. For a
-/// positive count each one asked copies the state, so they are asked one at a time and
-/// every cheaper filter goes on `candidates`.
-fn counter_cost_recipients<'a>(
-    state: &'a GameState,
-    player: PlayerId,
-    count: u32,
-    counter_type: CounterType,
-    candidates: impl Iterator<Item = ObjectId> + 'a,
-) -> impl Iterator<Item = ObjectId> + 'a {
-    candidates.filter(move |id| {
-        let object = &state.objects[id];
-        crate::game::effects::counters::preview_counter_addition(
-            state,
-            player,
-            crate::types::identifiers::ObjectIncarnationRef::from_object(object),
-            counter_type.clone(),
-            count,
-            crate::types::proposed_event::CounterCause::Other,
-        )
-        .is_some_and(|preview| !preview.is_prohibited())
-    })
-}
-
+/// The live creatures that can receive a Blight payment. For a positive count
+/// each candidate copies the state, so they are found one at a time.
 fn blight_recipients(
     state: &GameState,
     player: PlayerId,
     count: u32,
 ) -> impl Iterator<Item = ObjectId> + '_ {
-    let counter_type = CounterType::Minus1Minus1;
-    let creatures = counter_cost_creatures(state, player, count, counter_type.clone());
-    counter_cost_recipients(state, player, count, counter_type, creatures)
+    blightable_creatures(state, player, count).filter(move |id| {
+        crate::game::effects::counters::cost_counters_can_be_put(
+            state,
+            player,
+            *id,
+            CounterType::Minus1Minus1,
+            count,
+        )
+    })
 }
 
 /// Every live creature that can receive a Blight payment.
 pub fn eligible_blight_creatures(state: &GameState, player: PlayerId, count: u32) -> Vec<ObjectId> {
     blight_recipients(state, player, count).collect()
-}
-
-/// CR 118.3 + CR 614.17b: the creatures `player` controls that match a counter
-/// cost's filter and can get the counters. Whether the cost can be paid needs only
-/// the first.
-pub(crate) fn eligible_counter_cost_creatures<'a>(
-    state: &'a GameState,
-    player: PlayerId,
-    spell: ObjectId,
-    target: &'a TargetFilter,
-    counter_type: &CounterType,
-    count: u32,
-) -> impl Iterator<Item = ObjectId> + 'a {
-    let context = FilterContext::from_source_with_controller(spell, player);
-    let matching = counter_cost_creatures(state, player, count, counter_type.clone())
-        .filter(move |id| matches_target_filter(state, *id, target, &context));
-    counter_cost_recipients(state, player, count, counter_type.clone(), matching)
 }
 
 /// CR 701.68b: whether some creature can receive a Blight payment. Stops at the
@@ -168,13 +130,8 @@ pub(crate) fn blighting_player_cannot_blight(state: &GameState, ability: &Resolv
     let Effect::BlightEffect { count, player } = &ability.effect else {
         return false;
     };
-    crate::game::effects::resolve_player_for_context_ref(state, ability, player).is_none_or(
-        |player| {
-            counter_cost_creatures(state, player, *count, CounterType::Minus1Minus1)
-                .next()
-                .is_none()
-        },
-    )
+    crate::game::effects::resolve_player_for_context_ref(state, ability, player)
+        .is_none_or(|player| blightable_creatures(state, player, *count).next().is_none())
 }
 
 /// CR 701.68a: Blight N as an effect.
@@ -215,8 +172,7 @@ pub fn resolve(
 
     // CR 701.68a: Eligible creatures are those the blighting player controls on
     // the battlefield that can take the counters.
-    let eligible: Vec<ObjectId> =
-        counter_cost_creatures(state, blighting_player, count, CounterType::Minus1Minus1).collect();
+    let eligible: Vec<ObjectId> = blightable_creatures(state, blighting_player, count).collect();
 
     // CR 701.68b: A player unable to put N -1/-1 counters on a creature they
     // control can't blight, so the effect does nothing.

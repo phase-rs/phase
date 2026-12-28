@@ -4468,6 +4468,7 @@ impl AdvanceOperands for SpellContext {
             duration_events: _,
             pay_cost_paid_life_amount: _,
             cost_removed_counter_amount: _,
+            cost_tapped_permanents,
             loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
@@ -4532,6 +4533,9 @@ impl AdvanceOperands for SpellContext {
         triggering_spell.operands(f);
         linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
+        for tapped in cost_tapped_permanents.iter_mut().flatten() {
+            tapped.operands(f);
+        }
         for (_, card) in revealed_cards_by_player
             .iter_mut()
             .flat_map(|revealed| revealed.cards.iter_mut())

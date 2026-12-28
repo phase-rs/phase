@@ -5227,12 +5227,10 @@ fn pay_cost_intent(kind: &PayCostKind) -> InteractionIntentCode {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::ExileAggregate { .. } => InteractionIntentCode::Exile,
-        PayCostKind::UnattachFrom { .. } | PayCostKind::PutIntoLibrary { .. } => {
-            InteractionIntentCode::Choose
-        }
-        PayCostKind::RemoveCounter { .. } | PayCostKind::PutCounter { .. } => {
-            InteractionIntentCode::Pay
-        }
+        PayCostKind::UnattachFrom { .. }
+        | PayCostKind::PutIntoLibrary { .. }
+        | PayCostKind::PutCounters { .. } => InteractionIntentCode::Choose,
+        PayCostKind::RemoveCounter { .. } => InteractionIntentCode::Pay,
         PayCostKind::TapCreatures { direction, .. } => match direction {
             crate::types::ability::TapStateChange::Tap => InteractionIntentCode::Tap,
             crate::types::ability::TapStateChange::Untap => InteractionIntentCode::Untap,
@@ -5469,7 +5467,10 @@ fn selection_projection(
                 // `[min_count, count]` selection; the X-sentinel's freedom is
                 // already encoded in the bounds the registration site published.
                 PayCostKind::TapCreatures {
-                    mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    mode:
+                        TapCreaturesSelectionMode::Fixed
+                        | TapCreaturesSelectionMode::VariableX
+                        | TapCreaturesSelectionMode::AnyNumber,
                     ..
                 }
                 | PayCostKind::Discard
@@ -5478,12 +5479,12 @@ fn selection_projection(
                 | PayCostKind::ReturnToHand
                 | PayCostKind::ExileFromZone { .. }
                 | PayCostKind::PutIntoLibrary { .. }
+                | PayCostKind::PutCounters { .. }
                 | PayCostKind::ExileMaterials { .. }
                 | PayCostKind::ExilePermanent { .. }
                 | PayCostKind::ExileFromManaZone { .. }
                 | PayCostKind::UnattachFrom { .. }
                 | PayCostKind::RemoveCounter { .. }
-                | PayCostKind::PutCounter { .. }
                 | PayCostKind::Behold { .. } => count_constraint(*min_count, *count),
             };
             Some(SelectionProjection {

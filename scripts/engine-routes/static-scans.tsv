@@ -55,7 +55,7 @@
 3b	crates/engine/src/game/casting.rs	target_dependent_cost_reduction_present	static_definitions	1
 3b	crates/engine/src/game/casting.rs	top_of_library_grants	per-object scan	1
 3b	crates/engine/src/game/casting.rs	top_of_library_plot_source	per-object scan	1
-3b	crates/engine/src/game/casting_costs.rs	apply_sacrificed_this_way_cost_reduction	static_definitions	1
+3b	crates/engine/src/game/casting_costs.rs	apply_chosen_this_way_cost_reduction	static_definitions	1
 3b	crates/engine/src/game/casting_costs.rs	exile_any_number_cost_reduction_capacity	static_definitions	1
 3b	crates/engine/src/game/casting_costs.rs	find_defiler_static	battlefield_active_statics	1
 3b	crates/engine/src/game/casting_costs.rs	spell_alternative_costs_matching	static_definitions	1

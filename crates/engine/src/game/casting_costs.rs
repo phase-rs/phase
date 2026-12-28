@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
 use crate::game::cost_payability::{spell_cost_support, AbilityCostPayability, SpellCostSupport};
+use crate::game::effects::counters::CounterAdditionOutcome;
 use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
@@ -10,13 +11,13 @@ use crate::types::ability::{
     AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin,
     AdditionalCostRepeatability, AggregateFunction, BeholdCostAction, CastTimingPermission,
     Comparator, CostMoveOutcome, CostObjectCount, CostPaidObjectRecord, CostPaidObjectSnapshot,
-    CounterCostSelection, Duration, Effect, KickerVariant, LibraryPosition, ManaProduction,
-    NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
-    SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellEffectCost,
-    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TapStateChange,
-    TargetFilter, TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER,
-    EXILE_COST_X,
+    CounterCostSelection, CountersOnChosenPermanentCost, Duration, Effect, KickerVariant,
+    LibraryPosition, ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost,
+    QuantityExpr, QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility,
+    SacrificeCost, SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellEffectCost,
+    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesRequirement,
+    TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef, ThisWayCause, TypeFilter,
+    TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -1171,7 +1172,9 @@ fn declaration_offerable_with_payment_root(
     let terms_state = declaration_payment_terms_state(state, pending);
     let state = terms_state.as_ref().unwrap_or(state);
     let exile_this_way_cost = is_exile_any_number_cost(&cost);
-    let variable_sacrifice = variable_sacrifice_target(&cost).cloned();
+    let variable_choice_cost = VariableCostChoice::of(&cost)
+        .is_some()
+        .then(|| cost.clone());
     let split = split_declared_mana_addition_and_residual(Some(state), Some(pending), cost)?;
     if let Some(residual) = split.residual.as_ref() {
         if !residual.is_payable_for_spell(state, player, pending.object_id) {
@@ -1330,16 +1333,20 @@ fn declaration_offerable_with_payment_root(
                 ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
             })
     };
-    // CR 601.2f: the sacrifices being declared can earn a discount the total
-    // above doesn't have yet. A companion cost's hand and graveyard cards aren't
-    // held here, so beside one this can be a false yes that payment refuses.
-    let payable_with_sacrifices = || {
-        variable_sacrifice.as_ref().is_some_and(|target| {
-            optional_sacrifice_reduction_makes_payable(
+    let variable_choice = variable_choice_cost
+        .as_ref()
+        .and_then(VariableCostChoice::of);
+    // CR 601.2f: the permanents being declared for an "any number" cost can earn a
+    // discount the total above doesn't have yet. A companion cost's hand and
+    // graveyard cards aren't held here, so beside one this can be a false yes that
+    // payment refuses.
+    let payable_with_choice = || {
+        variable_choice.is_some_and(|choice| {
+            variable_cost_reduction_makes_payable(
                 state,
                 player,
                 &pending,
-                target,
+                choice,
                 &pending_totals_with_defiler(state, player, &pending, &total, life),
                 super::casting::PaymentReservation::life(life),
                 &|cost, reserved| {
@@ -1366,7 +1373,7 @@ fn declaration_offerable_with_payment_root(
         })
         .flatten();
     let Some((legs, fodder)) = contended else {
-        return Ok(payable(life_state.as_ref().unwrap_or(state)) || payable_with_sacrifices());
+        return Ok(payable(life_state.as_ref().unwrap_or(state)) || payable_with_choice());
     };
     // One scratch for the whole search: an assignment is marked on it and
     // released. Each assignment costs one mana judgment, the same judgment an
@@ -1402,7 +1409,7 @@ fn declaration_offerable_with_payment_root(
     // A search that runs out of budget stays offered when the mana is payable
     // with nothing held, as the alternative-cost search does; the real payment
     // decides.
-    Ok(found.unwrap_or_else(payable_unheld) || payable_with_sacrifices())
+    Ok(found.unwrap_or_else(payable_unheld) || payable_with_choice())
 }
 
 /// CR 118.3 + CR 601.2g-h: whether some hand or graveyard card `cost`, an
@@ -2219,8 +2226,8 @@ pub(crate) fn handle_decide_additional_cost(
     // CR 601.2f: An exile-this-way reduction cannot be calculated until the
     // caster has selected the cards; recomputing here could count an unrelated
     // older tracked set. The selection handler publishes the fresh set first.
-    // A sacrifice-this-way reduction reads the cast's own selection instead
-    // (`chosen_sacrifices_this_way`), which counts none here.
+    // A sacrifice- or tap-this-way reduction reads the cast's own selection instead
+    // (`chosen_sacrifices_this_way`, `chosen_taps_this_way`), which counts none here.
     if optional_cost_paid && !cost_to_pay.as_ref().is_some_and(is_exile_any_number_cost) {
         recompute_pending_cast_cost_after_additional_cost(state, player, &mut updated_pending);
     }
@@ -7860,10 +7867,10 @@ pub(crate) enum AnsweredLifeGain {
     Substituted,
 }
 
-/// CR 601.2g + CR 601.2h + CR 118.3: ask which creature gets a spell's counter
-/// cost, at the payment commit after its mana abilities. No creature that can
+/// CR 601.2g + CR 601.2h + CR 118.3: ask which permanent gets a spell's counter
+/// cost, at the payment commit after its mana abilities. No permanent that can
 /// get the counters means the cost can't be paid, and the cast is reversed
-/// (CR 734.1). The answer is paid by [`handle_put_counter_for_cost`].
+/// (CR 601.2). The answer is paid by [`handle_put_counters_for_cost`].
 fn pay_deferred_counter_cost_at_commit(
     state: &GameState,
     player: PlayerId,
@@ -7875,47 +7882,15 @@ fn pay_deferred_counter_cost_at_commit(
             "No counter cost is awaiting payment".to_string(),
         ));
     };
-    let Some(SpellEffectCost::CounterOnChosenCreature {
-        counter_type,
-        count,
-        target,
-    }) = cost.spell_effect_cost()
-    else {
-        return Err(EngineError::InvalidAction(
-            "Deferred counter cost has no counter instruction".to_string(),
-        ));
-    };
-    let count = super::quantity::resolve_quantity_with_targets(state, count, &pending.ability)
-        .max(0) as u32;
-    let counter_type = counter_type.clone();
-    let choices = super::effects::blight::eligible_counter_cost_creatures(
-        state,
-        player,
-        pending.object_id,
-        target,
-        &counter_type,
-        count,
-    )
-    .collect::<Vec<_>>();
-    if choices.is_empty() {
-        return Err(EngineError::SpellCastReversed {
+    let leg = cost.counters_on_chosen_permanent_cost().ok_or_else(|| {
+        EngineError::InvalidAction("Deferred counter cost has no counter instruction".to_string())
+    })?;
+    pending.prepaid_finalization = Some(Box::new(finalization));
+    counters_on_chosen_permanent_prompt(state, player, leg, &pending).ok_or_else(|| {
+        EngineError::SpellCastReversed {
             player,
             pending: Box::new(pending),
-        });
-    }
-    pending.prepaid_finalization = Some(Box::new(finalization));
-    Ok(WaitingFor::PayCost {
-        player,
-        kind: PayCostKind::PutCounter {
-            counter_type,
-            count,
-        },
-        choices,
-        count: 1,
-        min_count: 1,
-        resume: CostResume::Spell {
-            spell: Box::new(pending),
-        },
+        }
     })
 }
 
@@ -9386,18 +9361,21 @@ pub(crate) fn resume_interrupted_cost_payment(
         });
     };
     let mut pending = *pending;
-    if pending.blight_in_flight.take().is_some() {
+    let counter_placement = matches!(
+        pending.deferred_counter_cost,
+        Some(DeferredCounterCost::Placing { .. })
+    );
+    if pending.blight_in_flight.take().is_some() || counter_placement {
         pending.mark_activation_cost_committed();
     }
     // CR 113.8: the activated ability belongs to the player who activated it,
     // even after the source changed controller or left the battlefield.
     let player = pending.ability.controller;
-    if matches!(
-        pending.deferred_counter_cost,
-        Some(DeferredCounterCost::Placing { .. })
-    ) {
+    if counter_placement {
         pending.deferred_counter_cost = None;
-        return continue_after_commit_time_cost(state, player, pending, events);
+        if pending.prepaid_finalization.is_some() {
+            return continue_after_commit_time_cost(state, player, pending, events);
+        }
     }
     if pending.activation_ability_index.is_some() {
         return finish_activated_ability_at_payment_boundary(state, player, pending, events);
@@ -9821,6 +9799,7 @@ fn validate_deferred_spell_tap_reservations(
                         *count as usize
                     }
                     crate::types::ability::TapCreaturesRequirement::ResolutionX
+                    | crate::types::ability::TapCreaturesRequirement::AnyNumber
                     | crate::types::ability::TapCreaturesRequirement::Aggregate { .. } => n,
                     crate::types::ability::TapCreaturesRequirement::AnnouncedX => return false,
                 };
@@ -9844,8 +9823,6 @@ fn validate_deferred_spell_tap_reservations(
 }
 
 fn validate_deferred_spell_tap_structure(pending: &PendingCast) -> Result<(), EngineError> {
-    use crate::types::ability::TapCreaturesRequirement;
-
     let mut seen = std::collections::BTreeSet::new();
     for tap in &pending.deferred_tapped_permanents {
         let valid_count = match super::casting::find_tap_creatures_cost(&tap.cost) {
@@ -9853,7 +9830,9 @@ fn validate_deferred_spell_tap_structure(pending: &PendingCast) -> Result<(), En
                 tap.object_ids.len() == *count as usize
             }
             Some((
-                TapCreaturesRequirement::ResolutionX | TapCreaturesRequirement::Aggregate { .. },
+                TapCreaturesRequirement::ResolutionX
+                | TapCreaturesRequirement::AnyNumber
+                | TapCreaturesRequirement::Aggregate { .. },
                 _,
                 _,
             )) => true,
@@ -11340,10 +11319,11 @@ pub(crate) fn handle_sacrifice_for_cost(
         && pending.ability.context.additional_cost_paid
         && !chosen.is_empty()
     {
-        apply_sacrificed_this_way_cost_reduction(
+        apply_chosen_this_way_cost_reduction(
             state,
             pending.object_id,
             chosen,
+            ThisWayCause::Sacrificed,
             &mut pending.cost,
         );
     }
@@ -12247,7 +12227,7 @@ pub(crate) fn resume_counter_cost_removal_payment(
 pub(crate) fn handle_blight_choice(
     state: &mut GameState,
     player: PlayerId,
-    mut pending: PendingCast,
+    pending: PendingCast,
     counters: u32,
     legal_creatures: &[ObjectId],
     chosen: &[ObjectId],
@@ -12261,8 +12241,84 @@ pub(crate) fn handle_blight_choice(
         legal_creatures,
         chosen,
     )?;
+    pay_counters_on_recipient(
+        state,
+        player,
+        pending,
+        recipient,
+        CounterType::Minus1Minus1,
+        counters,
+        events,
+    )
+}
 
-    // CR 117.1 + CR 608.2k: snapshot the blighted creature as this ability's
+/// CR 118.3 + CR 122.1 + CR 601.2h: Pay a cost that puts counters on one permanent
+/// the payer chose (Lethal Sting's "put a -1/-1 counter on a creature you
+/// control"). For an activation the paid leg already left `pending`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_put_counters_for_cost(
+    state: &mut GameState,
+    player: PlayerId,
+    mut pending: PendingCast,
+    counter_type: CounterType,
+    counters: u32,
+    legal_permanents: &[ObjectId],
+    chosen: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let [recipient] = chosen else {
+        return Err(EngineError::InvalidAction(format!(
+            "Must put the counters on exactly one permanent, got {}",
+            chosen.len()
+        )));
+    };
+    let Some(object) = state.objects.get(recipient).filter(|object| {
+        legal_permanents.contains(recipient)
+            && object.controller == player
+            && object.is_phased_in_permanent()
+    }) else {
+        return Err(EngineError::InvalidAction(
+            "Selected permanent is no longer eligible to pay this cost".to_string(),
+        ));
+    };
+    if !super::effects::counters::cost_counters_can_be_put(
+        state,
+        player,
+        *recipient,
+        counter_type.clone(),
+        counters,
+    ) {
+        return Err(EngineError::InvalidAction(
+            "Selected permanent can't have the counters put on it".to_string(),
+        ));
+    }
+    pending.deferred_counter_cost = Some(DeferredCounterCost::Placing {
+        recipient: ObjectIncarnationRef::from_object(object),
+        counter_type: counter_type.clone(),
+    });
+    pay_counters_on_recipient(
+        state,
+        player,
+        pending,
+        *recipient,
+        counter_type,
+        counters,
+        events,
+    )
+}
+
+/// CR 601.2h + CR 122.6: put a cost's counters on its validated recipient, then
+/// continue the cast or activation.
+fn pay_counters_on_recipient(
+    state: &mut GameState,
+    player: PlayerId,
+    mut pending: PendingCast,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    counters: u32,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    // CR 117.1 + CR 608.2k: snapshot the recipient as this ability's
     // cost-paid object so later `CostPaidObject` target filters / quantity
     // refs ("the creature you blighted") resolve to it. This writes the
     // `cost_paid_object` field — the cost-paid-object category — exactly as
@@ -12277,121 +12333,55 @@ pub(crate) fn handle_blight_choice(
         );
     }
 
-    // CR 701.68a + CR 614.1 + CR 122.6: propose one counter placement through
-    // the replacement pipeline. A zero count does not propose an event.
-    use super::effects::counters::CounterAdditionOutcome;
-    match super::effects::blight::place_blight_cost(state, player, recipient, counters, events) {
-        CounterAdditionOutcome::Settled => {}
+    // CR 614.1 + CR 122.6: propose one counter placement through the replacement
+    // pipeline. CR 118.11: a replacement can reduce the count to zero.
+    let counter_placement = matches!(
+        pending.deferred_counter_cost,
+        Some(DeferredCounterCost::Placing { .. })
+    );
+    let cost_event_start = events.len();
+    let outcome = super::effects::counters::place_cost_counters(
+        state,
+        player,
+        recipient,
+        counter_type,
+        counters,
+        events,
+    );
+    let cost_event_end = events.len();
+    let waiting_for = match outcome {
+        CounterAdditionOutcome::Settled => {
+            pending.mark_activation_cost_committed();
+            if counter_placement {
+                pending.deferred_counter_cost = None;
+                continue_after_commit_time_cost(state, player, pending, events)?
+            } else {
+                return finish_pending_cost_or_cast(state, player, pending, events);
+            }
+        }
         CounterAdditionOutcome::Prevented => {
             return super::engine_casting::cancel_pending_cast(state, player, &pending, events);
         }
         CounterAdditionOutcome::Paused => {
-            pending.blight_in_flight = state
-                .objects
-                .get(&recipient)
-                .map(ObjectIncarnationRef::from_object);
-            state.pending_cast = Some(Box::new(pending));
-            return Ok(state.waiting_for.clone());
-        }
-    }
-
-    pending.mark_activation_cost_committed();
-
-    finish_pending_cost_or_cast(state, player, pending, events)
-}
-
-/// CR 601.2h + CR 118.3: put a spell's counter cost on the chosen creature.
-/// A placement that a replacement reduces to nothing still pays it (CR 118.11).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_put_counter_for_cost(
-    state: &mut GameState,
-    player: PlayerId,
-    mut pending: PendingCast,
-    counter_type: &CounterType,
-    count: u32,
-    legal_creatures: &[ObjectId],
-    chosen: &[ObjectId],
-    events: &mut Vec<GameEvent>,
-) -> Result<WaitingFor, EngineError> {
-    let Some(DeferredCounterCost::Unpaid { cost }) = pending.deferred_counter_cost.take() else {
-        return Err(EngineError::InvalidAction(
-            "No counter cost is awaiting payment".to_string(),
-        ));
-    };
-    let Some(SpellEffectCost::CounterOnChosenCreature { target, .. }) = cost.spell_effect_cost()
-    else {
-        return Err(EngineError::InvalidAction(
-            "Deferred counter cost has no counter instruction".to_string(),
-        ));
-    };
-    let [recipient] = chosen else {
-        return Err(EngineError::InvalidAction(format!(
-            "Must choose exactly one creature, got {}",
-            chosen.len()
-        )));
-    };
-    let recipient = *recipient;
-    let eligible = super::effects::blight::eligible_counter_cost_creatures(
-        state,
-        player,
-        pending.object_id,
-        target,
-        counter_type,
-        count,
-    )
-    .any(|id| id == recipient);
-    let Some(object) = state
-        .objects
-        .get(&recipient)
-        .filter(|_| legal_creatures.contains(&recipient) && eligible)
-    else {
-        return Err(EngineError::InvalidAction(
-            "Selected creature cannot get the counter".to_string(),
-        ));
-    };
-    let placing = DeferredCounterCost::Placing {
-        recipient: ObjectIncarnationRef::from_object(object),
-        counter_type: counter_type.clone(),
-    };
-    // CR 608.2k: the creature as it was before the counter is this spell's
-    // cost-paid object.
-    bind_paid_cost_object(
-        &mut pending,
-        CostPaidObjectSnapshot::capture(object, object.snapshot_for_mana_spent()),
-    );
-
-    let cost_event_start = events.len();
-    use super::effects::counters::CounterAdditionOutcome;
-    let waiting_for = match super::effects::counters::place_counter_addition(
-        state,
-        player,
-        recipient,
-        counter_type.clone(),
-        count,
-        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
-        crate::types::proposed_event::CounterCause::Other,
-        events,
-    ) {
-        CounterAdditionOutcome::Settled => {
-            continue_after_commit_time_cost(state, player, pending, events)?
-        }
-        CounterAdditionOutcome::Prevented => {
-            super::engine_casting::cancel_pending_cast(state, player, &pending, events)?
-        }
-        CounterAdditionOutcome::Paused => {
-            pending.deferred_counter_cost = Some(placing);
+            if !counter_placement {
+                pending.blight_in_flight = state
+                    .objects
+                    .get(&recipient)
+                    .map(ObjectIncarnationRef::from_object);
+            }
             state.pending_cast = Some(Box::new(pending));
             state.waiting_for.clone()
         }
     };
-    let cost_event_end = events.len();
-    park_cost_payment_triggers_if_paused(
-        state,
-        events,
-        cost_event_start,
-        cost_event_end,
-        &waiting_for,
-    );
+    if counter_placement {
+        park_cost_payment_triggers_if_paused(
+            state,
+            events,
+            cost_event_start,
+            cost_event_end,
+            &waiting_for,
+        );
+    }
     Ok(waiting_for)
 }
 
@@ -12544,7 +12534,7 @@ pub(super) fn validate_tap_creatures_selection(
                 chosen.len()
             )));
         }
-        TapCreaturesSelectionMode::VariableX
+        TapCreaturesSelectionMode::VariableX | TapCreaturesSelectionMode::AnyNumber
             if chosen.len() < min_count || chosen.len() > count =>
         {
             return Err(EngineError::InvalidAction(format!(
@@ -12552,7 +12542,9 @@ pub(super) fn validate_tap_creatures_selection(
                 chosen.len()
             )));
         }
-        TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX => {}
+        TapCreaturesSelectionMode::Fixed
+        | TapCreaturesSelectionMode::VariableX
+        | TapCreaturesSelectionMode::AnyNumber => {}
         TapCreaturesSelectionMode::Aggregate(aggregate) => {
             let total_power = tap_creatures_signed_total_power(state, chosen);
             if !aggregate.satisfied_by(total_power) {
@@ -12585,20 +12577,19 @@ pub(super) fn validate_tap_creatures_selection(
     Ok(())
 }
 
-/// CR 601.2b + CR 601.2h: whether a spell tap cost selected now is tapped at
-/// the payment commit rather than at selection: it was announced before the
-/// spell's targets.
-fn defers_spell_tap_cost(pending: &PendingCast) -> bool {
-    pending.deferred_target_selection && pending.activation_ability_index.is_none()
+/// CR 601.2f-h: reserve a spell's announced tap selection until the payment
+/// commit if chosen before targets or as an any-number cost. The latter can
+/// lower the locked mana cost (Explosive Singularity).
+fn defers_spell_tap_cost(pending: &PendingCast, mode: TapCreaturesSelectionMode) -> bool {
+    pending.activation_ability_index.is_none()
+        && (pending.deferred_target_selection || mode == TapCreaturesSelectionMode::AnyNumber)
 }
 
 /// CR 118.3 + CR 701.26a: Complete the tap-creatures cost after player selection.
 ///
-/// CR 601.2b + CR 601.2c + CR 601.2h: a spell tap cost chosen before the
-/// spell's targets (conspire or teamwork announced through the pre-target
-/// keyword queue) is only selected here. The creatures are held and are tapped
-/// at the payment commit (`commit_deferred_spell_taps_and_energy`), after the targets and
-/// the mana-ability window.
+/// CR 601.2f-h: an any-number spell tap cost or a tap cost announced before
+/// targets only reserves the creatures here. The payment commit taps them
+/// after the mana-ability window.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_tap_creatures_for_spell_cost(
     state: &mut GameState,
@@ -12664,7 +12655,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
             "Selection leaves no way to pay the remaining cost".into(),
         ));
     }
-    if defers_spell_tap_cost(&pending) {
+    if defers_spell_tap_cost(&pending, mode) {
         let payment = paid_cost.ok_or_else(|| {
             EngineError::InvalidAction("A deferred tap cost must name its cost".to_string())
         })?;
@@ -12702,6 +12693,7 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
         if let Some(snapshot) = capture_single_untap_cost_paid_object(state, direction, chosen) {
             bind_and_stamp_untap_cost_paid_object(state, &mut pending, snapshot, origin);
         }
+        record_any_number_tap(state, player, &mut pending, mode, chosen);
         let replicate_ordinal = queued_replicate_ordinal(&pending, &cost);
         pending
             .deferred_tapped_permanents
@@ -12729,8 +12721,56 @@ pub(crate) fn handle_tap_creatures_for_spell_cost(
             chosen,
             events,
         )?;
+        record_any_number_tap(state, player, &mut pending, mode, chosen);
     }
     finish_pending_cost_or_cast(state, player, pending, events)
+}
+
+/// CR 601.2f + CR 608.2h: record the permanents an accepted "tap any number"
+/// selection pays with, then redetermine the total, which "costs {1} less to cast
+/// for each creature tapped this way" (Explosive Singularity) can lower. Other tap
+/// costs (Conspire, Teamwork) are not what such a text counts, so they record
+/// nothing.
+fn record_any_number_tap(
+    state: &mut GameState,
+    player: PlayerId,
+    pending: &mut PendingCast,
+    mode: TapCreaturesSelectionMode,
+    chosen: &[ObjectId],
+) {
+    if mode != TapCreaturesSelectionMode::AnyNumber {
+        return;
+    }
+    let tapped = capture_cost_paid_snapshots(
+        state,
+        chosen,
+        "an accepted tap selection must name live permanents",
+    );
+    pending
+        .ability
+        .context
+        .cost_tapped_permanents
+        .get_or_insert_with(Vec::new)
+        .extend(tapped);
+    recompute_pending_cast_cost_after_additional_cost(state, player, pending);
+}
+
+/// CR 601.2f: how many permanents `spell_id`'s cast has chosen to tap for its "tap
+/// any number" cost that `filter` ("for each creature tapped this way") counts.
+pub(super) fn chosen_taps_this_way(
+    state: &GameState,
+    spell_id: ObjectId,
+    filter: &TargetFilter,
+) -> u32 {
+    state
+        .pending_cast
+        .as_ref()
+        .filter(|pending| pending.object_id == spell_id)
+        .and_then(|pending| pending.ability.context.cost_tapped_permanents.as_deref())
+        .map_or(0, |tapped| {
+            let ctx = super::filter::FilterContext::from_source(state, spell_id);
+            super::filter::count_cost_paid_snapshots(state, tapped, filter, &ctx)
+        })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -14559,6 +14599,27 @@ fn surface_next_interactive_activation_cost_leg(
             creatures,
             pending_cast: Box::new(pending),
         }));
+    }
+
+    // CR 118.3 + CR 122.1 + CR 602.2b: Hatchet Bully's "put a -1/-1 counter on a
+    // creature you control". The leg leaves the residual with its prompt.
+    let puts_chosen_counters =
+        |leg: &AbilityCost| leg.counters_on_chosen_permanent_cost().is_some();
+    if let Some(leg) = first_activation_cost_component_matching(cost, puts_chosen_counters)
+        .and_then(AbilityCost::counters_on_chosen_permanent_cost)
+    {
+        let mut pending = pending.clone();
+        pending.activation_cost = pending
+            .activation_cost
+            .take()
+            .and_then(|cost| remove_first_activation_cost_matching(cost, puts_chosen_counters));
+        return counters_on_chosen_permanent_prompt(state, player, leg, &pending)
+            .map(Some)
+            .ok_or_else(|| {
+                EngineError::ActionNotAllowed(
+                    "No permanent the cost's counters can be put on".to_string(),
+                )
+            });
     }
 
     if let Some(AbilityCost::Behold {
@@ -19630,7 +19691,7 @@ fn pay_additional_cost_with_source(
                 .collect()
             };
             let verb = if direction.is_untap() { "untap" } else { "tap" };
-            let (kind, count, min_count) = match requirement {
+            let (mode, count, min_count) = match requirement {
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
                     let count = *count as usize;
                     if eligible.len() < count {
@@ -19638,20 +19699,23 @@ fn pay_additional_cost_with_source(
                             "Not enough eligible creatures to {verb}"
                         )));
                     }
-                    (
-                        PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::Fixed,
-                            direction,
-                        },
-                        count,
-                        count,
-                    )
+                    (TapCreaturesSelectionMode::Fixed, count, count)
                 }
                 crate::types::ability::TapCreaturesRequirement::AnnouncedX
                 | crate::types::ability::TapCreaturesRequirement::ResolutionX => {
                     return Err(EngineError::ActionNotAllowed(
                         "Unbound tap count in spell payment".into(),
                     ));
+                }
+                // CR 107.1c: any subset of the eligible permanents, or none.
+                crate::types::ability::TapCreaturesRequirement::AnyNumber => {
+                    let mode = TapCreaturesSelectionMode::AnyNumber;
+                    // With nothing to tap, zero is the only number to choose.
+                    if eligible.is_empty() {
+                        record_any_number_tap(state, player, &mut pending, mode, &[]);
+                        return finish_pending_cost_or_cast(state, player, pending, events);
+                    }
+                    (mode, eligible.len(), 0)
                 }
                 crate::types::ability::TapCreaturesRequirement::Aggregate {
                     stat,
@@ -19675,10 +19739,7 @@ fn pay_additional_cost_with_source(
                         ));
                     }
                     (
-                        PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::Aggregate(aggregate),
-                            direction,
-                        },
+                        TapCreaturesSelectionMode::Aggregate(aggregate),
                         eligible.len(),
                         0,
                     )
@@ -19687,7 +19748,7 @@ fn pay_additional_cost_with_source(
             // CR 601.2h: a deferred selection keeps the cost it pays, so the
             // payment commit can revalidate it.
             let spell = Box::new(pending);
-            let resume = if defers_spell_tap_cost(&spell) {
+            let resume = if defers_spell_tap_cost(&spell, mode) {
                 CostResume::SpellCost {
                     spell,
                     cost: Box::new(cost.clone()),
@@ -19698,7 +19759,7 @@ fn pay_additional_cost_with_source(
             };
             return Ok(WaitingFor::PayCost {
                 player,
-                kind,
+                kind: PayCostKind::TapCreatures { mode, direction },
                 choices: eligible,
                 count,
                 min_count,
@@ -19814,6 +19875,16 @@ fn pay_additional_cost_with_source(
                 }
             };
         }
+        AbilityCost::EffectCost { .. } if cost.counters_on_chosen_permanent_cost().is_some() => {
+            if pending.deferred_counter_cost.is_some() {
+                return Err(EngineError::ActionNotAllowed(
+                    "Multiple counter costs are unsupported".to_string(),
+                ));
+            }
+            pending.deferred_counter_cost = Some(DeferredCounterCost::Unpaid {
+                cost: Box::new(cost),
+            });
+        }
         AbilityCost::EffectCost { .. } => match cost.spell_effect_cost() {
             // CR 118.9 + CR 601.2g + CR 601.2h + CR 118.3: a cost that has other
             // players gain life (Invigorate: "have an opponent gain 3 life";
@@ -19833,17 +19904,6 @@ fn pay_additional_cost_with_source(
             }
             Some(SpellEffectCost::RevealHand) => {
                 return reveal_hand_as_spell_cost(state, player, pending, events);
-            }
-            Some(SpellEffectCost::CounterOnChosenCreature { .. }) => {
-                if pending.deferred_counter_cost.is_some() {
-                    return Err(EngineError::ActionNotAllowed(
-                        "Multiple counter costs are unsupported".to_string(),
-                    ));
-                }
-                pending.deferred_counter_cost = Some(DeferredCounterCost::Unpaid {
-                    cost: Box::new(cost),
-                });
-                return finish_pending_cost_or_cast(state, player, pending, events);
             }
             Some(SpellEffectCost::Unrecognized) | None => {
                 return Err(unsupported_cost_refusal(
@@ -19990,6 +20050,41 @@ pub(crate) fn handle_reveal_for_cost(
 
     pending.mark_activation_cost_committed();
     finish_pending_cost_or_cast(state, player, pending, events)
+}
+
+/// CR 118.3 + CR 122.1: the prompt for the payer to choose a permanent that
+/// can receive the cost's counters. The caller handles an empty choice set
+/// at its payment boundary.
+fn counters_on_chosen_permanent_prompt(
+    state: &GameState,
+    player: PlayerId,
+    leg: CountersOnChosenPermanentCost<'_>,
+    pending: &PendingCast,
+) -> Option<WaitingFor> {
+    let choices: Vec<_> = super::effects::counters::counter_cost_recipients(
+        state,
+        player,
+        pending.object_id,
+        pending.ability.context.granting_object,
+        leg,
+    )
+    .collect();
+    if choices.is_empty() {
+        return None;
+    }
+    Some(WaitingFor::PayCost {
+        player,
+        kind: PayCostKind::PutCounters {
+            counter_type: leg.counter_type.clone(),
+            count: leg.count,
+        },
+        choices,
+        count: 1,
+        min_count: 1,
+        resume: CostResume::Spell {
+            spell: Box::new(pending.clone()),
+        },
+    })
 }
 
 /// CR 601.2b + CR 602.2b: whether `cost` is an "exile any number" cost: an
@@ -20409,8 +20504,8 @@ fn pay_cost_kind_moves_chosen(kind: &PayCostKind) -> bool {
         PayCostKind::Behold { action } => *action == BeholdCostAction::ExileChosen,
         PayCostKind::Reveal { .. }
         | PayCostKind::TapCreatures { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::RemoveCounter { .. }
-        | PayCostKind::PutCounter { .. }
         | PayCostKind::UnattachFrom { .. } => false,
     }
 }
@@ -20649,7 +20744,7 @@ fn bounded_blight_x_max(
 ) -> u32 {
     // CR 701.68b: a placement prohibition distinguishes zero (no event)
     // from a positive counter placement, regardless of its amount.
-    if super::effects::blight::counter_cost_creatures(state, player, 1, CounterType::Minus1Minus1)
+    if super::effects::blight::blightable_creatures(state, player, 1)
         .next()
         .is_none()
     {
@@ -21456,10 +21551,14 @@ pub(super) fn apply_emerge_cost_reduction(
     *generic = generic.saturating_sub(reduction);
 }
 
-fn apply_sacrificed_this_way_cost_reduction(
+/// CR 601.2f: lower `spell_cost` by what the spell's own "costs {N} less to cast
+/// for each [object] [cause] this way" earns for `chosen`, the objects its cast has
+/// chosen for a cost whose action is `cause`.
+fn apply_chosen_this_way_cost_reduction(
     state: &GameState,
     spell_id: ObjectId,
-    sacrificed: &[ObjectId],
+    chosen: &[ObjectId],
+    cause: ThisWayCause,
     spell_cost: &mut ManaCost,
 ) {
     let Some(spell_obj) = state.objects.get(&spell_id) else {
@@ -21496,30 +21595,32 @@ fn apply_sacrificed_this_way_cost_reduction(
         let ManaCost::Cost { generic: per, .. } = amount else {
             continue;
         };
-        let Some(sacrifice_count) =
-            sacrificed_this_way_count(state, spell_id, sacrificed, dynamic_count)
+        let Some(count) = chosen_this_way_count(state, spell_id, chosen, cause, dynamic_count)
         else {
             continue;
         };
-        *spell_generic = spell_generic.saturating_sub(per.saturating_mul(sacrifice_count));
+        *spell_generic = spell_generic.saturating_sub(per.saturating_mul(count));
     }
 }
 
-fn sacrificed_this_way_count(
+/// How many of `chosen`, objects chosen for a cost whose action is `cause`,
+/// `dynamic_count` counts. A count bound to another action counts none of them: a
+/// creature sacrificed for casualty was not "tapped this way".
+fn chosen_this_way_count(
     state: &GameState,
     spell_id: ObjectId,
-    sacrificed: &[ObjectId],
+    chosen: &[ObjectId],
+    cause: ThisWayCause,
     dynamic_count: &QuantityRef,
 ) -> Option<u32> {
     match dynamic_count {
-        QuantityRef::TrackedSetSize => Some(sacrificed.len().try_into().unwrap_or(u32::MAX)),
-        // The `sacrificed` slice already encodes the "sacrificed this way"
-        // provenance (these are the objects sacrificed as a cost), so `caused_by`
-        // is satisfied by construction and need not gate the count here.
-        QuantityRef::FilteredTrackedSetSize { filter, .. } => {
+        QuantityRef::TrackedSetSize => Some(chosen.len().try_into().unwrap_or(u32::MAX)),
+        QuantityRef::FilteredTrackedSetSize {
+            filter, caused_by, ..
+        } if caused_by.is_none_or(|counted| counted == cause) => {
             let ctx = super::filter::FilterContext::from_source(state, spell_id);
             Some(
-                sacrificed
+                chosen
                     .iter()
                     .filter(|&&id| super::filter::matches_target_filter(state, id, filter, &ctx))
                     .count()
@@ -21551,7 +21652,7 @@ pub(super) fn chosen_sacrifices_this_way(
         .iter()
         .filter_map(DeferredSpellSacrifice::selected_object)
         .collect();
-    sacrificed_this_way_count(state, spell_id, &chosen, quantity).unwrap_or(0)
+    chosen_this_way_count(state, spell_id, &chosen, ThisWayCause::Sacrificed, quantity).unwrap_or(0)
 }
 
 /// The permanents a "sacrifice any number of ..." cost lets the caster choose from.
@@ -21565,12 +21666,114 @@ fn variable_sacrifice_target(cost: &AbilityCost) -> Option<&TargetFilter> {
     }
 }
 
-/// [`variable_sacrifice_target`] of an optional additional cost.
-pub(super) fn optional_variable_sacrifice_target(cost: &AdditionalCost) -> Option<&TargetFilter> {
-    match cost {
-        AdditionalCost::Optional { cost, .. } => variable_sacrifice_target(cost),
-        AdditionalCost::Kicker { .. } | AdditionalCost::Choice(_) | AdditionalCost::Required(_) => {
-            None
+/// CR 107.1c + CR 601.2f: a cost paid with any number of permanents, each of which
+/// can earn "this spell costs {N} less to cast for each [object] [cause] this way".
+#[derive(Clone, Copy)]
+pub(super) enum VariableCostChoice<'a> {
+    /// "sacrifice any number of artifacts and/or creatures" (Dargo, the Shipwrecker).
+    Sacrifice(&'a TargetFilter),
+    /// "tap any number of untapped creatures you control" (Explosive Singularity).
+    Tap {
+        cost: &'a AbilityCost,
+        filter: &'a TargetFilter,
+    },
+}
+
+impl<'a> VariableCostChoice<'a> {
+    fn of(cost: &'a AbilityCost) -> Option<Self> {
+        match cost {
+            AbilityCost::TapCreatures {
+                requirement: crate::types::ability::TapCreaturesRequirement::AnyNumber,
+                filter,
+                direction: TapStateChange::Tap,
+            } => Some(Self::Tap { cost, filter }),
+            AbilityCost::Sacrifice(_) => variable_sacrifice_target(cost).map(Self::Sacrifice),
+            AbilityCost::TapCreatures { .. }
+            | AbilityCost::Mana { .. }
+            | AbilityCost::ManaDynamic { .. }
+            | AbilityCost::Tap
+            | AbilityCost::Untap
+            | AbilityCost::Loyalty { .. }
+            | AbilityCost::SayPhrase { .. }
+            | AbilityCost::PayLife { .. }
+            | AbilityCost::Discard { .. }
+            | AbilityCost::Exile { .. }
+            | AbilityCost::ExileMaterials { .. }
+            | AbilityCost::CollectEvidence { .. }
+            | AbilityCost::ExileWithAggregate { .. }
+            | AbilityCost::RemoveCounter { .. }
+            | AbilityCost::PayEnergy { .. }
+            | AbilityCost::PaySpeed { .. }
+            | AbilityCost::ReturnToHand { .. }
+            | AbilityCost::Unattach
+            | AbilityCost::UnattachFrom { .. }
+            | AbilityCost::Mill { .. }
+            | AbilityCost::Exert
+            | AbilityCost::Blight { .. }
+            | AbilityCost::Reveal { .. }
+            | AbilityCost::Behold { .. }
+            | AbilityCost::Composite { .. }
+            | AbilityCost::OneOf { .. }
+            | AbilityCost::Waterbend { .. }
+            | AbilityCost::NinjutsuFamily { .. }
+            | AbilityCost::EffectCost { .. }
+            | AbilityCost::PerCounter { .. }
+            | AbilityCost::KeywordCostOfCastSpell { .. }
+            | AbilityCost::GetPlayerCounters { .. }
+            | AbilityCost::Unimplemented { .. } => None,
+        }
+    }
+
+    /// [`Self::of`] an optional additional cost.
+    pub(super) fn of_optional(cost: &'a AdditionalCost) -> Option<Self> {
+        match cost {
+            AdditionalCost::Optional { cost, .. } => Self::of(cost),
+            AdditionalCost::Kicker { .. }
+            | AdditionalCost::Choice(_)
+            | AdditionalCost::Required(_) => None,
+        }
+    }
+
+    fn cause(self) -> ThisWayCause {
+        match self {
+            Self::Sacrifice(_) => ThisWayCause::Sacrificed,
+            Self::Tap { .. } => ThisWayCause::Tapped,
+        }
+    }
+
+    /// CR 118.3 + CR 601.2g: a permanent to be sacrificed may be tapped for mana
+    /// first, but one to be tapped may not.
+    fn reserved_use(self) -> super::casting::ReservedUse {
+        match self {
+            Self::Sacrifice(_) => super::casting::ReservedUse::Present,
+            Self::Tap { .. } => super::casting::ReservedUse::Untapped,
+        }
+    }
+
+    /// The permanents the caster may still choose.
+    fn candidates(
+        self,
+        state: &GameState,
+        player: PlayerId,
+        pending: &PendingCast,
+    ) -> Vec<ObjectId> {
+        match self {
+            Self::Sacrifice(target) => {
+                unreserved_spell_sacrifice_candidates(state, player, pending, target)
+            }
+            Self::Tap { cost, filter } => {
+                let mut eligible = super::casting::find_eligible_tap_creatures_for_cost(
+                    state,
+                    player,
+                    pending.object_id,
+                    pending.ability.context.granting_object,
+                    cost,
+                    filter,
+                    TapStateChange::Tap,
+                );
+                eligible.retain(|id| !pending.holds_tap_reservation(*id));
+                eligible
+            }
         }
     }
 }
@@ -21590,16 +21793,17 @@ pub(super) fn parked_variable_sacrifice_candidates(
         })
 }
 
-/// CR 601.2f: `total` less what sacrificing `chosen` this way earns. A cost floor
-/// applies after every reduction.
-pub(super) fn discount_total_for_sacrifices(
+/// CR 601.2f: `total` less what choosing `chosen` for a cost whose action is `cause`
+/// earns. A cost floor applies after every reduction.
+pub(super) fn discount_total_for_chosen(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
     chosen: &[ObjectId],
+    cause: ThisWayCause,
     total: &mut ManaCost,
 ) {
-    apply_sacrificed_this_way_cost_reduction(state, pending.object_id, chosen, total);
+    apply_chosen_this_way_cost_reduction(state, pending.object_id, chosen, cause, total);
     if !cost_has_x(total) {
         super::casting::apply_cost_floor(state, player, pending.object_id, total);
         super::casting::apply_cost_floor_with_selected_targets(
@@ -21651,34 +21855,35 @@ fn pending_totals_with_defiler(
     }
 }
 
-/// CR 601.2b + CR 601.2f-h: whether sacrificing some of the permanents `target`
-/// allows, for `pending`'s "sacrifice any number of" cost, earns a discount that
-/// makes one of `totals` payable by `payable` beside `reserved`.
+/// CR 601.2b + CR 601.2f-h: whether choosing some of the permanents `choice`
+/// allows, for `pending`'s "any number" cost, earns a discount that makes one of
+/// `totals` payable by `payable` beside `reserved`.
 ///
 /// CR 601.2g: a chosen permanent may be tapped for mana before it is sacrificed,
-/// but no mana ability may sacrifice it too, so each choice is judged with its
-/// permanents held present. A hold only removes mana, so a number of sacrifices
-/// whose discounted total is unpayable with nothing held is skipped, and the
-/// largest discount is judged that way first.
+/// but no mana ability may sacrifice it too, and one chosen to be tapped can't be
+/// tapped for mana, so each choice is judged with its permanents held
+/// ([`VariableCostChoice::reserved_use`]). A hold only removes mana, so a number of
+/// permanents whose discounted total is unpayable with nothing held is skipped, and
+/// the largest discount is judged that way first.
 ///
 /// All the choices share [`CARD_HOLD_PROBE_BUDGET`] held probes. Past it the cast
 /// is offered, which can be a false yes that the payment then refuses.
-pub(super) fn optional_sacrifice_reduction_makes_payable(
+pub(super) fn variable_cost_reduction_makes_payable(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
-    target: &TargetFilter,
+    choice: VariableCostChoice<'_>,
     totals: &super::casting::CastTotals,
     reserved: super::casting::PaymentReservation<'_>,
     payable: &impl Fn(&ManaCost, &super::casting::PaymentReservation<'_>) -> bool,
 ) -> bool {
     let discounted = |total: &ManaCost, chosen: &[ObjectId]| {
         let mut total = total.clone();
-        discount_total_for_sacrifices(state, player, pending, chosen, &mut total);
+        discount_total_for_chosen(state, player, pending, chosen, choice.cause(), &mut total);
         total
     };
     // Only a permanent that earns the discount is worth choosing.
-    let mut candidates = unreserved_spell_sacrifice_candidates(state, player, pending, target);
+    let mut candidates = choice.candidates(state, player, pending);
     candidates.retain(|&id| discounted(&totals.plain, &[id]) != totals.plain);
     if candidates.is_empty() {
         return false;
@@ -21704,7 +21909,7 @@ pub(super) fn optional_sacrifice_reduction_makes_payable(
         let sample = &candidates[..count];
         if judge(sample, &[]) {
             let leg = super::cost_payability::ReservableLeg {
-                reserved_use: super::casting::ReservedUse::Present,
+                reserved_use: choice.reserved_use(),
                 count,
                 candidates: candidates.clone(),
             };
@@ -21723,7 +21928,7 @@ pub(super) fn optional_sacrifice_reduction_makes_payable(
                 return true;
             }
         }
-        // More sacrifices would earn nothing more.
+        // More permanents would earn nothing more.
         if discounted(&totals.plain, sample) == lowest {
             break;
         }
@@ -21912,8 +22117,7 @@ pub(super) struct CostLockInput {
     /// (`PendingCast::alternative_cost_keyword`), carried through every pending
     /// rebuilt from exploded fields.
     pub alternative_cost_keyword: Option<crate::types::keywords::Keyword>,
-    /// CR 601.2b + CR 601.2h: tap-cost selections made before targets, still
-    /// unpaid and held until the payment commit.
+    /// CR 601.2f-h: tap-cost selections held until the payment commit.
     pub deferred_tapped_permanents: Vec<crate::types::game_state::DeferredSpellTap>,
     /// CR 601.2g + CR 601.2h: exile-cost selections held until the payment
     /// commit, after the mana-ability window.
@@ -22467,10 +22671,19 @@ fn cost_is_paid_before_the_mana(cost: &AbilityCost) -> bool {
             PayCostKind::Discard
         }
         AbilityCost::Exile { .. } => PayCostKind::ExilePermanent { filter: None },
-        AbilityCost::TapCreatures { direction, .. } => PayCostKind::TapCreatures {
-            mode: TapCreaturesSelectionMode::Fixed,
-            direction: *direction,
-        },
+        AbilityCost::TapCreatures {
+            requirement,
+            direction,
+            ..
+        } => {
+            let Some(mode) = requirement.selection_mode() else {
+                return false;
+            };
+            PayCostKind::TapCreatures {
+                mode,
+                direction: *direction,
+            }
+        }
         AbilityCost::Reveal { .. } => PayCostKind::Reveal {
             shared_quality: None,
         },
@@ -22486,11 +22699,16 @@ fn cost_is_paid_before_the_mana(cost: &AbilityCost) -> bool {
 /// with the mana.
 fn prompt_cost_is_paid_before_the_mana(kind: &PayCostKind) -> bool {
     match kind {
+        PayCostKind::TapCreatures { mode, .. } => match mode {
+            TapCreaturesSelectionMode::AnyNumber => false,
+            TapCreaturesSelectionMode::Fixed
+            | TapCreaturesSelectionMode::VariableX
+            | TapCreaturesSelectionMode::Aggregate(_) => true,
+        },
         PayCostKind::Discard
         | PayCostKind::ExileFromZone { .. }
         | PayCostKind::PutIntoLibrary { .. }
         | PayCostKind::ExilePermanent { .. }
-        | PayCostKind::TapCreatures { .. }
         | PayCostKind::Reveal { .. }
         | PayCostKind::ReturnToHand
         | PayCostKind::Behold { .. } => true,
@@ -22499,7 +22717,7 @@ fn prompt_cost_is_paid_before_the_mana(kind: &PayCostKind) -> bool {
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
-        | PayCostKind::PutCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::ExileAggregate { .. } => false,
     }
 }
@@ -43444,10 +43662,11 @@ its replicate cost was paid.)\nDraw a card.";
             shards: vec![],
             generic: 5,
         };
-        apply_sacrificed_this_way_cost_reduction(
+        apply_chosen_this_way_cost_reduction(
             &state,
             spell,
             &[creature, artifact],
+            ThisWayCause::Sacrificed,
             &mut spell_cost,
         );
 
@@ -43561,6 +43780,11 @@ its replicate cost was paid.)\nDraw a card.";
             chosen_sacrifices_this_way(&state, artifacts[1], &quantity),
             0
         );
+        // A permanent chosen to be tapped isn't sacrificed this way, and the reverse.
+        assert_eq!(
+            chosen_this_way_count(&state, spell, &artifacts, ThisWayCause::Tapped, &quantity),
+            None
+        );
     }
 
     /// The sacrifice search asks once when even the largest discount is
@@ -43589,11 +43813,11 @@ its replicate cost was paid.)\nDraw a card.";
         let search = |payable_unheld: bool| {
             unheld.set(0);
             held.set(0);
-            optional_sacrifice_reduction_makes_payable(
+            variable_cost_reduction_makes_payable(
                 &state,
                 PlayerId(0),
                 &pending,
-                &artifact,
+                VariableCostChoice::Sacrifice(&artifact),
                 &totals,
                 crate::game::casting::PaymentReservation::NONE,
                 &|_, reserved| {

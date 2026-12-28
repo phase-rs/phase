@@ -451,7 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
-      "putCounter": "Segnalino",
+      "putCounters": "Segnalino",
       "ringBearer": "Ring",
       "keep": "Tieni"
     }
@@ -2369,6 +2369,7 @@
         "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Tappa un qualsiasi numero di creature STAPpate",
     "offspring": {
       "question": "Pagare il costo di prole di {{cost}}?",
       "pay": "Paga prole",
@@ -3240,7 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
-      "putCounter": "Metti segnalino",
+      "putCounters": "Metti segnalini",
       "ringBearer": "Choose",
       "keep": "Mantieni"
     },
@@ -3251,8 +3252,8 @@
       "protectedObject": "Paga per proteggere {{object}}",
       "blightCounters_one": "Metti un segnalino -1/-1 su una creatura che controlli",
       "blightCounters_other": "Metti {{count}} segnalini -1/-1 su una creatura che controlli",
-      "putCounters_one": "Scegli una creatura su cui mettere un segnalino {{counter}}",
-      "putCounters_other": "Scegli una creatura su cui mettere {{count}} segnalini {{counter}}",
+      "putCounters_one": "Metti un segnalino {{counter}} su un permanente che controlli",
+      "putCounters_other": "Metti {{count}} segnalini {{counter}} su un permanente che controlli",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

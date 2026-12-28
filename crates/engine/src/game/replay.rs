@@ -23,7 +23,7 @@ use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityProvenance, AbilityTag,
     AdditionalCost, CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect,
-    EffectKind, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, SpellEffectCost,
+    EffectKind, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TapCreaturesSelectionMode,
     TargetRef,
 };
 use crate::types::actions::GameAction;
@@ -2130,10 +2130,7 @@ fn has_no_payment(cost: &AbilityCost) -> bool {
 fn puts_a_counter(cost: &AbilityCost) -> bool {
     let mut found = false;
     cost.for_each_cost_node(&mut |node| {
-        found |= matches!(
-            node.spell_effect_cost(),
-            Some(SpellEffectCost::CounterOnChosenCreature { .. })
-        );
+        found |= node.counters_on_chosen_permanent_cost().is_some();
     });
     found
 }
@@ -2258,7 +2255,8 @@ fn spell_cost_refusal(index: u32) -> ReplayError {
 
 /// CR 601.2h + CR 118.3: a recording made before
 /// `SPELL_COST_AND_MIRACLE_PRIORITY_FORMAT_VERSION` finished a cast without its counter cost,
-/// or without a cost that has no payment. The step is refused if it opens a counter payment,
+/// or without a cost that has no payment. The step is refused if it opens a counter or
+/// any-number tap payment,
 /// reverses a cast with a counter cost (no creature can take the counter), or casts a card
 /// with a cost that has no payment. An optional such cost is no longer offered and a required
 /// one can't be cast, so the rest of the recording would not fit.
@@ -2271,10 +2269,14 @@ fn reject_pre_spell_cost_recording(
     let Some(before) = before else {
         return Ok(());
     };
-    let opens_counter_payment = matches!(
+    let opens_new_payment = matches!(
         state.waiting_for,
         WaitingFor::PayCost {
-            kind: PayCostKind::PutCounter { .. },
+            kind: PayCostKind::PutCounters { .. }
+                | PayCostKind::TapCreatures {
+                    mode: TapCreaturesSelectionMode::AnyNumber,
+                    ..
+                },
             ..
         }
     );
@@ -2297,7 +2299,7 @@ fn reject_pre_spell_cost_recording(
                     if spell_may_ask(state, *object_id, puts_a_counter)
             )
         });
-    if opens_counter_payment || unpayable || counter_cast_reversed {
+    if opens_new_payment || unpayable || counter_cast_reversed {
         return Err(spell_cost_refusal(index));
     }
     Ok(())

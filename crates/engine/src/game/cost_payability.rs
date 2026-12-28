@@ -35,6 +35,7 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use crate::types::GameState;
 
+use self::SpellCostSupport::{Supported, Unsupported};
 use super::filter::{matches_target_filter, matches_target_filter_in_owner_zone, FilterContext};
 use super::mana_abilities::ManaActivationPurpose;
 
@@ -1567,7 +1568,7 @@ pub(crate) fn restrict_activation_prompt_to_joint_payment(
         | PayCostKind::ExileFromManaZone { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
-        | PayCostKind::PutCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Behold { .. }
         | PayCostKind::ExileAggregate { .. } => return waiting_for,
@@ -1626,7 +1627,6 @@ pub(crate) enum SpellCostSupport {
 /// shape is legal when the engine made it, from an announced X of 0 or as the
 /// low end of an any-number bound.
 pub(crate) fn spell_cost_support(cost: &AbilityCost) -> SpellCostSupport {
-    use SpellCostSupport::{Supported, Unsupported};
     match cost {
         AbilityCost::Mana { .. }
         | AbilityCost::KeywordCostOfCastSpell { .. }
@@ -1668,9 +1668,9 @@ pub(crate) fn spell_cost_support(cost: &AbilityCost) -> SpellCostSupport {
             | SacrificeRequirement::All => Supported,
         },
         AbilityCost::TapCreatures { requirement, .. } => match requirement {
-            TapCreaturesRequirement::Count { .. } | TapCreaturesRequirement::Aggregate { .. } => {
-                Supported
-            }
+            TapCreaturesRequirement::Count { .. }
+            | TapCreaturesRequirement::AnyNumber
+            | TapCreaturesRequirement::Aggregate { .. } => Supported,
             TapCreaturesRequirement::AnnouncedX | TapCreaturesRequirement::ResolutionX => {
                 Unsupported("unbound tap count")
             }
@@ -1725,12 +1725,11 @@ pub(crate) fn spell_cost_support(cost: &AbilityCost) -> SpellCostSupport {
                     .map_or(Unsupported("empty choice"), spell_cost_support)
             }
         }
+        AbilityCost::EffectCost { .. } if cost.counters_on_chosen_permanent_cost().is_some() => {
+            Supported
+        }
         AbilityCost::EffectCost { .. } => match cost.spell_effect_cost() {
-            Some(
-                SpellEffectCost::CounterOnChosenCreature { .. }
-                | SpellEffectCost::RevealHand
-                | SpellEffectCost::PlayerRecipient(_),
-            ) => Supported,
+            Some(SpellEffectCost::RevealHand | SpellEffectCost::PlayerRecipient(_)) => Supported,
             Some(SpellEffectCost::Unrecognized) | None => Unsupported("instruction cost"),
         },
         AbilityCost::Tap => Unsupported("tap symbol"),
@@ -2692,19 +2691,24 @@ impl AbilityCostLegPayability for AbilityCost {
                 !super::keywords::returnable_creatures_for_variant(state, player, variant)
                     .is_empty()
             }
-            // CR 118.3: an instruction cost on a spell is one of the shapes
-            // `spell_effect_cost` names. A life-gain cost that has other players
-            // gain life (CR 118.9 + CR 119.7) is payable only when its
-            // recipients can gain life now (the spell offer also admits a lock a
-            // CR 601.2g mana ability may remove; see
-            // `casting_costs::spell_alternative_cost_is_payable`). A cost that puts
-            // chosen cards into the library (activations only; no printed spell has
-            // one) needs that many eligible cards. An unrecognized shape reaches
-            // here only for activations and replacements (the spell gates ask
-            // `spell_cost_support` first), where it is conservatively payable,
-            // except a life-gain one, which has no payer (CR 601.2h: unpayable
-            // costs can't be paid).
+            // CR 118.3: a chosen-permanent counter cost needs a permanent that
+            // can receive its counters, and a library cost needs enough eligible
+            // cards. A life-gain cost needs an eligible recipient (the spell
+            // offer can account for a lock a mana ability removes). Spells pass
+            // `spell_cost_support` first. Activations and replacements treat
+            // an unrecognized instruction as payable, except life gain with no payer.
             AbilityCost::EffectCost { effect } => {
+                if let Some(leg) = self.counters_on_chosen_permanent_cost() {
+                    return super::effects::counters::counter_cost_recipients(
+                        state,
+                        player,
+                        source,
+                        granting_object,
+                        leg,
+                    )
+                    .next()
+                    .is_some();
+                }
                 if let Some(leg) = self.chosen_cards_to_library_cost() {
                     return super::casting::find_eligible_exile_for_cost_targets(
                         state,
@@ -2729,21 +2733,6 @@ impl AbilityCostLegPayability for AbilityCost {
                         ),
                         super::life_costs::LifeGainCostRecipients::Unpayable
                     ),
-                    Some(SpellEffectCost::CounterOnChosenCreature {
-                        counter_type,
-                        count,
-                        target,
-                    }) => super::effects::blight::eligible_counter_cost_creatures(
-                        state,
-                        player,
-                        source,
-                        target,
-                        counter_type,
-                        super::quantity::resolve_quantity(state, count, player, source).max(0)
-                            as u32,
-                    )
-                    .next()
-                    .is_some(),
                     Some(SpellEffectCost::RevealHand) => true,
                     Some(SpellEffectCost::Unrecognized) | None => !matches!(
                         effect.as_ref(),
@@ -2917,6 +2906,8 @@ fn has_enough_tap_creatures(
         TapCreaturesRequirement::Count { count } => eligible.len() >= *count as usize,
         // CR 107.3a + CR 601.2b: the offer precedes the announcement.
         TapCreaturesRequirement::AnnouncedX => true,
+        // CR 107.1c: "any number" includes zero, so no board refuses it.
+        TapCreaturesRequirement::AnyNumber => true,
         TapCreaturesRequirement::ResolutionX => false,
         TapCreaturesRequirement::Aggregate {
             stat: TapCreaturesAggregateStat::TotalPower,

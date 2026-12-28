@@ -193,8 +193,9 @@ fn abandon_pending_casts(
         }
         let object_id = pending.object_id;
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
-        // CR 800.4a + CR 701.68a: retire this cast's parked Blight placement
-        // with the cast, even if the borrowed recipient survives the caster.
+        // CR 800.4a: retire this cast's parked counter-cost placement (a Blight, or
+        // counters on a chosen permanent) with the cast, even if the borrowed
+        // recipient survives the caster.
         let boundary = state
             .pending_replacement
             .as_ref()

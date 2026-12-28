@@ -520,6 +520,7 @@ mod issue_10195_exile_origin;
 mod issue_1019_heraldic_banner_chosen_color;
 mod issue_1021_recurring_nightmare;
 mod issue_1022_savai_triome_cycling;
+mod issue_10232_counter_and_tap_additional_costs;
 mod issue_10234_player_protection_hexproof_from;
 mod issue_1023_oversold_cemetery;
 mod issue_10254_tracked_set_return_incarnation;

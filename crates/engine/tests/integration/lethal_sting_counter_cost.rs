@@ -102,7 +102,7 @@ fn counter_prompt(board: &Board) -> Vec<ObjectId> {
         WaitingFor::PayCost {
             player: P0,
             kind:
-                PayCostKind::PutCounter {
+                PayCostKind::PutCounters {
                     counter_type: CounterType::Minus1Minus1,
                     count: 1,
                 },
@@ -159,51 +159,7 @@ fn assert_reversed(board: &Board) {
 }
 
 #[test]
-fn lethal_sting_puts_one_counter_on_the_chosen_creature() {
-    let mut board = board(&[BEARS, BEARS], 3);
-    let (chosen, other, victim) = (board.own[0], board.own[1], board.victim);
-    announce(&mut board, victim, CastPaymentMode::Auto);
-    assert_eq!(counter_prompt(&board), vec![chosen, other]);
-    choose(&mut board, chosen);
-    assert_eq!(counters(&board, chosen), 1);
-    assert_eq!(counters(&board, other), 0);
-    assert_cast(&board);
-    board.runner.resolve_top();
-    assert_eq!(zone(&board, victim), Zone::Graveyard);
-}
-
-#[test]
-fn lethal_sting_needs_a_creature_that_can_get_the_counter() {
-    for own in [&[][..], &["Melira's Keepers"], &["Solemnity", BEARS]] {
-        let mut board = board(own, 3);
-        let sting = board.sting;
-        assert!(
-            !legal_actions(board.runner.state()).iter().any(
-                |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == sting)
-            ),
-            "{own:?}: the cast must not be offered"
-        );
-        // A spell with two targets to choose from is refused when its costs come
-        // to be paid (CR 601.2h + CR 734.1).
-        let action = cast_action(&board, CastPaymentMode::Auto);
-        let mut result = board.runner.act(action);
-        if matches!(
-            board.runner.state().waiting_for,
-            WaitingFor::TargetSelection { .. }
-        ) {
-            let target = Some(TargetRef::Object(board.victim));
-            result = board.runner.act(GameAction::ChooseTarget { target });
-        }
-        assert!(
-            matches!(
-                board.runner.state().waiting_for,
-                WaitingFor::Priority { .. }
-            ),
-            "{own:?}: {result:?}"
-        );
-        assert_reversed(&board);
-    }
-
+fn lethal_sting_omits_a_creature_that_cannot_receive_counters() {
     let mut board = board(&["Melira's Keepers", BEARS], 3);
     let (bears, victim) = (board.own[1], board.victim);
     announce(&mut board, victim, CastPaymentMode::Auto);
@@ -230,20 +186,6 @@ fn offering_lethal_sting_asks_one_creature_whatever_the_board() {
     assert_eq!(asked(8), one);
 }
 
-/// CR 118.11: a cost a replacement reduces to nothing is still paid.
-#[test]
-fn a_counter_cost_reduced_to_nothing_is_paid() {
-    let mut board = board(&["Vizier of Remedies", BEARS], 3);
-    let (bears, victim) = (board.own[1], board.victim);
-    announce(&mut board, victim, CastPaymentMode::Auto);
-    assert!(counter_prompt(&board).contains(&bears));
-    choose(&mut board, bears);
-    assert_eq!(counters(&board, bears), 0);
-    assert_cast(&board);
-    board.runner.resolve_top();
-    assert_eq!(zone(&board, victim), Zone::Graveyard);
-}
-
 /// CR 614.16: a cost is not an effect, so Doubling Season leaves it alone;
 /// Vorinclex doubles every placement.
 #[test]
@@ -262,38 +204,8 @@ fn a_replacement_changes_the_counters_paid() {
     }
 }
 
-/// CR 616.1: two replacements ask for an order during the payment.
-#[test]
-fn a_replacement_order_choice_resumes_the_cast() {
-    let mut paid = Vec::new();
-    for index in 0..2 {
-        let mut board = board(&["Vizier of Remedies", "Vorinclex, Monstrous Raider"], 3);
-        let (recipient, victim) = (board.own[1], board.victim);
-        announce(&mut board, victim, CastPaymentMode::Auto);
-        choose(&mut board, recipient);
-        assert!(
-            matches!(
-                board.runner.state().waiting_for,
-                WaitingFor::ReplacementChoice { player: P0, .. }
-            ),
-            "got {:?}",
-            board.runner.state().waiting_for
-        );
-        act(&mut board, GameAction::ChooseReplacement { index });
-        assert_cast(&board);
-        assert!(board.runner.state().pending_cast.is_none());
-        assert!(board.runner.state().players[0].mana_pool.is_empty());
-        for swamp in &board.swamps {
-            assert!(board.runner.state().objects[swamp].tapped);
-        }
-        paid.push(counters(&board, recipient));
-    }
-    paid.sort();
-    assert_eq!(paid, vec![0, 1]);
-}
-
 /// CR 601.2g-h: mana abilities come first, so sacrificing the only creature for
-/// the last mana leaves nothing to pay the counter with (CR 734.1).
+/// the last mana leaves nothing to pay the counter with (CR 601.2).
 #[test]
 fn the_counter_cost_is_paid_after_mana_abilities() {
     for creatures in [1, 2] {

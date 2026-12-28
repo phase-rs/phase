@@ -451,7 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
-      "putCounter": "Znacznik",
+      "putCounters": "Znacznik",
       "ringBearer": "Ring",
       "keep": "Zach."
     }
@@ -2369,6 +2369,7 @@
         "twoLife_other": "Zapłać {{count}} punktu życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Przekręć dowolną liczbę nieprzekręconych istot",
     "offspring": {
       "question": "Zapłacić koszt potomstwa {{cost}}?",
       "pay": "Zapłać za potomstwo",
@@ -3240,7 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
-      "putCounter": "Połóż znacznik",
+      "putCounters": "Połóż znaczniki",
       "ringBearer": "Choose",
       "keep": "Zachowaj"
     },
@@ -3251,8 +3252,8 @@
       "protectedObject": "Zapłać, aby ochronić {{object}}",
       "blightCounters_one": "Połóż znacznik -1/-1 na stworze, którego kontrolujesz",
       "blightCounters_other": "Połóż {{count}} znaczników -1/-1 na stworze, którego kontrolujesz",
-      "putCounters_one": "Wybierz stwora, na którego chcesz położyć znacznik {{counter}}",
-      "putCounters_other": "Wybierz stwora, na którego chcesz położyć znaczniki {{counter}} ({{count}})",
+      "putCounters_one": "Połóż znacznik {{counter}} na permanencie, którego kontrolujesz",
+      "putCounters_other": "Połóż znaczniki {{counter}} ({{count}}) na permanencie, którego kontrolujesz",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

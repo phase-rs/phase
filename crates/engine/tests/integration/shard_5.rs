@@ -348,6 +348,7 @@ mod tangle_wire_upkeep_player_taps;
 mod tangleweave_armor_commander_any_zone;
 mod tap_cost_another_self_exclusion;
 mod tapped_not_declared_attacker;
+mod tapped_this_way_effect_counts;
 mod target_block_history;
 mod target_choice_kind_7692;
 mod target_controller_control_condition;

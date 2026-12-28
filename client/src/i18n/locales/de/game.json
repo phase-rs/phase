@@ -451,7 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
-      "putCounter": "Marke",
+      "putCounters": "Marke",
       "ringBearer": "Ring",
       "keep": "Behalt."
     }
@@ -2369,6 +2369,7 @@
         "twoLife_other": "{{count}} Lebenspunkte bezahlen und zwei {{color}} Karten aus der Hand von {{player}} ins Exil schicken"
       }
     },
+    "tapAnyNumberOfCreatures": "Tappe beliebig viele ungetappte Kreaturen",
     "offspring": {
       "question": "Nachwuchs-Kosten von {{cost}} bezahlen?",
       "pay": "Nachwuchs bezahlen",
@@ -3240,7 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
-      "putCounter": "Marke legen",
+      "putCounters": "Marken legen",
       "ringBearer": "Choose",
       "keep": "Behalten"
     },
@@ -3251,8 +3252,8 @@
       "protectedObject": "Bezahle, um {{object}} zu schützen",
       "blightCounters_one": "Lege eine -1/-1-Marke auf eine Kreatur, die du kontrollierst",
       "blightCounters_other": "Lege {{count}} -1/-1-Marken auf eine Kreatur, die du kontrollierst",
-      "putCounters_one": "Wähle eine Kreatur, auf die eine {{counter}}-Marke gelegt wird",
-      "putCounters_other": "Wähle eine Kreatur, auf die {{count}} {{counter}}-Marken gelegt werden",
+      "putCounters_one": "Lege eine {{counter}}-Marke auf eine bleibende Karte, die du kontrollierst",
+      "putCounters_other": "Lege {{count}} {{counter}}-Marken auf eine bleibende Karte, die du kontrollierst",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

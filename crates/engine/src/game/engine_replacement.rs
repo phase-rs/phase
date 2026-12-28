@@ -2280,7 +2280,7 @@ fn finish_replacement_execute_epilogue(
         && state.counter_cost_root_subtree() != CounterCostRootSubtree::Unfinished
         && !super::triggers::triggered_mana_carrier_owns_interrupted_payment(state)
     {
-        // CR 800.4a + CR 701.68a + CR 734.1: losing the recipient abandons
+        // CR 800.4a + CR 734.1: losing the recipient abandons
         // the placement. The payer cannot finish casting with that cost unpaid.
         if matches!(
             cost_boundary,
@@ -4480,7 +4480,7 @@ fn handle_replacement_choice_inner(
                     return Ok(wf);
                 }
             }
-            // CR 601.2h: a prevented Blight placement leaves this casting cost unpaid.
+            // CR 601.2h: a prevented counter placement leaves this casting cost unpaid.
             if pending_cast_blight.is_some() {
                 let cast = state
                     .pending_cast

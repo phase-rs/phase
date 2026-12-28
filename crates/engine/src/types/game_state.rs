@@ -15597,8 +15597,9 @@ pub struct PendingCast {
     /// `DeferredLifeGainCost`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_life_gain_cost: Option<DeferredLifeGainCost>,
-    /// CR 601.2g + CR 601.2h: a counter cost (Lethal Sting), paid at the payment
-    /// commit after mana abilities; see `DeferredCounterCost`.
+    /// CR 601.2g + CR 601.2h: a chosen-permanent counter cost. A spell defers it
+    /// until after mana abilities. An activation uses this slot if a replacement
+    /// pauses placement (see `DeferredCounterCost`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_counter_cost: Option<DeferredCounterCost>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -16888,13 +16889,13 @@ impl DeferredHandDiscardCost {
     }
 }
 
-/// CR 601.2g + CR 601.2h: a spell cost that puts counters on a creature the
-/// caster chooses, paid at the payment commit after mana abilities.
+/// CR 601.2g + CR 601.2h: a chosen-permanent counter cost. A spell defers
+/// it until the payment commit after mana abilities.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum DeferredCounterCost {
     /// Accepted, not yet paid. `cost` is the `AbilityCost::EffectCost` whose
-    /// `spell_effect_cost` view the commit pays.
+    /// `counters_on_chosen_permanent_cost` view the commit pays.
     Unpaid { cost: Box<AbilityCost> },
     /// CR 616.1: the placement is waiting on a replacement choice.
     Placing {
@@ -21009,6 +21010,15 @@ pub enum PayCostKind {
         zone: ExileCostSourceZone,
         position: LibraryPosition,
     },
+    /// CR 118.3 + CR 122.1: Put `count` `counter_type` counters on the one
+    /// permanent the payer chooses (Lethal Sting's "put a -1/-1 counter on a
+    /// creature you control"). `WaitingFor::PayCost.count` stays 1, the number of
+    /// permanents chosen. Separate from `WaitingFor::BlightChoice`: paying this
+    /// cost is not blighting (CR 701.68a).
+    PutCounters {
+        counter_type: CounterType,
+        count: u32,
+    },
     /// CR 702.167a/b: Exile craft materials chosen from the union of the
     /// battlefield (permanents you control) and your graveyard. `materials` is
     /// the dual-zone `TargetFilter` the choices were drawn from; the handler
@@ -21076,12 +21086,6 @@ pub enum PayCostKind {
     },
     Behold {
         action: BeholdCostAction,
-    },
-    /// CR 601.2h: put `count` counters on the one chosen creature
-    /// (`WaitingFor::PayCost.count` stays the number of objects, 1).
-    PutCounter {
-        counter_type: CounterType,
-        count: u32,
     },
     /// CR 117.1 + CR 601.2b + CR 602.2b: Interactive payment of an
     /// `AbilityCost::ExileWithAggregate` — the player exiles *any number* of the
@@ -30085,7 +30089,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         PayCostKind::Discard | PayCostKind::Reveal { .. } => &[Zone::Hand],
         // CR 701.21a + CR 701.26a: sacrificed and tapped permanents (and the
         // returned, exiled and unattached ones, and those counters are removed
-        // from) are on the battlefield. Eligibility beyond the zone (an untapped
+        // from or put on) are on the battlefield. Eligibility beyond the zone (an untapped
         // creature, a matching filter) is fixed by the cost authority when it
         // builds the prompt; a departure, the one action that can change it
         // while the prompt is parked, drops the checkpoint instead
@@ -30095,7 +30099,7 @@ fn pay_cost_choice_zones(kind: &PayCostKind) -> &[Zone] {
         | PayCostKind::ExilePermanent { .. }
         | PayCostKind::UnattachFrom { .. }
         | PayCostKind::RemoveCounter { .. }
-        | PayCostKind::PutCounter { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::TapCreatures { .. } => &[Zone::Battlefield],
         // CR 701.4a: a card in hand or a permanent on the battlefield.
         PayCostKind::Behold { .. } => &[Zone::Hand, Zone::Battlefield],
@@ -85240,6 +85244,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         }
         variants.push(Box::new(WaitingFor::PayCost {
             player: PlayerId(0),
+            kind: PayCostKind::PutCounters {
+                counter_type: CounterType::Minus1Minus1,
+                count: 1,
+            },
+            choices: vec![ObjectId(1)],
+            count: 1,
+            min_count: 1,
+            resume: CostResume::Spell {
+                spell: dummy_pending(),
+            },
+        }));
+        variants.push(Box::new(WaitingFor::PayCost {
+            player: PlayerId(0),
             kind: PayCostKind::Sacrifice,
             choices: vec![ObjectId(1)],
             count: 1,
@@ -85351,7 +85368,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             outcomes: Vec::new(),
             pending_cast: dummy_pending(),
         }));
-        assert_eq!(variants.len(), 45);
+        assert_eq!(variants.len(), 46);
     }
 
     #[test]

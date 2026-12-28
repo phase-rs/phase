@@ -451,7 +451,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
-      "putCounter": "Marcador",
+      "putCounters": "Marcador",
       "ringBearer": "Ring",
       "keep": "Manter"
     }
@@ -2369,6 +2369,7 @@
         "twoLife_other": "Pagar {{count}} pontos de vida e exilar dois cards {{color}} da mão de {{player}}"
       }
     },
+    "tapAnyNumberOfCreatures": "Vire qualquer número de criaturas desviradas",
     "offspring": {
       "question": "Pagar o custo de prole de {{cost}}?",
       "pay": "Pagar prole",
@@ -3240,7 +3241,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
-      "putCounter": "Colocar marcador",
+      "putCounters": "Colocar marcadores",
       "ringBearer": "Choose",
       "keep": "Manter"
     },
@@ -3251,8 +3252,8 @@
       "protectedObject": "Pague para proteger {{object}}",
       "blightCounters_one": "Coloque um marcador -1/-1 em uma criatura que você controla",
       "blightCounters_other": "Coloque {{count}} marcadores -1/-1 em uma criatura que você controla",
-      "putCounters_one": "Escolha uma criatura para receber um marcador {{counter}}",
-      "putCounters_other": "Escolha uma criatura para receber {{count}} marcadores {{counter}}",
+      "putCounters_one": "Coloque um marcador {{counter}} em uma permanente que você controla",
+      "putCounters_other": "Coloque {{count}} marcadores {{counter}} em uma permanente que você controla",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",

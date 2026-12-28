@@ -8497,6 +8497,23 @@ pub fn matches_target_filter_on_lki_snapshot(
     )
 }
 
+/// CR 608.2h: how many of `snapshots`, the objects a cost was paid with, match
+/// `filter` as they were when the payment recorded them.
+pub(crate) fn count_cost_paid_snapshots(
+    state: &GameState,
+    snapshots: &[crate::types::ability::CostPaidObjectSnapshot],
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> u32 {
+    let count = snapshots
+        .iter()
+        .filter(|paid| {
+            matches_target_filter_on_lki_snapshot(state, paid.object_id, &paid.lki, filter, ctx)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
 /// CR 113.7 + CR 113.7a + CR 400.7: Evaluate a target filter against the last known
 /// information of an object that LEFT THE BATTLEFIELD, as the object it was
 /// there. Differs from [`matches_target_filter_on_lki_snapshot`] only in that

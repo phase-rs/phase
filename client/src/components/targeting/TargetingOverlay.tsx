@@ -1269,7 +1269,7 @@ function boardChoiceConfirmClass(choice: BoardChoiceView): string {
     case "untap":
       return "bg-emerald-700 hover:bg-emerald-600";
     case "blight":
-    case "putCounter":
+    case "putCounters":
       return "bg-purple-700 hover:bg-purple-600";
     case "ringBearer":
       return "bg-amber-700 hover:bg-amber-600";

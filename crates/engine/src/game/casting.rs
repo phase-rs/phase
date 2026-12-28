@@ -15392,8 +15392,13 @@ pub(super) fn build_choose_x_cost_previews(
             // CR 601.2f: when X is how many permanents to sacrifice, they aren't
             // chosen yet, so the total above doesn't count them.
             if let Some(chosen) = sacrifices.get(..x as usize).filter(|_| x > 0) {
-                casting_costs::discount_total_for_sacrifices(
-                    state, player, pending, chosen, &mut total,
+                casting_costs::discount_total_for_chosen(
+                    state,
+                    player,
+                    pending,
+                    chosen,
+                    crate::types::ability::ThisWayCause::Sacrificed,
+                    &mut total,
                 );
             }
             (x, total)
@@ -16139,6 +16144,13 @@ fn collect_self_spell_cost_modifiers(
                     ..
                 },
             ) => casting_costs::chosen_sacrifices_this_way(state, spell_id, quantity),
+            // CR 601.2f: "tapped this way" is likewise what this cast has chosen to
+            // tap for its cost (Explosive Singularity).
+            Some(QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(crate::types::ability::ThisWayCause::Tapped),
+                destination: None,
+            }) => casting_costs::chosen_taps_this_way(state, spell_id, filter),
             Some(quantity) => {
                 let qty_expr = crate::types::ability::QuantityExpr::Ref {
                     qty: quantity.clone(),
@@ -28164,7 +28176,7 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
-        || optional_sacrifice_makes_prepared_payable(state, player, prepared)
+        || optional_variable_cost_makes_prepared_payable(state, player, prepared)
         // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
         // (Terror of the Peaks), can have a required cost. The checks of such a cost count
         // the mana for every symbol, so they would refuse the cast after the offer.
@@ -28180,18 +28192,19 @@ fn prepared_price_is_payable(
             .is_some())
 }
 
-/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice for
-/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker).
-fn optional_sacrifice_makes_prepared_payable(
+/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice or tap for
+/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker;
+/// Explosive Singularity).
+fn optional_variable_cost_makes_prepared_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
-    let Some(target) = state
+    let Some(choice) = state
         .objects
         .get(&prepared.object_id)
         .and_then(|spell| spell.additional_cost.as_ref())
-        .and_then(casting_costs::optional_variable_sacrifice_target)
+        .and_then(casting_costs::VariableCostChoice::of_optional)
     else {
         return false;
     };
@@ -28206,11 +28219,11 @@ fn optional_sacrifice_makes_prepared_payable(
             ..CastPricing::OFFER
         },
     );
-    casting_costs::optional_sacrifice_reduction_makes_payable(
+    casting_costs::variable_cost_reduction_makes_payable(
         state,
         player,
         &prepared_declaration_pending(prepared, player),
-        target,
+        choice,
         &totals,
         PaymentReservation::NONE,
         &|cost, reserved| {

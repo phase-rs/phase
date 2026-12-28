@@ -2028,7 +2028,7 @@ fn pay_ability_cost_inner(
                     cost_removed_counters.as_deref_mut(),
                     loyalty_counters_removed.as_deref_mut(),
                     matches!(scope, PaymentScope::Resolution { .. }).then_some(&sub_resume_cost),
-                    false,
+                    dry_run,
                 )?;
                 match outcome {
                     PaymentOutcome::Paid => {
@@ -2436,7 +2436,8 @@ fn pay_ability_cost_inner(
                         count,
                     )
                 }
-                crate::types::ability::TapCreaturesRequirement::ResolutionX => (
+                crate::types::ability::TapCreaturesRequirement::ResolutionX
+                | crate::types::ability::TapCreaturesRequirement::AnyNumber => (
                     PayCostKind::TapCreatures {
                         mode,
                         direction: *direction,
@@ -2700,7 +2701,9 @@ fn pay_ability_cost_inner(
         // nothing. The self-to-library-position arm (shape:
         // `AbilityCost::is_self_library_position_cost`), the chosen-cards arm (shape:
         // `AbilityCost::chosen_cards_to_library_cost`, whose cards are chosen at a
-        // prompt before this payer runs) and the `SetTapState` arm are
+        // prompt before this payer runs), the chosen-permanent counter arm (shape:
+        // `AbilityCost::counters_on_chosen_permanent_cost`, prompted likewise) and
+        // the `SetTapState` arm are
         // activation-only shapes outside `supports_effect_cost_payment`.
         // A replacement on the resulting event can still require a player
         // choice, which parks the payment as `Paused` in the `PutCounter`,
@@ -2962,6 +2965,25 @@ fn pay_ability_cost_inner(
                     if !dry_run {
                         return Ok(payment_failed(
                             "cards to put into the library were not chosen",
+                        ));
+                    }
+                }
+                // CR 118.3 + CR 122.1: the payer chooses this permanent through the
+                // `PayCostKind::PutCounters` prompt, whose handler puts the counters
+                // on it and removes this leg. As with the library cost above, a dry
+                // run answers only that the shape has a payer, and a real payment
+                // that still holds the leg fails instead of being free.
+                Effect::PutCounter { .. }
+                    if cost.counters_on_chosen_permanent_cost().is_some() =>
+                {
+                    if !matches!(scope, PaymentScope::Activation { .. }) {
+                        return Ok(payment_failed(
+                            "costs that put counters on a chosen permanent are not payable at resolution",
+                        ));
+                    }
+                    if !dry_run {
+                        return Ok(payment_failed(
+                            "a permanent to put the counters on was not chosen",
                         ));
                     }
                 }
@@ -4825,7 +4847,8 @@ fn can_pay_resolution(
                 crate::types::ability::TapCreaturesRequirement::Count { count } => {
                     eligible.len() >= *count as usize
                 }
-                crate::types::ability::TapCreaturesRequirement::ResolutionX => true,
+                crate::types::ability::TapCreaturesRequirement::ResolutionX
+                | crate::types::ability::TapCreaturesRequirement::AnyNumber => true,
                 crate::types::ability::TapCreaturesRequirement::AnnouncedX => false,
                 crate::types::ability::TapCreaturesRequirement::Aggregate {
                     stat,
@@ -4971,8 +4994,8 @@ mod tests {
     use crate::game::restrictions::object_cant_tap;
     use crate::game::scenario::GameScenario;
     use crate::types::ability::{
-        BeholdCostAction, CardSelectionMode, CostObjectCount, DiscardSelfScope, Effect,
-        ManaContribution, ManaProduction, NinjutsuVariant, QuantityExpr, SacrificeCost,
+        BeholdCostAction, CardSelectionMode, ControllerRef, CostObjectCount, DiscardSelfScope,
+        Effect, ManaContribution, ManaProduction, NinjutsuVariant, QuantityExpr, SacrificeCost,
         TapCreaturesRequirement, TapCreaturesSelectionMode,
     };
     use crate::types::counter::{CounterMatch, CounterType};
@@ -6229,6 +6252,48 @@ mod tests {
             "got {outcome:?}"
         );
         assert_eq!(scenario.state.objects[&card].zone, Zone::Hand);
+        assert!(events.is_empty());
+    }
+
+    /// CR 118.3 + CR 601.2h: Hatchet Bully's "put a -1/-1 counter on a creature you
+    /// control" is offered while such a creature exists, but a real payment that
+    /// reaches the payer without the player's choice fails and puts no counter.
+    #[test]
+    fn unprompted_chosen_permanent_counter_payment_fails_instead_of_being_free() {
+        let cost = AbilityCost::EffectCost {
+            effect: Box::new(Effect::PutCounter {
+                counter_type: CounterType::Minus1Minus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TypedFilter::creature()
+                    .controller(ControllerRef::You)
+                    .into(),
+            }),
+        };
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Hatchet Bully", 3, 3).id();
+        assert!(can_pay_activation(&scenario.state, source, &cost));
+        assert!(!supported_at_resolution(&cost));
+
+        let mut events = Vec::new();
+        let outcome = pay_ability_cost_for_activation(
+            &mut scenario.state,
+            P0,
+            source,
+            &cost,
+            None,
+            &mut None,
+            &mut events,
+        );
+        assert!(
+            matches!(
+                &outcome,
+                Err(EngineError::ActionNotAllowed(reason)) if reason.contains("not chosen")
+            ),
+            "got {outcome:?}"
+        );
+        assert!(scenario.state.objects[&source]
+            .counters(Reader::Outside)
+            .is_empty());
         assert!(events.is_empty());
     }
 
