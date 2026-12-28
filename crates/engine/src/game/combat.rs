@@ -29040,7 +29040,9 @@ mod tests {
     }
 
     /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to. A
-    /// requirement naming only a player who has left the game required nothing.
+    /// requirement naming only a player who has left the game required nothing (Alluring
+    /// Siren, "Target creature an opponent controls attacks you this turn if able.", whose
+    /// controller then left).
     #[test]
     fn required_attackers_ignore_missing_defenders() {
         let mut state = setup_multiplayer_combat(4);
