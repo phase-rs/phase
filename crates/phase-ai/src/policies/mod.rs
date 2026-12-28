@@ -91,3 +91,4 @@ pub use registry::{
     DecisionKind, PolicyId, PolicyReason, PolicyRegistry, PolicyVerdict, TacticalPolicy,
 };
 pub(crate) use self_cost_value::payment_surplus_seeds;
+pub(crate) use x_value::{x_payment, XPayment};

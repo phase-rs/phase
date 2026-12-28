@@ -8,7 +8,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    AlternativeCastKeyword, CastPaymentMode, StackEntryKind, WaitingFor,
+    AlternativeCastKeyword, CastPaymentMode, GameState, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard};
@@ -41,6 +41,7 @@ rows! {
     x1_control_ballista: BALLISTA, &[F;4], 2, Some(2);
     x1_control_primo: "Primo, the Unbounded", &[F,F,F,F,I], 2, Some(4);
     x1_endless: "Endless One", &[F;3], 3, Some(3);
+    x1_endless_above_beam: "Endless One", &[F;6], 6, Some(6);
     x2_goldvein: "Goldvein Hydra", &[F;4], 3, None;
     x2_hooded: "Hooded Hydra", &[F;5], 3, None;
     x2_genesis: "Genesis Hydra", &[F;5], 3, None;
@@ -69,7 +70,31 @@ fn x3_fire_covenant_keeps_softmax_draws() {
     assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
         player: P0, pending_cast, max: 5, ..
     } if pending_cast.object_id == id && !pending_cast.cost.has_x()));
+    assert_softmax_draws(state);
+}
 
+#[test]
+fn x3_bond_of_agony_keeps_softmax_draws() {
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, &db);
+    }
+    let id = scenario.add_real_card(P0, "Bond of Agony", Zone::Hand, &db);
+    let mut runner = scenario.build();
+    let cast = candidate_actions(runner.state()).into_iter()
+        .find(|c| matches!(c.action, GameAction::CastSpell { object_id, payment_mode: CastPaymentMode::Auto, .. } if object_id == id))
+        .expect("issued Bond of Agony cast");
+    runner.act(cast.action).unwrap();
+    let state = runner.state();
+    assert!(matches!(&state.waiting_for, WaitingFor::ChooseXValue {
+        player: P0, pending_cast, max: 4, ..
+    } if pending_cast.object_id == id && pending_cast.cost.has_x()));
+    assert_softmax_draws(state);
+}
+
+fn assert_softmax_draws(state: &GameState) {
     let config =
         create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
     let mut scores = score_candidates(state, P0, &config);
@@ -173,9 +198,13 @@ fn run(name: &str, card: &str, lands: &[&str], max: u32, expected_counters: Opti
                 .1
         };
         let x_max = GameAction::ChooseX { value: max };
-        let zero = GameAction::ChooseX { value: 0 };
+        // Above the beam width, zero can fall outside the scored candidates.
+        let above_beam = name == "x1_endless_above_beam";
+        let comparison = GameAction::ChooseX {
+            value: if above_beam { max - 1 } else { 0 },
+        };
         let answers = candidate_actions(decision);
-        for action in [&zero, &x_max] {
+        for action in [&x_max, &comparison] {
             assert!(answers.iter().any(|c| &c.action == action));
             assert!(score(action).is_finite());
         }
@@ -206,6 +235,9 @@ fn run(name: &str, card: &str, lands: &[&str], max: u32, expected_counters: Opti
             let choice =
                 choose_action(decision, P0, &config, &mut SmallRng::seed_from_u64(seed)).unwrap();
             assert!(matches!(choice, GameAction::ChooseX { .. }));
+            if above_beam {
+                assert_eq!(choice, x_max, "reverse={reverse} seed={seed} {scores:?}");
+            }
             let mut trial = GameRunner::from_state(decision.clone());
             trial.act(choice.clone()).unwrap();
             assert!(matches!(
@@ -219,7 +251,7 @@ fn run(name: &str, card: &str, lands: &[&str], max: u32, expected_counters: Opti
                 inferior.get_or_insert(seed);
             }
         }
-        if score(&x_max) <= score(&zero) || inferior.is_some() {
+        if score(&x_max) <= score(&comparison) || inferior.is_some() {
             failures.push((reverse, inferior, scores));
         }
         if let Some(n) = expected_counters {
@@ -248,7 +280,7 @@ fn check_resolution(r: &mut GameRunner, id: ObjectId, n: u32) {
     );
     let obj = &state.objects[&id];
     assert_eq!(obj.zone, Zone::Battlefield);
-    // CR 107.3m + CR 613.4c: Entry counters use the spell's X and combine with live boosts.
+    // CR 107.3m: the entry counters use the X announced for the spell.
     let counters = obj.counters(Reader::Outside);
     assert_eq!(counters.get(&CounterType::Plus1Plus1), Some(&n));
 }

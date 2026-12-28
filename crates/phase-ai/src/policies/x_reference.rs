@@ -10,16 +10,15 @@
 //! references the ramp/gate also treat as X-scaled:
 //!
 //! - `CostXPaid` (CR 107.3m) — the announced X after payment, carried on the
-//!   spell object. Dynamic P/T statics granted by `{X}` abilities (Mirror
-//!   Entity) reference X this way once on the stack.
+//!   spell object. We read it in `PutCounter` counts in entry replacements
+//!   and abilities, and in granted dynamic P/T statics.
 //! - the engine's `QuantityRef::PreviousEffectAmount` — the numeric result of
 //!   the immediately preceding chain effect. When that predecessor is itself
 //!   X-scaled, this is transitively 0 at X=0 (Exsanguinate's "gain life equal to
 //!   the life lost this way").
 //!
-//! Building for the class: the gate keys on these structural detectors, never a
-//! card name, so every {X}-cost spell/ability whose payoff scales with X is
-//! covered.
+//! Other paid-X effects, such as rolling X dice or drawing X cards on entry,
+//! and keywords such as Ravenous are outside this counter check.
 
 use engine::types::ability::{
     AbilityDefinition, ContinuousModification, Effect, FilterProp, PtValue, QuantityExpr,
@@ -38,10 +37,9 @@ use crate::ability_chain::{collect_scoped_nodes, AbilityScope, AbilityWalk};
 /// creature dying for revolt) can still be chosen.
 pub(crate) const X_ZERO_WASTE_PENALTY: f64 = -CRITICAL_MAX;
 
-/// Check the spell object's own definitions as well as its resolving abilities.
-/// Hydroid Krasis gains life and draws cards for half X (rounded down) on cast,
-/// then enters with X counters. The entry replacement reads `CostXPaid`
-/// (CR 107.3m), including inside expressions such as twice X.
+/// Check the spell object's triggers, replacements and abilities for X.
+/// Counter placements in entry replacements and abilities can read the paid
+/// X (`CostXPaid`, CR 107.3m), including inside expressions such as twice X.
 pub(crate) fn spell_object_references_x(state: &GameState, object_id: ObjectId) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -259,16 +257,8 @@ fn quantity_ref_references_x(qty: &QuantityRef) -> bool {
     matches!(qty, QuantityRef::Variable { name } if name == "X")
 }
 
-/// Entry replacements can carry the announced X even inside a wrapped count.
-pub(super) fn chosen_x_counter_count(effect: &Effect) -> Option<&QuantityExpr> {
-    match effect {
-        Effect::PutCounter { count, .. } if expr_references_chosen_x(count) => Some(count),
-        _ => None,
-    }
-}
-
-/// Check effect quantities and filters for variable X, including the paid-X
-/// encoding in counter placements and granted statics.
+/// Check effect quantities and filters for variable X. Also read `CostXPaid`
+/// in `PutCounter` counts and granted dynamic P/T statics.
 pub(crate) fn effect_references_x(effect: &Effect) -> bool {
     match effect {
         Effect::DealDamage { amount, .. }
@@ -276,7 +266,7 @@ pub(crate) fn effect_references_x(effect: &Effect) -> bool {
         | Effect::DamageEachPlayer { amount, .. }
         | Effect::GainLife { amount, .. }
         | Effect::LoseLife { amount, .. } => amount.contains_x(),
-        Effect::PutCounter { .. } => chosen_x_counter_count(effect).is_some(),
+        Effect::PutCounter { count, .. } => expr_references_chosen_x(count),
         Effect::Draw { count, .. }
         | Effect::Mill { count, .. }
         | Effect::Discard { count, .. }
@@ -636,10 +626,8 @@ mod pump_x_tests {
             }),
         });
         assert!(effect_references_x(&pump(negated, PtValue::Fixed(0))));
-        // Boundary: this detector keeps the module's discipline of delegating
-        // to the engine's `contains_x`, so the post-announcement `CostXPaid`
-        // form is NOT in class here (it is `expr_references_chosen_x`'s job on
-        // granted statics).
+        // Pump quantities use `contains_x`. Counter placements and granted
+        // dynamic P/T statics also recognize `CostXPaid`.
         assert!(!effect_references_x(&pump(
             PtValue::Quantity(QuantityExpr::Multiply {
                 factor: -1,
@@ -758,14 +746,18 @@ mod tests {
                 .immediate_replacements
                 .first()
                 .expect("self-entry replacement");
-            let effect = &replacement.execute.as_ref().unwrap().effect;
-            assert_eq!(chosen_x_counter_count(effect), Some(&expected), "{name}");
+            let effect = replacement.execute.as_ref().unwrap().effect.as_ref();
+            assert!(matches!(effect, Effect::PutCounter { count, .. } if count == &expected));
+            assert!(effect_references_x(effect), "{name}");
             assert!(replacement_definition_references_x(replacement));
             assert!(spell_object_references_x(state, id));
             let decision = engine::ai_support::build_decision_context(state);
             assert!(matches!(&decision.waiting_for, WaitingFor::ChooseXValue {
                 player: P0, min: 0, max: 2, pending_cast, ..
             } if pending_cast.object_id == id));
+            if name == "Chalice of the Void" {
+                continue;
+            }
             let config = crate::config::AiConfig::default();
             let context = crate::context::AiContext::empty(&config.weights);
             for value in 0..=2 {

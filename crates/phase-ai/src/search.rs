@@ -57,7 +57,7 @@ use crate::policies::effect_classify::{
 use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
-use crate::policies::{PolicyId, PolicyRegistry, PolicyVerdict};
+use crate::policies::{x_payment, PolicyId, PolicyRegistry, PolicyVerdict, XPayment};
 use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
@@ -875,7 +875,7 @@ fn mana_x_preference(waiting: &WaitingFor) -> impl Fn(&GameAction) -> bool + Cop
     // For activations the engine has already extracted the mana leg into
     // pending_cast.cost. The remaining activation cost may contain a different kind of X.
     let mana_x = matches!(waiting, WaitingFor::ChooseXValue { pending_cast, .. }
-        if pending_cast.cost.has_x());
+        if pending_cast.cost.has_x() && x_payment(pending_cast) == XPayment::Mana);
     move |action| mana_x && matches!(action, GameAction::ChooseX { .. })
 }
 
