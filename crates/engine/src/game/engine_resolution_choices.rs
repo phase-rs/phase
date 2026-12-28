@@ -10412,7 +10412,7 @@ pub(super) fn handle_resolution_choice(
                                     staged_event_start,
                                     collector,
                                     ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                                    triggers::DelayedDepartureHandoff::PinnedOnly,
+                                    triggers::DelayedDepartureHandoff::AllButEntries,
                                 );
                                 logical_zone_change_group = group;
                                 true
@@ -10706,7 +10706,7 @@ pub(super) fn handle_resolution_choice(
                             logical_group_event_start,
                             EntryOccurrenceCollector::Owner,
                             ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                            triggers::DelayedDepartureHandoff::PinnedOnly,
+                            triggers::DelayedDepartureHandoff::AllButEntries,
                         );
                     }
                     if let Some((occurrence_id, result_id)) = pending_return_result_producer {
@@ -11228,7 +11228,7 @@ pub(super) fn handle_resolution_choice(
                         logical_group_event_start,
                         EntryOccurrenceCollector::Owner,
                         ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
-                        triggers::DelayedDepartureHandoff::PinnedOnly,
+                        triggers::DelayedDepartureHandoff::AllButEntries,
                     );
                     let events_after_move = events.len();
                     // CR 614.12a: this `EffectZoneChoice` was the interactive payment of an
