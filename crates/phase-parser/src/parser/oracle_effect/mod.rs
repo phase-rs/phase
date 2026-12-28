@@ -8094,19 +8094,16 @@ pub(super) fn player_held_static_grant(
     }
 }
 
-/// CR 508.1c + CR 611.2a + CR 611.2c: Teyo, Geometric Tactician's [−2]: "Until
-/// your next turn, each player may attack only the nearest opponent in the last
-/// chosen direction and planeswalkers controlled by that opponent." A
-/// duration-bound directional attack restriction — grant the same
-/// `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier print,
-/// but only until the controller's next turn (CR 611.2a: a continuous effect
-/// from a resolving ability lasts as long as stated by that ability, here the
-/// specified "until your next turn" duration — NOT a cleanup-step "until end of
-/// turn" effect, so CR 514.2 does not govern its expiry; CR 611.2c fixes the
-/// affected object set at the time the effect begins). The prefix strip
-/// discriminates the temporary grant from a printed static; the shared static
-/// authority (`parse_static_line`) does the actual line recognition so both
-/// wordings ("the chosen" / "the last chosen") flow through one parser.
+/// CR 508.1c + CR 611.2a + CR 611.2c + CR 113.7a: Teyo, Geometric Tactician's
+/// [−2]: "Until your next turn, each player may attack only the nearest opponent
+/// in the last chosen direction and planeswalkers controlled by that opponent."
+/// The `StaticMode::AttackOnlyNeighbor` static that Pramikon/Mystic Barrier
+/// print, held by the controller until their next turn. It changes the rules of
+/// combat, not any object's characteristics, so CR 611.2c fixes no object set
+/// and it outlives its source. The prefix strip discriminates the temporary
+/// grant from a printed static; the shared static authority (`parse_static_line`)
+/// does the line recognition, so both wordings ("the chosen" / "the last
+/// chosen") flow through one parser.
 fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEffectClause> {
     let (_, rest_orig) = nom_on_lower(tp.original, tp.lower, |input| {
         value((), tag::<_, _, OracleError<'_>>("until your next turn, ")).parse(input)
@@ -8117,35 +8114,12 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
         return None;
     }
 
-    let duration = Duration::UntilNextTurnOf {
-        player: PlayerScope::Controller,
-    };
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::GenericEffect {
-            static_abilities: vec![StaticDefinition::continuous()
-                .affected(TargetFilter::SelfRef)
-                .modifications(vec![ContinuousModification::GrantStaticAbility {
-                    definition: Box::new(static_def.resolution_installed()),
-                }])],
-            duration: Some(duration.clone()),
-            target: Some(TargetFilter::SelfRef),
-            end_cost: None,
-        },
-        distribute: None,
-        multi_target: None,
-        duration: Some(duration),
-        sub_ability: None,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    Some(player_held_static_grant(
+        static_def,
+        Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }),
+    ))
 }
 
 /// CR 611.2a + CR 611.2c + CR 701.26a + CR 508.1f: "Until your next turn, those
@@ -8154,10 +8128,9 @@ fn try_parse_temporary_attack_only_neighbor(tp: TextPair<'_>) -> Option<ParsedEf
 /// "can't become tapped" continuous effect over the parent ability's chosen
 /// objects (the goaded creatures — `ParentTarget`), lifted only by attacker
 /// declaration (CR 508.1f: tapping a creature as it's declared an attacker isn't
-/// a cost). Modeled exactly like `try_parse_temporary_attack_only_neighbor` (a
-/// `GenericEffect` that grants a `StaticMode` static until the controller's next
-/// turn), except the subject is `ParentTarget` (the inherited goad targets) and
-/// the granted static is `StaticMode::CantTap`.
+/// a cost). Modeled as a `GenericEffect` that grants the `StaticMode::CantTap`
+/// static to `ParentTarget` (the inherited goad targets) until the controller's
+/// next turn.
 ///
 /// The subject phrase and the declared-as-attackers exemption are hand-rolled
 /// here rather than delegated to `parse_static_line`: "those creatures" →

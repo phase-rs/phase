@@ -82729,10 +82729,10 @@ fn ents_fury_power_gate_binds_to_the_gated_target() {
     );
 }
 
-/// CR 508.1c + CR 611.2c: Teyo, Geometric Tactician's [−2] must lower to a
-/// duration-bound grant of the `AttackOnlyNeighbor` static onto the source,
-/// ending at the controller's next turn. Reverting the temporary-grant arm
-/// leaves this as `Effect::Unimplemented`, failing the `GenericEffect` match.
+/// CR 508.1c + CR 611.2a: Teyo, Geometric Tactician's [−2] must lower to a
+/// duration-bound grant of the `AttackOnlyNeighbor` static, ending at the
+/// controller's next turn. Reverting the temporary-grant arm leaves this as
+/// `Effect::Unimplemented`, failing the `GenericEffect` match.
 #[test]
 fn teyo_minus_two_grants_temporary_attack_only_neighbor() {
     let effect = parse_effect(
@@ -124205,7 +124205,7 @@ fn teyo_grant_has_resolution_origin() {
     assert_eq!(grants.len(), 1);
     for (target, definition) in grants {
         assert!(matches!(definition.mode, StaticMode::AttackOnlyNeighbor));
-        assert_eq!(*target, Some(TargetFilter::SelfRef));
+        assert_eq!(*target, None);
         assert_eq!(definition.origin, DefinitionOrigin::Resolution);
     }
 }

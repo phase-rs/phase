@@ -5895,7 +5895,7 @@ impl GameObject {
 
     /// CR 607.2d + CR 508.1c: Look up the persisted chosen seat direction
     /// (left/right) for a directional attack-restriction source (Pramikon,
-    /// Sky Rampart; Mystic Barrier; Teyo, Geometric Tactician). Returns `None`
+    /// Sky Rampart; Mystic Barrier; a Teyo grant from an old save). Returns `None`
     /// until a direction has been chosen, in which case the restriction is
     /// inert. Read by the CR 508.1c attacker-declaration gate in `combat.rs`.
     pub fn chosen_direction(&self) -> Option<SeatDirection> {
