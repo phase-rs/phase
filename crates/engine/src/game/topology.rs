@@ -559,6 +559,17 @@ pub(crate) fn normalize_shared_turn_recipient(state: &GameState, player: PlayerI
         .unwrap_or(player)
 }
 
+/// CR 102.1 + CR 805.4: whether the turn `turn_player` takes is also `player`'s
+/// turn. A shared team turn is every member's, except on a two-Horde side, whose
+/// commanders alternate turns.
+pub(crate) fn is_turn_of(state: &GameState, turn_player: PlayerId, player: PlayerId) -> bool {
+    if two_horde_seats(state).is_some_and(|hordes| hordes.contains(&turn_player)) {
+        return player == turn_player;
+    }
+    normalize_shared_turn_recipient(state, player)
+        == normalize_shared_turn_recipient(state, turn_player)
+}
+
 /// The Horde side's active commander for turn/priority purposes in a two-Horde
 /// (LOTR "Two Towers") game: the current `active_player` when it is a Horde seat
 /// still in the game, otherwise the commander scheduled to drive the next
