@@ -1,5 +1,5 @@
 //! Heart-Shaped Herb — the activated ability's trailing "and you become the
-//! monarch" conjunct (CR 725.1) must actually grant the monarch at runtime.
+//! monarch" conjunct (CR 726.1) must actually grant the monarch at runtime.
 //!
 //! Oracle (verbatim, data/mtgjson/AtomicCards.json):
 //!   If a source an opponent controls would deal damage to you, prevent 1 of
@@ -85,7 +85,7 @@ fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
-/// CR 725.1 + CR 109.5: accepting the optional sacrifice must make the player
+/// CR 726.1 + CR 109.5: accepting the optional sacrifice must make the player
 /// who ACTIVATED the ability the monarch.
 ///
 /// Revert-failing assertion: `state().monarch == Some(P0)`. With the splitter
@@ -97,7 +97,7 @@ fn accepting_the_sacrifice_makes_the_activating_player_the_monarch() {
     assert_eq!(
         runner.state().monarch,
         None,
-        "precondition: no monarch before activation (CR 725.1)"
+        "precondition: no monarch before activation (CR 726.1)"
     );
 
     let outcome = runner
@@ -110,7 +110,7 @@ fn accepting_the_sacrifice_makes_the_activating_player_the_monarch() {
     assert_eq!(
         outcome.state().monarch,
         Some(P0),
-        "CR 725.1: the activating player must become the monarch"
+        "CR 726.1: the activating player must become the monarch"
     );
 
     // Paired positive reach-guards — prove the chain was actually REACHED and

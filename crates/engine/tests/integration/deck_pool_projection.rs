@@ -384,7 +384,7 @@ fn keeps_pool_of(state: &GameState, viewer: PlayerId, owner: PlayerId) -> bool {
 /// The one arm a `can_view_private_for_player` gate would add over owner-equality: the
 /// prompt's pool following `turn_control::authorized_submitter_for_player` to whoever
 /// controls the sideboarding seat's turn, which is the only way another seat's registered
-/// 75 reaches a viewer's wire. CR 723.5b bars a controlling player from making choices the
+/// 75 reaches a viewer's wire. CR 724.5b bars a controlling player from making choices the
 /// tournament rules call for, and sideboarding between games is one, so the pool stops at
 /// its owner and the controller never receives it.
 #[test]

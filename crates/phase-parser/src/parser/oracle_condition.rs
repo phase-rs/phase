@@ -145,14 +145,10 @@ fn parse_restriction_only_condition(text: &str) -> Option<ParsedCondition> {
         return Some(condition);
     }
 
-    // JUSTIFICATION 2 — the shared grammar cannot round-trip the referent.
-    //
-    // `ParsedCondition` models source predicates as FIXED leaves (`SourceIsColor`,
-    // `SourceLacksKeyword`, `SourceUntappedAttachedTo`). `parse_inner_condition` models
-    // the same predicates as the filter-carrying `StaticCondition::SourceMatchesFilter`
-    // (or, for the attached subject, as a recipient-relative condition).
-    // The shared restriction conversion admits the suspended-card filter. These
-    // other readings retain their specialized grammar and subject binding.
+    // PHRASING GAP, left for its own change: source predicates the shared grammar does not read.
+    // "~ is blue" and "~ doesn't have defender" (Surge Engine) and "enchanted land is
+    // untapped" (Earthlore) come back NoMatch and keep their fixed leaves. One it reads
+    // as StaticCondition::SourceMatchesFilter converts and never gets here.
     //   positive: "~ is blue" -> SourceIsColor { Blue }
     //   hostile:  "~ is quixotic" -> None (unknown predicate stays unsupported)
     if let Some(condition) = parse_source_condition(text) {
@@ -167,7 +163,7 @@ fn parse_restriction_only_condition(text: &str) -> Option<ParsedCondition> {
     // `QuantityComparison` conversion. Their parsers are deleted, not moved.
     //
     // Two residuals remain below, and NEITHER is a phrasing gap. Both are JUSTIFICATION 2
-    // (no shared vocabulary) — the same class as `parse_source_condition` above:
+    // (no shared vocabulary):
     //
     //  1. `BeenAttackedThisStep` — `StaticCondition` has no per-STEP attack history at
     //     all. Its whole vocabulary is per-TURN. There is nothing to spell.
@@ -297,7 +293,10 @@ fn static_condition_to_restriction_condition(
             Some(ParsedCondition::ControlsCommander { ownership })
         }
         // Source zone/state leaves with an exact restriction evaluator.
-        StaticCondition::SourceMatchesFilter { filter } if filter == TargetFilter::suspended_card(None) => {
+        // CR 602.5: a test of the source itself ("this permanent is a creature", "this
+        // creature isn't a Spirit", "this card is suspended"). The evaluator asks the
+        // whole filter of the live source, so every filter converts.
+        StaticCondition::SourceMatchesFilter { filter } => {
             Some(ParsedCondition::SourceMatchesFilter { filter })
         }
         StaticCondition::SourceInZone { zone } => Some(ParsedCondition::SourceInZone { zone }),
@@ -310,7 +309,7 @@ fn static_condition_to_restriction_condition(
         }),
         // Player-state leaves with an exact restriction evaluator.
         StaticCondition::HasCityBlessing => Some(ParsedCondition::HasCityBlessing),
-        // CR 725.1 + CR 109.5: "if you're the monarch" reads the activating
+        // CR 726.1 + CR 109.5: "if you're the monarch" reads the activating
         // player's designation. Crown of Gondor's equip discount uses this
         // condition in an activation instruction (CR 602.1b) applied during
         // total cost determination (CR 602.2b + CR 601.2f). Only the
@@ -408,9 +407,6 @@ fn static_condition_to_restriction_condition(
         // the shared grammar understands, but `ParsedCondition` has no variant that
         // means the same thing, and approximating it would change what the card does.
         //
-        // The source-filter conversion above admits the suspended-card predicate.
-        // Other filters and subjects still need an exact restriction interpretation.
-        //
         // Closing any of these gaps means aligning the two vocabularies (a separate
         // migration), NOT adding a fallback here.
         StaticCondition::DevotionGE { .. }
@@ -450,13 +446,10 @@ fn static_condition_to_restriction_condition(
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
         | StaticCondition::SourceIsSolved
-        | StaticCondition::SourceMatchesFilter { .. }
         // CR 401.1 (#5692): "as long as the top card of your library is a <filter>"
-        // (Vampire Nocturnus, Conspicuous Snoop). Another filter-carrying condition with
-        // no `ParsedCondition` counterpart — same vocabulary asymmetry as
-        // `SourceMatchesFilter`, and it lands in the same follow-up. Rejected rather than
-        // approximated; a cast/activation gate that silently ignored the filter would be
-        // a permissive lie.
+        // (Vampire Nocturnus, Conspicuous Snoop). A filter-carrying condition with no
+        // ParsedCondition counterpart: rejected rather than approximated; a
+        // cast/activation gate that silently ignored the filter would be a permissive lie.
         | StaticCondition::TopOfLibraryMatches { .. }
         | StaticCondition::SourceIsPaired
         | StaticCondition::AdditionalCostPaid
@@ -545,10 +538,9 @@ fn counters_threshold_to_parsed_condition(
 /// The combat/counter/entered-this-turn predicates this function used to own
 /// ("~ is attacking", "~ is blocked", "there are N counters on ~", "~ entered this turn",
 /// "this card is suspended") are now parsed by `parse_inner_condition` and converted
-/// exactly, so they are gone from here. What remains are the leaves the conversion has
-/// nowhere to land: `parse_inner_condition` reads "~ is blue" / "~ doesn't have defender"
-/// as `StaticCondition::SourceMatchesFilter { filter }`, and the restriction conversion admits
-/// only the suspended-card shape from that general filter family.
+/// exactly, so they are gone from here. What remains are phrases the shared grammar does
+/// not read ("~ is blue", "~ doesn't have defender"). One it reads as SourceMatchesFilter
+/// converts and never gets here.
 fn parse_source_condition(text: &str) -> Option<ParsedCondition> {
     // Subjects: "~"/"this <noun>" (self-reference), "enchanted <noun>" (Aura-attached),
     // "from your <zone>" (zone predicate).
@@ -1148,12 +1140,13 @@ mod tests {
     /// `Unsupported` — and `parse_restriction_condition` must return `None` rather than
     /// let the restriction-only grammar produce a weaker reading of the same words.
     ///
-    /// "~ is a creature" is the witness: the shared grammar reads it as the
-    /// filter-carrying `SourceMatchesFilter`; restriction lowering admits only the
-    /// suspended-card filter from that family.
+    /// "~ is tapped" is the witness: the shared grammar reads it as `SourceIsTapped`, which
+    /// the conversion refuses. No printed limit has this shape. Krovikan Plague's
+    /// "enchanted creature is untapped" is refused by the same arm, but there the grammar
+    /// takes the Aura for the subject, so it is no witness.
     ///
     /// Fail-on-revert: routing `Unsupported` back into `parse_restriction_only_condition`
-    /// makes this `Some(..)` again.
+    /// makes the longer phrase `Some(..)` again: that grammar reads only its zone.
     #[test]
     fn recognized_but_nonrepresentable_condition_fails_the_parse() {
         // Assert WHICH `StaticCondition` is rejected by running the conversion directly.
@@ -1167,23 +1160,49 @@ mod tests {
                 .1
         }
 
-        // "~ is a creature" is read by the shared grammar as the filter-carrying
-        // SourceMatchesFilter outside the suspended-card restriction grammar.
-        let creature = shared_static("~ is a creature");
-        assert!(matches!(
-            creature,
-            StaticCondition::SourceMatchesFilter { .. }
-        ));
+        let tapped = shared_static("~ is tapped");
+        assert_eq!(tapped, StaticCondition::SourceIsTapped);
         assert_eq!(
-            static_condition_to_restriction_condition(creature),
+            static_condition_to_restriction_condition(tapped),
             None,
-            "a filter-carrying source predicate has no exact restriction representation"
+            "the conversion refuses a tapped source"
         );
-        assert!(matches!(
-            parse_shared_restriction_condition("~ is a creature"),
-            SharedRestrictionParse::Unsupported
-        ));
-        assert_eq!(parse_restriction_condition("~ is a creature"), None);
+
+        let tapped_in_graveyard = "~ is tapped and ~ is in your graveyard";
+        assert_eq!(
+            parse_restriction_only_condition(tapped_in_graveyard),
+            Some(ParsedCondition::SourceInZone {
+                zone: Zone::Graveyard
+            }),
+            "the weaker reading the refusal must not fall back to"
+        );
+        for text in ["~ is tapped", tapped_in_graveyard] {
+            assert!(
+                matches!(
+                    parse_shared_restriction_condition(text),
+                    SharedRestrictionParse::Unsupported
+                ),
+                "{text:?}"
+            );
+            assert_eq!(parse_restriction_condition(text), None, "{text:?}");
+        }
+    }
+
+    /// CR 602.5: a test of the source's own type keeps its whole filter, and its negation.
+    /// Flywheel Racer and Chronatog Totem print the first phrase, Second Little Pig the
+    /// second; `~` is the ability's source.
+    #[test]
+    fn source_type_restrictions_convert_with_their_filter() {
+        let source_is = |type_filter| ParsedCondition::SourceMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+        };
+        assert_eq!(shared("~ is a creature"), source_is(TypeFilter::Creature));
+        assert_eq!(
+            shared("~ isn't a spirit"),
+            ParsedCondition::Not {
+                condition: Box::new(source_is(TypeFilter::Subtype("Spirit".to_string()))),
+            }
+        );
     }
 
     /// CR 903.3 / CR 903.3d: both commander-control phrasings now convert to the
@@ -1480,9 +1499,9 @@ mod tests {
         );
     }
 
-    /// Source predicates `ParsedCondition` models as fixed leaves. The shared grammar
-    /// reads these as `SourceMatchesFilter` outside the admitted suspended-card shape, so the
-    /// restriction-only parser remains the authority.
+    /// Source predicates `ParsedCondition` models as fixed leaves. These are phrases the
+    /// shared grammar does not read, so the restriction-only parser remains the authority.
+    /// One it reads as SourceMatchesFilter converts and never gets here.
     #[test]
     fn retained_source_predicates() {
         assert_eq!(
@@ -1863,8 +1882,9 @@ mod retained_family_gate {
     const PINNED_RETAINED_FAMILIES: [&str; 4] = [
         // (a) restriction-context referent — the in-flight spell (CR 601.3d). PERMANENT.
         "parse_spell_targets_filter",
-        // (b) The restriction filter conversion admits the suspended-card family.
-        //     Other previously supported source predicates use their fixed leaves.
+        // (c) phrasing gap: source predicates the shared grammar does not read ("~ is
+        //     blue", "~ doesn't have defender"). One it reads as SourceMatchesFilter
+        //     converts.
         "parse_source_condition",
         // (b) vocabulary gap — OWNER-relative count in a HIDDEN zone. TargetFilter has no
         //     owner axis and the ObjectCount path discriminates by CONTROLLER, so the
@@ -1876,11 +1896,11 @@ mod retained_family_gate {
         "parse_event_condition",
     ];
 
-    // P02-U3b: the (c) PHRASING-GAP class is now EMPTY. `parse_you_control_condition` and
-    // `parse_you_attacked_with` were deleted outright, and `parse_hand_condition` /
-    // `parse_event_condition` were reduced to the (b) leaves above. Every family that
-    // remains is here because the shared vocabulary genuinely cannot express it — not
-    // because the grammar merely spells it differently.
+    // P02-U3b: the (c) PHRASING-GAP class holds only `parse_source_condition`.
+    // `parse_you_control_condition` and `parse_you_attacked_with` were deleted outright,
+    // and `parse_hand_condition` / `parse_event_condition` were reduced to the (b) leaves
+    // above. Every other family that remains is here because the shared vocabulary
+    // genuinely cannot express it — not because the grammar merely spells it differently.
 
     #[test]
     fn restriction_only_fallback_dispatches_exactly_the_pinned_families() {

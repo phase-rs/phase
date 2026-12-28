@@ -21204,7 +21204,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
     .is_ok()
     {
         // CR 400.7e + CR 603.6c: the death trigger's "it" finds its own
-        // source in the destination graveyard. CR 715.3a: the permission
+        // source in the destination graveyard. CR 716.3a: the permission
         // exclusively authorizes the alternative spell face.
         if ctx.trigger_zone_change.as_pair() == Some((Zone::Battlefield, Zone::Graveyard))
             && ctx.trigger_condition_objects == TriggerConditionObjects::SourceOnly
@@ -34104,9 +34104,9 @@ fn clause_announces_player(effect: &Effect) -> bool {
 }
 
 /// CR 608.2c: Variant of `has_typed_target` that accepts compound filter
-/// shapes (`And` / `Or` wrapping a `Typed`). Effect-kind whitelist mirrors
-/// `has_typed_target` exactly — only the filter-shape recognition is
-/// widened. Used by the chain walk so a `ChangeZone` whose target is
+/// shapes (`And` / `Or` wrapping a `Typed`). Takes every effect kind
+/// `has_typed_target` takes, plus `GiveControl`, `Regenerate`, `SetLifeTotal`
+/// and `TurnFaceUp`. Used by the chain walk so a `ChangeZone` whose target is
 /// `And[Typed(Creature), ExiledBySource]` (Emperor of Bones) counts as
 /// introducing the moved card as the anaphor referent.
 ///
@@ -34127,6 +34127,9 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
         }
         | Effect::Bounce { target, .. }
         | Effect::GainControl { target, .. }
+        // CR 608.2c: in "target opponent gains control of <target>. ... it ...", "it" is the
+        // object given away.
+        | Effect::GiveControl { target, .. }
         | Effect::Attach { target, .. }
         | Effect::UnattachAll { target, .. }
         | Effect::ChangeZone { target, .. }
@@ -34299,9 +34302,9 @@ fn chain_has_prior_typed_referent(clauses: &[ClauseIr], skip_first_conditional: 
             return true;
         }
         // CR 608.2c: Chain clauses resolve in written order; an earlier typed referent is visible to a later anaphor.
-        // `has_typed_target_widened` mirrors `has_typed_target`'s effect-kind
-        // whitelist but also accepts a compound (`And` / `Or` over `Typed`)
-        // filter as a typed-referent introducer (Emperor of Bones'
+        // `has_typed_target_widened` takes every effect kind `has_typed_target`
+        // takes and a few more, and also accepts a compound (`And` / `Or` over
+        // `Typed`) filter as a typed-referent introducer (Emperor of Bones'
         // `And[Typed(Creature), ExiledBySource]`). The narrower
         // `has_typed_target` is still used at its other call sites
         // (immediate-prior-clause anaphor rewrite) because they depend on
@@ -34682,10 +34685,10 @@ fn chain_announces_battlefield_targets_beyond(clauses: &[ClauseIr], count: u32) 
 
 /// CR 115.1 + CR 608.2c: a prior `TargetOnly` naming an object controlled
 /// by an announced opponent proves the announced player for a later anaphor
-/// exactly as a player-typed `TargetOnly` does. Teferi, Temporal Pilgrim's
-/// −12 ("Target opponent chooses a permanent …") lowers the choice to a
-/// `TargetOnly` permanent carrying a `TargetOpponent` controller, so the
-/// later "they shuffle …" names that announced opponent. Restricted to
+/// exactly as a player-typed `TargetOnly` does. "Target opponent chooses a
+/// creature they control" with no chained return (Imperial Edict) lowers to a
+/// `TargetOnly` creature carrying a `TargetOpponent` controller, which
+/// announces that opponent. Restricted to
 /// `TargetOpponent`: a `TargetPlayer` controller-ref can also name an
 /// event-bound player with no announced target (Gornog's "target creature
 /// that player controls"), which must not prove. No `Not` descent (fail
@@ -38903,6 +38906,9 @@ fn lower_subject_predicate_ast_body(
                     return clause;
                 }
             }
+            if lower_targeted_player_object_choice(&mut clause, &subject, original_clause, ctx) {
+                return clause;
+            }
             inject_subject_target(&mut clause.effect, &subject, original_clause);
             // CR 608.2h + CR 608.2k: the entrant supplying characteristics
             // and the owner carrying out the instruction are separate antecedents.
@@ -40345,6 +40351,65 @@ fn distributive_target_player<'a>(
     subject::has_distributive_player_subject(text).then_some(filter)
 }
 
+/// CR 115.1 + CR 608.2d: "Target opponent chooses a permanent they control and
+/// returns it to its owner's hand." Only the player is a target. That player
+/// picks the permanent while the effect is applied, so the clause announces the
+/// player and chains a resolution-time choice by them. The following "returns
+/// it" is bound to that choice during assembly (`bind_chosen_object_return`).
+fn lower_targeted_player_object_choice(
+    clause: &mut ParsedEffectClause,
+    subject: &SubjectPhraseAst,
+    original_clause: &str,
+    ctx: &ParseContext,
+) -> bool {
+    let Effect::TargetOnly {
+        target: TargetFilter::Typed(object),
+    } = &clause.effect
+    else {
+        return false;
+    };
+    let (Some(player), Some(chain)) = (&subject.target, &ctx.effect_chain_full_lower) else {
+        return false;
+    };
+    if !matches!(
+        object.controller,
+        Some(ControllerRef::TargetOpponent | ControllerRef::TargetPlayer)
+    ) || clause.sub_ability.is_some()
+    {
+        return false;
+    }
+    let choice = original_clause.to_lowercase();
+    let choice = choice.trim_end_matches('.');
+    if nom_primitives::scan_at_word_boundaries(chain, |input| {
+        preceded(
+            tag::<_, _, OracleError<'_>>(choice),
+            tag(" and returns it to its owner's hand"),
+        )
+        .parse(input)
+    })
+    .is_none()
+    {
+        return false;
+    }
+    // The resolver binds "you" in the filter to the chooser.
+    let filter = TargetFilter::Typed(object.clone().controller(ControllerRef::You));
+    clause.sub_ability = Some(Box::new(AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::ChooseObjectsIntoTrackedSet {
+            chooser: TargetFilter::Player,
+            filter,
+            min: 1,
+            max: Some(1),
+            cardinality: None,
+            eligibility: None,
+        },
+    )));
+    clause.effect = Effect::TargetOnly {
+        target: player.clone(),
+    };
+    true
+}
+
 /// CR 109.4 + CR 115.1: map a targeted player subject to the announced-target
 /// chooser it names. Opponent-ness is read from either subject leg (the bare
 /// opponent filter "target opponent" lowers its `affected` to, or an
@@ -41006,7 +41071,16 @@ fn sync_player_into_nested_shuffle_sub(
     // preserving the zone union; the terminal shuffle selects owners through
     // its cause-filtered tracked-set scope and is never rewritten directly.
     if let Effect::ChangeZoneAll { target, .. } = &mut clause.effect {
+        // CR 608.2c: a population that already names an announced player
+        // ("each nonland permanent they control") keeps that binding.
         let controller = match subject_filter {
+            _ if matches!(
+                target_filter_controller_ref(target),
+                Some(ControllerRef::DeclaredPlayer { .. })
+            ) =>
+            {
+                None
+            }
             TargetFilter::Controller => Some(ControllerRef::You),
             TargetFilter::Player | TargetFilter::ParentTarget => Some(ControllerRef::TargetPlayer),
             TargetFilter::ScopedPlayer | TargetFilter::TriggeringPlayer => {
@@ -42597,11 +42671,11 @@ const UNREPRESENTABLE_CAST_CAP_GAP: &str = "unrepresentable_cast_cap";
 /// free cast of ANY card, so the clause is refused instead.
 const CAST_TARGET_UNTYPED_GAP: &str = "cast_target_untyped";
 
-/// CR 712.8a + CR 712.11c: The parser gap name for a "from among … exiled this
+/// CR 712.6a + CR 712.8c: The parser gap name for a "from among … exiled this
 /// way" cast clause that names a type on BOTH sides of the anchor ("cast
 /// enchantment spells from among the creature cards exiled this way"). The
-/// suffix gates the card pool, judged on the card where it is (CR 712.8a); the
-/// prefix gates the spell, judged on the face being cast (CR 712.11c). One cast
+/// suffix gates the card pool, judged on the card where it is (CR 712.6a); the
+/// prefix gates the spell, judged on the face being cast (CR 712.8c). One cast
 /// filter cannot carry the two stages, so the clause is refused rather than
 /// lowered to a single gate that judges both against each face. No printed card
 /// has this shape; the nearest printed cards each carry one side (Wand of
@@ -43209,7 +43283,7 @@ fn parse_from_among_exiled_this_way(rest: &str) -> Option<FromAmongExiledAnchor>
     // Then the post-article probe ("instant or sorcery cards"), then
     // `parse_type_phrase_folding` ("nonland cards", "creature cards").
     //
-    // CR 712.8a + CR 712.11c: when BOTH positions carry a type ("cast
+    // CR 712.6a + CR 712.8c: when BOTH positions carry a type ("cast
     // enchantment spells from among the creature cards exiled this way"), the
     // suffix gates the card pool and the prefix gates the spell face, judged at
     // different stages. A single cast filter evaluates both against each face,
@@ -44308,13 +44382,13 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // (no resolution-scoped batch window plays lands); the plural-pronoun
         // anaphors (`PluralPronoun`: `them`, `those cards`) select the driver
         // and rely on the runtime single-card gate (`single_resolution_card`) to
-        // keep a multi-card binding on the lingering grant. CR 712.12: a
+        // keep a multi-card binding on the lingering grant. CR 712.9: a
         // land//land modal card, bound anywhere but the graveyard, keeps the
         // lingering grant at runtime (`ResolutionPlayRoute::LingeringFaceElection`)
         // — that covers Hideaway exile and Djinn-class library cards, which the
         // grant delivers to exile; a spell//land MDFC takes the resolution-owned
         // face election at runtime (`ResolutionPlayRoute::ElectFace`: cast the
-        // spell face or play the land face, CR 712.11b + CR 712.12), so this
+        // spell face or play the land face, CR 712.8b + CR 712.9), so this
         // classification is unchanged for it. An explicit `duration` likewise keeps the
         // lingering grant (Rebound-style durational recasts; Nashi's and Xander's
         // Pact's "until end of turn" life-paid casts). A `constraint` on a FREE
@@ -44579,7 +44653,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
     // anywhere in `rest` (post-"cast " prefix) is structurally diagnostic of
     // the per-resolution exile-set anaphor.
     if scan_contains_phrase(rest, "from among those nonland cards") {
-        // CR 712.8a + CR 712.11c: the "nonland cards" suffix gates the card
+        // CR 712.6a + CR 712.8c: the "nonland cards" suffix gates the card
         // pool; a spell type printed before the anchor would gate the spell
         // face at a different stage. Refuse that combined shape exactly as
         // `parse_from_among_exiled_this_way` does, before lowering a grant
@@ -48548,7 +48622,11 @@ macro_rules! mass_population_filter_arms {
             | Effect::PutCounterAll { target, .. }
             | Effect::DoublePTAll { target, .. } => Some(target),
             Effect::ExploreAll { filter } => Some(filter),
-            Effect::SetTapState {
+            Effect::RemoveFromCombat {
+                target,
+                scope: EffectScope::All,
+            }
+            | Effect::SetTapState {
                 target,
                 scope: EffectScope::All,
                 ..
@@ -53094,7 +53172,7 @@ fn rewrite_choose_tracked_set_exclusion(def: &mut AbilityDefinition) {
     }
 }
 
-/// CR 608.2c + CR 608.2d + CR 714.2: Convert an `Unimplemented { name: "choose"
+/// CR 608.2c + CR 608.2d + CR 715.2: Convert an `Unimplemented { name: "choose"
 /// }` head whose "up to N" cardinality was already lifted into `multi_target`
 /// (Day of the Doctor IV: "Choose up to three Doctors") into a first-class
 /// `Effect::ChooseObjectsIntoTrackedSet`.
@@ -55719,6 +55797,20 @@ struct SearchDeliveryEvidence {
     actor: SearchActorCarry,
     /// The put's parsed entry counters; empty for the search and the shuffle.
     entry_counters: Vec<(CounterType, QuantityExpr)>,
+}
+
+// CR 608.2c: "that token" must come from the instruction just before the copy.
+fn copy_producer<'a>(clauses: &[&'a ClauseIr]) -> Option<&'a Effect> {
+    let [copy, producer, ..] = clauses else {
+        return None;
+    };
+    (matches!(copy.parsed.effect, Effect::CopySpell { .. })
+        && copy.disposition.is_plain_emit()
+        && is_plain_effect_clause(copy)
+        && producer.boundary == Some(ClauseBoundary::Then)
+        && producer.disposition.is_plain_emit()
+        && is_plain_effect_clause(producer))
+    .then_some(&producer.parsed.effect)
 }
 
 fn is_plain_effect_clause(clause: &ClauseIr) -> bool {
@@ -63516,11 +63608,12 @@ fn parse_effect_chain_ir_body(
             let mut followup_continuation = effective_prev_effect
                 .as_ref()
                 .and_then(|eff| {
-                    sequence::parse_followup_continuation_ast_with_search_destination(
+                    sequence::parse_followup_continuation_ast_with_provenance(
                         normalized_text,
                         eff,
                         ctx,
                         effective_prev_is_search_destination_exile,
+                        copy_producer(&non_absorbed),
                     )
                     .or_else(|| {
                         let previous = *non_absorbed.first()?;
@@ -63746,7 +63839,10 @@ fn parse_effect_chain_ir_body(
                     non_absorbed
                         .iter()
                         .any(|c| sequence::effect_wraps_copy_spell(&effective_effect_of(c)))
-                        .then_some(ContinuationAst::CopyMayRetarget { all_copies })
+                        .then_some(ContinuationAst::CopyRetarget {
+                            permission: CopyRetargetPermission::MayChooseNewTargets,
+                            all_copies,
+                        })
                 })
                 .or_else(|| {
                     // CR 116.2c + CR 608.2c: "You may pay {W} to end this effect"
@@ -73804,6 +73900,40 @@ mod search_closing_shuffle_tests {
             .position(|clause| matches!(clause.parsed.effect, Effect::Shuffle { .. }))
             .unwrap_or_else(|| panic!("Synthesis Pod has a standalone shuffle clause: {pod:?}"));
         assert_eq!(search_closed_by_shuffle(&pod, shuffle), None);
+    }
+
+    /// CR 608.2c: after "target opponent gains control of <target>", a later "it" names the
+    /// object given away (Jon Irenicus, Shattered One). Giving away the source itself (Humble
+    /// Defector) chooses no object.
+    #[test]
+    fn a_target_given_away_is_the_chain_referent() {
+        let source = chain_clauses("Target opponent gains control of ~.");
+        assert!(
+            matches!(
+                source.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{source:?}"
+        );
+        assert!(!chain_has_prior_typed_referent(&source, false));
+
+        let chosen = chain_clauses(
+            "Target opponent gains control of up to one target creature you control.",
+        );
+        assert!(
+            matches!(
+                chosen.last().map(|clause| &clause.parsed.effect),
+                Some(Effect::GiveControl {
+                    target: TargetFilter::Typed(_),
+                    ..
+                })
+            ),
+            "{chosen:?}"
+        );
+        assert!(chain_has_prior_typed_referent(&chosen, false));
     }
 
     /// CR 400.7j + CR 608.2c: only a single-card battlefield put from among a

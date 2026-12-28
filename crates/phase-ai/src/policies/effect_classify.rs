@@ -88,7 +88,7 @@ fn counter_sign_polarity(counter_type: &CounterType) -> EffectPolarity {
         // Resource and clock counters carry no intrinsic polarity for the
         // bearer: CR 122.1e loyalty is a planeswalker's own currency;
         // CR 122.1g defense is a battle's, and a battle is attacked by its
-        // protector's opponents; CR 714.3 lore advances a Saga toward both its
+        // protector's opponents; CR 715.3 lore advances a Saga toward both its
         // payoff chapters and its sacrifice; CR 702.62a/CR 702.63a time counts
         // down to a free cast (suspend) or a sacrifice (vanishing);
         // CR 702.32a fade and CR 702.24a age each bring the sacrifice or the
@@ -420,7 +420,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::SearchLibrary { .. }
         | Effect::Surveil { .. }
         | Effect::Connive { .. }
-        // CR 725.1 + CR 725.2: the monarch draws an extra card each turn, so
+        // CR 726.1 + CR 726.2: the monarch draws an extra card each turn, so
         // crowning YOURSELF is beneficial. Crowning someone else ("target
         // opponent becomes the monarch") hands that advantage away and is NOT,
         // so every other subject scope falls through to the `Contextual`
@@ -650,7 +650,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::RemoveFromCombat { .. }
         | Effect::BecomeBlocked { .. }
         | Effect::ReselectAttackTarget { .. }
-        // CR 725.1: crowning a player OTHER than yourself ("target opponent
+        // CR 726.1: crowning a player OTHER than yourself ("target opponent
         // becomes the monarch"). Whether handing out the designation helps you
         // is card-specific — Jared Carthalion wants an opponent crowned so it
         // can take it back — so it is Contextual, never the `Beneficial` arm
