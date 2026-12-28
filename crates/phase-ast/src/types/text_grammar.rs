@@ -507,6 +507,12 @@ fn takes_es_plural(word: &str) -> bool {
 
 // --- from parser/oracle_nom/target.rs ---
 
+/// Parse the dash between a keyword's count and its cost ("Awaken 3—{5}{W}"),
+/// typed as an em dash or in ASCII, with any spaces around it.
+pub fn parse_dash_separator(input: &str) -> OracleResult<'_, ()> {
+    value((), (space0, alt((tag("—"), tag("--"), tag("-"))), space0)).parse(input)
+}
+
 /// Parse a "non" prefix: "non" or "non-" followed by implicit word boundary.
 pub fn parse_non_prefix(input: &str) -> OracleResult<'_, &str> {
     alt((tag("non-"), tag("non"))).parse(input)
