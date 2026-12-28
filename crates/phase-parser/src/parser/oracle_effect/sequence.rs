@@ -5130,12 +5130,18 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // the previous pump clause and must NOT split (Heron's Grace, Sorin
     // Solemn Visitor, Soul of Theros, Jeskai Charm, ~14 cards). Discriminator:
     // the token after the verb must be a count expression (digits or "X"
-    // followed by a word boundary), not a keyword name.
+    // followed by a word boundary) or the dynamic "life equal to " phrase
+    // (CR 119.3), not a keyword name.
     if let Ok((rest, _)) = alt((tag::<_, _, OracleError<'_>>("gain "), tag("lose "))).parse(s) {
         // Reject conjugated "gains"/"loses" (handled separately above).
         let conjugated = tag::<_, _, OracleError<'_>>("gains ").parse(s).is_ok()
             || tag::<_, _, OracleError<'_>>("loses ").parse(s).is_ok();
-        if !conjugated && next_token_is_count(rest) {
+        if !conjugated
+            && (next_token_is_count(rest)
+                || tag::<_, _, OracleError<'_>>("life equal to ")
+                    .parse(rest)
+                    .is_ok())
+        {
             return true;
         }
     }
@@ -15020,6 +15026,21 @@ mod tests {
     fn bare_and_splits_draw_and_lose() {
         let chunks = clause_texts("draw a card and lose 1 life");
         assert_eq!(chunks, vec!["draw a card", "lose 1 life"]);
+    }
+
+    #[test]
+    fn bare_and_splits_put_and_lose_life_equal_to_dynamic_amount() {
+        let chunks = clause_texts(
+            "You put that card onto the battlefield under your control and lose life \
+             equal to that permanent's mana value",
+        );
+        assert_eq!(
+            chunks,
+            vec![
+                "You put that card onto the battlefield under your control",
+                "lose life equal to that permanent's mana value",
+            ]
+        );
     }
 
     #[test]

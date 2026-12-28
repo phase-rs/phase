@@ -44,7 +44,7 @@ pub fn board(
     }
     let shock = (name == "Force of Will").then(|| s.add_real_card(P1, "Shock", Zone::Hand, db));
     let slaver = if actor == P1 {
-        // CR 723.5a: the controller's hand and mana are separate from the caster's.
+        // CR 724.5a: the controller's hand and mana are separate from the caster's.
         for _ in 0..5 {
             s.add_real_card(P0, "Island", Zone::Battlefield, db);
         }
