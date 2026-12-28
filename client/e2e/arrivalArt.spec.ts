@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { printingsFixtureBody, printingsFixtureWidth } from "../src/services/__tests__/printingsFixture.ts";
 import { visibleHandCardPoint } from "./handCardClick.ts";
+import { openOnlineFixture } from "./onlineGameFixture.ts";
 
 type Json = Record<string, unknown>;
 const json = (file: string): Json => JSON.parse(readFileSync(new URL(`../../fixtures/adapter-contract/${file}`, import.meta.url), "utf8"));
@@ -559,3 +560,94 @@ for (const backend of ["classic", "webgl"] as const) {
     });
   }
 }
+
+test.describe("an already-open lands drawer", () => {
+  test.use({ hasTouch: true });
+
+  test("New paints the short arrival ring inside the drawer and keeps its card tappable", async ({ page }) => {
+    await page.clock.install();
+    const setup = state("land searched from the library");
+    const searched = setup.objects[ARRIVAL]!;
+    const spell = { ...setup.objects[HAND], zone: "Stack", incarnation: 2 };
+    const forestIds = [21, 22, 23, 24];
+    const lands = forestIds.map((id) => ({
+      ...searched, id, card_id: id, zone: "Battlefield", display_visible_to_viewer: true,
+      timestamp: id, entered_battlefield_turn: 1,
+    }));
+    const players = setup.players.map((seat) => ({ ...seat, hand: [] }));
+    const cards = Object.fromEntries(lands.map((land) => [land.id, land]));
+    const unknownTypes = { core_types: [], subtypes: [], supertypes: [] };
+    const initial = {
+      ...setup, players, next_object_id: 50, next_timestamp: 50, battlefield: forestIds,
+      objects: { ...cards, [HAND]: spell, [ARRIVAL]: {
+        ...searched, name: "Hidden Card", base_name: "Hidden Card", printed_ref: null, base_printed_ref: null,
+        display_visible_to_viewer: false, card_types: unknownTypes, base_card_types: unknownTypes,
+      } },
+      stack: [{ id: HAND, source_id: HAND, controller: 0,
+        kind: { type: "Spell", data: { card_id: HAND, casting_variant: "Normal", actual_mana_spent: 2 } } }],
+    };
+    const { deliver } = await openOnlineFixture(page, initial, {
+      database: { [forest.key]: forest.card, [lore.key]: lore.card }, playerCount: 2, yourPlayer: 1,
+      preferences: { cardAnimationStyle: "webgl", animationSpeedMultiplier: 2, collapseLands: "on", vfxQuality: "full" },
+    });
+    await expect(page.locator("[data-card-vfx-state=ready]")).toBeAttached();
+    await expect(page.locator('[data-library-pile="0"]:visible').first()).toBeVisible();
+    await page.getByRole("button", { name: /Open lands drawer/ }).click();
+    const drawer = page.getByRole("dialog", { name: /Lands/ });
+    await expect(drawer.locator("[data-permanent-card]")).toHaveCount(4);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 300));
+
+    // Nature's Lore resolves on the other seat while the viewer's drawer stays open.
+    deliver({
+      ...initial, stack: [], battlefield: [...forestIds, ARRIVAL],
+      players: players.map((seat) => seat.id === 0 ? { ...seat, library: [], graveyard: [HAND] } : seat),
+      objects: { ...cards, [HAND]: { ...spell, zone: "Graveyard", incarnation: 3 }, [ARRIVAL]: {
+        ...searched, zone: "Battlefield", incarnation: 2, display_visible_to_viewer: true,
+        timestamp: 50, entered_battlefield_turn: 3,
+      } },
+    }, [
+      { type: "ZoneChanged", data: { object_id: ARRIVAL, from: "Library", to: "Battlefield",
+        record: { entered_incarnation: 2, library_pile_seat: 0 } } },
+      { type: "ZoneChanged", data: { object_id: HAND, from: "Stack", to: "Graveyard", record: { entered_incarnation: 3 } } },
+    ]);
+    const representative = drawer.locator(`[data-permanent-card][data-grouped-ids~="${ARRIVAL}"]`);
+    const ring = representative.locator(":scope > [data-arrival-flash]");
+    await expect.poll(async () => {
+      await page.clock.runFor(FRAME_MS);
+      return ring.isVisible();
+    }, { message: "the already-open drawer must show the short cue on its Forest representative" }).toBe(true);
+    await expect(page.locator("[data-arrival-flash]")).toHaveCount(1);
+    await expect(ring).toHaveCSS("pointer-events", "none");
+
+    const box = (await ring.boundingBox())!;
+    const cdp = await page.context().newCDPSession(page);
+    const { data } = await cdp.send("Page.captureScreenshot", {
+      format: "png", captureBeyondViewport: false,
+      clip: { x: Math.floor(box.x + box.width / 2) - 1, y: Math.floor(box.y) - 2, width: 3, height: 1, scale: 1 },
+    });
+    const painted = await page.evaluate(async (png) => {
+      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+      context.drawImage(bitmap, 0, 0);
+      const [red, green, blue] = context.getImageData(1, 0, 1, 1).data;
+      bitmap.close();
+      return { red, green, blue };
+    }, data);
+    expect(painted.red, "the gold ring must paint above the drawer surface").toBeGreaterThan(225);
+    expect(painted.green).toBeGreaterThan(195);
+    expect(painted.blue).toBeLessThan(170);
+
+    const tap = await representative.evaluate((card) => {
+      const receipt = { hit: false };
+      Object.assign(window, { arrivalDrawerTap: receipt });
+      const bounds = card.getBoundingClientRect();
+      card.addEventListener("pointerdown", (event) => {
+        receipt.hit = event.isTrusted && event.pointerType === "touch" && card.querySelector("[data-arrival-flash]") !== null;
+      }, { once: true });
+      return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
+    });
+    await page.touchscreen.tap(tap.x, tap.y);
+    expect(await page.evaluate(() => (window as Window & { arrivalDrawerTap?: { hit: boolean } }).arrivalDrawerTap?.hit),
+      "the actual touch must reach the card while the ring is painted").toBe(true);
+  });
+});
