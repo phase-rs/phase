@@ -31,6 +31,7 @@ import {
   type TilePictureRequest,
   type TurningObject,
 } from "../../animation/cardTurn.ts";
+import { endTileHolder, holdsTile, ownTile, releaseTile, tilesCoveredBefore, type TileOwner } from "../../animation/tileOwner.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -39,7 +40,7 @@ import { TilePictureProbe } from "./TilePictureProbe.tsx";
 const CLOSE_EASING = "cubic-bezier(0.5,0,1,0.6)";
 const OPEN_EASING = "cubic-bezier(0,0.5,0.4,1)";
 
-interface Turn extends TurningObject {
+interface Turn extends TurningObject, TileOwner {
   /** The old side, taken before React repainted. Cards of one pile share it until placed. */
   copy: HTMLElement;
   /** The face being turned to. */
@@ -47,8 +48,6 @@ interface Turn extends TurningObject {
   timing: { closeMs: number; openMs: number };
   /** Every occurrence turning in this update. A pile turns only if all of it does. */
   batch: ReadonlySet<string>;
-  /** The tile this turn owns, once the update has repainted. */
-  tile: HTMLElement | null;
   /** Paints the tile's glow and outline while its parts move. */
   ring?: HTMLElement;
   /** The marks sticking out of the old face, which is what is seen until the turn is edge-on, and of the new. */
@@ -92,8 +91,6 @@ export function CardTurnLayer() {
 
   useLayoutEffect(() => {
     const turns = new Map<ObjectId, Turn>();
-    /** One turn to a tile. */
-    const owners = new Map<HTMLElement, Turn>();
     /** The newest update whose presentation was skipped before it committed. */
     let skippedSeq = -1;
 
@@ -106,9 +103,7 @@ export function CardTurnLayer() {
 
     /** Lays the copy on a tile no other turn owns. */
     const cover = (turn: Turn, tile: HTMLElement): boolean => {
-      if (owners.has(tile) && owners.get(tile) !== turn) return false;
-      owners.set(tile, turn);
-      turn.tile = tile;
+      if (!ownTile(turn, tile)) return false;
       if (tileMembers(tile).length === 1) dropPileParts(turn.copy);
       fitMarkers(turn.copy, tile);
       tile.append(turn.copy);
@@ -119,15 +114,14 @@ export function CardTurnLayer() {
     };
     const uncover = (turn: Turn) => {
       turn.copy.remove();
-      if (turn.tile && owners.get(turn.tile) === turn) turn.tile.removeAttribute(TURNING_ATTRIBUTE);
+      if (turn.tile && holdsTile(turn)) turn.tile.removeAttribute(TURNING_ATTRIBUTE);
     };
     const disown = (turn: Turn) => {
       uncover(turn);
-      if (turn.tile && owners.get(turn.tile) === turn) {
+      if (turn.tile && holdsTile(turn)) {
         dropOverhangHits(turn.tile);
-        owners.delete(turn.tile);
       }
-      turn.tile = null;
+      releaseTile(turn);
     };
 
     /** Ends a turn, finished or not: the tile shows the current card. */
@@ -137,7 +131,7 @@ export function CardTurnLayer() {
       if (turn.frame !== undefined) cancelAnimationFrame(turn.frame);
       for (const animation of turn.animations) animation.cancel();
       turn.ring?.remove();
-      if (turn.tile && owners.get(turn.tile) === turn) {
+      if (turn.tile && holdsTile(turn)) {
         turn.tile.removeAttribute(RING_ATTRIBUTE);
       }
       disown(turn);
@@ -252,7 +246,7 @@ export function CardTurnLayer() {
       // A second turn of any card under a turning tile just shows the cards, and
       // no turn starts from a tile under a copy. Found first: the check below
       // would end that turn and let a new one start.
-      const covered = new Set(owners.keys());
+      const covered = tilesCoveredBefore(next);
       const again = new Set<ObjectId>();
       for (const event of published ? next.events : []) {
         if (event.type !== "Transformed" && event.type !== "TurnedFaceUp") continue;
@@ -261,6 +255,9 @@ export function CardTurnLayer() {
           if (turn.id !== id && !(turn.tile && tileMembers(turn.tile).some((m) => m.startsWith(`${id}:`)))) continue;
           again.add(turn.id);
           release(turn);
+        }
+        for (const tile of covered) {
+          if (tileMembers(tile).some((member) => member.startsWith(`${id}:`))) endTileHolder(tile);
         }
       }
       if (next.gameState !== previous.gameState) {
@@ -287,10 +284,11 @@ export function CardTurnLayer() {
         copies.set(tile, copy);
         // Read before React repaints the tile with the new face.
         const oldHits = measureOverhang(tile);
-        turns.set(object.id, {
+        const turn: Turn = {
           ...object, copy, face: faceKey(next.gameState.objects[object.id]),
-          timing, batch, tile: null, moving: false, animations: [], oldHits,
-        });
+          timing, batch, tile: null, moving: false, animations: [], oldHits, end: () => release(turn),
+        };
+        turns.set(object.id, turn);
       }
     });
 
