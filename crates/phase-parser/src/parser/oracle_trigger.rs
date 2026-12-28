@@ -47,7 +47,9 @@ use super::oracle_nom::condition::{
     parse_inner_condition, parse_spell_history_filter, parse_there_are_battlefield_count_clause,
     source_attacked_or_blocked_this_turn_filter,
 };
-use super::oracle_nom::condition::{parse_source_counters_exist, parse_source_has_counters};
+use super::oracle_nom::condition::{
+    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+};
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
 use super::oracle_nom::filter::{
@@ -2137,6 +2139,28 @@ pub(crate) fn relative_opponent_scope_for_condition(
     batched_player_recipient.then_some(RelativeOpponent::TriggeringPlayer)
 }
 
+/// CR 603.2c + CR 608.2c: a "one or more ... damage to your opponents" head
+/// introduces "those opponents". It triggers once for all of them
+/// (`WholeBatch`); a per-recipient head names one opponent per firing, which
+/// `relative_opponent_scope_for_condition` binds instead.
+pub(crate) fn plural_opponent_antecedent_for_condition(
+    head: &TriggerDefinition,
+) -> Option<RelativeOpponent> {
+    let names_opponents = head.valid_target.as_ref().is_some_and(|filter| {
+        matches!(
+            filter,
+            TargetFilter::Typed(TypedFilter {
+                controller: Some(ControllerRef::Opponent),
+                ..
+            }) if filter.is_player_scope()
+        )
+    });
+    (head.mode == TriggerMode::DamageDoneOnceByController
+        && head.damage_received_grouping == DamageReceivedGrouping::WholeBatch
+        && names_opponents)
+        .then_some(RelativeOpponent::TriggeringPlayer)
+}
+
 /// CR 109.4 + CR 115.1 + CR 506.2: Derive the relative-player scope
 /// that a trigger condition introduces for `"that player"`/`"they"`-style
 /// anaphors in the trigger's effect body.
@@ -2520,6 +2544,7 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     };
 
     effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
+    effect_ctx.plural_opponent_antecedent = plural_opponent_antecedent_for_condition(&partial_def);
 
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
@@ -9304,6 +9329,27 @@ fn parse_first_time_tapped_intervening_if(input: &str) -> OracleResult<'_, Trigg
     Ok((rest, TriggerCondition::FirstTimeObjectTappedThisTurn))
 }
 
+/// CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker". "It" is the
+/// permanent the `PermanentTapped` event names.
+fn parse_declared_as_attacker_intervening_if(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (_, negated, _, _)) = (
+        tag("if it"),
+        parse_it_copula,
+        tag("being declared as an attacker"),
+        nom_primitives::peek_clause_terminator,
+    )
+        .parse(input)?;
+    let declared = TriggerCondition::TappedByAttackDeclaration;
+    let condition = if negated {
+        TriggerCondition::Not {
+            condition: Box::new(declared),
+        }
+    } else {
+        declared
+    };
+    Ok((rest, condition))
+}
+
 /// CR 122.1 + CR 603.4: "if it's the first time counters have been put on that
 /// creature/permanent this turn" — intervening-if gating a counter trigger on the
 /// triggering object's first counter placement of the turn (Stalwart Successor).
@@ -9910,8 +9956,8 @@ fn extract_if_condition_with_card_name(
         );
     }
 
-    // CR 603.4 + CR 702.33d-f + CR 702.166a: an ETB "if it was kicked
-    // [twice]" or "if it was bargained" clause is an
+    // CR 603.4 + CR 702.33d-f + CR 702.166a: an enters or cast trigger's "if
+    // it / that spell was kicked [twice]" or "bargained" clause is an
     // intervening-if, so an unpaid trigger must never be put on the stack or
     // ask for targets. The effect parser's resolution-time condition is too
     // late for this shape.
@@ -10055,6 +10101,17 @@ fn extract_if_condition_with_card_name(
     // triggering-object-referential, so it cannot lower through a StaticCondition.
     if let Some((before, condition, rest)) =
         scan_preceded(&lower, parse_first_time_tapped_intervening_if)
+    {
+        let pos = before.len();
+        let clause_len = lower.len() - before.len() - rest.len();
+        return IfExtraction::hoisted(strip_condition_clause(text, pos, clause_len), condition);
+    }
+
+    // CR 603.4 + CR 508.1f: "if it isn't being declared as an attacker" (Verity
+    // Circle, Rhoda). Event-referential: it reads why the triggering tap happened,
+    // so it cannot lower through a StaticCondition.
+    if let Some((before, condition, rest)) =
+        scan_preceded(&lower, parse_declared_as_attacker_intervening_if)
     {
         let pos = before.len();
         let clause_len = lower.len() - before.len() - rest.len();
@@ -12938,48 +12995,63 @@ fn parse_additional_cost_intervening_if(
 ) -> OracleResult<'_, TriggerCondition> {
     use nom::bytes::complete::tag_no_case;
 
-    let (input, _) = preceded(
+    // CR 603.4 + CR 608.2k: "that spell" is the cast spell the trigger
+    // condition names, so the payment asked about is that spell's.
+    let (input, names_cast_spell) = preceded(
         tag_no_case("if "),
         alt((
-            tag_no_case("it was "),
-            tag_no_case("~ was "),
-            verify(
-                alt((
-                    tag_no_case("he was "),
-                    tag_no_case("she was "),
-                    tag_no_case("they were "),
-                )),
-                |_: &str| self_entry,
+            value(false, tag_no_case("it was ")),
+            value(false, tag_no_case("~ was ")),
+            value(
+                false,
+                verify(
+                    alt((
+                        tag_no_case("he was "),
+                        tag_no_case("she was "),
+                        tag_no_case("they were "),
+                    )),
+                    |_: &str| self_entry,
+                ),
             ),
+            value(true, tag_no_case("that spell was ")),
         )),
     )
     .parse(input)?;
-    let (input, (source, min_count, kicker_cost)) = terminated(
-        alt((
-            map(
-                preceded(
-                    tag_no_case("kicked"),
-                    alt((
-                        map(
-                            delimited(
-                                tag_no_case(" with its "),
-                                nom_primitives::parse_mana_cost,
-                                tag_no_case(" kicker"),
+    let (input, (source, min_count, kicker_cost)) = verify(
+        terminated(
+            alt((
+                map(
+                    preceded(
+                        tag_no_case("kicked"),
+                        alt((
+                            map(
+                                delimited(
+                                    tag_no_case(" with its "),
+                                    nom_primitives::parse_mana_cost,
+                                    tag_no_case(" kicker"),
+                                ),
+                                |cost| (1, Some(cost)),
                             ),
-                            |cost| (1, Some(cost)),
-                        ),
-                        value((2, None), tag_no_case(" twice")),
-                        value((1, None), peek(tag(","))),
-                    )),
+                            value((2, None), tag_no_case(" twice")),
+                            value((1, None), peek(tag(","))),
+                        )),
+                    ),
+                    |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
                 ),
-                |(count, cost)| (AdditionalCostPaymentSource::Kicker, count, cost),
-            ),
-            value(
-                (AdditionalCostPaymentSource::NonKicker, 1, None),
-                tag_no_case("bargained"),
-            ),
-        )),
-        peek(tag(",")),
+                value(
+                    (AdditionalCostPaymentSource::NonKicker, 1, None),
+                    tag_no_case("bargained"),
+                ),
+            )),
+            peek(tag(",")),
+        ),
+        // CR 702.33f: "kicked with its [A] kicker" is linked to the object's
+        // own kicker ability, so it is not accepted for another spell.
+        |(_, _, kicker_cost): &(
+            AdditionalCostPaymentSource,
+            u32,
+            Option<crate::types::mana::ManaCost>,
+        )| { !names_cast_spell || kicker_cost.is_none() },
     )
     .parse(input)?;
     Ok((
@@ -17833,6 +17905,15 @@ fn parse_damage_to_qualifier_with_rest(
     .parse(rest)
 }
 
+/// CR 608.2c + CR 603.7a: "to that player" at a clause end names the player the
+/// creating spell or ability chose (Great Train Heist). Read only under
+/// `TriggerConditionScope::Delayed`; the caller binds it as `ParentTarget`.
+fn parse_damage_to_that_player(after_damage: &str) -> OracleResult<'_, ()> {
+    let (rest, _) = (tag::<_, _, OracleError<'_>>("to "), tag("that player"))
+        .parse(after_damage.trim_start())?;
+    nom_primitives::peek_clause_terminator(rest)
+}
+
 /// CR 603.1 + CR 603.2: A relative clause in a damage trigger's recipient
 /// ("to a player who …") narrows the event's damaged player. It is evaluated
 /// while matching that event through `valid_target`, rather than installed as
@@ -18887,6 +18968,11 @@ fn try_parse_event(
                 // guard inside the combinator declines "creature or player" /
                 // "creature or opponent", which fall through to the player axis.
                 def.valid_target = Some(filter);
+            } else if ctx.trigger_condition_scope == TriggerConditionScope::Delayed
+                && parse_damage_to_that_player(after_damage).is_ok()
+            {
+                // CR 603.2 + CR 603.7a: only damage to the chosen player matches.
+                def.valid_target = Some(TargetFilter::ParentTarget);
             } else if let Some(filter) = parse_damage_to_qualifier(after_damage) {
                 // Ordinary player recipient ("to a player" / "to an opponent" /
                 // …) — unchanged from the pre-Taii behavior.

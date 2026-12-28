@@ -3385,6 +3385,7 @@ mod tests {
             player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         });
         assert_eq!(triggering_source_destination_zone(&state), None);
     }

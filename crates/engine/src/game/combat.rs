@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, TapOrigin};
 use crate::types::game_state::{ExtraPhase, GameState, TransientContinuousEffect};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -11350,6 +11350,7 @@ pub(super) fn commit_attack_declaration(
             player: Some(player),
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: Some(TapOrigin::AttackDeclaration),
         });
     }
 
