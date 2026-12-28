@@ -17,6 +17,7 @@ pub mod support;
 mod reflexive_body_token_referent;
 mod reflexive_discard_this_way;
 mod reflexive_if_rider;
+mod reflexive_sacrificed_creature;
 mod reflexive_surveil_this_way;
 mod reflexive_this_way_delayed_s25;
 mod refurbished_familiar;

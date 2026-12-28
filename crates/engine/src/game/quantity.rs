@@ -2462,10 +2462,11 @@ fn resolution_only_scope_referent_present(
         ObjectScope::EventTarget => {
             object_id_for_scope(state, ObjectScope::EventTarget, ctx, targets).is_some()
         }
-        // CR 608.2k + CR 400.7j: cost referent, then effect-context referent, then
-        // trigger-event source — the same fallback chain resolution reads.
+        // CR 608.2k + CR 400.7j: cost referent, then the reflexive's sacrificed permanent,
+        // then effect-context referent, then trigger-event source — the same fallback
+        // chain resolution reads.
         ObjectScope::CostPaidObject => {
-            ability.cost_paid_object.is_some()
+            ability.cost_or_sacrificed_object().is_some()
                 || ability.effect_context_object.is_some()
                 || event_source_referent_present(state, Some(ability))
         }
@@ -10455,7 +10456,7 @@ where
         // the specific cost/trigger/effect-context object (Greater Good,
         // sacrifice-cost and trigger-event power refs depend on this).
         ObjectScope::CostPaidObject => ability
-            .and_then(|a| a.cost_paid_object.as_ref())
+            .and_then(ResolvedAbility::cost_or_sacrificed_object)
             .and_then(|snapshot| {
                 // CR 608.2h + CR 400.7: A chosen permanent supplies its live
                 // characteristics or the departure LKI of that incarnation.
@@ -10493,6 +10494,9 @@ where
                         .filter(|obj| obj.zone == Zone::Hand)
                         .and_then(|obj| obj_extract(hand_card_with_defined_pt(state, obj).as_ref()))
                         .or_else(|| lki_extract(&snapshot.lki))
+                } else if ability.is_some_and(|a| a.cost_paid_object.is_none()) {
+                    // CR 107.2 + CR 608.2i: Missing historical P/T is zero.
+                    Some(lki_extract(&snapshot.lki).unwrap_or(0))
                 } else {
                     lki_extract(&snapshot.lki)
                 }
@@ -10906,17 +10910,19 @@ fn resolve_object_mana_value(
         // value resolves (first match wins) via:
         //   1. `cost_paid_object` — canonical activated/cast-cost referent
         // (Food Chain, Burnt Offering, Dark Confidant).
-        //   2. `effect_context_object` — when a `Sacrifice` *effect* (not a
+        //   2. `sacrificed_object` — the permanent whose sacrifice created this
+        // reflexive trigger (Megatron, Destructive Force).
+        //   3. `effect_context_object` — when a `Sacrifice` *effect* (not a
         // cost) appears mid-resolution (Birthing Ritual: "you may
         // sacrifice a creature. If you do, ..., where X is 1 plus the
         // sacrificed creature's mana value"), the sacrificed permanent is
         // captured into `effect_context_object` by the `EffectZoneChoice`
         // handler.
-        //   3. trigger-event source — the object named by this ability's
+        //   4. trigger-event source — the object named by this ability's
         // trigger condition, live object then LKI.
         // Exact parity with the `resolve_object_pt` `CostPaidObject` arm.
         ObjectScope::CostPaidObject => ability
-            .and_then(|a| a.cost_paid_object.as_ref())
+            .and_then(ResolvedAbility::cost_or_sacrificed_object)
             .map(|snapshot| u32_to_i32_saturating(snapshot.lki.mana_value))
             .or_else(|| {
                 ability

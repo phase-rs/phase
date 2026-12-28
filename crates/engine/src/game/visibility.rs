@@ -7964,20 +7964,24 @@ fn redact_hidden_library_event(event: &mut GameEvent, hidden_library: &HashSet<O
     }
 }
 
-/// CR 400.2 + CR 401.2: a resolved ability's `effect_context_object` (the "that
-/// card" referent) pairs its object id with that card's last-known identity.
+/// CR 400.2 + CR 401.2: Effect and sacrifice snapshots pair an object id
+/// with the card's last-known identity.
 /// When the object is a hidden library occurrence, a viewer copy drops the
 /// snapshot, across the whole sub/else chain. The rules state keeps it.
 fn redact_hidden_library_ability(
     ability: &mut crate::types::ability::ResolvedAbility,
     hidden_library: &HashSet<ObjectId>,
 ) {
-    if ability
-        .effect_context_object
-        .as_ref()
-        .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
-    {
-        ability.effect_context_object = None;
+    for slot in [
+        &mut ability.effect_context_object,
+        &mut ability.sacrificed_object,
+    ] {
+        if slot
+            .as_ref()
+            .is_some_and(|snapshot| hidden_library.contains(&snapshot.object_id))
+        {
+            *slot = None;
+        }
     }
     for (_, child) in ability.child_links_mut() {
         redact_hidden_library_ability(child, hidden_library);

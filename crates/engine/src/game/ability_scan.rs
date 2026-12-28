@@ -496,6 +496,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         cost_paid_objects: _,            // concrete cost-paid membership records
         effect_context_object: _,        // concrete captured-object snapshot
         amassed_army_object: _,          // concrete captured-object snapshot
+        sacrificed_object: _,            // concrete captured-object snapshot
         ability_index: _,                // usize provenance
         may_trigger_origin: _,           // provenance tag
         target_selection_mode: _,        // Chosen/Random tag
