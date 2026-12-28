@@ -542,6 +542,10 @@ pub fn resolve(
     }
 
     bind_contextual_filter_to_condition(&mut condition, &condition_parent_targets);
+    bind_phase_watch_controller(
+        &mut condition,
+        ability.original_controller.unwrap_or(ability.controller),
+    );
 
     // CR 603.7b: The next-turn window is fixed at creation. The parser emits the
     // symbolic `AfterCreationTurn` floor (compile-time AST has no runtime turn
@@ -2324,6 +2328,29 @@ pub(super) fn snapshot_quantity_leaves(
     }
 }
 
+/// CR 603.7d + CR 603.7e + CR 109.5: "your" in a delayed phase watch is the
+/// controller of the creating spell or ability, fixed now. Left as `Controller`,
+/// the matcher would read a live source's current controller.
+fn bind_phase_watch_controller(
+    condition: &mut DelayedTriggerCondition,
+    controller: crate::types::player::PlayerId,
+) {
+    if let DelayedTriggerCondition::WhenNextEvent {
+        trigger,
+        or_trigger,
+        ..
+    } = condition
+    {
+        for watch in std::iter::once(trigger).chain(or_trigger) {
+            if watch.mode == crate::types::triggers::TriggerMode::Phase
+                && watch.valid_target == Some(TargetFilter::Controller)
+            {
+                watch.valid_target = Some(TargetFilter::SpecificPlayer { id: controller });
+            }
+        }
+    }
+}
+
 /// Resolve a single snapshottable QuantityRef leaf to a concrete value,
 /// or return None if the ref is not snapshottable (caller leaves it
 /// unchanged). Reads the parent ability's `targets[0]` for the spell
@@ -2450,6 +2477,25 @@ fn snapshot_quantity_ref(
         | QuantityRef::ObjectManaValue {
             scope: ObjectScope::Demonstrative,
         } => {
+            // CR 608.2h + CR 400.7: a target that has left the zone it was
+            // announced in answers with that incarnation's last known
+            // information, which keeps a spell's (or spell copy's, CR 707.10)
+            // chosen X (CR 202.3e).
+            let departed = ability
+                .targets
+                .iter()
+                .position(|t| matches!(t, TargetRef::Object(_)))
+                .and_then(|slot| ability.target_pin_at(slot))
+                .filter(|pin| !pin.is_current(state))
+                .and_then(|pin| {
+                    state
+                        .lki_by_incarnation
+                        .get(&pin.object_id)?
+                        .get(&pin.incarnation)
+                });
+            if let Some(lki) = departed {
+                return Some(lki.mana_value as i32);
+            }
             // Read live state first, LKI as fallback, 0 if neither.
             // CR 202.3e: include cost_x_paid for on-stack spells.
             let value = state

@@ -64,6 +64,7 @@ use engine::types::mana::{ManaCost, ManaExpiry, ManaRestriction, ManaType, ManaU
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::statics::CostModifyMode;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use std::sync::Arc;
 
@@ -492,6 +493,34 @@ fn a_delayed_main_phase_trigger_stands_the_draw_step_down() {
         reason, "activation_patience_hold_for_main",
         "an opponent's main phase is not the AI's"
     );
+    board.state.delayed_triggers.push(delayed(AI));
+    let (delta, reason) = score_and_reason(&verdict_for(&board));
+    assert_eq!(reason, "activation_patience_na");
+    assert_eq!(delta, 0.0);
+}
+
+/// CR 505.1: the lowered shape of "your next main phase" watches both main phases
+/// for a bound player, and stands the draw step down the same way.
+#[test]
+fn a_delayed_either_main_phase_watch_stands_the_draw_step_down() {
+    let watch = |phase, player| {
+        Box::new(
+            TriggerDefinition::new(TriggerMode::Phase)
+                .phase(phase)
+                .valid_target(TargetFilter::SpecificPlayer { id: player }),
+        )
+    };
+    let delayed = |player| {
+        delayed_trigger(DelayedTriggerCondition::WhenNextEvent {
+            trigger: watch(Phase::PreCombatMain, player),
+            or_trigger: Some(watch(Phase::PostCombatMain, player)),
+            lifetime: Default::default(),
+        })
+    };
+    let mut board = build_board(Phase::Draw, 20, 20);
+    board.state.delayed_triggers.push(delayed(OPP));
+    let (_, reason) = score_and_reason(&verdict_for(&board));
+    assert_eq!(reason, "activation_patience_hold_for_main");
     board.state.delayed_triggers.push(delayed(AI));
     let (delta, reason) = score_and_reason(&verdict_for(&board));
     assert_eq!(reason, "activation_patience_na");
