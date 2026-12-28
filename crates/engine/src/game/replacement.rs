@@ -365,7 +365,7 @@ fn stack_exit_exile_replacement_id(object_id: ObjectId) -> ReplacementId {
     }
 }
 
-fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
+pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
     rid.index == STACK_EXIT_EXILE_INDEX
 }
 
