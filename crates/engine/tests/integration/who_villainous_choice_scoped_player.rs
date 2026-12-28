@@ -380,7 +380,7 @@ fn this_is_how_it_ends_at_the_choice(
     (runner, target, other_ids, component, shuffle_index)
 }
 
-/// CR 701.24a + CR 730.3 + CR 608.2c: the shuffle branch ("they shuffle
+/// CR 701.24a + CR 731.3 + CR 608.2c: the shuffle branch ("they shuffle
 /// another creature they own into their library") chooses at resolution. With
 /// a merged creature and another eligible creature, the owner is asked which;
 /// the prompt keeps the move's terminal-shuffle mode, so choosing the merged
@@ -439,7 +439,7 @@ fn this_is_how_it_ends_shuffle_branch_of_a_chosen_merged_creature_shuffles_once(
     assert_eq!(
         state.objects[&component].zone,
         Zone::Library,
-        "every card of the merged creature is shuffled in (CR 730.3)"
+        "every card of the merged creature is shuffled in (CR 731.3)"
     );
     assert_eq!(state.objects[&bystander].zone, Zone::Battlefield);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -466,7 +466,7 @@ fn this_is_how_it_ends_shuffle_branch_with_one_eligible_creature_moves_it_withou
     assert!(state.stack.is_empty());
 }
 
-/// CR 701.24a + CR 730.3 + CR 730.2: with only a merged creature to choose,
+/// CR 701.24a + CR 731.3 + CR 731.2: with only a merged creature to choose,
 /// the exclusion of its absorbed component leaves one candidate, so the branch
 /// moves the merged permanent without a prompt, both of its cards arrive, and
 /// the owner's library is shuffled exactly once.

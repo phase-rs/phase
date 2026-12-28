@@ -249,9 +249,9 @@ face = [
   { key = "case of the burning masks", class = "condition_wrong", clauses = ["To solve — Three or more sources you controlled dealt damage this turn.", "Choose one of them."] },
   { key = "case of the gateway express", class = "condition_wrong", clauses = ["To solve — Three or more creatures attacked this turn."] },
   { key = "case of the gorgon's kiss", class = "condition_wrong", clauses = ["To solve — Three or more creature cards were put into graveyards from anywhere this turn."] },
-  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 720.3a: “your end step”; #12873).
   { key = "case of the locked hothouse", class = "trigger_wrong", clauses = ["To solve — You control seven or more lands."] },
-  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 719.3a: “your end step”; #12873).
+  # The synthesized “To solve” trigger fires at each player's end step, not only its controller's (CR 720.3a: “your end step”; #12873).
   { key = "case of the lost witness", class = "trigger_wrong", clauses = ["To solve — You control a legendary Homunculus."] },
   { key = "case of the market melee", class = "condition_wrong", clauses = ["To solve — Three or more creatures are damaged.", "Solved — Whenever you attack with one or more creatures, this Case deals that much damage divided as you choose among any number of targets."] },
   { key = "case of the stashed skeleton", class = "missing_effect", clauses = ["When this Case enters, create a 2/1 black Skeleton creature token and suspect it.", "To solve — You control no suspected Skeletons."] },
@@ -1129,7 +1129,6 @@ face = [
   { key = "mikey & mona, mutant sitters", class = "target_wrong", clauses = ["Target player chooses a creature they control and puts two +1/+1 counters on it."] },
   { key = "mila, crafty companion", class = "trigger_wrong", clauses = ["Whenever an opponent attacks one or more planeswalkers you control, put a loyalty counter on each planeswalker you control."] },
   { key = "mimeofacture", class = "wrong_player", clauses = ["Search that player's library for a card with the same name and put it onto the battlefield under your control."] },
-  { key = "mind bomb", class = "wrong_count", clauses = ["Mind Bomb deals damage to each player equal to 3 minus the number of cards they discarded this way."] },
   { key = "mind extraction", class = "missing_effect", clauses = ["and discards all cards of each of the sacrificed creature's colors."] },
   { key = "mind harness", class = "missing_effect", clauses = ["Enchant red or green creature"] },
   { key = "mind spiral", class = "target_wrong", clauses = ["If the gift was promised, tap target creature an opponent controls and put a stun counter on it."] },

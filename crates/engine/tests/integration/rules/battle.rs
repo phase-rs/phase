@@ -7,7 +7,7 @@
 //! - Attack target routing — defending player = protector (CR 508.5 + CR 310.9d)
 //! - Protector cannot attack own battle (CR 310.9b)
 //! - CR 704.5v + CR 510.3a — a Siege defeated by combat damage survives until
-//!   its victory trigger resolves; CR 614.12 + CR 712.11a + CR 712.13 — the
+//!   its victory trigger resolves; CR 614.12 + CR 712.8a + CR 712.10 — the
 //!   victory-cast permanent enters with its back face's replacement effects,
 //!   not the Siege's
 
@@ -86,7 +86,7 @@ fn battle_has_defense_equal_to_counters() {
     );
 }
 
-/// CR 310.12b + CR 712.14a: Accepting a Siege victory cast during trigger
+/// CR 310.12b + CR 712.11a: Accepting a Siege victory cast during trigger
 /// resolution must preserve `cast_transformed`, so the permanent resolves onto
 /// the battlefield back face up.
 #[test]
@@ -1090,8 +1090,8 @@ fn resolve_victory(runner: &mut GameRunner, battle: ObjectId, accept: bool) -> V
 
 /// A Siege defeated by combat damage survives (CR 704.5v) long
 /// enough for its own victory trigger to resolve, and the transformed entry
-/// consults the back face's own characteristics (CR 614.12 + CR 712.8c +
-/// CR 712.11a + CR 712.13) — not the front Siege's CR 310.12a protector
+/// consults the back face's own characteristics (CR 614.12 + CR 712.6b +
+/// CR 712.8a + CR 712.10) — not the front Siege's CR 310.12a protector
 /// replacement.
 #[test]
 fn siege_defeated_in_combat_enters_transformed_invasion_of_ikoria() {
@@ -1140,7 +1140,7 @@ fn siege_defeated_in_combat_enters_transformed_invasion_of_ikoria() {
             e,
             GameEvent::SpellCast { object_id, cast_mana_value: Some(2), .. } if *object_id == battle
         )),
-        "CR 107.3b + CR 712.8c: the free cast's mana value comes from the \
+        "CR 107.3b + CR 712.6b: the free cast's mana value comes from the \
          front face's mana cost with X = 0"
     );
 

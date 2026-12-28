@@ -46,7 +46,7 @@
 //! and `casts`. Only observed, name-resolved draw/cast events produce rows; these
 //! are event counts, not evidence of resolution or a win-condition activation.
 //!
-//! Optional shortcut telemetry: `--shortcut-telemetry` turns loop detection on (CR 732.2a) and
+//! Optional shortcut telemetry: `--shortcut-telemetry` turns loop detection on (CR 733.2a) and
 //! prints one `PODLAB-SHORTCUT` line per game: each `data/combo-seeds.json` package a seat's deck
 //! holds (whether undetected loops are watched for it, the turn it was assembled, its first counted
 //! repetition), each shortcut offer with its answers, and the violations found. `--shortcut-check`
@@ -2501,7 +2501,7 @@ fn classify_run_outcome(aborted: bool, waiting_for: &WaitingFor) -> RunOutcome {
 /// zero legal actions — a permanent AI stall the first time an opponent's
 /// card triggers a "name a card" choice.
 ///
-/// `loop_detection` decides whether the game records play and offers shortcuts (CR 732.2a).
+/// `loop_detection` decides whether the game records play and offers shortcuts (CR 733.2a).
 fn build_game_state(
     db: &CardDatabase,
     payload: &DeckPayload,
@@ -5287,7 +5287,7 @@ mod tests {
                 "reach guard: {answer:?}"
             );
             script.act(shorten);
-            // CR 732.2c: P1 must act here, so it leaves the answer at the Bolt's target.
+            // CR 733.2c: P1 must act here, so it leaves the answer at the Bolt's target.
             script.act(answer[0].clone());
             let step = Step::of(&script.state);
             let feeder = named(&script.state, P0, "Carrion Feeder");
