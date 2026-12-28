@@ -145,6 +145,7 @@ kept:inspects	crates/engine/src/game/static_source_index.rs	object_sources_conti
 kept:inspects	crates/engine/src/game/turns.rs	effects	static_definitions	1
 kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	base_static_definitions	1
 kept:inspects	crates/engine/src/game/zone_pipeline.rs	on	static_definitions	1
+kept:inspects	crates/engine/src/game/zones.rs	cast_counterprohibition	base_static_definitions	1
 kept:inspects	crates/engine/src/game/zones.rs	cast_counterprohibition	static_definitions	1
 kept:inspects	crates/phase-ai/src/policies/aggro_pressure.rs	score_cast_spell	static_definitions	1
 kept:inspects	crates/phase-ai/src/policies/anthem_priority.rs	verdict	static_definitions	1
@@ -184,7 +185,8 @@ kept:builds	crates/engine/src/game/layers.rs	apply_continuous_effect_filtered	st
 kept:builds	crates/engine/src/game/layers.rs	capture	static_definitions	1
 kept:builds	crates/engine/src/game/layers.rs	compute_copiable_values_where	base_static_definitions	1
 kept:builds	crates/engine/src/game/layers.rs	derive_suspected_abilities	static_definitions	1
+kept:builds	crates/engine/src/game/layers.rs	restore_cast_counterprohibition	static_definitions	1
 kept:builds	crates/engine/src/game/printed_cards.rs	apply_back_face_to_object	static_definitions	1
-kept:builds	crates/engine/src/game/printed_cards.rs	reapply_printed_faces_from_card_db	static_definitions	2
+kept:builds	crates/engine/src/game/printed_cards.rs	reapply_printed_faces_from_card_db	static_definitions	1
 kept:builds	crates/engine/src/game/room.rs	door_assigned_text	base_static_definitions	1
 kept:builds	crates/engine/src/game/room.rs	door_assigned_text	static_definitions	1

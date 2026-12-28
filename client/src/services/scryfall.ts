@@ -1,4 +1,4 @@
-import type { GameFormat, TokenImageRef } from "../adapter/types";
+import type { CardPrinting, GameFormat, TokenImageRef } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { CardImageSource, ImageRungs } from "./visualPacks/types.ts";
 import { localeArtShardPrefixWidth, oracleShardKey, printingsShardKey, printingsShardPrefixWidth, shardFamilyPrefixes } from "./printingsShard.ts";
@@ -445,7 +445,7 @@ interface LocaleArtResidency {
 }
 
 let localeArtResolved: LocaleArtResidency | null = null;
-const localeArtShardLoads = new Map<string, Promise<ShardRead<LocaleArtShard>>>();
+const localeArtShardLoads = new Map<string, ShardLoad<LocaleArtShard>>();
 /** Shard URLs the server answered with a status a retry will not change, kept for the tab. */
 const localeArtNotServed = new Set<string>();
 
@@ -537,6 +537,7 @@ export async function loadLocaleArt(lang: string, oracleId: string): Promise<voi
   const read = await readShard(localeArtShardLoads, url,
     (value): value is LocaleArtShard => isLocaleArtShard(value, shardKey));
   switch (read.kind) {
+    case "skipped":
     case "failed":
       return;
     case "not-served":
@@ -684,7 +685,7 @@ function shardSlots(limit: number): ShardSlots {
 }
 
 const oraclePrintingsResolved = new Map<string, PrintingEntry[]>();
-const printingsShardLoads = new Map<string, Promise<ShardRead<PrintingsShard>>>();
+const printingsShardLoads = new Map<string, ShardLoad<PrintingsShard>>();
 const parsedShardSlots = shardSlots(PARSED_SHARD_LIMIT);
 
 /** A shard: an object (empty allowed) whose every key belongs to `shardKey`. */
@@ -702,7 +703,11 @@ function isPrintingsShard(value: unknown, shardKey: string): value is PrintingsS
  * - `failed`: the fetch rejected, the body did not parse or is not a valid
  *   shard, or the status is transient. Whether the shard is served is unknown.
  */
-type ShardRead<S> = { kind: "loaded"; shard: S } | { kind: "not-served" } | { kind: "failed" };
+type ShardRead<S> = { kind: "loaded"; shard: S } | { kind: "not-served" | "failed" | "skipped" };
+interface ShardLoad<S> {
+  pending: Promise<ShardRead<S>>;
+  guards: Array<() => boolean> | null;
+}
 
 /** The one status classification of a non-ok shard answer, for reads and warm-ups alike. */
 function shardStatusOutcome(status: number): "not-served" | "failed" {
@@ -717,15 +722,26 @@ function shardStatusOutcome(status: number): "not-served" | "failed" {
  * again; whether to remember an outcome is the caller's decision.
  */
 function readShard<S>(
-  loads: Map<string, Promise<ShardRead<S>>>,
+  loads: Map<string, ShardLoad<S>>,
   url: string,
   admit: (value: unknown) => value is S,
+  canStart?: () => boolean,
 ): Promise<ShardRead<S>> {
   const loading = loads.get(url);
-  if (loading) return loading;
-  const pending = (async (): Promise<ShardRead<S>> => {
+  if (loading) {
+    if (canStart) loading.guards?.push(canStart);
+    else loading.guards = null;
+    return loading.pending;
+  }
+  const read = async (): Promise<ShardRead<S>> => {
     await parsedShardSlots.acquire();
     try {
+      const guards = load.guards;
+      if (guards && !guards.some((allowed) => allowed())) {
+        // Evict before publishing "skipped": an ordinary lookup must start a real read.
+        loads.delete(url);
+        return { kind: "skipped" };
+      }
       const response = await fetch(url);
       if (!response.ok) return { kind: shardStatusOutcome(response.status) };
       const data: unknown = await response.json();
@@ -733,12 +749,13 @@ function readShard<S>(
     } finally {
       parsedShardSlots.release();
     }
-  })().catch((): ShardRead<S> => ({ kind: "failed" }));
-  loads.set(url, pending);
-  void pending.then(() => {
-    if (loads.get(url) === pending) loads.delete(url);
+  };
+  const load: ShardLoad<S> = { pending: read().catch(() => ({ kind: "failed" as const })), guards: canStart ? [canStart] : null };
+  loads.set(url, load);
+  void load.pending.then(() => {
+    if (loads.get(url) === load) loads.delete(url);
   });
-  return pending;
+  return load.pending;
 }
 
 /**
@@ -754,13 +771,20 @@ function readShard<S>(
  *   invalid, so a later request asks again, as `loadPrintingsData` does.
  */
 export async function loadOraclePrintings(oracleId: string): Promise<PrintingEntry[]> {
+  return (await readOraclePrintings(oracleId)) ?? [];
+}
+
+// Distinguish a skipped read (no request) from a failed request.
+async function readOraclePrintings(oracleId: string, canStart?: () => boolean): Promise<PrintingEntry[] | undefined> {
   const retained = oraclePrintingsResolved.get(oracleId);
   if (retained) return retained;
   const shardKey = printingsShardKey(oracleId);
-  if (shardKey === null) return [];
+  if (shardKey === null) return;
   const read = await readShard(printingsShardLoads, printingsShardUrl(shardKey),
-    (value): value is PrintingsShard => isPrintingsShard(value, shardKey));
+    (value): value is PrintingsShard => isPrintingsShard(value, shardKey), canStart);
   switch (read.kind) {
+    case "skipped":
+      return;
     case "not-served":
     case "failed":
       return [];
@@ -879,6 +903,68 @@ async function loadSingletonPrintings() {
     });
   }
   return singletonPrintingsPromise;
+}
+
+/** Undefined means there is no resident oracle entry to rule out a speculative read. */
+function residentNormalLayout(oracleId: string): boolean | undefined {
+  const entry = scryfallDataResolved?.[oracleId];
+  return entry === undefined ? undefined : entry.layout === "normal";
+}
+
+type PrintingWarmOutcome = "attempted" | "skipped";
+
+/** Recheck the shown front before each fetch. A failed fetch still counts as an attempt. */
+export function warmCardPrintingMetadata(
+  oracleId: string,
+  canStart: () => boolean,
+  owner?: { printing: CardPrinting; language: string },
+): Promise<PrintingWarmOutcome> | undefined {
+  const allowed = () => {
+    if (!canStart() || residentNormalLayout(oracleId) === false) return false;
+    // Owner art can be showing from private snapshots before the ordinary shard is resident.
+    if (owner?.printing.set_code && owner.printing.collector_number) {
+      const set = owner.printing.set_code.toLowerCase();
+      const matches = (row: PrintingEntry) => row.set === set && row.collector_number === owner.printing.collector_number;
+      const rows = ownerOraclePrintings(oracleId);
+      let printing = rows && selectablePrintings(rows).find(matches);
+      if (!printing && owner.printing.finish !== undefined) {
+        const singleton = singletonPrinting(singletonPrintingsResolved ?? ownerSingletons.snapshot, oracleId);
+        if (singleton && matches(singleton)) printing = singleton;
+      }
+      if (printing) {
+        const normal = printing.faces[0]?.normal;
+        return !normal || localizeImageUrl(normal, ownerOracleLocaleArt(owner.language, oracleId)) === normal;
+      }
+    }
+    const normal = scryfallDataResolved?.[oracleId]?.faces[0]?.normal;
+    return !normal || localizeImageUrl(normal, canonicalLocaleArt(oracleId)) === normal;
+  };
+  if (!allowed()) return;
+  const resident = residentOraclePrintings(oracleId);
+  if (resident?.length || (resident && singletonPrintingsResolved)) return;
+  return (async (): Promise<PrintingWarmOutcome> => {
+    if (!resident) {
+      if (printingsDataPromise) await printingsDataPromise;
+      if (!allowed()) return "skipped";
+      if (!residentOraclePrintings(oracleId)) {
+        const printings = await readOraclePrintings(oracleId, allowed);
+        if (printings === undefined) return "skipped";
+      }
+    }
+    if (residentOraclePrintings(oracleId)?.length === 0) {
+      if (!allowed()) return "skipped";
+      await loadSingletonPrintings();
+    }
+    return "attempted";
+  })();
+}
+
+/** Exact English assets for an already-resident, ordinary single-faced printing. Never loads. */
+export function residentNormalPrinting(oracleId: string, normal: string): PrintingEntry | undefined {
+  if (!residentNormalLayout(oracleId)) return;
+  const printing = residentOraclePrintings(oracleId)?.find((entry) => entry.faces[0]?.normal === normal)
+    ?? singletonPrinting(singletonPrintingsResolved, oracleId);
+  return printing?.faces.length === 1 && printing.faces[0]?.normal === normal ? printing : undefined;
 }
 
 /** Finish metadata for the image rendered when the stored art selector falls through. */

@@ -180,6 +180,14 @@ public_state_dirty	pause	no
 public_state_dirty	phase	16h
 public_state_dirty	reachable_site_count	3
 public_state_dirty	rebuild_entry	crate::game::public_state::mark_public_state_all_dirty
+remote_ability_layer_recipients	census_site_count	5
+remote_ability_layer_recipients	classification	derived
+remote_ability_layer_recipients	composition_policy	recompute_after_semantic_commands
+remote_ability_layer_recipients	derivability	The layer pass rebuilds the remote Layer-6 ability recipient set from active effects and persisted attribution.
+remote_ability_layer_recipients	pause	no
+remote_ability_layer_recipients	phase	16h
+remote_ability_layer_recipients	reachable_site_count	3
+remote_ability_layer_recipients	rebuild_entry	crate::game::layers::evaluate_layers
 remote_type_layer_recipients	census_site_count	5
 remote_type_layer_recipients	classification	derived
 remote_type_layer_recipients	composition_policy	recompute_after_semantic_commands
