@@ -22470,62 +22470,117 @@ pub(crate) fn tracked_set_publication_mode(
 }
 
 fn controller_ref_participant(
+    state: &GameState,
     ability: &ResolvedAbility,
     controller: &ControllerRef,
 ) -> Option<PlayerId> {
     match controller {
-        ControllerRef::You => Some(ability.controller),
         ControllerRef::ScopedPlayer => ability.scoped_player,
-        _ => None,
+        _ => crate::game::filter::ability_controller_ref_player(state, ability, controller),
+    }
+}
+
+fn effect_origin_is_private_zone(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        } | Effect::ChangeZoneAll {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        }
+    )
+}
+
+fn effect_is_private_zone_mass_move(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZoneAll {
+            origin: Some(Zone::Hand | Zone::Library | Zone::Graveyard),
+            ..
+        }
+    )
+}
+
+/// Population filter for prospective owner-library shuffle subject derivation.
+/// `Effect::target_filter` returns `None` for mass effects (`ChangeZoneAll`)
+/// because they do not declare target slots, so read `ChangeZoneAll::target`
+/// directly here.
+fn prospective_subject_filter(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::ChangeZoneAll { target, .. } => Some(target),
+        _ => effect.target_filter(),
     }
 }
 
 fn collect_filter_participants(
+    state: &GameState,
     ability: &ResolvedAbility,
     filter: &TargetFilter,
     participants: &mut Vec<PlayerId>,
 ) {
     match filter {
         TargetFilter::Typed(typed) => {
-            let private_zone = typed.properties.iter().any(|property| {
-                matches!(
-                    property,
-                    FilterProp::InZone {
-                        zone: Zone::Hand | Zone::Library | Zone::Graveyard
-                    }
-                ) || matches!(property, FilterProp::InAnyZone { zones } if zones.iter().all(|zone| *zone != Zone::Battlefield))
-            });
+            let private_zone = effect_origin_is_private_zone(&ability.effect)
+                || typed.properties.iter().any(|property| {
+                    matches!(
+                        property,
+                        FilterProp::InZone {
+                            zone: Zone::Hand | Zone::Library | Zone::Graveyard
+                        }
+                    ) || matches!(property, FilterProp::InAnyZone { zones } if !zones.is_empty() && zones.iter().all(|zone| *zone != Zone::Battlefield))
+                });
             if private_zone {
                 if let Some(player) = typed
                     .controller
                     .as_ref()
-                    .and_then(|controller| controller_ref_participant(ability, controller))
+                    .and_then(|controller| controller_ref_participant(state, ability, controller))
                 {
                     participants.push(player);
                 }
             }
             for property in &typed.properties {
                 if let FilterProp::Owned { controller } = property {
-                    if let Some(player) = controller_ref_participant(ability, controller) {
+                    if let Some(player) = controller_ref_participant(state, ability, controller) {
                         participants.push(player);
                     }
                 }
             }
         }
+        TargetFilter::Controller
+        | TargetFilter::Owner
+        | TargetFilter::Player
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ScopedPlayer
+            if effect_is_private_zone_mass_move(&ability.effect) =>
+        {
+            if let Some(player) = change_zone::change_zone_all_player_scope(state, ability, filter)
+            {
+                participants.push(player);
+            }
+        }
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {
             for filter in filters {
-                collect_filter_participants(ability, filter, participants);
+                collect_filter_participants(state, ability, filter, participants);
             }
         }
         TargetFilter::Not { filter } | TargetFilter::TrackedSetFiltered { filter, .. } => {
-            collect_filter_participants(ability, filter, participants)
+            collect_filter_participants(state, ability, filter, participants)
         }
         _ => {}
     }
 }
 
-/// Derive the players named by a prospective producer from its typed scope and
-/// from the owners of the finalized object subjects.
+/// CR 701.24c-e + CR 400.3: Derive the players named by a prospective producer
+/// from the owners of the finalized object subjects and from any owner-scoped
+/// or private-zone population filter. Battlefield populations selected by
+/// controller (such as "shuffle each nonland permanent they control into its
+/// owner's library") do not add the controller or inherited player targets —
+/// only the moved objects' owners participate.
 pub(crate) fn prospective_subject_participants(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -22535,15 +22590,8 @@ pub(crate) fn prospective_subject_participants(
         .iter()
         .filter_map(|id| state.objects.get(id).map(|object| object.owner))
         .collect();
-    participants.extend(ability.targets.iter().filter_map(|target| match target {
-        TargetRef::Player(player) => Some(*player),
-        _ => None,
-    }));
-    if ability.player_scope.is_some() {
-        participants.extend(ability.scoped_player);
-    }
-    if let Some(filter) = ability.effect.target_filter() {
-        collect_filter_participants(ability, filter, &mut participants);
+    if let Some(filter) = prospective_subject_filter(&ability.effect) {
+        collect_filter_participants(state, ability, filter, &mut participants);
     }
     participants.sort_unstable_by_key(|player| player.0);
     participants.dedup();
@@ -42520,6 +42568,7 @@ fn evaluate_condition_for_reader(
         // CR 615.5 + CR 615.12: The source qualifier describes damage the shield
         // actually prevented. An unpreventable event can still supply a source,
         // but its prevention rider receives an amount of zero.
+        // CR 609.7 + CR 608.2h: a source that has left is read as it last existed.
         AbilityCondition::PostReplacementDamageSourceMatchesFilter { filter } => {
             crate::game::quantity::current_replacement_action()
                 .and_then(|action| action.amount)
@@ -42527,12 +42576,21 @@ fn evaluate_condition_for_reader(
                 && state
                     .post_replacement_event_source()
                     .is_some_and(|source_id| {
-                        crate::game::filter::matches_target_filter(
-                            state,
-                            source_id,
-                            filter,
-                            &crate::game::filter::FilterContext::from_ability(ability),
-                        )
+                        let context = crate::game::filter::FilterContext::from_ability(ability);
+                        match crate::game::targeting::departed_prevented_source(state, source_id) {
+                            Some((incarnation, _)) => {
+                                crate::game::filter::source_incarnation_matches_filter(
+                                    state,
+                                    source_id,
+                                    incarnation,
+                                    filter,
+                                    &context,
+                                )
+                            }
+                            None => crate::game::filter::matches_target_filter(
+                                state, source_id, filter, &context,
+                            ),
+                        }
                     })
         }
         AbilityCondition::ZoneChangeObjectMatchesFilter {
@@ -92939,5 +92997,175 @@ mod discard_ledger_binding_tests {
         );
         let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, p0);
         assert!(evaluate_condition(&nonland_gate, &state, &reader));
+    }
+
+    /// CR 400.3 + CR 701.24d: battlefield moves selected by controller name
+    /// libraries only through the moved objects' owners, never from inherited
+    /// player targets or an enclosing player scope. Private-zone and
+    /// owner-scoped moves still retain their designated owner when empty.
+    #[test]
+    fn prospective_subject_participants_separates_battlefield_controller_from_owner_and_private_zones(
+    ) {
+        use crate::types::ability::{
+            ChosenGroupId, ControllerRef, FilterProp, LibraryInstructionActor, LibraryShuffleMode,
+            PlayerFilter, TypeFilter, TypedFilter,
+        };
+        use crate::types::zones::EtbTapState;
+
+        let mut state = GameState::new_two_player(42);
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let source = ObjectId(7_001);
+        let p0_borrowed = create_object(
+            &mut state,
+            CardId(7_002),
+            p0,
+            "Borrowed Creature".to_string(),
+            Zone::Battlefield,
+        );
+        state.objects.get_mut(&p0_borrowed).unwrap().controller = p1;
+
+        let make_mass = |origin: Option<Zone>, target: TargetFilter| {
+            let mut ability = ResolvedAbility::new(
+                Effect::ChangeZoneAll {
+                    actor: LibraryInstructionActor::Controller,
+                    origin,
+                    destination: Zone::Library,
+                    target,
+                    enters_under: None,
+                    enter_tapped: EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    library_position: None,
+                    library_shuffle: LibraryShuffleMode::TerminalShuffle,
+                    random_order: false,
+                    host_restriction: None,
+                },
+                vec![TargetRef::Player(p1)],
+                source,
+                p0,
+            );
+            ability.player_scope = Some(PlayerFilter::All);
+            ability.scoped_player = Some(p1);
+            ability
+        };
+
+        // Battlefield controller-filtered mass move (Teferi -12 family):
+        // inherited player target and player_scope must not add P1.
+        let bf_by_controller = make_mass(
+            Some(Zone::Battlefield),
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer {
+                    group: ChosenGroupId(0),
+                }),
+                properties: vec![],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_by_controller, &[p0_borrowed]),
+            vec![p0],
+            "borrowed battlefield permanent records only its owner, not its controller"
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_by_controller, &[]),
+            Vec::<PlayerId>::new(),
+            "empty battlefield controller-filtered set names no owner library"
+        );
+
+        // Battlefield controller-filtered single-object sibling (`Effect::ChangeZone`):
+        let bf_single = ResolvedAbility::new(
+            Effect::ChangeZone {
+                actor: LibraryInstructionActor::Controller,
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Library,
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Creature],
+                    controller: Some(ControllerRef::DeclaredPlayer {
+                        group: ChosenGroupId(0),
+                    }),
+                    properties: vec![],
+                }),
+                owner_library: true,
+                enter_transformed: false,
+                enters_under: None,
+                enter_tapped: EtbTapState::Unspecified,
+                enters_attacking: false,
+                up_to: false,
+                enter_with_counters: vec![],
+                conditional_enter_with_counters: vec![],
+                face_down_profile: None,
+                enters_modified_if: None,
+                library_shuffle: LibraryShuffleMode::TerminalShuffle,
+            },
+            vec![TargetRef::Player(p1)],
+            source,
+            p0,
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_single, &[p0_borrowed]),
+            vec![p0]
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_single, &[]),
+            Vec::<PlayerId>::new()
+        );
+
+        // Owner-filtered battlefield move (Great Aurora / Collision of Realms / Repopulate):
+        // retains the designated owner even when empty (CR 701.24d).
+        let bf_owned_scoped = make_mass(
+            None,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Permanent],
+                controller: None,
+                properties: vec![FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                }],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &bf_owned_scoped, &[]),
+            vec![p1]
+        );
+
+        let gy_repopulate = make_mass(
+            Some(Zone::Graveyard),
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Creature],
+                controller: None,
+                properties: vec![
+                    FilterProp::Owned {
+                        controller: ControllerRef::TargetPlayer,
+                    },
+                    FilterProp::InZone {
+                        zone: Zone::Graveyard,
+                    },
+                ],
+            }),
+        );
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_repopulate, &[]),
+            vec![p1]
+        );
+
+        // Private-zone bare player mass move (Reminisce vs controller-only graveyard):
+        let gy_reminisce = make_mass(Some(Zone::Graveyard), TargetFilter::ParentTarget);
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_reminisce, &[]),
+            vec![p1]
+        );
+
+        // Controller's graveyard following an unrelated player target shuffles
+        // only the controller, not the inherited player target.
+        let gy_controller_only = make_mass(Some(Zone::Graveyard), TargetFilter::Controller);
+        assert_eq!(
+            prospective_subject_participants(&state, &gy_controller_only, &[]),
+            vec![p0]
+        );
     }
 }

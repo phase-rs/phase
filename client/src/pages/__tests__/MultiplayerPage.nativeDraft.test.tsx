@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { clear as idbClear } from "idb-keyval";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -349,10 +349,14 @@ type JoinGame = (
   context?: LobbyGame,
 ) => void;
 
-async function joinRow(row: LobbyGame, password?: string, origin: LobbySource | null = ORIGIN): Promise<void> {
-  await act(async () => {
+function pressJoin(row: LobbyGame, password?: string, origin: LobbySource | null = ORIGIN) {
+  return act(async () => {
     (harness.lobby!.onJoinGame as JoinGame)(row.game_code, origin, password, undefined, row);
   });
+}
+
+async function joinRow(row: LobbyGame, password?: string, origin: LobbySource | null = ORIGIN): Promise<void> {
+  await pressJoin(row, password, origin);
   await settle();
 }
 
@@ -919,17 +923,20 @@ describe("MultiplayerPage server-hosted draft entry", () => {
       act(() => {
         resuming = useMultiplayerDraftStore.getState().resumeNativeDraft();
       });
-      await settle();
-      // Reach guard: the recovery's adapter is waiting on its reconnect.
+      await waitFor(() => expect(native.state.instances[0]?.reconnectCalls).toHaveLength(1));
       expect(native.state.instances.map((double) => double.url)).toEqual(["ws://earlier.example:9374/ws"]);
-      expect(native.state.instances[0]!.reconnectCalls).toHaveLength(1);
+      const recovery = native.state.instances[0]!;
+      let disposedAtJoin = 0;
+      native.state.nextJoin.push((...args) => {
+        disposedAtJoin = recovery.disposeCount;
+        native.NativeDouble.takeSeat(...args);
+      });
 
-      await joinRow(serverRow);
-
+      await pressJoin(serverRow);
+      await waitFor(() => expect(harness.navigate).toHaveBeenCalledWith("/draft-pod?entry=native"));
+      expect(disposedAtJoin).toBeGreaterThan(0);
       await expect(resuming).resolves.toEqual({ status: "superseded" });
-      expect(native.state.instances[0]!.disposeCount).toBeGreaterThan(0);
       expect(native.state.instances[1]!.joinCalls).toEqual([["NAT001", "Tester", undefined, expect.any(Function)]]);
-      expect(harness.navigate).toHaveBeenCalledWith("/draft-pod?entry=native");
     });
   });
 });
