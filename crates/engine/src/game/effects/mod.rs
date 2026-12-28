@@ -36557,6 +36557,8 @@ fn resolve_chain_body(
                     .sub_ability
                     .as_deref()
                     .is_some_and(tail_reads_created_referent);
+            let iter_tracked_members =
+                reveal_until::members_in_turn_order(state, effective, iter_tracked_members);
             // CR 608.2e + CR 608.2f: distinct libraries share one delivery and pause.
             let simultaneous_reveals =
                 reveal_until::simultaneous_reveals(state, effective, &iter_tracked_members);

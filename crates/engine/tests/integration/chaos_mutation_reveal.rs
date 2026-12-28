@@ -272,11 +272,11 @@ fn shared_library_hits_enter_under_each_revealing_players_control() {
     let result = r.cast(spell).target_objects(&victims).resolve();
     let shown = reveals(result.events());
     done(&r, spell);
-    assert_eq!(shown.len(), 2);
-    assert_ne!(shown[0].0, shown[1].0);
+    // CR 608.2f: the active player reveals first, though their creature was
+    // targeted second.
+    assert_eq!(shown, [(P0, vec![hits[0]]), (P1, vec![hits[1]])]);
     // CR 110.2a: the player putting each card onto the battlefield controls it.
-    for ((seat, cards), hit) in shown.into_iter().zip(hits) {
-        assert_eq!(cards, [hit]);
+    for (seat, hit) in [P0, P1].into_iter().zip(hits) {
         let obj = &r.state().objects[&hit];
         assert_eq!((obj.zone, obj.controller), (Zone::Battlefield, seat));
     }

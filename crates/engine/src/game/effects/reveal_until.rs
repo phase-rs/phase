@@ -38,6 +38,30 @@ pub fn resolve(
     resolve_simultaneous(state, ability, &[], events)
 }
 
+fn bind_member(ability: &ResolvedAbility, member: ObjectId) -> ResolvedAbility {
+    let mut bound = ability.clone();
+    super::bind_iteration_member(&mut bound, member);
+    bound
+}
+
+/// CR 608.2f: a reveal repeated per object goes in APNAP order of the revealing
+/// players. One player's objects keep their relative order.
+pub(super) fn members_in_turn_order(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    mut members: Vec<ObjectId>,
+) -> Vec<ObjectId> {
+    if let Effect::RevealUntil { player, .. } = &ability.effect {
+        let order = crate::game::players::apnap_order(state);
+        members.sort_by_cached_key(|&member| {
+            resolve_revealing_player(state, &bind_member(ability, member), player)
+                .and_then(|seat| order.iter().position(|&p| p == seat))
+                .unwrap_or(usize::MAX)
+        });
+    }
+    members
+}
+
 // CR 608.2e + CR 608.2f: bind every library before the first reveal
 // publishes a new tracked set. A shared library needs sequential reveals.
 pub(super) fn simultaneous_reveals(
@@ -78,8 +102,7 @@ pub(super) fn simultaneous_reveals(
     };
     let mut reveals = Vec::with_capacity(members.len());
     for &member in members {
-        let mut bound = ability.clone();
-        super::bind_iteration_member(&mut bound, member);
+        let bound = bind_member(ability, member);
         let seat = resolve_revealing_player(state, &bound, player)?;
         let library = state.zone_storage_seat(Zone::Library, seat);
         if reveals
@@ -90,8 +113,6 @@ pub(super) fn simultaneous_reveals(
         }
         reveals.push((seat, bound));
     }
-    let order = crate::game::players::apnap_order(state);
-    reveals.sort_by_key(|(seat, _)| order.iter().position(|p| p == seat));
     Some(reveals)
 }
 
