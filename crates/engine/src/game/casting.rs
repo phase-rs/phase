@@ -18494,8 +18494,9 @@ fn alternative_spell_layout(obj: &crate::game::game_object::GameObject) -> Optio
 /// MDFCs. This covers spell//spell splits (Life // Death) and Room split
 /// enchantments (Spiked Corridor // Torture Pit), whose halves are both cast as
 /// the Room enchantment (CR 709.3) — without the choice only the front half
-/// (left door) is ever reachable. Fuse split cards (Breaking // Entering) keep
-/// the existing `CastingVariant::Fuse` prompt instead.
+/// (left door) is ever reachable. CR 702.102a: fuse applies only in a hand,
+/// where the casting-variant prompt handles each half and the fused spell.
+/// Outside the hand, a fuse card uses the ordinary choice of one half.
 fn split_spell_face_choice_available(obj: &crate::game::game_object::GameObject) -> bool {
     let Some(back) = obj.back_face.as_ref() else {
         return false;
@@ -18503,11 +18504,7 @@ fn split_spell_face_choice_available(obj: &crate::game::game_object::GameObject)
     if back.layout_kind != Some(LayoutKind::Split) {
         return false;
     }
-    if obj
-        .keywords
-        .iter()
-        .any(|k| matches!(k, crate::types::keywords::Keyword::Fuse))
-    {
+    if obj.zone == Zone::Hand && obj.has_keyword(&Keyword::Fuse) {
         return false;
     }
     is_castable_split_face(&obj.card_types) && is_castable_split_face(&back.card_types)
