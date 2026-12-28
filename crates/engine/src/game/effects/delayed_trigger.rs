@@ -2172,8 +2172,8 @@ fn bind_tracked_set_subject_filter(filter: &mut TargetFilter, real_id: TrackedSe
 /// delayed trigger's inner effect that depend on parent-resolution
 /// context (the countered spell on the stack, the cast-time mana
 /// snapshot, etc.). After this walker runs, the delayed trigger holds
-/// no references to parent context — it fires self-contained at
-/// `AtNextPhaseForPlayer` time with `Fixed` values everywhere.
+/// no references to parent context — it fires self-contained, with
+/// `Fixed` values everywhere.
 ///
 /// Handles two scopes that the parser emits for "that spell" anaphors:
 /// - `ObjectManaValue { CostPaidObject }` from "that spell's mana value"
@@ -2488,10 +2488,11 @@ fn snapshot_quantity_ref(
                 .and_then(|slot| ability.target_pin_at(slot))
                 .filter(|pin| !pin.is_current(state))
                 .and_then(|pin| {
-                    state
-                        .lki_by_incarnation
-                        .get(&pin.object_id)?
-                        .get(&pin.incarnation)
+                    crate::game::filter::exit_lki_for_incarnation(
+                        state,
+                        pin.object_id,
+                        pin.incarnation,
+                    )
                 });
             if let Some(lki) = departed {
                 return Some(lki.mana_value as i32);

@@ -511,7 +511,7 @@ fn conduit_mana_stays_with_its_triggers_controller() {
     assert_eq!(pool(&runner, P1, ManaType::Red), 0);
 }
 
-/// CR 608.2b: a countered Mana Drain never resolves, so nothing is set up.
+/// CR 701.6a: a countered Mana Drain never resolves, so nothing is set up.
 #[test]
 fn countered_drain_sets_nothing_up() {
     let mut scenario = scenario_at(Phase::PreCombatMain);

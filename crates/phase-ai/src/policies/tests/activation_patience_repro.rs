@@ -481,8 +481,8 @@ fn at_next_phase_for(phase: Phase, player: PlayerId) -> DelayedTriggerCondition 
 }
 
 /// CR 603.7: a delayed trigger set for the AI's next precombat main phase fires as it
-/// begins (Mana Drain, "at the beginning of your next main phase"), so the draw step is
-/// not held; one set for an opponent's next main phase does not stand it down.
+/// begins (Chancellor of the Tangle, "at the beginning of your first main phase of the
+/// game"), so the draw step is not held; one set for an opponent's does not stand it down.
 #[test]
 fn a_delayed_main_phase_trigger_stands_the_draw_step_down() {
     let delayed = |player| delayed_trigger(at_next_phase_for(Phase::PreCombatMain, player));
