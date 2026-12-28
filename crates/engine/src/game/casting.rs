@@ -15546,42 +15546,50 @@ pub(super) enum ReservedUse {
 
 /// CR 118.3 + CR 119.4 + CR 601.2h: what a cast's other unpaid costs pay
 /// alongside its mana. Partial payments aren't allowed, so the mana is judged
-/// with these resources already spoken for: the life is the payer's less this,
-/// and each reserved object is held for its leg.
+/// with these resources already spoken for: the life and energy are the payer's
+/// less these, and each reserved object is held for its leg.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct PaymentReservation<'a> {
     pub(super) life: u32,
+    pub(super) energy: u32,
     pub(super) objects: &'a [(ObjectId, ReservedUse)],
 }
 
 impl PaymentReservation<'_> {
     pub(super) const NONE: PaymentReservation<'static> = PaymentReservation {
         life: 0,
+        energy: 0,
         objects: &[],
     };
 
     pub(super) fn life(life: u32) -> PaymentReservation<'static> {
-        PaymentReservation { life, objects: &[] }
+        PaymentReservation {
+            life,
+            ..PaymentReservation::NONE
+        }
     }
 }
 
-/// CR 118.3 + CR 119.4 + CR 601.2h: the settled scratch state a reserved
-/// payment's mana is probed on: the payer's life less the reserved life (the
-/// Phyrexian budget reads only free life), and each reserved object barred from
-/// being sacrificed as a cost (a Yasharn-class prohibition, read by every
-/// sacrifice gate) and, for a tap leg, tapped. `None` when nothing is reserved.
-/// The scratch never reaches a real payment.
+/// CR 118.3 + CR 119.4 + CR 107.14 + CR 601.2h: the settled scratch state a
+/// reserved payment's mana is probed on: the payer's life less the reserved
+/// life (the Phyrexian budget reads only free life), the payer's energy less
+/// the reserved energy (a mana ability such as Aether Hub's can't spend it),
+/// and each reserved object barred from being sacrificed as a cost (a
+/// Yasharn-class prohibition, read by every sacrifice gate) and, for a tap leg,
+/// tapped. `None` when nothing is reserved. The scratch never reaches a real
+/// payment.
 pub(super) fn reserved_payment_state(
     state: &GameState,
     player: PlayerId,
     reserved: &PaymentReservation<'_>,
 ) -> Option<GameState> {
-    if reserved.life == 0 && reserved.objects.is_empty() {
+    if reserved.life == 0 && reserved.energy == 0 && reserved.objects.is_empty() {
         return None;
     }
     let mut scratch = state.clone();
     if let Some(payer) = scratch.players.iter_mut().find(|p| p.id == player) {
         payer.life -= i32::try_from(reserved.life).unwrap_or(i32::MAX);
+        payer.energy = payer.energy.saturating_sub(reserved.energy);
     }
     for &(id, reserved_use) in reserved.objects {
         let Some(obj) = scratch.objects.get_mut(&id) else {
