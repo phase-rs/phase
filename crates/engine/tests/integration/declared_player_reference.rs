@@ -343,6 +343,7 @@ fn illegal_declared_player_gets_no_counter() {
 fn illegal_declared_player_searches_no_library() {
     let (legal, illegal) = legal_and_illegal(
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Any,
             count: q(1),

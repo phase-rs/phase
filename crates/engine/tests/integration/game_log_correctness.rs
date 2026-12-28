@@ -3,6 +3,7 @@
 use crate::support::shared_card_db;
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
+use engine::game::effects::search_library::is_zone_choice;
 use engine::game::engine::{apply_with_rejection, select_priority_passing_mode};
 use engine::game::game_object::{AttachTarget, BackFaceData, DisplaySource};
 use engine::game::log::resolve_log_entries;
@@ -2839,6 +2840,10 @@ fn drive_to_empty_stack(runner: &mut GameRunner, picks: &[ObjectId]) -> Vec<Game
             WaitingFor::Priority { .. } => GameAction::PassPriority,
             WaitingFor::OptionalEffectChoice { .. } => {
                 GameAction::DecideOptionalEffect { accept: true }
+            }
+            // CR 608.2d: branch 0 searches every listed zone.
+            zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                GameAction::ChooseBranch { index: 0 }
             }
             WaitingFor::SearchChoice { cards, count, .. }
             | WaitingFor::ChooseFromZoneChoice { cards, count, .. } => GameAction::SelectCards {

@@ -23685,6 +23685,7 @@ fn parse_threshold_land_balance_ir(
         target_player: None,
         selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
         split: None,
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
     });
     search.sub_ability = Some(Box::new(delivery));
@@ -23916,6 +23917,7 @@ fn parse_uneven_land_search_ir(
         target_player: None,
         selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
         split: None,
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
     });
     search.sub_ability = Some(Box::new(delivery));
@@ -55772,6 +55774,7 @@ fn commit_inherited_search_delivery(
             || !matches!(
                 search.parsed.effect,
                 Effect::SearchLibrary {
+                    zone_selection: _,
                     ref source_zones,
                     filter: TargetFilter::Typed(_),
                     count: QuantityExpr::Fixed { value: 1 },

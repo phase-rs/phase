@@ -2005,6 +2005,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::SearchLibrary {
             // Source zones, reveal flag and the destination split (zones + fixed
             // count/tap selector) are leaf values.
+            zone_selection: _,
             source_zones: _,
             filter,
             count,

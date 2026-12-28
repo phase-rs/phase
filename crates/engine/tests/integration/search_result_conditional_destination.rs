@@ -1563,6 +1563,7 @@ fn synthetic_optional_search(mut sibling: AbilityDefinition) -> AbilityDefinitio
     AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Typed(TypedFilter::creature()),
             count: QuantityExpr::Fixed { value: 1 },

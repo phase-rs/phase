@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SearchLibrary carries whether the player chooses which of its zones to search"
+}

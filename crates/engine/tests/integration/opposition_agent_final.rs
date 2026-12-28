@@ -186,6 +186,7 @@ fn direct_search_definition(
             target_player,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones,
         },
     )

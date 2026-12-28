@@ -55,6 +55,7 @@ fn equipment(name: &str) -> CardFace {
 /// "Search your library for an Equipment card" — a tutor payoff (Stoneforge).
 fn search_equipment() -> Effect {
     Effect::SearchLibrary {
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
         filter: equipment_filter(),
         count: QuantityExpr::Fixed { value: 1 },
@@ -149,6 +150,7 @@ fn anyof_equipment_tutor_is_payoff() {
     // Armory) — Equipment inside a `TypeFilter::AnyOf` must still be recognized.
     let mut c = face("Open the Armory", vec![CoreType::Sorcery], vec![]);
     c.abilities.push(spell(Effect::SearchLibrary {
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
         filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::AnyOf(vec![
             TypeFilter::Subtype("Aura".to_string()),

@@ -789,6 +789,7 @@ mod tests {
 
     fn search_for_land() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Typed(TypedFilter::new(TypeFilter::Land)),
             count: QuantityExpr::Fixed { value: 1 },
