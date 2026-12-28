@@ -6127,7 +6127,7 @@ mod tests {
     /// by the parser as a `PlayerId(0)` placeholder (compile-time AST has no
     /// access to runtime player ids). `resolve()` rewrites it to
     /// `ability.controller` so the delayed trigger fires on the correct
-    /// player's turn. Used by Mana Sculpt.
+    /// player's turn.
     #[test]
     fn at_next_phase_for_player_rebinds_placeholder_to_controller() {
         let mut state = GameState::new_two_player(42);
