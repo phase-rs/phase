@@ -10738,6 +10738,24 @@ fn parse_ownership_or_controller_suffix(
         });
         return own_ctrl_offset + "you own and control".len();
     }
+    // CR 108.3 + CR 102.2 + CR 102.3: "you own but don't control" — ownership
+    // without control (Jon Irenicus, Shattered One; Coveted Falcon). The
+    // control leg is a negation, not `Opponent`, so a teammate's control
+    // still counts: the opponent relation is team-aware and would wrongly
+    // exclude it. Beside "you own and control", before the plain "you own"
+    // branch, so "you own" never leaves the negation behind.
+    if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("you own but don't control"),
+        tag::<_, _, OracleError<'_>>("you own but do not control"),
+    ))
+    .parse(own_ctrl)
+    {
+        properties.push(FilterProp::Owned {
+            controller: ControllerRef::You,
+        });
+        properties.push(super::oracle_util::not_controlled_by());
+        return own_ctrl_offset + (own_ctrl.len() - rest.len());
+    }
     if tag::<_, _, OracleError<'_>>("you own")
         .parse(own_ctrl)
         .is_ok()

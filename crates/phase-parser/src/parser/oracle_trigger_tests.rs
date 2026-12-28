@@ -56446,6 +56446,47 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
     }
 }
 
+/// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,
+/// verbatim. "a creature you own but don't control" is ownership without
+/// control: the attacker must be owned by Jon's controller and NOT controlled
+/// by Jon's controller. The control leg is a negated `ControllerMatches`
+/// property rather than `Opponent` so a teammate's control of the creature
+/// still counts (the opponent relation is team-aware and would reject
+/// teammates).
+#[test]
+fn jon_attack_draw_owned_but_uncontrolled() {
+    let def = parse_trigger_line(
+        "Whenever a creature you own but don't control attacks, you draw a card.",
+        "Jon Irenicus, Shattered One",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks, "got {:?}", def.mode);
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::creature().properties(
+            vec![
+                FilterProp::Owned {
+                    controller: ControllerRef::You
+                },
+                FilterProp::Not {
+                    prop: Box::new(FilterProp::ControllerMatches {
+                        player: Box::new(PlayerFilter::Controller),
+                    }),
+                },
+            ]
+        ))),
+        "got {:?}",
+        def.valid_card
+    );
+    let exec = def.execute.as_ref().expect("execute must be Some");
+    match &*exec.effect {
+        Effect::Draw { count, target } => {
+            assert_eq!(*count, QuantityExpr::Fixed { value: 1 });
+            assert_eq!(*target, TargetFilter::Controller);
+        }
+        other => panic!("expected Effect::Draw, got {other:?}"),
+    }
+}
+
 /// CR 608.2c: an "if it shares" that follows an instruction stays on the effect.
 #[test]
 fn trailing_shares_quality_condition_is_not_hoisted() {
