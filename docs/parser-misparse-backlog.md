@@ -4675,10 +4675,13 @@ contains a reader. That shape was not used. It needs document-level reader
 detection, changes the lowered card data of the class, and writes a lasting
 colour onto the source for a choice that only the current resolution uses.
 
-Still open: `AddChosenColor` after a non-persisting chooser (S3), and any
-`FilterProp::IsChosenColor` object filter bound to a non-persisting chooser,
-which is fail-closed (`is_some_and`) and matches nothing, with no
-`Effect::Unimplemented` and no parse warning.
+Still open: `AddChosenColor` after a non-persisting chooser (S3). Also, an object
+filter whose `FilterProp::IsChosenColor { chosen_by: Source }` reads the source's
+`ChosenAttribute::Color` live is fail-closed (`is_some_and`): after a
+non-persisting chooser it matches nothing, with no `Effect::Unimplemented` and no
+parse warning. A delayed trigger's condition filter is not affected (Zombie Boa):
+`game/effects/delayed_trigger.rs` captures `named_color_this_resolution` when it
+creates the trigger.
 
 **F1-subtype — `persist: false` creature-type / basic-land-type choosers write nothing.**
 CLOSED. The "becomes the creature type / basic land type of your choice" class
