@@ -193,27 +193,101 @@ const jobText = (name) => {
 };
 
 test("ci.yml runs the jobs each tier selects and gates on all of them", () => {
-  const needs = [...jobText("rust-check").matchAll(/^ {6}- ([a-z][a-z0-9-]*)$/gm)].map((match) => match[1]);
-  for (const job of Object.keys(needsFor("none"))) assert.ok(needs.includes(job), job);
+  for (const job of Object.keys(needsFor("none"))) assert.ok(rustCheckNeeds.includes(job), job);
   assert.match(jobText("browser-wasm"), /\n {4}if: needs\.browser-plan\.outputs\.tier != 'none'\n/);
   assert.match(jobText("browser-tests"), /\n {4}if: needs\.browser-plan\.outputs\.tier == 'full'\n/);
   assert.match(jobText("browser-smoke"), /\n {4}if: needs\.browser-plan\.outputs\.tier == 'smoke'\n/);
   for (const job of Object.keys(needsFor("none"))) assert.doesNotMatch(jobText(job), /continue-on-error/);
 });
 
-test("the required rust-check job fails unless the browser gate and the Rust jobs pass", () => {
-  const job = jobText("rust-check");
-  assert.match(job, /name: Rust \(fmt, clippy, test, coverage-gate\)\n/);
-  assert.match(job, /\n {4}if: always\(\)\n/);
-  assert.match(job, /\n {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: node scripts\/browser-gate\.mjs gate\n/);
-  assert.doesNotMatch(job, /continue-on-error|\n {6,8}(- )?if:/);
-  const shell = job.split("        run: |\n")[1].replace(/^ {10}/gm, "");
-  const names = [...job.matchAll(/^ {10}(\w+_RESULT): \$\{\{ needs\./gm)].map((match) => match[1]);
-  assert.ok(names.includes("RUST_LINT_RESULT"));
-  const status = (overrides) => spawnSync("bash", ["-e", "-c", shell], {
-    env: { PATH: process.env.PATH, ...Object.fromEntries(names.map((name) => [name, "success"])), ...overrides },
+const rustCheck = jobText("rust-check");
+const rustCheckNeeds = [...rustCheck.matchAll(/^ {6}- ([a-z][a-z0-9-]*)$/gm)].map((match) => match[1]);
+
+// The exit status of rust-check's last step for these needed jobs.
+function rustStepStatus(needs) {
+  const shell = rustCheck.split("        run: |\n")[1].replace(/^ {10}/gm, "");
+  const results = [...rustCheck.matchAll(/^ {10}(\w+_RESULT): \$\{\{ needs\.([a-z0-9-]+)\.result \}\}$/gm)];
+  assert.equal(results.length, 8);
+  return spawnSync("bash", ["-e", "-c", shell], {
+    env: { PATH: process.env.PATH, ...Object.fromEntries(results.map(([, name, job]) => [name, needs[job]?.result ?? ""])) },
   }).status;
-  assert.equal(status({}), 0);
-  assert.equal(status({ DRAFT_POOLS_RESULT: "skipped" }), 0);
-  assert.equal(status({ RUST_LINT_RESULT: "failure" }), 1);
+}
+
+// Whether GitHub would start rust-check. If not, it is skipped, which passes.
+function rustCheckStarts(needs) {
+  const condition = rustCheck.match(/\n {4}if: >-\n {6}\$\{\{ (always\(\) && !\([\s\S]*?\n {6}\)) \}\}\n/)[1];
+  const js = condition
+    .replaceAll("always()", "true")
+    .replace(/needs\.([a-z][a-z0-9-]*)\.(result|outputs\.tier)/g, (_, job, field) => `value("${job}", "${field}")`)
+    .replaceAll("==", "===");
+  assert.match(js.replace(/value\("[a-z0-9-]+", "[a-z.]+"\)|'[a-z]+'|true/g, ""), /^[\s()!&|=]+$/);
+  const value = (job, field) => (field === "result" ? needs[job]?.result : needs[job]?.outputs?.tier) ?? "";
+  return new Function("value", `return ${js};`)(value);
+}
+
+function greenNeeds(tier) {
+  const needs = needsFor(tier);
+  for (const job of rustCheckNeeds) needs[job] ??= { result: "success", outputs: {} };
+  needs["draft-pools"].result = "skipped";
+  needs["tauri-check"].result = "skipped";
+  return needs;
+}
+
+test("the required rust-check job fails unless the browser gate and the Rust jobs pass", () => {
+  assert.match(rustCheck, /name: Rust \(fmt, clippy, test, coverage-gate\)\n/);
+  assert.match(rustCheck, /\n {10}NEEDS: \$\{\{ toJSON\(needs\) \}\}\n {8}run: node scripts\/browser-gate\.mjs gate\n/);
+  assert.doesNotMatch(rustCheck, /continue-on-error|\n {6,8}(- )?if:/);
+  assert.equal(rustStepStatus(greenNeeds("full")), 0);
+  assert.equal(rustStepStatus({ ...greenNeeds("full"), "rust-lint": { result: "failure" } }), 1);
+});
+
+test("a green run skips rust-check, and any other result starts it", () => {
+  for (const tier of Object.keys(JOBS)) {
+    assert.equal(rustCheckStarts(greenNeeds(tier)), false, tier);
+    const owed = rustCheckNeeds.filter((job) => !(job in needsFor(tier)) || job === "browser-plan" || JOBS[tier].includes(job));
+    for (const job of owed) {
+      const optional = ["draft-pools", "tauri-check"].includes(job);
+      for (const result of ["failure", "cancelled", "", "new-result", ...(optional ? [] : ["skipped"])]) {
+        const needs = greenNeeds(tier);
+        needs[job].result = result;
+        assert.equal(rustCheckStarts(needs), true, `${tier} ${job} ${result}`);
+      }
+      const needs = greenNeeds(tier);
+      delete needs[job];
+      assert.equal(rustCheckStarts(needs), true, `${tier} without ${job}`);
+    }
+  }
+  for (const tier of ["", undefined, "partial"]) {
+    const needs = greenNeeds("full");
+    needs["browser-plan"].outputs.tier = tier;
+    assert.equal(rustCheckStarts(needs), true, `tier ${tier}`);
+  }
+  assert.equal(rustCheckStarts({}), true);
+});
+
+test("rust-check is never skipped when its steps would fail", () => {
+  const results = ["success", "failure", "cancelled", "skipped", undefined];
+  // The step reads no browser job, so run it once for each set of Rust results.
+  const rustJobs = rustCheckNeeds.filter((job) => !(job in needsFor("none")));
+  const passed = new Map();
+  for (const tier of [...Object.keys(JOBS), "partial"]) {
+    for (const [index, first] of rustCheckNeeds.entries()) {
+      for (const second of rustCheckNeeds.slice(index + 1)) {
+        for (const a of results) {
+          for (const b of results) {
+            const needs = greenNeeds(tier);
+            needs[first].result = a;
+            needs[second].result = b;
+            if (rustCheckStarts(needs)) continue;
+            const label = `${tier} ${first}=${a} ${second}=${b}`;
+            assert.deepEqual(gateProblems(needs), [], label);
+            const key = JSON.stringify(rustJobs.map((job) => needs[job].result));
+            if (!passed.has(key)) passed.set(key, rustStepStatus(needs));
+            assert.equal(passed.get(key), 0, label);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(passed.size > 0);
 });

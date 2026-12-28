@@ -20,7 +20,7 @@ use crate::game::filter::{
     matches_target_filter, matches_target_filter_including_phased_out, FilterContext,
 };
 use crate::game::game_object::{ObjectIncarnationRefExt, PhaseOutCause};
-use crate::game::phasing::{phase_in_object, phase_in_player, phase_out_object, phase_out_player};
+use crate::game::phasing::{phase_in_object, phase_in_player, phase_out_objects, phase_out_player};
 use crate::types::ability::{
     phase_out_filter_is_context_union, Effect, EffectError, EffectKind, ResolvedAbility,
     TargetFilter, TargetRef,
@@ -30,12 +30,13 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 
-/// CR 702.26a: Resolve `Effect::PhaseOut` by phasing out every targeted
+/// CR 702.26b: Resolve `Effect::PhaseOut` by phasing out every targeted
 /// permanent (or every permanent matching the effect's mass filter, e.g.
 /// "All permanents you control phase out" from Teferi's Protection). Phased-
 /// out objects remain on the battlefield (CR 702.26d); we delegate to
-/// `phase_out_object` which also cascades to indirectly-phased attachments
-/// and removes everything from combat (CR 506.4 + CR 702.26g).
+/// `phase_out_objects`, which settles the whole batch before emitting events,
+/// cascades to indirectly-phased attachments (CR 702.26g), and removes
+/// everything from combat (CR 506.4).
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -64,20 +65,18 @@ pub fn resolve(
     // selects ONE role. When the player role was chosen and no object target
     // was declared, the object leg is not an affected population and must not
     // be swept from the same filter.
-    let object_targets = if player_role_excludes_object_sweep(ability, &target, &player_targets) {
+    let mut object_targets = if player_role_excludes_object_sweep(ability, &target, &player_targets)
+    {
         Vec::new()
     } else {
         collect_object_targets(state, ability, &target)
     };
     let target_set: HashSet<ObjectId> = object_targets.iter().copied().collect();
-    for oid in object_targets {
-        // CR 702.26h: attachments whose host is also in this mass set phase out
-        // only indirectly via the host's CR 702.26g cascade, not as direct targets.
-        if attachment_host_in_set(state, oid, &target_set) {
-            continue;
-        }
-        phase_out_object(state, oid, PhaseOutCause::Directly, events);
-    }
+    // An attachment whose host is also in this set phases out through the
+    // host's CR 702.26g cascade. `phase_out_objects` gets the CR 702.26h status
+    // right either way; dropping it here keeps the host's event before its own.
+    object_targets.retain(|&oid| !attachment_host_in_set(state, oid, &target_set));
+    phase_out_objects(state, &object_targets, PhaseOutCause::Directly, events);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::PhaseOut,
@@ -560,6 +559,7 @@ fn collect_phase_in_targets(
 mod tests {
     use super::*;
     use crate::game::combat::AttackTarget;
+    use crate::game::phasing::phase_out_object;
     use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::zones::create_object;
     use crate::types::ability::{ControllerRef, MultiTargetSpec, QuantityExpr, TypedFilter};

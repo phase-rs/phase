@@ -1507,7 +1507,8 @@ fn completed_priority_recipient(state: &GameState) -> Option<PlayerId> {
 /// The zone-change occurrences a paused logical zone-change owner retains for
 /// its own final settlement (CR 603.2c: collected once, by that owner). Under a
 /// merged permanent's linked component child this includes the announcing owner
-/// beneath it (CR 730.3).
+/// beneath it (CR 730.3), and a `ChangeZone` owner counts beneath the prompt its
+/// own move raised.
 pub(crate) fn retained_logical_zone_events(state: &GameState) -> Vec<GameEvent> {
     state
         .resolution_stack
@@ -2051,6 +2052,7 @@ mod tests {
         let (mut ended_state, mut ended_events) = make_state(21);
         ended_state.game_end = Some(GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         let wf = ended_state.waiting_for.clone();
         run_post_action_pipeline(&mut ended_state, &mut ended_events, &wf, true, false)

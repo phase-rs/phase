@@ -5600,7 +5600,8 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::SpellsCastThisGame { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => filter
+        | QuantityRef::AttackedThisTurn { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => filter
             .as_ref()
             .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
 
@@ -5710,7 +5711,6 @@ fn quantity_ref_reads_player_state(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::CostXPaid
@@ -28115,7 +28115,10 @@ mod tests {
         let effect = crate::parser::oracle_effect::parse_effect(
             "You get an emblem with \"Mountains you control have '{T}: This land deals 1 damage to any target.'\"",
         );
-        let crate::types::ability::Effect::CreateEmblem { statics, triggers } = effect else {
+        let crate::types::ability::Effect::CreateEmblem {
+            statics, triggers, ..
+        } = effect
+        else {
             panic!("expected CreateEmblem effect from Koth's emblem text");
         };
         assert!(triggers.is_empty(), "Koth emblem is a static grant");
@@ -33829,15 +33832,16 @@ mod tests {
             assert_eq!((few_previews, many_previews), (previews, previews));
             many - few
         };
-        // n lands take n * n previews. Each has two effects, the animation, which
-        // Ashaya waits for, and "It's still a land", so there are 2n steps before
-        // Ashaya's, and each previews the animations still pending.
-        let two_lands = extra_scans(2, 4);
+        // n lands take n * (n + 1) / 2 previews. Each has one effect, the
+        // animation (its "It's still a land" is part of it), which Ashaya waits
+        // for, so there are n steps before Ashaya's, and each previews the
+        // animations still pending.
+        let two_lands = extra_scans(2, 3);
         assert!(
             two_lands > 0,
             "the ordinary scans do grow with the battlefield"
         );
-        assert_eq!(extra_scans(6, 36), two_lands);
+        assert_eq!(extra_scans(6, 21), two_lands);
     }
 
     /// CR 301.5f + CR 303.4m + CR 613.8a: "equipped creature" / "enchanted

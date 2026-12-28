@@ -1060,7 +1060,9 @@ mod tests {
     use crate::types::ability::{Effect, ManaProduction};
     use crate::types::actions::GameAction;
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
+    use crate::types::game_state::{
+        CastPaymentMode, CastingVariant, GameEnd, GameEndCause, WaitingFor,
+    };
     use crate::types::identifiers::ObjectId;
     use crate::types::mana::{ManaColor, ManaType, ManaUnit};
     use crate::types::phase::Phase;
@@ -1091,7 +1093,14 @@ mod tests {
         state
             .unbounded_resources
             .insert(P0, BTreeSet::from([ResourceAxis::Life(P1)]));
-        end_game(&mut state, Some(P0), &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::MandatoryLoop,
+            },
+            &mut Vec::new(),
+        );
         let record = recorded(&state);
         let life: Vec<Option<i32>> = record.finished[0]
             .standings
@@ -1105,7 +1114,14 @@ mod tests {
     #[test]
     fn opponents_still_in_when_a_player_wins_share_the_next_place() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 1);
-        end_game(&mut state, Some(P1), &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P1),
+                cause: GameEndCause::MandatoryLoop,
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(
             places(&state),
             [(P1, 1, true), (P0, 2, false), (P2, 2, false)]
@@ -1115,8 +1131,22 @@ mod tests {
     #[test]
     fn a_game_has_one_result() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 2, 1);
-        end_game(&mut state, Some(P0), &mut Vec::new());
-        end_game(&mut state, None, &mut Vec::new());
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: Some(P0),
+                cause: GameEndCause::Rules,
+            },
+            &mut Vec::new(),
+        );
+        end_game(
+            &mut state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::Rules,
+            },
+            &mut Vec::new(),
+        );
         assert_eq!(places(&state), [(P0, 1, true), (P1, 2, false)]);
     }
 
