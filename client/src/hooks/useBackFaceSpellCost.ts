@@ -3,7 +3,7 @@ import { useGameStore } from "../stores/gameStore.ts";
 import { spellCostDisplay } from "../viewmodel/costLabel.ts";
 
 /**
- * CR 709.3 + CR 712.11b: the OTHER castable spell face's cost badge for a card
+ * CR 709.3 + CR 712.8b: the OTHER castable spell face's cost badge for a card
  * whose player chooses a face at cast time (a Room or other split card, a
  * spell//spell MDFC). The engine publishes that face's live cost in
  * `DerivedViews.back_face_spell_costs`; its presence is the engine's statement

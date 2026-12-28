@@ -1,4 +1,4 @@
-//! CR 117.3b + CR 117.3d + CR 117.4 + CR 732.2b: one all-pass boundary of a
+//! CR 117.3b + CR 117.3d + CR 117.4 + CR 733.2b: one all-pass boundary of a
 //! stack-resolution session may consume several fenced stack entries only when
 //! every priority participant authorized the windows that boundary skips.
 //! Consuming K entries skips each participant's window after each of the first

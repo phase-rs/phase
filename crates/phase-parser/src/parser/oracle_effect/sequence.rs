@@ -39,13 +39,13 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AttachCardinality, AttachSelection,
     CastingPermission, ChoiceAssignmentSide, ChoiceType, ChooseFromZoneConstraint, Chooser,
     ChosenGroupId, Comparator, ContinuousModification, ControllerRef, CopyRecipient,
-    CopyRetargetPermission, CounterSourceRider, DigRestOrder, DigRestRemainder, DigSecondKeep,
-    DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment, FaceDownBody,
-    FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition, ManaSpendRestriction,
-    MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue, QuantityExpr,
-    QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement, StaticDefinition,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause, TokenAttackDestination,
-    TypeFilter, TypedFilter,
+    CopyRetargetPermission, CopyTargetReferent, CounterSourceRider, DigRestOrder, DigRestRemainder,
+    DigSecondKeep, DigSource, Duration, Effect, EffectScope, ExcessRecipient, ExileConcealment,
+    FaceDownBody, FaceDownProfile, FilterProp, ForEachCategoryAction, LibraryPosition,
+    ManaSpendRestriction, MultiTargetSpec, ObjectScope, PermissionGrantee, PlayerFilter, PtValue,
+    QuantityExpr, QuantityRef, RevealUntilDisposition, SpellStackToGraveyardReplacement,
+    StaticDefinition, SubAbilityLink, TargetChoiceTiming, TargetFilter, ThisWayCause,
+    TokenAttackDestination, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -2497,7 +2497,7 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                         // path and bisects the body anyway. Krark, the Thumbless:
                         // "If you win the flip, copy that spell, and you may choose
                         // new targets for the copy" must reach coin-flip branch
-                        // parsing as one chunk so the CopyMayRetarget continuation
+                        // parsing as one chunk so the CopyRetarget continuation
                         // absorbs the retarget grant. Suppress when the ` and `
                         // immediately follows a comma inside a prefix clause. Inside
                         // other prefix clauses a bare ` and ` without a comma (Chain
@@ -4642,7 +4642,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
         value((), tag("you search ")),
         value((), tag("you surveil ")),
         value((), tag("you get ")),
-        // CR 725.1: "There is no monarch in a game until an effect instructs a
+        // CR 726.1: "There is no monarch in a game until an effect instructs a
         // player to become the monarch" — becoming the monarch is its own
         // instruction, never a noun-phrase continuation of the conjunct before
         // it. CR 608.2c: the controller follows the printed instructions "in
@@ -6122,6 +6122,18 @@ fn parse_inline_copy_retarget_connector(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+// CR 707.10e: A singular copy with a specified destination.
+fn parse_specified_copy_target(input: &str) -> OracleResult<'_, CopyTargetReferent> {
+    all_consuming(preceded(
+        (tag("the copy "), tag("targets ")),
+        terminated(
+            value(CopyTargetReferent::SourcePermanent, tag("~")),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
 pub(super) fn parse_copy_retarget_clause(input: &str) -> OracleResult<'_, bool> {
     map(
         (
@@ -6593,7 +6605,10 @@ pub(super) fn apply_clause_continuation(
                 *countered_spell_zone = Some(destination);
             }
         }
-        ContinuationAst::CopyMayRetarget { all_copies } => {
+        ContinuationAst::CopyRetarget {
+            permission,
+            all_copies,
+        } => {
             // CR 707.10c: bind the copy-bearing ability/abilities and grant their
             // CopySpell(s) the retarget permission. The copy is usually the last def,
             // but a clause that resolves between the copy and the retarget sentence can
@@ -6638,11 +6653,8 @@ pub(super) fn apply_clause_continuation(
                 // `CopySpellBearer` membership is the structural mirror of this
                 // mutator's own success condition (`def_bears_retargetable_copy`), so a
                 // bound node ALWAYS patches — the role and the mutator cannot disagree.
-                let patched = set_copy_retarget_in_ability(
-                    &mut defs[bound_index],
-                    &CopyRetargetPermission::MayChooseNewTargets,
-                    all_copies,
-                );
+                let patched =
+                    set_copy_retarget_in_ability(&mut defs[bound_index], &permission, all_copies);
                 debug_assert!(
                     patched,
                     "CopySpellBearer membership must imply the mutator patches"
@@ -9083,7 +9095,7 @@ pub(super) fn continuation_absorbs_current(
         // CR 707.10c: recognition was already gated on a preceding CopySpell in
         // parse_followup_continuation_ast, so absorption is unconditional —
         // identical to the CounterSourceStatic precedent.
-        ContinuationAst::CopyMayRetarget { .. } => true,
+        ContinuationAst::CopyRetarget { .. } => true,
         ContinuationAst::SelfCostKeywordCostClarification => true,
         ContinuationAst::SearchDestination { .. } => false,
         ContinuationAst::SuspectLastCreated => matches!(current_effect, Effect::Suspect { .. }),
@@ -11339,8 +11351,19 @@ pub(super) fn parse_followup_continuation_ast_with_search_destination(
             if effect_wraps_copy_spell(previous_effect)
                 && recognize_copy_retarget_clause(&lower) =>
         {
-            Some(ContinuationAst::CopyMayRetarget {
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::MayChooseNewTargets,
                 all_copies: copy_retarget_clause_all_copies(&lower).unwrap_or(false),
+            })
+        }
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            retarget: CopyRetargetPermission::KeepOriginalTargets,
+            ..
+        } if let Ok((_, referent)) = parse_specified_copy_target(&lower) => {
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::Specified { referent },
+                all_copies: false,
             })
         }
         // CR 702.75a + CR 406.3: "exile <N> of them face down" after a private
@@ -16217,7 +16240,10 @@ mod tests {
         );
         assert_eq!(
             result,
-            Some(ContinuationAst::CopyMayRetarget { all_copies: false })
+            Some(ContinuationAst::CopyRetarget {
+                permission: CopyRetargetPermission::MayChooseNewTargets,
+                all_copies: false
+            })
         );
     }
 
@@ -20530,7 +20556,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: "… and you become <designation>" is a subject +
+    /// CR 726.1 + CR 608.2c: "… and you become <designation>" is a subject +
     /// predicate clause, never a noun-phrase continuation. The splitter arm is
     /// deliberately VERB-level (`"you become "`), not designation-level, so
     /// `build_become_clause` (subject.rs) stays the single authority over which
@@ -20564,7 +20590,7 @@ mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
+    /// CR 726.1 + CR 608.2c: the bare-and split must peel the monarch conjunct
     /// off Heart-Shaped Herb's activated ability into its OWN chunk, and
     /// `push_clause_chunk`'s `trim_end_matches(['.', ','])` must strip the
     /// sentence-final period. The period is load-bearing: `build_become_clause`

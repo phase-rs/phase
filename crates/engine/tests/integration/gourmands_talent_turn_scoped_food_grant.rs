@@ -246,7 +246,7 @@ fn granted_food_ability_activates_and_sacrifices_the_host() {
     );
 }
 
-/// V13 (CR 716.3): the level-1 static is not class-level gated — it applies
+/// V13 (CR 717.3): the level-1 static is not class-level gated — it applies
 /// "at all times" once the Class is on the battlefield, unlike the level-2
 /// and level-3 abilities. The paired positive proves the class-level
 /// machinery is actually live in this fixture: the level-2 lifegain trigger

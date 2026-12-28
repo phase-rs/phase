@@ -796,7 +796,7 @@ pub(crate) fn is_control_players_during_own_library_search(lower: &str) -> bool 
     .is_some()
 }
 
-/// CR 723.1a + CR 723.5: Parse the class that controls scoped players only
+/// CR 724.1a + CR 724.5: Parse the class that controls scoped players only
 /// while they search their own libraries. The scope remains parameterized so
 /// this is an engine building block rather than an Opposition Agent special
 /// case.
@@ -3195,7 +3195,7 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
 /// The stack reuses the Adventure exile destination for this Vengeance spell.
 /// Every printed member is an Adventure face, whose
 /// own permission the engine reads when the card is cast as an Adventure
-/// (CR 715.3a).
+/// (CR 716.3a).
 ///
 /// Fails closed on the zone: the engine reads an Adventure face's own permission
 /// only from its owner's graveyard (`casting::adventure_face_own_graveyard_permission`),

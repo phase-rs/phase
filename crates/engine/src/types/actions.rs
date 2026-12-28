@@ -25,7 +25,7 @@ use crate::analysis::decision_template::{
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::AttachTarget;
 
-/// CR 732.2a-c: response to the narrowly-scoped, pre-cast Chain-copy
+/// CR 733.2a-c: response to the narrowly-scoped, pre-cast Chain-copy
 /// shortcut. This intentionally does not reuse the legacy loop-shortcut
 /// vocabulary: the route is an engine-proved finite reducer transcript, not a
 /// general loop certificate.
@@ -552,11 +552,11 @@ pub enum GameAction {
     DecideOptionalCost {
         index: usize,
     },
-    /// CR 715.3a: Choose creature face (true) or Adventure half (false).
+    /// CR 716.3a: Choose creature face (true) or Adventure half (false).
     ChooseAdventureFace {
         creature: bool,
     },
-    /// CR 712.12: Choose front face (false) or back face (true) for MDFC land play.
+    /// CR 712.9: Choose front face (false) or back face (true) for MDFC land play.
     ChooseModalFace {
         back_face: bool,
     },
@@ -816,7 +816,7 @@ pub enum GameAction {
     ChooseTopOrBottom {
         top: bool,
     },
-    /// CR 702.140c + CR 730.2a: As a mutating creature spell resolves with a
+    /// CR 702.140c + CR 731.2a: As a mutating creature spell resolves with a
     /// legal target, the spell's controller chooses whether the spell is placed
     /// on top of or under the target creature. Resolved by
     /// `merge::handle_mutate_merge_choice`.
@@ -1062,7 +1062,7 @@ pub enum GameAction {
     Concede {
         player_id: PlayerId,
     },
-    /// CR 732.2a: the proposer (the loop's determinate winner, holding priority)
+    /// CR 733.2a: the proposer (the loop's determinate winner, holding priority)
     /// declares the loop shortcut. `count` is the repeat count. `template` pins the
     /// per-iteration choices for a choice-bearing loop, and `Some` IS accepted and consumed: the
     /// declare handler binds `template.owner` to the engine-issued `offer.proposer` (CR 603.5 — a proposer may pin only
@@ -1072,7 +1072,7 @@ pub enum GameAction {
     /// plus pin validation IS L2 (unconditionality by construction) enforced AT THE WIRE: an
     /// accepted template cannot carry a choice its proposer never pinned or was not entitled to
     /// pin, so the sequence the table accepts is the sequence that runs — which is why accepting
-    /// `Some` costs the CR 732.2a argument nothing.
+    /// `Some` costs the CR 733.2a argument nothing.
     ///
     /// The CURRENT FRONTEND always sends `null` (`LoopShortcutModal`, pinned by that modal's T2
     /// test) — that is a client-side policy, NOT this action's contract. Engine-side per-iteration
@@ -1083,17 +1083,17 @@ pub enum GameAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         template: Option<crate::analysis::decision_template::DecisionTemplate>,
     },
-    /// CR 732.2b/c: an opponent answers a proposed loop shortcut (accept, or name an
+    /// CR 733.2b/c: an opponent answers a proposed loop shortcut (accept, or name an
     /// earlier stopping point). Routed by the current `RespondToShortcut.player`.
     RespondToShortcut {
         response: crate::analysis::loop_check::ShortcutResponse,
     },
-    /// CR 732.2a: the priority holder MAY decline the auto-offered loop shortcut
+    /// CR 733.2a: the priority holder MAY decline the auto-offered loop shortcut
     /// ("the player with priority may suggest a shortcut" — suggesting is optional).
     /// Restores ordinary priority instead of forcing a proposal. Carries no payload
     /// (no template/count/response — it is the absence of a proposal).
     DeclineShortcut,
-    /// CR 732.2a-c: the separate finite Chain-copy shortcut protocol. `epoch`
+    /// CR 733.2a-c: the separate finite Chain-copy shortcut protocol. `epoch`
     /// is an actor-scoped, engine-issued capability; stale route/response
     /// submissions are rejected rather than applied to a later offer.
     PrecastCopyShortcut {
@@ -1144,7 +1144,7 @@ pub enum GameAction {
         epoch: u64,
         representative: PlayerId,
     },
-    /// CR 732.2a: report the acting player's loop-recording key in
+    /// CR 733.2a: report the acting player's loop-recording key in
     /// `LoopDetectionMode::Tournament`. Legal in any WaitingFor state and routed to
     /// the acting player, like the other preference actions. Last, so the derived
     /// `GameActionKind` ordering of the existing variants stays stable.
@@ -1399,7 +1399,7 @@ pub enum DebugAction {
     },
     /// Tap or untap an object.
     SetTapped { object_id: ObjectId, tapped: bool },
-    /// CR 722.3a: Give or remove the "prepared" designation on an object so a
+    /// CR 723.3a: Give or remove the "prepared" designation on an object so a
     /// preparation card's prepare spell can be cast for testing. Routes through
     /// the `game::effects::prepare` single authority, so setting `prepared`
     /// no-ops on objects without a prepare-spell face and emits the
@@ -3026,7 +3026,7 @@ impl GameAction {
     /// Whether this action names the submitting seat itself rather than a
     /// decision slot the engine is waiting on.
     ///
-    /// CR 723.5b: the controller of another player can't make choices or
+    /// CR 724.5b: the controller of another player can't make choices or
     /// decisions for that player that aren't called for by the rules or by any
     /// objects. A UI preference mutates the submitter's own slot and a debug
     /// capability grant authorizes the submitting connection — neither is such
@@ -3266,7 +3266,7 @@ impl GameAction {
             | GameAction::Debug(_)
             | GameAction::GrantDebugPermission { .. }
             | GameAction::RevokeDebugPermission { .. }
-            // CR 732.2a/b/c: loop-shortcut protocol actions act on the whole loop, not a
+            // CR 733.2a/b/c: loop-shortcut protocol actions act on the whole loop, not a
             // single permanent.
             | GameAction::DeclareShortcut { .. }
             | GameAction::RespondToShortcut { .. }

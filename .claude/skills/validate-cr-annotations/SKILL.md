@@ -77,8 +77,8 @@ A parent rule exists but the lettered sub-rule does not:
 |-------|-----|---------|
 | CR 613.3d | 613.3 has no sub-rules | **CR 613.1d** (Layer 4 types) |
 | CR 613.3f | 613.3 has no sub-rules | **CR 613.1f** (Layer 6 abilities) |
-| CR 716.5/716.6 | 716 ends at 716.4 | **CR 716.2a** (class level) |
-| CR 719.4 | 719 ends at 719.3c | **CR 719.3c** (Case solved) |
+| CR 717.5/717.6 | 717 ends at 717.4 | **CR 717.2a** (class level) |
+| CR 720.4 | 720 ends at 720.3c | **CR 720.3c** (Case solved) |
 | CR 118.12d | 118.12 has a/b only | **CR 118.5** (zero costs) |
 | CR 120.1b | doesn't exist | **CR 120.2b** (noncombat damage) |
 
@@ -115,8 +115,9 @@ Quick-reference for sections that are commonly annotated in this codebase:
 | **704** | State-based actions | 704.5a-y (individual SBAs) |
 | **711** | Leveler cards | Not DFCs! |
 | **712** | Double-faced cards | 712.2 (nonmodal/transform), 712.3 (modal) |
-| **716** | Class cards | 716.2a (level ability), 716.2b-d (level designation) |
-| **719** | Case cards | 719.3a (to solve), 719.3b (solved designation), 719.3c (solved ability) |
+| **713** | Meld cards | Not DFCs! |
+| **717** | Class cards | 717.2a (level ability), 717.2b-d (level designation) |
+| **720** | Case cards | 720.3a (to solve), 720.3b (solved designation), 720.3c (solved ability) |
 
 ---
 
