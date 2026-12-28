@@ -1,5 +1,5 @@
-//! CR 732.2a INTERPOSITION acceptance: an observer on the combo board does not refuse the
-//! loop-shortcut offer, since CR 732.2b gives every other player the deviation mechanism.
+//! CR 733.2a INTERPOSITION acceptance: an observer on the combo board does not refuse the
+//! loop-shortcut offer, since CR 733.2b gives every other player the deviation mechanism.
 
 use engine::game::object_reads::Reader;
 use std::sync::Arc;
@@ -181,7 +181,7 @@ fn drive_and_report(state: GameState, why: &str) -> bool {
 }
 
 /// Three real entry-census lands offer on the combo board whether their entry replacement watches
-/// only themselves or every land: the observer is the replay's to judge (CR 732.2a).
+/// only themselves or every land: the observer is the replay's to judge (CR 733.2a).
 #[test]
 fn spent_self_entry_relief_offers_on_three_real_entry_census_lands() {
     for (name, oracle, subtypes) in CENSUS_LANDS {
@@ -208,7 +208,7 @@ fn spent_self_entry_relief_offers_on_three_real_entry_census_lands() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────
-// CR 732.2a PROPOSAL-ABSENCE acceptance: census lands whose activated ability the proposed
+// CR 733.2a PROPOSAL-ABSENCE acceptance: census lands whose activated ability the proposed
 // sequence never activates.
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -360,7 +360,7 @@ fn track_the_delayed_payload(state: &mut GameState, host: ObjectId) {
 
 /// Three real census lands whose activated ability reads the growing class offer on the combo
 /// board, whether that ability is activated or spell-kind: the observer is the replay's to judge
-/// (CR 732.2a).
+/// (CR 733.2a).
 #[test]
 fn unactivated_ability_relief_offers_on_three_real_census_lands() {
     for card in PROPOSAL_LANDS {
@@ -408,7 +408,7 @@ fn a_single_target_keyword_grant_does_not_veto_the_offer() {
 }
 
 /// Chocobo Camp offers on the combo board untapped and tapped, and with its mana ability's delayed
-/// payload resolving against a tracked set: the observer is the replay's to judge (CR 732.2a).
+/// payload resolving against a tracked set: the observer is the replay's to judge (CR 733.2a).
 #[test]
 fn chocobo_camp_offers_untapped_and_tapped() {
     for tapped in [false, true] {
@@ -428,7 +428,7 @@ fn chocobo_camp_offers_untapped_and_tapped() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────────────────
-// CR 732.2a SUBTYPE-CENSUS acceptance: the `UnlessControlsSubtype` check lands beside an
+// CR 733.2a SUBTYPE-CENSUS acceptance: the `UnlessControlsSubtype` check lands beside an
 // `UnlessControlsOtherLeq` sibling.
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -457,7 +457,7 @@ const OTHER_LEQ_CONTROL: (&str, &str, &[&str]) = (
 
 /// Two real subtype-census lands and their `UnlessControlsOtherLeq` sibling offer on the combo
 /// board whether their entry replacement watches only themselves or every land: the observer is
-/// the replay's to judge (CR 732.2a).
+/// the replay's to judge (CR 733.2a).
 #[test]
 fn check_lands_still_offer_with_the_subtype_arm_repaired() {
     let (control_name, control_oracle, control_subtypes) = OTHER_LEQ_CONTROL;
@@ -992,7 +992,7 @@ fn departure_observing_triggers_keep_the_veto() {
 /// **The hidden-zone relief is scoped to what the proposer may not see.** CR 400.2 makes an
 /// opponent's hand a hidden zone, so the detection drive reads it through the proposer's own
 /// hidden view and a `Milled` observer sitting there carries no veto — the proposer could not
-/// have known about it at proposal time (CR 732.2a), and CR 732.2b gives its controller the
+/// have known about it at proposal time (CR 733.2a), and CR 733.2b gives its controller the
 /// deviation point where that information re-enters. The SAME definition in the PROPOSER'S own
 /// hand is information the proposer does hold, so it still vetoes.
 ///
@@ -1154,7 +1154,7 @@ use engine::game::engine::apply;
 use engine::game::scenario::GameRunner;
 use engine::types::actions::GameAction;
 
-/// The board driven by one real buyback+convoke recast to its CR 732.2a offer.
+/// The board driven by one real buyback+convoke recast to its CR 733.2a offer.
 pub(crate) fn offer_state(state: GameState) -> GameState {
     let state = drive_sprout_cast(state).state().clone();
     assert!(
@@ -1201,7 +1201,7 @@ fn library_sizes(state: &GameState) -> Vec<(PlayerId, usize)> {
 /// goes past the offer, and the one the offer rows cannot substitute for: a take that failed to
 /// deliver the `LibraryDelta` would move zero cards, and every assertion above would still pass.
 ///
-/// Direction only — a NONZERO decline per victim and the victims' `LibraryDelta` badges (CR 732.2a).
+/// Direction only — a NONZERO decline per victim and the victims' `LibraryDelta` badges (CR 733.2a).
 /// This row stays direction-only BY DESIGN: it runs on `mill_base()`, whose library cards keep
 /// their real definitions, so a magnitude asserted here would be asserting the absence of an
 /// interposer nobody enumerated. Magnitude is pinned on the interposer-free `pinned_mill_base()` by
@@ -1250,7 +1250,7 @@ fn an_accepted_mill_take_moves_cards_and_shows_the_mill_badge() {
     for victim in &victims {
         assert!(
             surviving.contains(&ResourceAxis::LibraryDelta(*victim)),
-            "CR 732.2a: the delivered take shows {victim:?}'s library as ∞, got {surviving:?}"
+            "CR 733.2a: the delivered take shows {victim:?}'s library as ∞, got {surviving:?}"
         );
     }
 }
@@ -1308,7 +1308,7 @@ fn an_interposer_free_mill_collapse_declines_in_proportion_to_the_accepted_count
             *small_decline > 0,
             "CR 701.17a: {victim:?} must actually be milled at the smaller count"
         );
-        // CR 732.2c: the shortcut advances with every choice the proposal contained, so an
+        // CR 733.2c: the shortcut advances with every choice the proposal contained, so an
         // interposer-free replay delivers the count it was given — the decline scales with it.
         assert_eq!(
             large_decline * (SMALL as usize),
@@ -1434,13 +1434,13 @@ fn truncated_by_interposer(n: u32, depth: usize) -> (GameState, ObjectId, Vec<(P
     collapse_with_interposer(n, depth, graft_narcomoeba)
 }
 
-/// The uniform CR 732.2a terminal-beat assertion the take rows share: some
+/// The uniform CR 733.2a terminal-beat assertion the take rows share: some
 /// seat's production legal-action surface is non-empty at the beat the submit arm returned, that
 /// seat's FIRST candidate is accepted through `apply()`, and the game is at `Priority` afterwards.
 ///
 /// Shape-agnostic deliberately. The entered phase's CR 703.1 turn-based action can stand ahead of
 /// the CR 117.3a priority grant — CR 508.1's declare-attackers does, on the r6a witherbloom board
-/// — so a `Priority` matcher on the returned beat itself would red there while CR 732.2a is
+/// — so a `Priority` matcher on the returned beat itself would red there while CR 733.2a is
 /// satisfied.
 ///
 /// Driven on a CLONE and the post-action clone is returned, so a caller can assert further
@@ -1458,7 +1458,7 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
         .find(|(_, acts)| !acts.is_empty())
         .unwrap_or_else(|| {
             panic!(
-                "{why}: CR 732.2a — no seat can act at the terminal beat {:?}, surface {surface:?}",
+                "{why}: CR 733.2a — no seat can act at the terminal beat {:?}, surface {surface:?}",
                 state.waiting_for
             )
         });
@@ -1472,7 +1472,7 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
     });
     assert!(
         matches!(answered.waiting_for, WaitingFor::Priority { .. }),
-        "{why}: CR 732.2a — answering the terminal beat reaches a priority window, got {:?}",
+        "{why}: CR 733.2a — answering the terminal beat reaches a priority window, got {:?}",
         answered.waiting_for
     );
     answered
@@ -1481,7 +1481,7 @@ pub fn answer_terminal_beat(state: &GameState, why: &str) -> GameState {
 /// **An interposer the replay reaches truncates the collapse to a WHOLE-PERIOD PREFIX, performs
 /// the iteration that reached it until it is public, and leaves no stale ∞ mark.**
 ///
-/// CR 732.2a: a shortcut proposal may not "include conditional actions, where the outcome of a
+/// CR 733.2a: a shortcut proposal may not "include conditional actions, where the outcome of a
 /// game event determines the next action a player takes", and its ending point "must be a place
 /// where a player has priority". A real Narcomoeba grafted into a victim's library is such a
 /// point: its library→graveyard trigger asks its controller a question the accepted proposal
@@ -1509,7 +1509,7 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
     for (victim, decline) in &declines {
         assert!(
             *decline > 0 && (*decline as u32) < N,
-            "CR 732.2a: the accepted sequence was legal only up to the interposer, so \
+            "CR 733.2a: the accepted sequence was legal only up to the interposer, so \
              {victim:?}'s decline must be strictly between 0 and {N}, got {decline}"
         );
     }
@@ -1535,10 +1535,10 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
         "its trigger waits on the stack"
     );
 
-    // CR 732.2a: the ending point is a place where a player has priority.
+    // CR 733.2a: the ending point is a place where a player has priority.
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: the truncated collapse ends at a priority window, got {:?}",
+        "CR 733.2a: the truncated collapse ends at a priority window, got {:?}",
         state.waiting_for
     );
 
@@ -1558,7 +1558,7 @@ fn an_interposer_truncates_the_collapse_to_a_whole_period_prefix() {
 /// `depth = 1` arm; a drive that ignores interposers makes them equal and reds the `depth = 0`
 /// arm.
 ///
-/// **The `depth = 0` arm pins CR 732.2a's ending point at ZERO whole periods**: a taken shortcut's
+/// **The `depth = 0` arm pins CR 733.2a's ending point at ZERO whole periods**: a taken shortcut's
 /// ending point must "be a place where a player has priority", and the granted seat can act there.
 #[test]
 fn the_delivered_prefix_tracks_the_interposers_depth() {
@@ -1586,7 +1586,7 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     for (victim, decline) in &zero {
         assert_eq!(
             *decline, 1,
-            "CR 732.2a + CR 401.2: an interposer on TOP stops the first iteration once it is \
+            "CR 733.2a + CR 401.2: an interposer on TOP stops the first iteration once it is \
              public, so {victim:?} declines only that iteration's mill"
         );
     }
@@ -1598,13 +1598,13 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     assert!(
         matches!(empty.waiting_for, WaitingFor::Priority { .. })
             && !legal_actions_for_viewer(&empty, granted).0.is_empty(),
-        "CR 732.2a: the zero-delivery take ends where the granted seat {granted:?} can act, got {:?}",
+        "CR 733.2a: the zero-delivery take ends where the granted seat {granted:?} can act, got {:?}",
         empty.waiting_for
     );
-    let answered = answer_terminal_beat(&empty, "CR 732.2a zero-delivery ending point");
+    let answered = answer_terminal_beat(&empty, "CR 733.2a zero-delivery ending point");
     assert_ne!(
         answered.waiting_for, empty.waiting_for,
-        "CR 732.2a: answering the zero-delivery beat ADVANCES it"
+        "CR 733.2a: answering the zero-delivery beat ADVANCES it"
     );
     assert!(
         !empty
@@ -1621,7 +1621,7 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     for (victim, decline) in &prefix {
         assert!(
             *decline > zero[0].1 && *decline < i64::from(N),
-            "CR 732.2a: the sequence was legal up to the interposer, so {victim:?}'s decline is \
+            "CR 733.2a: the sequence was legal up to the interposer, so {victim:?}'s decline is \
              strictly between the depth-0 arm's {} and {N}, got {decline}",
             zero[0].1
         );
@@ -1633,7 +1633,7 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
     }
     assert!(
         matches!(one.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: a NON-empty prefix does end at a priority window, got {:?}",
+        "CR 733.2a: a NON-empty prefix does end at a priority window, got {:?}",
         one.waiting_for
     );
 }
@@ -1652,7 +1652,7 @@ fn the_delivered_prefix_tracks_the_interposers_depth() {
 /// Every decline is written as an ADDITION: the interposer's own seat ends net-unchanged, so a
 /// `usize` subtraction there panics where an assertion should red. No terminal-beat leg: both
 /// twins leave `Priority` after the take, so a beat here discriminates nothing and
-/// [`an_interposer_truncates_the_collapse_to_a_whole_period_prefix`] owns the CR 732.2a ending
+/// [`an_interposer_truncates_the_collapse_to_a_whole_period_prefix`] owns the CR 733.2a ending
 /// point. The graft's final zone is deliberately not asserted — its own trigger shuffles it into
 /// a randomized library.
 #[test]
@@ -1689,7 +1689,7 @@ fn a_mandatory_choice_free_interposer_delivers_the_whole_count() {
         assert_eq!(
             lookup(&after, *victim) + N as usize,
             lookup(&before, *victim),
-            "CR 732.2c: a trigger that asks nothing does not stop the replay, so {victim:?} \
+            "CR 733.2c: a trigger that asks nothing does not stop the replay, so {victim:?} \
              takes the whole accepted count"
         );
     }
@@ -1747,7 +1747,7 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
         engine::game::derived_views::derive_views(&state, Some(P0))
             .unbounded_families
             .is_empty(),
-        "CR 732.2a: a take that stopped short of its count shows no ∞ badge"
+        "CR 733.2a: a take that stopped short of its count shows no ∞ badge"
     );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
@@ -1848,7 +1848,7 @@ fn the_interposers_window_reaches_the_milled_player_and_the_offer_re_arms() {
         certificate
             .unbounded
             .contains(&ResourceAxis::LibraryDelta(P1)),
-        "CR 732.2a: the truncation left a RESUMABLE loop, so the re-offer's certificate carries \
+        "CR 733.2a: the truncation left a RESUMABLE loop, so the re-offer's certificate carries \
          {P1:?}'s library axis again, got {:?}",
         certificate.unbounded
     );

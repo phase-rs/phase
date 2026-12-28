@@ -80,7 +80,7 @@ fn conversion_updates_cut_down_targets_on_announcement_and_rollback() {
             );
         }
 
-        // CR 733.1: Both failed and canceled proposals restore the original
+        // CR 734.1: Both failed and canceled proposals restore the original
         // graveyard and its effect on Dralnu.
         assert_eq!(runner.state().objects[&cut_down].zone, Zone::Graveyard);
         assert_eq!(

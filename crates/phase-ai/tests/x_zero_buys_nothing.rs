@@ -711,7 +711,7 @@ fn prepared_jadzi_and_trio(islands: usize) -> (GameState, GameAction, GameAction
     )
 }
 
-/// CR 722.3c: each copy is read through its own prepared permanent.
+/// CR 723.3c: each copy is read through its own prepared permanent.
 #[test]
 fn only_the_prepared_copy_that_does_nothing_is_penalised() {
     let (state, gift, brainstorm) = prepared_jadzi_and_trio(1);

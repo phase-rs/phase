@@ -312,7 +312,7 @@ fn the_monolith_loop_plays_by_hand_when_the_client_follows_the_recommendation() 
     assert_eq!(mana_in_pool(&rig.runner, ManaType::Colorless), 3);
 }
 
-/// CR 732.2a: the optional {2}, the copy and the mid-stack mana spend all fit
+/// CR 733.2a: the optional {2}, the copy and the mid-stack mana spend all fit
 /// the live detector, so one cycle played by hand is an offer.
 #[test]
 fn one_played_cycle_is_offered_as_a_mana_loop() {

@@ -352,7 +352,7 @@ fn turn_control_names_the_library_relative_to_the_submitter() {
     );
     assert_eq!(r.state().turn_decision_controller, Some(P0));
 
-    // CR 723.4 + CR 723.5: P0 sees P1's private look and makes P1's decisions.
+    // CR 724.4 + CR 724.5: P0 sees P1's private look and makes P1's decisions.
     let card_id = r.state().objects[&spell].card_id;
     apply(
         r.state_mut(),
@@ -3985,6 +3985,7 @@ fn selvala_equal_power_does_not_offer_a_draw() {
 
 mod bargain;
 mod buyback;
+mod casting_cost;
 mod casualty;
 mod conspire;
 mod kicker;
