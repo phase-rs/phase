@@ -49,6 +49,7 @@ pub(super) fn bind_token_host_candidate(
     child: &mut ResolvedAbility,
 ) {
     let Effect::Token {
+        name,
         attach_to: Some(filter),
         ..
     } = &parent.effect
@@ -61,6 +62,7 @@ pub(super) fn bind_token_host_candidate(
     {
         if let Some(host) = parent.target_pin_at(0) {
             bind_fighter(state, child, host);
+            child.context.instructed_token_name = Some(name.as_str().into());
         }
     }
 }
@@ -95,15 +97,16 @@ pub(super) fn settle_inherited_fighter(state: &GameState, child: &mut ResolvedAb
             subject: TargetFilter::SpecificObject { id },
             ..
         } => {
-            // CR 303.4i: the creation ledger includes appended batches, so only a
-            // Role that entered attached to this host counts, and not a token copy
-            // made instead of it (CR 603.2g). Doubling can supply several witnesses
-            // for the same instruction.
+            // CR 111.10k + CR 111.10m + CR 707.2: a copy qualifies only if
+            // it entered attached to this host as the instructed Role (CR 303.4i).
+            let Some(name) = child.context.instructed_token_name.take() else {
+                return false;
+            };
             if !current_fighter(state, child, id)
                 || !state.battlefield_entry_zone_changes().any(|record| {
                     record.from_zone.is_none()
                         && record.is_token
-                        && record.subtypes.iter().any(|subtype| subtype == "Role")
+                        && record.name == name.as_ref()
                         && record.attached_to == Some(AttachTarget::Object(id))
                         && state.last_created_token_ids.contains(&record.object_id)
                 })

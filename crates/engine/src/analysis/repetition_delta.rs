@@ -4470,6 +4470,7 @@ impl AdvanceOperands for SpellContext {
             loyalty_counters_removed: _,
             mana_tap_state: _,
             direct_discard_result: _,
+            instructed_token_name: _,
             direct_damage_result: _,
             damage_delivery_owner: _,
             damage_batch_id: _,

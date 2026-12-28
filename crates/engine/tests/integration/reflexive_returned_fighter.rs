@@ -355,7 +355,7 @@ fn reload(r: &GameRunner) -> GameRunner {
 
 #[test]
 fn clone_replacement_resumes_with_the_arrival_and_not_the_copy_donor() {
-    // CR 400.7j + CR 616.1: entry pauses before the reflexive can exist.
+    // CR 400.7j + CR 614.12a: entry pauses before the reflexive can exist.
     let mut s = board();
     let spell = card(&mut s, P0, "Back for More", Zone::Hand);
     let clone = card(&mut s, P0, "Clone", Zone::Graveyard);
@@ -591,7 +591,7 @@ fn blink_before_the_role_spell_resolves_invalidates_its_only_target() {
 
 #[test]
 fn esix_replacement_requires_an_actual_role_on_resume() {
-    // CR 616.1 + CR 603.2g: replacing the Role with a creature creates a
+    // CR 614.6 + CR 603.2g: replacing the Role with a creature creates a
     // token, but only declining yields the required attachment.
     for replace in [true, false] {
         let mut s = board();
@@ -627,6 +627,62 @@ fn esix_replacement_requires_an_actual_role_on_resume() {
             outcome(&r, host, foe, Some((2, 2)));
         }
     }
+}
+
+#[test]
+fn esix_copying_a_royal_role_does_not_trigger_the_monster_role_fight() {
+    let mut s = board();
+    s.at_phase(Phase::PostCombatMain);
+    let (spell, host, foe) = werefox(&mut s);
+    let treatment = card(&mut s, P0, "Royal Treatment", Zone::Hand);
+    let song = card(&mut s, P0, "Song of the Dryads", Zone::Hand);
+    let animate = card(&mut s, P0, "Animate Land", Zone::Hand);
+    let esix = card(&mut s, P0, "Esix, Fractal Bloom", Zone::Hand);
+    for player in [P0, P1] {
+        card(&mut s, player, "Forest", Zone::Library);
+    }
+    for _ in 0..4 {
+        card(&mut s, P0, "Forest", Zone::Battlefield);
+    }
+    let mut r = s.build();
+    r.cast(treatment).target_object(host).resolve();
+    let royal = role(&r, "Royal Role", host);
+    r.cast(song).target_object(royal).resolve();
+    assert_attachment(&r, song, royal);
+    r.cast(esix).resolve();
+    settled(&r);
+
+    // Werefox must create the first token of our next turn for Esix.
+    r.advance_to_combat();
+    r.declare_attackers(&[]).unwrap();
+    r.advance_to_end_step();
+    r.advance_to_phase(Phase::PreCombatMain);
+    settled(&r);
+    r.cast(animate).target_object(royal).resolve();
+    cast_parent(&mut r, spell, host);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::ReplacementChoice { player: P0, candidates, .. }
+        if candidates[0].source_name == "Esix, Fractal Bloom")
+    );
+    let mut r = reload(&r);
+    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::CopyTargetChoice { player: P0, valid_targets, .. }
+        if valid_targets.contains(&royal))
+    );
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(royal)),
+    })
+    .unwrap();
+
+    // CR 707.2 + CR 603.2g: the attached copy is Royal, so no fight triggers.
+    let copy = tokens(&r, "Royal Role")
+        .into_iter()
+        .find(|id| *id != royal)
+        .unwrap();
+    assert_attachment(&r, copy, host);
+    assert!(tokens(&r, "Monster Role").is_empty());
+    outcome(&r, host, foe, None);
 }
 
 #[test]
