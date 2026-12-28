@@ -184,6 +184,56 @@ function commitPresentedState(events: GameEvent[] = [spellCast], seq = 1) {
   ));
 }
 
+/** Evolving Wilds's basic-land search: the searcher answers the engine's
+ *  SearchChoice with the printed Forest, which enters tapped and shuffles. */
+function evolvingWildsAdvancedArrival() {
+  const forest = gameObjectFactory.withId(X).named("Forest").land().params({
+    card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },
+    printed_ref: { oracle_id: "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6", face_name: "Forest" },
+  });
+  const wilds = gameObjectFactory.withId(X + 1).named("Evolving Wilds").land();
+  const libraryForest = forest.params({
+    zone: "Library", incarnation: 1, display_visible_to_viewer: true,
+  }).build();
+  const sacrificedWilds = wilds.inGraveyard().params({
+    incarnation: 1, display_visible_to_viewer: true,
+  }).build();
+  const arrivedForest = forest.onBattlefield().params({
+    incarnation: 2, tapped: true, display_visible_to_viewer: true,
+  }).build();
+  const beforeSearch = buildGameState({
+    objects: buildObjectMap(libraryForest, sacrificedWilds),
+    battlefield: [],
+    waiting_for: {
+      type: "SearchChoice",
+      data: {
+        player: 0, cards: [X], count: 1, reveal: false, up_to: false,
+        allows_partial_find: true, constraint: { type: "None" },
+        ordering_hint: "Unordered", split: null,
+      },
+    },
+  });
+  const pre: GameState = { ...beforeSearch, players: beforeSearch.players.map((player) => player.id === 0
+    ? { ...player, library: [X], graveyard: [X + 1] } : player) };
+  const post = buildGameState({
+    objects: buildObjectMap(arrivedForest, sacrificedWilds),
+    battlefield: [X],
+    players: pre.players.map((player) => player.id === 0 ? { ...player, library: [] } : player),
+    priority_player: 1,
+    waiting_for: { type: "Priority", data: { player: 1 } },
+  });
+  const arrival = { type: "ZoneChanged", data: {
+    object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+  } } as const;
+  const selection = { type: "SelectCards" as const, data: { cards: [X] } };
+  const submitAction = vi.fn(async () => ({ events: [arrival], delivery: "advanced" as const }));
+  const adapter = buildEngineAdapterMock(pre, {
+    submitAction,
+    getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+  });
+  return { pre, post, adapter, selection, submitAction };
+}
+
 function mountAnchor(container: HTMLElement, attr: string, value: number, left: number, top: number) {
   const surface = document.createElement("div");
   surface.setAttribute(attr, String(value));
@@ -684,32 +734,27 @@ describe("commit-owned cast and arrival", () => {
     layer.supported = true;
     const { container } = render(<div />);
     mountAnchor(container, "data-library-pile", 0, 10, 20);
-    const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
-    const pre = buildGameState({ objects: buildObjectMap(hidden) });
-    const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
-    const arrival = { type: "ZoneChanged", data: {
-      object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
-    } } as const;
-    const adapter = buildEngineAdapterMock(pre, {
-      submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
-      getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-    });
-    useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+    const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+    useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
     renderOverlay();
     let run!: Promise<void>;
     await act(async () => {
-      run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+      run = dispatchAction(selection, 0);
     });
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     await run;
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
     expect(useGameStore.getState().gameState).toBe(post);
+    expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+      name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
+    });
     const offer = layer.present.mock.calls.map(([spec]) => spec).find((spec) => spec.kind === "flight");
     expect(offer).toMatchObject({
       kind: "flight", objectId: X, route: { from: "Library", to: "Battlefield" },
     });
     expect(offer?.kind === "flight" && offer.board).toBeUndefined();
     expect(offer?.kind === "flight" && offer.pace > 0).toBe(true);
-    expect(offer?.kind === "flight" && offer.startFace).toBeNull();
+    expect(offer?.kind === "flight" && offer.startFace?.cardName).toBe("Forest");
     expect(castArcs()).toEqual([]);
   });
 
@@ -731,27 +776,22 @@ describe("commit-owned cast and arrival", () => {
       mountAnchor(container, "data-library-pile", 0, 10, 20);
       const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
       tile.dataset.objectId = String(X);
-      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
-      const pre = buildGameState({ objects: buildObjectMap(hidden) });
-      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
-      const arrival = { type: "ZoneChanged", data: {
-        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
-      } } as const;
-      const adapter = buildEngineAdapterMock(pre, {
-        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
-        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-      });
-      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
       await act(async () => {
-        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+        run = dispatchAction(selection, 0);
       });
       // Stop at the commit, inside the still arrival's 160 ms claim window.
       for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
         await act(async () => { await vi.advanceTimersByTimeAsync(20); });
       }
+      expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
       expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+        name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
+      });
       expect(useGameStore.getState().presentedEvents).toBeNull();
       act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
       await run;
@@ -809,27 +849,22 @@ describe("commit-owned cast and arrival", () => {
         fallbackAnchor = drawer;
         claimed = tile;
       }
-      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
-      const pre = buildGameState({ objects: buildObjectMap(hidden) });
-      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
-      const arrival = { type: "ZoneChanged", data: {
-        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
-      } } as const;
-      const adapter = buildEngineAdapterMock(pre, {
-        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
-        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-      });
-      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
       await act(async () => {
-        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+        run = dispatchAction(selection, 0);
       });
       // Stop at the commit, inside the still arrival's 160 ms claim window.
       for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
         await act(async () => { await vi.advanceTimersByTimeAsync(20); });
       }
+      expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
       expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().gameState?.objects[X]).toMatchObject({
+        name: "Forest", zone: "Battlefield", tapped: true, incarnation: 2,
+      });
       expect(useGameStore.getState().presentedEvents).toBeNull();
       act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, claimed));
       await run;
@@ -865,21 +900,12 @@ describe("commit-owned cast and arrival", () => {
       const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
       tile.dataset.objectId = String(X);
       tile.dataset.objectIncarnation = "2";
-      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
-      const pre = buildGameState({ objects: buildObjectMap(hidden) });
-      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
-      const arrival = { type: "ZoneChanged", data: {
-        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
-      } } as const;
-      const adapter = buildEngineAdapterMock(pre, {
-        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
-        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
-      });
-      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      const { pre, post, adapter, selection, submitAction } = evolvingWildsAdvancedArrival();
+      useGameStore.setState({ adapter, gameState: pre, waitingFor: pre.waiting_for, gameMode: "ai" });
       renderOverlay();
       let run!: Promise<void>;
       await act(async () => {
-        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+        run = dispatchAction(selection, 0);
       });
       for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
         await act(async () => { await vi.advanceTimersByTimeAsync(20); });
@@ -889,6 +915,7 @@ describe("commit-owned cast and arrival", () => {
       // No claim arrives inside the 160 ms window: the timeout must show the same still cue.
       await act(async () => { await vi.advanceTimersByTimeAsync(161); });
       await run;
+      expect(submitAction).toHaveBeenCalledExactlyOnceWith(selection, 0);
       const flashes = tile.querySelectorAll("[data-arrival-flash]");
       expect(flashes).toHaveLength(1);
       expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
@@ -1147,6 +1174,7 @@ describe("commit-owned cast and arrival", () => {
         pile.dataset.groupedIds = ids.join(" ");
         pile.dataset.groupedOccurrences = after.map((obj) => `${obj.id}:${obj.incarnation ?? 0}`).join(" ");
       }
+      let drawerTile: HTMLElement | undefined;
       const claim = (tile: HTMLElement) => takeCardLanding(arriving[0], 2, useGameStore.getState().gameSessionGeneration, 1, tile);
       if (kind === "representative") act(() => claim(pile));
       if (kind === "folded") {
@@ -1165,6 +1193,7 @@ describe("commit-owned cast and arrival", () => {
         drawer.dataset.battlefieldDrawer = "right";
         container.append(drawer);
         const tile = mountAnchor(drawer, "data-permanent-card", arriving[0], 500, 200);
+        drawerTile = tile;
         act(() => claim(tile));
       }
       act(() => { vi.advanceTimersByTime(161); });
@@ -1191,6 +1220,12 @@ describe("commit-owned cast and arrival", () => {
         }
         expect(particles.summonBurst).not.toHaveBeenCalled();
         expect(castArcs()).toEqual([]);
+      } else if (style === "webgl" && kind === "drawer") {
+        expect(drawerTile?.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+        expect(pile.querySelector("[data-arrival-flash]")).toBeNull();
+        expect(particles.summonBurst).not.toHaveBeenCalled();
+        expect(castArcs()).toEqual([]);
+        expect(layer.present).not.toHaveBeenCalled();
       } else {
         expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual(kind === "late" ? [] : arriving.map(() => [320, 228]));
         expect(castArcs()).toEqual([]);
@@ -1423,7 +1458,9 @@ describe("commit-owned cast and arrival", () => {
     layer.supported = true;
     const { container } = render(<div />);
     const source = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
-    const card = gameObjectFactory.withId(11).named("Llanowar Elves").creature(1, 1);
+    const card = gameObjectFactory.withId(11).named("Llanowar Elves").creature(1, 1).params({
+      printed_ref: { oracle_id: "68954295-54e3-4303-a6bc-fc4547a4e3a3", face_name: "Llanowar Elves" },
+    });
     const before = card.params({ zone: "Graveyard", incarnation: 1, display_visible_to_viewer: true }).build();
     const after = { ...before, zone: "Battlefield" as const, incarnation: 2 };
     const pre = buildGameState({ objects: buildObjectMap(before), battlefield: [] });
@@ -1496,8 +1533,8 @@ describe("commit-owned cast and arrival", () => {
       expect(flightVeilCovers(useAnimationStore.getState(), objectId, "Battlefield")).toBe(true);
       const current = post.objects[objectId]!;
       const changed: GameObject = fate === "face"
-        ? { ...current, name: "", face_down: true, face_down_cause: "TurnedFaceDown", printed_ref: null,
-            card_types: { supertypes: [], core_types: ["Artifact", "Creature"], subtypes: ["Cyberman"] },
+        ? { ...current, face_down: true, face_down_cause: "TurnedFaceDown", display_visible_to_viewer: true,
+            card_types: { supertypes: [], core_types: ["Creature", "Artifact"], subtypes: ["Cyberman"] },
             power: 2, toughness: 2, base_power: 2, base_toughness: 2, mana_cost: { type: "NoCost" },
             color: [], base_color: [], keywords: [], base_keywords: [], abilities: [] }
         : fate === "hidden" ? { ...current, display_visible_to_viewer: false } : current;
@@ -1534,19 +1571,26 @@ describe("commit-owned cast and arrival", () => {
     classic.render = true;
     layer.supported = false;
     const { container } = render(<div />);
-    mountAnchor(container, "data-library-pile", 0, 10, 20);
+    mountAnchor(container, "data-library-pile", 1, 10, 20);
 
-    // Soul Summons manifests Glacial Stalker. An opponent sees the unnamed
-    // creature until its controller pays the printed morph cost.
-    const hidden = gameObjectFactory.withId(X).named("").params({
-      zone: "Library", incarnation: 1, display_visible_to_viewer: false,
+    // Soul Summons manifests seat 1's Glacial Stalker. Seat 0 is the observer:
+    // it sees the redacted face-down body until seat 1 holds priority and turns
+    // its own manifested card face up.
+    const hidden = gameObjectFactory.withId(X).ownedBy(1).named("Hidden Card").params({
+      zone: "Library", incarnation: 1, face_down: true, display_visible_to_viewer: false,
+      printed_ref: null, card_types: { supertypes: [], core_types: [], subtypes: [] },
+      power: null, toughness: null, base_power: null, base_toughness: null,
+      mana_cost: { type: "NoCost" }, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [],
     }).build();
-    const manifested = gameObjectFactory.withId(X).named("").creature(2, 2).onBattlefield().params({
-      incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: false,
-    }).build();
-    const turnedUp = gameObjectFactory.withId(X).named("Glacial Stalker").creature(4, 5).colored("Blue")
+    const manifested = gameObjectFactory.withId(X).ownedBy(1).named("Hidden Card").creature(2, 2)
       .onBattlefield().params({
-        incarnation: 2, display_visible_to_viewer: true,
+        incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: false,
+        printed_ref: null, card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+        mana_cost: { type: "NoCost" }, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [],
+      }).build();
+    const turnedUp = gameObjectFactory.withId(X).ownedBy(1).named("Glacial Stalker").creature(4, 5).colored("Blue")
+      .onBattlefield().params({
+        incarnation: 2, face_down: false, display_visible_to_viewer: true,
         card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Elemental"] },
         mana_cost: { type: "Cost", shards: ["Blue"], generic: 5 },
         printed_ref: { oracle_id: "49d06291-c8cb-4e22-b178-d0598582b2ee", face_name: "Glacial Stalker" },
@@ -1591,7 +1635,7 @@ describe("commit-owned cast and arrival", () => {
     act(() => discardPresentationTail(1));
   });
 
-  it("shares the open drawer destination with a covered entrant's inline representative", () => {
+  it("rings the open drawer's visible representative once for a New pile arrival, with no obscured inline cue", () => {
     vi.useFakeTimers();
     layer.supported = true;
     const { container } = render(<div />);
@@ -1631,9 +1675,17 @@ describe("commit-owned cast and arrival", () => {
     drawerCopy.dataset.groupedIds = ids.join(" ");
     drawerCopy.dataset.groupedOccurrences = inline.dataset.groupedOccurrences;
     act(() => { vi.advanceTimersByTime(161); });
-    expect(particles.summonBurst.mock.calls.map(([x, y]) => [x, y])).toEqual([[320, 228]]);
+    const rings = drawerCopy.querySelectorAll<HTMLElement>("[data-arrival-flash]");
+    expect(rings).toHaveLength(1);
+    expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+    expect(inline.querySelector("[data-arrival-flash]")).toBeNull();
+    expect(rings[0]?.parentElement).toBe(drawerCopy);
+    expect(rings[0]?.style.pointerEvents).toBe("none");
+    expect(rings[0]?.style.zIndex).toBe("40");
+    expect(particles.summonBurst).not.toHaveBeenCalled();
     expect(layer.present).not.toHaveBeenCalled();
     expect(castArcs()).toEqual([]);
+    expect(useAnimationStore.getState().flightVeiledObjectIds.has(11)).toBe(false);
   });
 
   function launchGroupedFifthForestFlight() {

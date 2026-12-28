@@ -642,7 +642,8 @@ test.describe("an already-open lands drawer", () => {
       Object.assign(window, { arrivalDrawerTap: receipt });
       const bounds = card.getBoundingClientRect();
       card.addEventListener("pointerdown", (event) => {
-        receipt.hit = event.isTrusted && event.pointerType === "touch" && card.querySelector("[data-arrival-flash]") !== null;
+        receipt.hit = event instanceof PointerEvent && event.isTrusted && event.pointerType === "touch"
+          && card.querySelector("[data-arrival-flash]") !== null;
       }, { once: true });
       return { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 };
     });

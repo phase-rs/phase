@@ -1668,12 +1668,19 @@ describe("commit-owned spell landing", () => {
     const prefs = usePreferencesStore.getState();
     usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", vfxQuality: "full", animationSpeedMultiplier: 1 });
     onTestFinished(() => { usePreferencesStore.setState(prefs); });
+    const printedRef = { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" };
     const card = gameObjectFactory.land().withId(X).named("Plains").params({
-      display_visible_to_viewer: true, printed_ref: { oracle_id: "bc71ebf6-2056-41f7-be35-b2e5c34afa99", face_name: "Plains" },
+      display_visible_to_viewer: true, printed_ref: printedRef,
     });
     const pre = gameState(card.params({ zone: "Library", incarnation: 1 }).build());
-    const manifested = gameObjectFactory.withId(X).named("").creature(2, 2).onBattlefield()
-      .params({ incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: true }).build();
+    // Seat 0 controls and views its own manifested card: the printed identity
+    // stays visible while the public 2/2 face-down rules body is what renders.
+    const manifested = gameObjectFactory.withId(X).named("Plains").creature(2, 2).onBattlefield()
+      .params({
+        incarnation: 2, face_down: true, face_down_cause: "Manifest", display_visible_to_viewer: true,
+        printed_ref: printedRef, card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] },
+        mana_cost: { type: "NoCost" }, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [],
+      }).build();
     const post = gameState(manifested);
     seed(pre, post);
     const pile = releasedElement();
