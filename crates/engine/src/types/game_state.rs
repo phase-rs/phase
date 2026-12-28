@@ -553,68 +553,6 @@ pub(crate) struct ProductKnowledgeState {
     pub(crate) departed_hidden_cards: Vec<ObjectIncarnationRef>,
 }
 
-/// Serde module for a `(ObjectId, usize) -> u32` map — JSON requires string keys,
-/// so we serialize the tuple as `"objectId_index"` (e.g. `"42_0"`).
-mod tuple_key_map {
-    use super::*;
-    use serde::de::{self, MapAccess, Visitor};
-    use serde::ser::SerializeMap;
-    use serde::{Deserializer, Serializer};
-    use std::fmt;
-
-    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        &'a M: IntoIterator<Item = (&'a (ObjectId, usize), &'a u32)>,
-        S: Serializer,
-    {
-        let mut entries: Vec<_> = map.into_iter().collect();
-        entries.sort_unstable_by_key(|(key, _)| *key);
-
-        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
-        for ((oid, idx), val) in entries {
-            ser_map.serialize_entry(&format!("{}_{}", oid.0, idx), val)?;
-        }
-        ser_map.end()
-    }
-
-    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
-    where
-        D: Deserializer<'de>,
-        M: Default + Extend<((ObjectId, usize), u32)>,
-    {
-        struct TupleKeyVisitor<T>(std::marker::PhantomData<T>);
-
-        impl<'de, T: Default + Extend<((ObjectId, usize), u32)>> Visitor<'de> for TupleKeyVisitor<T> {
-            type Value = T;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a map with \"objectId_index\" string keys")
-            }
-
-            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
-            where
-                M: MapAccess<'de>,
-            {
-                let mut map = T::default();
-                while let Some((key, val)) = access.next_entry::<String, u32>()? {
-                    let (oid_str, idx_str) = key
-                        .split_once('_')
-                        .ok_or_else(|| de::Error::custom(format!("invalid tuple key: {key}")))?;
-                    let oid = oid_str
-                        .parse::<u64>()
-                        .map(ObjectId)
-                        .map_err(de::Error::custom)?;
-                    let idx = idx_str.parse::<usize>().map_err(de::Error::custom)?;
-                    map.extend([((oid, idx), val)]);
-                }
-                Ok(map)
-            }
-        }
-
-        deserializer.deserialize_map(TupleKeyVisitor(std::marker::PhantomData))
-    }
-}
-
 /// Serde module for an `AbilityUsageKey -> u32` map — JSON requires string keys,
 /// so each key encodes as `{source}#{provenance}#{has_description}#{description}`
 /// where `{provenance}` is `-` for a printed ability or `{object_id}.{incarnation}`
@@ -882,6 +820,85 @@ mod departed_activation_tally_map {
         }
 
         deserializer.deserialize_map(DepartedTallyVisitor(std::marker::PhantomData))
+    }
+}
+
+/// Serde module for an `AbilityResolutionKey -> u32` map: an `Indexed` key
+/// encodes as `"{source}_{index}"` and an `Activated` key as its usage-key
+/// encoding, which always carries `#`.
+mod ability_resolution_key_map {
+    use super::{ability_usage_key_map, AbilityResolutionKey, ObjectId};
+    use serde::{de, ser::SerializeMap, Deserializer, Serializer};
+    use std::fmt;
+
+    pub(super) fn encode_key(key: &AbilityResolutionKey) -> String {
+        match key {
+            AbilityResolutionKey::Activated(key) => ability_usage_key_map::encode_key(key),
+            AbilityResolutionKey::Indexed {
+                source,
+                ability_index,
+            } => format!("{}_{}", source.0, ability_index),
+        }
+    }
+
+    fn decode_key(raw: &str) -> Result<AbilityResolutionKey, String> {
+        if raw.contains('#') {
+            return ability_usage_key_map::decode_key(raw)
+                .map(|key| AbilityResolutionKey::Activated(Box::new(key)));
+        }
+        let invalid = || format!("invalid ability resolution key: {raw}");
+        let (source, ability_index) = raw.split_once('_').ok_or_else(invalid)?;
+        Ok(AbilityResolutionKey::Indexed {
+            source: ObjectId(source.parse::<u64>().map_err(|_| invalid())?),
+            ability_index: ability_index.parse::<usize>().map_err(|_| invalid())?,
+        })
+    }
+
+    pub fn serialize<'a, M, S>(map: &'a M, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        &'a M: IntoIterator<Item = (&'a AbilityResolutionKey, &'a u32)>,
+        S: Serializer,
+    {
+        let mut entries: Vec<_> = map.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+
+        let mut ser_map = serializer.serialize_map(Some(entries.len()))?;
+        for (key, val) in entries {
+            ser_map.serialize_entry(&encode_key(key), val)?;
+        }
+        ser_map.end()
+    }
+
+    pub fn deserialize<'de, D, M>(deserializer: D) -> Result<M, D::Error>
+    where
+        D: Deserializer<'de>,
+        M: Default + Extend<(AbilityResolutionKey, u32)>,
+    {
+        struct ResolutionKeyVisitor<T>(std::marker::PhantomData<T>);
+
+        impl<'de, T: Default + Extend<(AbilityResolutionKey, u32)>> de::Visitor<'de>
+            for ResolutionKeyVisitor<T>
+        {
+            type Value = T;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map with encoded ability resolution keys")
+            }
+
+            fn visit_map<M>(self, mut access: M) -> Result<Self::Value, M::Error>
+            where
+                M: de::MapAccess<'de>,
+            {
+                let mut map = T::default();
+                while let Some((key, val)) = access.next_entry::<String, u32>()? {
+                    let key = decode_key(&key).map_err(de::Error::custom)?;
+                    map.extend([(key, val)]);
+                }
+                Ok(map)
+            }
+        }
+
+        deserializer.deserialize_map(ResolutionKeyVisitor(std::marker::PhantomData))
     }
 }
 
@@ -2416,9 +2433,10 @@ pub struct CyclingOccurrence {
 /// a target that afterwards changes controller or leaves still qualified or
 /// didn't exactly as it did when the ability was activated.
 ///
-/// Mana abilities (CR 605) are not journaled, manual or automatic: every
-/// supported reader is target-gated, and a mana ability has no target (CR
-/// 605.1a). An untargeted "first activated ability" reader that counts mana
+/// Mana abilities (CR 605) are not journaled, manual or automatic: no
+/// supported reader can count one. A mana ability has no target and is never a
+/// loyalty ability (CR 605.1a), and the other readers are gated on a target, a
+/// keyword or a loyalty ability. An untargeted "first activated ability" reader that counts mana
 /// abilities (Tezzeret, Betrayer of Flesh) needs mana-ability history first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AbilityActivationRecord {
@@ -2490,6 +2508,19 @@ pub struct AbilityUsageKey {
     /// budgets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub grant_chain: Vec<ObjectIncarnationRef>,
+}
+
+/// CR 113.2c + CR 707.10b: the instance a "the Nth time this ability has
+/// resolved this turn" count is kept for — an activated ability by the usage
+/// key bound at its announcement (CR 602.2a), any other ability by its source
+/// and stamped slot.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum AbilityResolutionKey {
+    Activated(Box<AbilityUsageKey>),
+    Indexed {
+        source: ObjectId,
+        ability_index: usize,
+    },
 }
 
 fn battlefield_zone() -> Zone {
@@ -5569,6 +5600,9 @@ pub struct PendingContinuation {
     )]
     pub predecessor_look:
         crate::types::display_only::DisplayOnly<Option<crate::types::resolution::LookEvidence>>,
+    /// CR 118.12a: This tail follows an already answered "unless" payment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) unless_payment_choice: Option<AutoMayChoice>,
     pub chain: Box<ResolvedAbility>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_result_occurrence: Option<ReturnResultOccurrenceId>,
@@ -5735,6 +5769,14 @@ pub struct PendingExileFromTopUntil {
 }
 
 impl PendingContinuation {
+    /// CR 118.12 + CR 118.12a: Completing the penalty cannot change the payment answer.
+    pub(crate) fn record_effect_completion(&mut self, performed: bool) {
+        if self.unless_payment_choice.is_none() {
+            self.chain
+                .set_optional_effect_performed_recursive(performed);
+        }
+    }
+
     /// Install a `player_scope` clause's detached-tail sidecar. `None` keeps the
     /// sidecar [`Self::new`] cloned from the resolving clause, if any.
     pub(crate) fn install_player_scope_tail(&mut self, scope: Option<PendingPlayerScopeTail>) {
@@ -5758,6 +5800,7 @@ impl PendingContinuation {
     pub fn new(chain: Box<ResolvedAbility>, state: &GameState) -> Self {
         Self {
             chain,
+            unless_payment_choice: None,
             pending_look: Default::default(),
             predecessor_look: Default::default(),
             return_result_occurrence: state.active_return_result_occurrence,
@@ -27929,6 +27972,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
                 | GameEvent::SagaChapterAbilityResolved { .. }
@@ -30220,6 +30264,7 @@ impl PersistedGameState {
         }
         state.restore_discard_occurrence_owners()?;
         state.restore_discard_nouns()?;
+        state.restore_legacy_sacrifice_payment()?;
         state.restore_or_refuse_legacy_face_down_pending_casts()?;
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
@@ -30243,6 +30288,7 @@ impl PersistedGameState {
             }
             checkpoint.state.restore_discard_occurrence_owners()?;
             checkpoint.state.restore_discard_nouns()?;
+            checkpoint.state.restore_legacy_sacrifice_payment()?;
             checkpoint
                 .state
                 .restore_or_refuse_legacy_face_down_pending_casts()?;
@@ -39010,6 +39056,7 @@ macro_rules! refresh_pre_entry_context_field {
     ($view:ident, $live:ident, static_mode_presence) => {};
     ($view:ident, $live:ident, attribution) => {};
     ($view:ident, $live:ident, remote_type_layer_recipients) => {};
+    ($view:ident, $live:ident, remote_ability_layer_recipients) => {};
     ($view:ident, $live:ident, started_static_effects) => {};
     ($view:ident, $live:ident, pre_entry_board_cache) => {};
     ($view:ident, $live:ident, exile_window_memo) => {};
@@ -39823,6 +39870,21 @@ declare_game_state! {
     /// It is intentionally excluded from equality like the other layer caches.
     #[serde(skip, default)]
     pub(crate) remote_type_layer_recipients: im::HashSet<ObjectId>,
+
+    /// CR 613.1f + CR 611.3b: Remote recipients whose live Layer-6
+    /// ability-layer characteristics (keywords, abilities, triggers, static
+    /// and replacement definitions) were derived by a continuous effect in
+    /// the preceding evaluation. The next full pass restores these objects
+    /// to their printed ability baseline before applying the new effect set,
+    /// so an effect that stops applying (for example Yixlid Jailer leaving
+    /// the battlefield) restores the abilities of cards it had stripped.
+    ///
+    /// Like `remote_type_layer_recipients`, this is an engine-only derived
+    /// cache. It is rebuilt directly by the layer application pipeline and
+    /// reconstructed from the serialized attribution side-table on the first
+    /// post-deserialization pass, and is intentionally excluded from equality.
+    #[serde(skip, default)]
+    pub(crate) remote_ability_layer_recipients: im::HashSet<ObjectId>,
 
     /// CR 613.6: the static abilities (source, definition index) whose effect
     /// started to apply in the last full layer pass, also when it had nothing to
@@ -40649,9 +40711,8 @@ declare_game_state! {
     /// resolves onto the stack (CR 606.1: loyalty abilities are a subset of
     /// activated abilities; the activation event happens at announcement, not
     /// resolution — which matches the CR 603.4 "this turn" history reading).
-    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for intervening-if
-    /// conditions like The Chain Veil's "if you activated a loyalty ability of
-    /// a planeswalker this turn". Cleared at turn start.
+    /// Read by `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no
+    /// source filter (Kiora of Salt and Sand). Cleared at turn start.
     #[serde(default)]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub loyalty_abilities_activated_this_turn: HashMap<PlayerId, u32>,
@@ -40722,8 +40783,7 @@ declare_game_state! {
     pub pending_attack_trigger_events: Vec<crate::types::events::GameEvent>,
     /// CR 608.2c: Per-ability per-turn resolution counter for ordinary
     /// resolution-time conditions, not intervening-if conditions under CR 603.4.
-    /// Keyed by `(source_id, ability_index)` — identifies a specific printed
-    /// ability on a specific source object. Incremented at the top of
+    /// Keyed by [`AbilityResolutionKey`]. Incremented at the top of
     /// `resolve_ability_chain` (depth 0) when the resolving ability has a
     /// `Some(ability_index)` stamp; read by
     /// `AbilityCondition::AbilityUseCountThisTurn` to gate Omnath-style
@@ -40732,9 +40792,9 @@ declare_game_state! {
     #[serde(
         default,
         skip_serializing_if = "omit_client_unread_or_empty_im_hash_map",
-        with = "tuple_key_map"
+        with = "ability_resolution_key_map"
     )]
-    pub ability_resolutions_this_turn: im::HashMap<(ObjectId, usize), u32>,
+    pub ability_resolutions_this_turn: im::HashMap<AbilityResolutionKey, u32>,
     /// CR 601.2a: Tracks which graveyard-cast permission sources have been
     /// used this turn. Keyed by the granting permanent's ObjectId.
     /// CR 400.7: a source's entry also ends when that source leaves the
@@ -53212,6 +53272,91 @@ impl GameState {
         }
     }
 
+    /// CR 118.12 + CR 118.12a: completing the penalty cannot pay the cost.
+    /// Older writers stripped the modifier from the executing clone and did
+    /// not save the answer on its tail. The sacrifice batch itself can carry
+    /// a synthetic template, so identify the instruction by its successor.
+    fn restore_legacy_sacrifice_payment(&mut self) -> Result<(), PersistedRestoreError> {
+        use super::ability::Effect;
+
+        let Some(batch) = &self.pending_player_scope_sacrifice_choice else {
+            return Ok(());
+        };
+        let detached = match self.resolution_stack.active_predecessor() {
+            Some(ResolutionFrame::UnlessCompletion(report)) => Some(report.source_id()),
+            _ => None,
+        };
+        let Some(frame) = self.resolution_stack.active_ability_continuation_mut() else {
+            return Ok(());
+        };
+        let pending = &mut frame.pending;
+        if pending.unless_payment_choice.is_some() || !batch.completion.spans_replacement_pause {
+            return Ok(());
+        }
+        let tail = &pending.chain;
+        let ambiguous = || {
+            PersistedRestoreError::InvalidPerPlayerChoice(
+                "cannot identify the payment for a paused sacrifice".into(),
+            )
+        };
+        let rebuilt;
+        let root = if let Some(entry) = &self.resolving_stack_entry {
+            // A permanent spell with no ability has no payment to recover.
+            let Some(root) = entry.ability() else {
+                return Ok(());
+            };
+            root
+        } else {
+            // Nonspells can retire at the payment prompt. The adjacent report
+            // identifies the payment, and the tail retains its exact trigger.
+            let definition = tail
+                .triggered_definition()
+                .and_then(|def| def.execute.as_deref());
+            if definition.is_none() && detached.is_none() && batch.resolving_entry.is_none() {
+                return Ok(());
+            }
+            rebuilt = crate::game::ability_utils::build_resolved_from_def(
+                definition.ok_or_else(ambiguous)?,
+                tail.source_id,
+                tail.controller,
+            );
+            &rebuilt
+        };
+        let sacrifices = std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .filter(|node| matches!(node.effect, Effect::Sacrifice { .. }));
+        if !sacrifices.clone().any(|node| node.unless_pay.is_some()) {
+            return Ok(());
+        }
+        let mut matching = sacrifices.filter(|node| {
+            node.sub_ability
+                .as_ref()
+                .is_some_and(|next| next.effect == tail.effect && next.condition == tail.condition)
+        });
+        let instruction = matching.next().ok_or_else(ambiguous)?;
+        let same_resolution = match &self.resolving_stack_entry {
+            Some(entry) => batch.resolving_entry == Some(entry.id) && detached.is_none(),
+            None => batch.resolving_entry.is_none() && detached == Some(tail.source_id),
+        };
+        if !same_resolution
+            || matching.next().is_some()
+            || batch.ability.source_id != tail.source_id
+            || instruction.source_id != tail.source_id
+            || (matches!(
+                instruction.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                }
+            ) && batch.completion.announced != [tail.source_id])
+        {
+            return Err(ambiguous());
+        }
+        if instruction.unless_pay.is_some() {
+            pending.unless_payment_choice = Some(AutoMayChoice::Decline);
+        }
+        Ok(())
+    }
+
     /// CR 701.9c: restore the discard noun a writer from before the field
     /// existed left out of a paused discard batch or a `DiscardChoice` prompt.
     ///
@@ -53574,6 +53719,7 @@ impl GameState {
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
             remote_type_layer_recipients: im::HashSet::new(),
+            remote_ability_layer_recipients: im::HashSet::new(),
             started_static_effects: im::HashSet::new(),
             day_night: None,
             spells_cast_this_turn: 0,
@@ -56658,6 +56804,7 @@ impl GameState {
                 | GameEvent::ShortcutRepetition { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast carries no incarnation pin.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -57057,6 +57204,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no entered-incarnation record.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -57250,6 +57398,7 @@ impl GameState {
                 | GameEvent::DamageDealt { .. }
                 | GameEvent::DamagePrevented { .. }
                 | GameEvent::SpellCountered { .. }
+                | GameEvent::EmblemCreated { .. }
                 // CR 733.1: a cancelled cast owns no record incarnation pins.
                 | GameEvent::SpellCastCancelled { .. }
                 | GameEvent::CounterAdded { .. }
@@ -58505,6 +58654,7 @@ impl GameState {
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
+            remote_ability_layer_recipients: _,
             started_static_effects: _,
             day_night: _,
             most_spells_cast_by_one_previous_active_player: _,
@@ -59990,6 +60140,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
+        remote_ability_layer_recipients: _,
         started_static_effects: _,
         day_night: _,
         spells_cast_this_turn: _,
@@ -65921,9 +66072,9 @@ mod tests {
     }
 
     #[derive(Serialize)]
-    struct TupleKeyFixture {
-        #[serde(serialize_with = "tuple_key_map::serialize")]
-        values: HashMap<(ObjectId, usize), u32, ReverseBuildHasher>,
+    struct ResolutionKeyFixture {
+        #[serde(serialize_with = "ability_resolution_key_map::serialize")]
+        values: HashMap<AbilityResolutionKey, u32, ReverseBuildHasher>,
     }
 
     #[derive(Serialize)]
@@ -66235,28 +66386,61 @@ mod tests {
 
     #[test]
     fn special_map_serializers_sort_typed_keys_without_changing_wire_shapes() {
-        let mut tuple_values = HashMap::with_hasher(ReverseBuildHasher);
-        tuple_values.insert((ObjectId(7), 0), 10);
-        tuple_values.insert((ObjectId(7), 1), 11);
-        tuple_values.insert((ObjectId(7), 2), 12);
-        assert_eq!(
-            tuple_values.keys().copied().collect::<Vec<_>>(),
-            vec![(ObjectId(7), 2), (ObjectId(7), 1), (ObjectId(7), 0)],
-            "hostile tuple map must expose descending native iteration"
+        let slot = |ability_index| AbilityResolutionKey::Indexed {
+            source: ObjectId(7),
+            ability_index,
+        };
+        let activated = AbilityResolutionKey::Activated(Box::new(AbilityUsageKey {
+            source: ObjectId(7),
+            provenance: Some(ObjectIncarnationRef::of(ObjectId(9), 2)),
+            description: Some("{1}{R}: Put a +1/+1 counter on ~. #3".to_string()),
+            fingerprint: "fp#1".to_string(),
+            grant_chain: vec![ObjectIncarnationRef::of(ObjectId(4), 1)],
+        }));
+        let mut resolution_values = HashMap::with_hasher(ReverseBuildHasher);
+        resolution_values.insert(slot(0), 10);
+        resolution_values.insert(slot(1), 11);
+        resolution_values.insert(slot(2), 12);
+        resolution_values.insert(activated.clone(), 13);
+        let native: Vec<_> = resolution_values.keys().cloned().collect();
+        let mut sorted = native.clone();
+        sorted.sort();
+        assert_ne!(
+            native, sorted,
+            "hostile resolution map must not iterate in sorted order"
         );
+        let AbilityResolutionKey::Activated(usage_key) = &activated else {
+            unreachable!("fixture key is activated");
+        };
+        let activated_bytes = serde_json::to_string(&ability_usage_key_map::encode_key(usage_key))
+            .expect("usage key encodes");
+        let resolution_bytes = serde_json::to_string(&ResolutionKeyFixture {
+            values: resolution_values.clone(),
+        })
+        .expect("resolution-key fixture should serialize");
         assert_eq!(
-            serde_json::to_string(&TupleKeyFixture {
-                values: tuple_values,
-            })
-            .expect("tuple-key fixture should serialize"),
-            r#"{"values":{"7_0":10,"7_1":11,"7_2":12}}"#
+            resolution_bytes,
+            format!(r#"{{"values":{{{activated_bytes}:13,"7_0":10,"7_1":11,"7_2":12}}}}"#)
         );
-        let tuple_round_trip: HashMap<(ObjectId, usize), u32> = tuple_key_map::deserialize(
-            &mut serde_json::Deserializer::from_str(r#"{"7_2":12,"7_0":10,"7_1":11}"#),
-        )
-        .expect("tuple-key object should deserialize");
-        assert_eq!(tuple_round_trip.len(), 3);
-        assert_eq!(tuple_round_trip.get(&(ObjectId(7), 1)), Some(&11));
+        let encoded_map = &resolution_bytes[r#"{"values":"#.len()..resolution_bytes.len() - 1];
+        let resolution_round_trip: HashMap<AbilityResolutionKey, u32> =
+            ability_resolution_key_map::deserialize(&mut serde_json::Deserializer::from_str(
+                encoded_map,
+            ))
+            .expect("resolution-key object should deserialize");
+        assert_eq!(
+            resolution_round_trip,
+            resolution_values.into_iter().collect::<HashMap<_, _>>()
+        );
+        for malformed in [r#"{"7":1}"#, r#"{"x_0":1}"#, r#"{"7#-#2#fp##":1}"#] {
+            assert!(
+                ability_resolution_key_map::deserialize::<_, HashMap<AbilityResolutionKey, u32>>(
+                    &mut serde_json::Deserializer::from_str(malformed),
+                )
+                .is_err(),
+                "malformed resolution key {malformed} must be refused"
+            );
+        }
 
         let mut trigger_values = HashMap::with_hasher(ReverseBuildHasher);
         trigger_values.insert(printed_trigger_ref(0), 10);
@@ -74528,6 +74712,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     description: None,
                     source_name: String::new(),
@@ -78182,6 +78367,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     player: None,
                     caused_by: None,
                     incarnation: Some(named),
+                    origin: None,
                 }),
             );
             state
@@ -79170,6 +79356,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(incarnation),
+                origin: None,
             };
             let context = ResolvingTriggerContext {
                 event: kind.is_multiple_of(2).then(|| tapped.clone()),
@@ -79474,6 +79661,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         player: None,
                         caused_by: None,
                         incarnation: Some(incarnation),
+                        origin: None,
                     }),
                     effect_description: None,
                     remaining: Vec::new(),
@@ -79549,6 +79737,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player: None,
                 caused_by: None,
                 incarnation: Some(3),
+                origin: None,
             },
             None,
         ));
@@ -95354,7 +95543,13 @@ mod client_unread_journal_tests {
                 ability: Box::new(ResolvedAbility::new(Effect::NoOp, Vec::new(), id, P0)),
             },
         };
-        state.ability_resolutions_this_turn.insert((id, 0), 1);
+        state.ability_resolutions_this_turn.insert(
+            AbilityResolutionKey::Indexed {
+                source: id,
+                ability_index: 0,
+            },
+            1,
+        );
         state
             .attacker_declarations_this_turn
             .push(AttackDeclarationRecord {

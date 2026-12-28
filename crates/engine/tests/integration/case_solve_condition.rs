@@ -26,7 +26,7 @@ use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, EffectKind, TargetRef};
+use engine::types::ability::{Effect, EffectKind, TargetRef, TriggerConstraint};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
@@ -181,7 +181,35 @@ fn save_without_copied_solve_condition(runner: &GameRunner, copy: ObjectId) -> V
         }
     }
     assert_eq!(removed, 1, "the legacy save still has the copy effect");
+    assert!(
+        age_solve_triggers(&mut saved) > 0,
+        "the legacy save has solve triggers"
+    );
     saved
+}
+
+/// Give every saved solve trigger the form older saves hold: no turn limit and
+/// the earlier description. Returns how many it changed.
+fn age_solve_triggers(value: &mut Value) -> usize {
+    match value {
+        Value::Object(map) => {
+            let mut aged = 0;
+            if map
+                .get("condition")
+                .is_some_and(|condition| condition["type"] == "SolveConditionMet")
+            {
+                map.insert("constraint".into(), Value::Null);
+                map.insert(
+                    "description".into(),
+                    "CR 719.2: Case auto-solve at end step".into(),
+                );
+                aged += 1;
+            }
+            aged + map.values_mut().map(age_solve_triggers).sum::<usize>()
+        }
+        Value::Array(items) => items.iter_mut().map(age_solve_triggers).sum(),
+        _ => 0,
+    }
 }
 
 fn assert_settled(runner: &GameRunner) {
@@ -334,7 +362,27 @@ fn copy_enchantment_solves_only_with_an_empty_hand_live_and_after_restore() {
         let board = match branch {
             "live" => GameRunner::from_state(live.state().clone()),
             "current save" => reload(save(&live)),
-            _ => reload(save_without_copied_solve_condition(&live, copy)),
+            _ => {
+                let board = reload(save_without_copied_solve_condition(&live, copy));
+                // CR 719.3a: the printed Case takes the current trigger from card data.
+                let constraints: Vec<_> = board.state().objects[&original]
+                    .trigger_definitions
+                    .iter_all()
+                    .map(|entry| entry.definition())
+                    .filter(|trigger| {
+                        trigger.execute.as_ref().is_some_and(|ability| {
+                            matches!(ability.effect.as_ref(), Effect::SolveCase)
+                        })
+                    })
+                    .map(|trigger| trigger.constraint.clone())
+                    .collect();
+                assert_eq!(
+                    constraints,
+                    [Some(TriggerConstraint::OnlyDuringYourTurn)],
+                    "{branch}: one solve trigger, limited to its controller's turn"
+                );
+                board
+            }
         };
         for empty_hand in [true, false] {
             let mut runner = GameRunner::from_state(board.state().clone());

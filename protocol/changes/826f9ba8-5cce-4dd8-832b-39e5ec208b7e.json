@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PendingContinuation retains the unless payment choice while a penalty is paused. Older peers drop that choice and can treat a completed penalty as payment."
+}

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A loop-shortcut offer counted by its replay now carries its proposer's library after each counted repetition (ConfirmedPeriod counted_by Replay gains libraries); a peer restoring an offer without it reads an empty record, and its AI declines a counted draw offer it could declare in part."
+}
