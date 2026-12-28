@@ -2313,6 +2313,62 @@
     "attachments": "Z: {{names}}"
   },
   "optionalCost": {
+    "choose": "Wybierz koszt",
+    "cast": {
+      "mana": "Użyj kosztu many",
+      "decline": "Odrzuć ten koszt",
+      "base": "Użyj kosztu {{cost}}",
+      "waive": "Rzuć bez płacenia kosztu many",
+      "other": "Użyj kosztu alternatywnego",
+      "energy": "Zapłać {{amount}} energii",
+      "evidence": "Zbierz dowody {{amount}}",
+      "life_one": "Zapłać {{count}} punkt życia",
+      "life_few": "Zapłać {{count}} punkty życia",
+      "life_many": "Zapłać {{count}} punktów życia",
+      "life_other": "Zapłać {{count}} punktu życia",
+      "color": {
+        "one": {
+          "White": "białą",
+          "Blue": "niebieską",
+          "Black": "czarną",
+          "Red": "czerwoną",
+          "Green": "zieloną"
+        },
+        "two": {
+          "White": "białe",
+          "Blue": "niebieskie",
+          "Black": "czarne",
+          "Red": "czerwone",
+          "Green": "zielone"
+        }
+      },
+      "you": {
+        "title": "Jak rzucisz czar {{spell}}?",
+        "one": "Wygnaj {{color}} kartę ze swojej ręki",
+        "oneLife_one": "Zapłać {{count}} punkt życia i wygnaj {{color}} kartę ze swojej ręki",
+        "oneLife_few": "Zapłać {{count}} punkty życia i wygnaj {{color}} kartę ze swojej ręki",
+        "oneLife_many": "Zapłać {{count}} punktów życia i wygnaj {{color}} kartę ze swojej ręki",
+        "oneLife_other": "Zapłać {{count}} punktu życia i wygnaj {{color}} kartę ze swojej ręki",
+        "two": "Wygnaj dwie {{color}} karty ze swojej ręki",
+        "twoLife_one": "Zapłać {{count}} punkt życia i wygnaj dwie {{color}} karty ze swojej ręki",
+        "twoLife_few": "Zapłać {{count}} punkty życia i wygnaj dwie {{color}} karty ze swojej ręki",
+        "twoLife_many": "Zapłać {{count}} punktów życia i wygnaj dwie {{color}} karty ze swojej ręki",
+        "twoLife_other": "Zapłać {{count}} punktu życia i wygnaj dwie {{color}} karty ze swojej ręki"
+      },
+      "player": {
+        "title": "Jak {{player}} rzuci czar {{spell}}?",
+        "one": "Wygnaj {{color}} kartę z ręki gracza {{player}}",
+        "oneLife_one": "Zapłać {{count}} punkt życia i wygnaj {{color}} kartę z ręki gracza {{player}}",
+        "oneLife_few": "Zapłać {{count}} punkty życia i wygnaj {{color}} kartę z ręki gracza {{player}}",
+        "oneLife_many": "Zapłać {{count}} punktów życia i wygnaj {{color}} kartę z ręki gracza {{player}}",
+        "oneLife_other": "Zapłać {{count}} punktu życia i wygnaj {{color}} kartę z ręki gracza {{player}}",
+        "two": "Wygnaj dwie {{color}} karty z ręki gracza {{player}}",
+        "twoLife_one": "Zapłać {{count}} punkt życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}",
+        "twoLife_few": "Zapłać {{count}} punkty życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}",
+        "twoLife_many": "Zapłać {{count}} punktów życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}",
+        "twoLife_other": "Zapłać {{count}} punktu życia i wygnaj dwie {{color}} karty z ręki gracza {{player}}"
+      }
+    },
     "tapAnyNumberOfCreatures": "Przekręć dowolną liczbę nieprzekręconych istot",
     "offspring": {
       "question": "Zapłacić koszt potomstwa {{cost}}?",

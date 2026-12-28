@@ -2357,6 +2357,62 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "choose": "Choose a cost",
+    "cast": {
+      "mana": "Use the mana cost",
+      "decline": "Decline this cost",
+      "base": "Use the {{cost}} cost",
+      "waive": "Cast without paying its mana cost",
+      "other": "Use the alternative cost",
+      "energy": "Pay {{amount}} energy",
+      "evidence": "Collect evidence {{amount}}",
+      "life_one": "Pay {{count}} life",
+      "life_few": "Pay {{count}} life",
+      "life_many": "Pay {{count}} life",
+      "life_other": "Pay {{count}} life",
+      "color": {
+        "one": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        },
+        "two": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        }
+      },
+      "you": {
+        "title": "How will you cast {{spell}}?",
+        "one": "Exile a {{color}} card from your hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "two": "Exile two {{color}} cards from your hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from your hand"
+      },
+      "player": {
+        "title": "How will {{player}} cast {{spell}}?",
+        "one": "Exile a {{color}} card from {{player}}’s hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "two": "Exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand"
+      }
+    },
     "tapAnyNumberOfCreatures": "Tap any number of untapped creatures",
     "offspring": {
       "question": "Pay offspring {{cost}}?",

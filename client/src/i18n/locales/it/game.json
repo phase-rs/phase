@@ -2313,6 +2313,62 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "choose": "Scegli un costo",
+    "cast": {
+      "mana": "Usa il costo di mana",
+      "decline": "Rifiuta questo costo",
+      "base": "Usa il costo di {{cost}}",
+      "waive": "Lancia senza pagare il suo costo di mana",
+      "other": "Usa il costo alternativo",
+      "energy": "Paga {{amount}} energia",
+      "evidence": "Raccogli prove {{amount}}",
+      "life_one": "Paga {{count}} punto vita",
+      "life_few": "Paga {{count}} punti vita",
+      "life_many": "Paga {{count}} punti vita",
+      "life_other": "Paga {{count}} punti vita",
+      "color": {
+        "one": {
+          "White": "bianca",
+          "Blue": "blu",
+          "Black": "nera",
+          "Red": "rossa",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "bianche",
+          "Blue": "blu",
+          "Black": "nere",
+          "Red": "rosse",
+          "Green": "verdi"
+        }
+      },
+      "you": {
+        "title": "Come lancerai {{spell}}?",
+        "one": "Esilia una carta {{color}} dalla tua mano",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla tua mano",
+        "two": "Esilia due carte {{color}} dalla tua mano",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla tua mano"
+      },
+      "player": {
+        "title": "Come lancerà {{spell}} il giocatore {{player}}?",
+        "one": "Esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_one": "Paga {{count}} punto vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_few": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_many": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "oneLife_other": "Paga {{count}} punti vita ed esilia una carta {{color}} dalla mano di {{player}}",
+        "two": "Esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_one": "Paga {{count}} punto vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_few": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_many": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}",
+        "twoLife_other": "Paga {{count}} punti vita ed esilia due carte {{color}} dalla mano di {{player}}"
+      }
+    },
     "tapAnyNumberOfCreatures": "Tappa un qualsiasi numero di creature STAPpate",
     "offspring": {
       "question": "Pagare il costo di prole di {{cost}}?",

@@ -2313,6 +2313,62 @@
     "attachments": "Con {{names}}"
   },
   "optionalCost": {
+    "choose": "Elige un coste",
+    "cast": {
+      "mana": "Usar el coste de maná",
+      "decline": "Rechazar este coste",
+      "base": "Usar el coste de {{cost}}",
+      "waive": "Lanzar sin pagar su coste de maná",
+      "other": "Usar el coste alternativo",
+      "energy": "Pagar {{amount}} de energía",
+      "evidence": "Reunir pruebas {{amount}}",
+      "life_one": "Pagar {{count}} vida",
+      "life_few": "Pagar {{count}} vidas",
+      "life_many": "Pagar {{count}} vidas",
+      "life_other": "Pagar {{count}} vidas",
+      "color": {
+        "one": {
+          "White": "blanca",
+          "Blue": "azul",
+          "Black": "negra",
+          "Red": "roja",
+          "Green": "verde"
+        },
+        "two": {
+          "White": "blancas",
+          "Blue": "azules",
+          "Black": "negras",
+          "Red": "rojas",
+          "Green": "verdes"
+        }
+      },
+      "you": {
+        "title": "¿Cómo lanzarás {{spell}}?",
+        "one": "Exiliar una carta {{color}} de tu mano",
+        "oneLife_one": "Pagar {{count}} vida y exiliar una carta {{color}} de tu mano",
+        "oneLife_few": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "oneLife_many": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "oneLife_other": "Pagar {{count}} vidas y exiliar una carta {{color}} de tu mano",
+        "two": "Exiliar dos cartas {{color}} de tu mano",
+        "twoLife_one": "Pagar {{count}} vida y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_few": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_many": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano",
+        "twoLife_other": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de tu mano"
+      },
+      "player": {
+        "title": "¿Cómo lanzará {{player}} {{spell}}?",
+        "one": "Exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_one": "Pagar {{count}} vida y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_few": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_many": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "oneLife_other": "Pagar {{count}} vidas y exiliar una carta {{color}} de la mano de {{player}}",
+        "two": "Exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_one": "Pagar {{count}} vida y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_few": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_many": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}",
+        "twoLife_other": "Pagar {{count}} vidas y exiliar dos cartas {{color}} de la mano de {{player}}"
+      }
+    },
     "tapAnyNumberOfCreatures": "Gira cualquier número de criaturas enderezadas",
     "offspring": {
       "question": "¿Pagar el coste de cría de {{cost}}?",

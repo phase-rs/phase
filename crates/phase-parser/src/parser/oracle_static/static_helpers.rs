@@ -170,6 +170,31 @@ fn compose_cost_mod_property(
     }
 }
 
+/// CR 109.5 + CR 400.3 + CR 601.2f: the filter for a cost modifier's cast origin.
+/// Each owner stays in the same property list as its zone: a shared graveyard
+/// (Dandan) is recognized only there.
+fn cast_origin_filter(origins: Vec<(Option<ControllerRef>, Zone)>) -> TargetFilter {
+    let card = |properties| TargetFilter::Typed(TypedFilter::card().properties(properties));
+    let zone_filter = |(owner, zone): (Option<ControllerRef>, Zone)| {
+        let zone = FilterProp::InZone { zone };
+        card(match owner {
+            Some(owner) => crate::parser::oracle_target::owned_zone_props(zone, owner).to_vec(),
+            None => vec![zone],
+        })
+    };
+    match origins.as_slice() {
+        [origin] => zone_filter(origin.clone()),
+        _ if origins.iter().all(|(owner, _)| owner.is_none()) => {
+            card(vec![FilterProp::InAnyZone {
+                zones: origins.into_iter().map(|(_, zone)| zone).collect(),
+            }])
+        }
+        _ => TargetFilter::Or {
+            filters: origins.into_iter().map(zone_filter).collect(),
+        },
+    }
+}
+
 fn parse_cost_mod_spell_type_prefix(type_desc: &str) -> Option<TargetFilter> {
     let base = type_desc.trim();
     let base = tag::<_, _, OracleError<'_>>("each ")
@@ -660,69 +685,68 @@ pub(crate) fn try_parse_cost_modification(
         CostModifierTargetClause::Unparsed => return None,
     };
 
-    // Extract "from [zone(s)]" clause between player scope and "cost".
+    // Extract the "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]
     // This must be extracted before type parsing so it doesn't pollute type_desc.
-    let mut origin_exclusion: Option<FilterProp> = None;
-    let cast_from_zones: Vec<Zone> = {
-        let mut zones = Vec::new();
+    let cast_origin: Option<TargetFilter> = 'origin: {
         // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-        if let Some(cost_idx) = lower.find(" cost") {
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            let prefix = &lower[..cost_idx];
-            // Look for "from <zone> or from <zone>" or "from <zone>" after "cast".
-            // Use the first " from " to capture compound patterns like
-            // "from graveyards or from exile".
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            if let Some(from_idx) = prefix.find(" from ") {
-                // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-                let from_text = &prefix[from_idx..];
-                // CR 109.5 + CR 400.3: "your hand" is the static source's
-                // controller's hand, and a card in a hand is identified by its
-                // owner — not by what "Opponent" happens to mean at evaluation
-                // time. The exclusion is therefore the negation of "in hand AND
-                // owned by the controller"; with no AllOf, De Morgan gives
-                // AnyOf[Not(InZone(Hand)), Not(Owned(You))].
-                let origin = from_text.trim();
-                if crate::parser::oracle_nom::condition::parse_cast_origin_exclusion_of_your_zone(
-                    origin,
-                )
-                .is_some_and(|(zone, consumed)| zone == Zone::Hand && consumed == origin.len())
-                {
-                    origin_exclusion = Some(FilterProp::AnyOf {
-                        props: vec![
-                            FilterProp::Not {
-                                prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
-                            },
-                            FilterProp::Not {
-                                prop: Box::new(FilterProp::Owned {
-                                    controller: ControllerRef::You,
-                                }),
-                            },
-                        ],
-                    });
-                } else if nom_primitives::scan_contains(from_text, "anywhere other than") {
-                    // CR 601.2f: an exclusion the typed surface does not model (any
-                    // origin but the "your hand" form above) fails closed:
-                    // skipping it would reduce every spell the controller casts.
-                    return None;
-                } else {
-                    if nom_primitives::scan_contains(from_text, "graveyard") {
-                        zones.push(Zone::Graveyard);
-                    }
-                    if nom_primitives::scan_contains(from_text, "exile") {
-                        zones.push(Zone::Exile);
-                    }
-                    if nom_primitives::scan_contains(from_text, "hand") {
-                        zones.push(Zone::Hand);
-                    }
-                    if nom_primitives::scan_contains(from_text, "command zone") {
-                        zones.push(Zone::Command);
-                    }
-                }
-            }
+        let Some(cost_idx) = lower.find(" cost") else {
+            break 'origin None;
+        };
+        // Use the first " from " to capture compound patterns like
+        // "from graveyards or from exile".
+        let Ok((from_text, _)) =
+            take_until::<_, _, OracleError<'_>>(" from ").parse(&lower[..cost_idx])
+        else {
+            break 'origin None;
+        };
+        // CR 109.5 + CR 400.3: "your hand" is the static source's
+        // controller's hand, and a card in a hand is identified by its
+        // owner — not by what "Opponent" happens to mean at evaluation
+        // time. The exclusion is therefore the negation of "in hand AND
+        // owned by the controller"; with no AllOf, De Morgan gives
+        // AnyOf[Not(InZone(Hand)), Not(Owned(You))].
+        let origin = from_text.trim();
+        if crate::parser::oracle_nom::condition::parse_cast_origin_exclusion_of_your_zone(origin)
+            .is_some_and(|(zone, consumed)| zone == Zone::Hand && consumed == origin.len())
+        {
+            break 'origin Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::AnyOf {
+                    props: vec![
+                        FilterProp::Not {
+                            prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
+                        },
+                        FilterProp::Not {
+                            prop: Box::new(FilterProp::Owned {
+                                controller: ControllerRef::You,
+                            }),
+                        },
+                    ],
+                },
+            ])));
         }
-        zones
+        // CR 601.2f: an exclusion the typed surface does not model (any
+        // origin but the "your hand" form above) fails closed: skipping it
+        // would reduce every spell the controller casts.
+        if nom_primitives::scan_contains(origin, "anywhere other than") {
+            return None;
+        }
+        match all_consuming(crate::parser::oracle_target::parse_cast_origin_zones).parse(origin) {
+            Ok((_, origins)) => Some(cast_origin_filter(origins)),
+            // CR 601.2f: the line names a zone this grammar could not read, so
+            // it stays visibly unsupported.
+            Err(_)
+                if nom_primitives::scan_at_word_boundaries(
+                    origin,
+                    crate::parser::oracle_nom::filter::parse_zone_word,
+                )
+                .is_some() =>
+            {
+                return None;
+            }
+            // "from among cards you drew this turn", "from the chosen plane".
+            Err(_) => None,
+        }
     };
 
     // Extract spell type filter from the text before "cost"
@@ -749,14 +773,10 @@ pub(crate) fn try_parse_cost_modification(
         during_your_turn_scope = turn_scope;
         let prefix = strip_cost_modifier_target_clause(prefix);
         // Strip "from [zones]" clause (only if zones were detected), player scope, then "spells"
-        let without_from = if !cast_from_zones.is_empty() || origin_exclusion.is_some() {
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            if let Some(from_idx) = prefix.find(" from ") {
-                // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-                &prefix[..from_idx]
-            } else {
-                prefix
-            }
+        let without_from = if cast_origin.is_some() {
+            take_until::<_, _, OracleError<'_>>(" from ")
+                .parse(prefix)
+                .map_or(prefix, |(_, before)| before)
         } else {
             prefix
         };
@@ -869,29 +889,9 @@ pub(crate) fn try_parse_cost_modification(
         CostModifierException::Unparsed => return None,
     };
 
-    // Merge cast-from-zone restriction into the spell filter.
-    // If zones were extracted, add InZone/InAnyZone to ensure the cost modification
-    // only applies when the spell is being cast from the specified zone(s).
-    // `compose_cost_mod_property` covers all three shapes: a typed filter absorbs
-    // the prop directly; a non-Typed filter is And-wrapped with a card+prop leaf;
-    // with no type filter, the zone restriction alone is the constraint
-    // (e.g., "Spells ... cast from exile cost more").
-    let spell_filter = compose_cost_mod_property(
-        spell_filter,
-        origin_exclusion.or_else(|| {
-            (!cast_from_zones.is_empty()).then(|| {
-                if cast_from_zones.len() == 1 {
-                    FilterProp::InZone {
-                        zone: cast_from_zones[0],
-                    }
-                } else {
-                    FilterProp::InAnyZone {
-                        zones: cast_from_zones,
-                    }
-                }
-            })
-        }),
-    );
+    // Merge the cast-origin restriction into the spell filter, so the cost
+    // modification only applies when the spell is cast from there.
+    let spell_filter = merge_cost_modifier_target_filter(spell_filter, cast_origin);
 
     // Detect dynamic "for each" count pattern
     // "for each artifact you control" → QuantityRef::ObjectCount
@@ -2161,7 +2161,7 @@ pub(crate) enum ConditionGatePolarity {
 ///   evaluates `false` at this enforcement point: `game::layers` hard-codes
 ///   `UnlessPay` (CR 118.12a) and `CastingAsVariant` (CR 702.34a) to `false`,
 ///   `AdditionalCostPaid` (CR 601.2f) is `false` with no in-flight cast, and
-///   `evaluate_condition` rejects a scoped-player designation anchor (CR 725.1)
+///   `evaluate_condition` rejects a scoped-player designation anchor (CR 726.1)
 ///   at its entry boundary. A marker that reads `true` therefore INVERTS the
 ///   very truth value that justified rejecting the leaf, turning a
 ///   coverage-honesty deferral into a rules-behavior change. The inert marker

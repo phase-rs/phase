@@ -33,7 +33,9 @@ use super::{
 };
 use crate::parser::oracle_cost::parse_fixed_blight;
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{bind_controller_phrase, DemonstrativeObjectPin};
+use crate::parser::oracle_ir::context::{
+    bind_controller_phrase, DemonstrativeObjectPin, RelativeOpponent,
+};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::parser::oracle_ir::effect_chain::ChosenReturnSpec;
 use crate::parser::oracle_nom::bridge::{nom_on_lower, nom_parse_lower, split_once_on_lower};
@@ -321,6 +323,38 @@ fn parse_library_owner_or_opponent_scope<'a>(
         .parse(input)
         .ok()
         .map(|(tail, _)| (tail, TargetFilter::Opponent))
+}
+
+/// CR 603.2c + CR 608.2c: "[card|cards] of each of those opponents' libraries",
+/// where the enclosing "one or more" trigger head introduced several opponents
+/// (`ParseContext::plural_opponent_antecedent`). Like the `Opponent` row above, the
+/// returned `PlayerMatching` owner is a parse-only scope sentinel that
+/// `lift_distributive_exile_top_scope` erases, so only the exile surface that runs
+/// the lift reads this row.
+fn parse_event_players_library_suffix<'a>(
+    remainder: &'a str,
+    ctx: &ParseContext,
+) -> Option<(&'a str, TargetFilter)> {
+    let player = match ctx.plural_opponent_antecedent? {
+        RelativeOpponent::TriggeringPlayer => PlayerFilter::TriggeringPlayer,
+    };
+    let (tail, _) = (
+        alt((
+            tag::<_, _, OracleError<'_>>("cards of "),
+            tag::<_, _, OracleError<'_>>("card of "),
+        )),
+        tag("each of those "),
+        tag("opponents'"),
+        tag(" libraries"),
+    )
+        .parse(remainder)
+        .ok()?;
+    Some((
+        tail,
+        TargetFilter::PlayerMatching {
+            player: Box::new(player),
+        },
+    ))
 }
 
 /// CR 701.20a + CR 701.20e: Step over the head noun of a dig instruction — the
@@ -696,13 +730,13 @@ fn parse_put_sticker_target_tail(
     .parse(input)
 }
 
-/// Shared ControlNextTurn suffix parser (CR 723.1). Called after a prefix
+/// Shared ControlNextTurn suffix parser (CR 724.1). Called after a prefix
 /// combinator ("you control " or "gain control of ") has matched; parses the
 /// target, then the "during <possessive> next turn" duration clause, then the
-/// optional extra-turn tail (CR 723.1 doesn't require it; some cards like
+/// optional extra-turn tail (CR 724.1 doesn't require it; some cards like
 /// Emrakul grant it).
 ///
-/// CR 723.1: "control another player during that player's next turn." The
+/// CR 724.1: "control another player during that player's next turn." The
 /// possessive is a single grammatical axis — "that player's" when the target
 /// noun is "player" (Mindslaver), "their" when the target noun is "opponent"
 /// (Construct a Cosmic Cube). Both refer to the targeted player, so they lower
@@ -723,7 +757,7 @@ fn try_parse_control_next_turn_suffix(
     let (target, rem) =
         parse_event_context_ref(target_text).unwrap_or_else(|| parse_target(target_text));
     let rem_lower = rem.to_ascii_lowercase();
-    // CR 723.1 / CR 723.2: the duration is one grammatical axis — possessive ×
+    // CR 724.1 / CR 724.2: the duration is one grammatical axis — possessive ×
     // window. Compose the window as a single `alt()` (next turn vs next combat
     // phase), never enumerate full-string permutations.
     let (consumed, window) = preceded(
@@ -2076,7 +2110,7 @@ fn apply_actor_default(filter: &mut TargetFilter, ctx: &mut ParseContext) {
     }
 }
 
-/// CR 701.21a/b: "of their choice" / "of your choice" confirms who chooses
+/// CR 701.21a: "of their choice" / "of your choice" confirms who chooses
 /// what to sacrifice; it is not part of the sacrificed-object filter. Preserve
 /// trailing relative clauses so `parse_target` can consume predicates like
 /// "that shares a card type with it".
@@ -3510,7 +3544,7 @@ pub(super) fn parse_targeted_action_ast(
             multi_target,
         });
     }
-    // CR 723.1: "You control target player during that player's next turn"
+    // CR 724.1: "You control target player during that player's next turn"
     // (Mindslaver), or "you control target opponent during their next turn"
     // (Construct a Cosmic Cube). Declarative form — "you" is not stripped as an
     // imperative subject because this isn't a verb-on-controller pattern. Must
@@ -11756,8 +11790,8 @@ fn parse_graveyard_top_source(input: &str) -> Option<&str> {
 /// does not cover it: `Effect::CombineHost` needs an existing battlefield Host,
 /// mutate merges onto an existing permanent, and meld enters a predefined
 /// result face. None enters two arbitrary creature cards as one creature with
-/// summed power and toughness. It is NOT CR 730
-/// merging: the keyword that causes a merge is mutate (CR 730.1), which this
+/// summed power and toughness. It is NOT CR 731
+/// merging: the keyword that causes a merge is mutate (CR 731.1), which this
 /// text is not.
 ///
 /// CR 608.2c: later text on the card may modify the meaning of earlier text and
@@ -11848,7 +11882,7 @@ pub(super) fn parse_put_ast(
     // creature …" before any specialized put interpretation or the generic
     // zone-change fallback can silently drop the qualifier (no merge path enters
     // two arbitrary creature cards as one creature, and the only keyword that
-    // causes a CR 730 merge is mutate).
+    // causes a CR 731 merge is mutate).
     // Returning the `Unimplemented` carrier — never `None` — keeps a later
     // fallback from reclaiming the clause as a plain `ChangeZone`.
     if nom_primitives::scan_at_word_boundaries(lower, parse_battlefield_combined_creature_qualifier)
@@ -13149,14 +13183,30 @@ pub(super) fn parse_shuffle_ast(
             )
             .parse(lower)
             .is_ok();
-            // CR 701.24c + CR 400.6: a quantified typed phrase may leave an
-            // unbound remainder ("each card not put onto the battlefield this
-            // way" — Guess Who it Is!) or span owners whose population is not
-            // yet bound (Teferi, Temporal Pilgrim -12). Do not widen it to a
-            // battlefield-wide ChangeZoneAll; park the clause as unsupported.
+            // CR 701.24c + CR 400.6: a quantified phrase is a population. It is
+            // movable only when its "they control" names a player an earlier
+            // clause announced (Teferi, Temporal Pilgrim -12). Otherwise park
+            // the clause rather than widen it to a battlefield-wide move.
             if all {
-                return Some(ShuffleImperativeAst::Unimplemented {
-                    text: text.to_string(),
+                let (population, rest) = parse_target_with_ctx(&target_phrase, ctx);
+                let announced = matches!(
+                    &population,
+                    TargetFilter::Typed(TypedFilter {
+                        controller: Some(ControllerRef::DeclaredPlayer { .. }),
+                        ..
+                    })
+                );
+                return Some(if announced && rest.trim().is_empty() {
+                    ShuffleImperativeAst::TargetedChangeZoneToLibrary {
+                        target: population,
+                        origin: Some(Zone::Battlefield),
+                        all: true,
+                        multi_target: None,
+                    }
+                } else {
+                    ShuffleImperativeAst::Unimplemented {
+                        text: text.to_string(),
+                    }
                 });
             }
             return Some(ShuffleImperativeAst::ChangeZoneToLibrary {
@@ -14992,8 +15042,11 @@ pub(super) fn parse_exile_ast(
         // put-onto-battlefield path). It maps "your" → Controller, "that
         // player's"/"their" → the relative player (`TriggeringPlayer` for
         // DamageDone), "target opponent's" → Typed{Opponent}, "target player's"
-        // → Player, "each player's" → ScopedPlayer.
-        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx) {
+        // → Player, "each player's" → ScopedPlayer. "each of those opponents'"
+        // is this surface's own row (`parse_event_players_library_suffix`).
+        if let Some((after_lib, player)) = parse_library_player_suffix(remainder, ctx)
+            .or_else(|| parse_event_players_library_suffix(remainder, ctx))
+        {
             // CR 406.3: Detect the "face down" suffix Oracle text uses to
             // mark hidden-information exiles (Necropotence / Bomat Courier
             // / Asmodeus the Archfiend / Knowledge Vault class). The
@@ -17914,7 +17967,7 @@ pub(super) fn parse_imperative_family_ast(
         return Some(ImperativeFamilyAst::GainKeyword(effect));
     }
 
-    // CR 724.1: "end the turn" (Time Stop, Sundial of the Infinite, Obeka,
+    // CR 725.1: "end the turn" (Time Stop, Sundial of the Infinite, Obeka,
     // Glorious End, Discontinuity, Day's Undoing). Whole-phrase imperative
     // with no target; parse it as an anchored nom production rather than a
     // substring scan so unrelated clauses cannot accidentally match it.
@@ -17928,7 +17981,7 @@ pub(super) fn parse_imperative_family_ast(
         return Some(ImperativeFamilyAst::GainKeyword(Effect::EndTheTurn));
     }
 
-    // CR 724.2: "end the combat phase" (Mandate of Peace). Whole-phrase
+    // CR 725.2: "end the combat phase" (Mandate of Peace). Whole-phrase
     // imperative with no target; anchored nom production mirroring the
     // "end the turn" parse so unrelated clauses cannot accidentally match it.
     if all_consuming(terminated(
@@ -18089,7 +18142,7 @@ pub(super) fn parse_imperative_family_ast(
         return Some(ast);
     }
 
-    // CR 723.1: "You control target player during that player's next turn"
+    // CR 724.1: "You control target player during that player's next turn"
     // (Mindslaver / Word of Command class). "You" is the spell/ability controller
     // in a declarative sentence (not an imperative verb), so this bypasses the
     // first_word dispatch below. Delegates to the ControlNextTurn combinator
@@ -18977,7 +19030,7 @@ pub(super) fn parse_imperative_family_ast(
         }
         // CR 701.51b: "open an Attraction" / "open two Attractions"
         "open" | "opens" => parse_open_attraction_imperative(lower),
-        // CR 725.1: "become the monarch"
+        // CR 726.1: "become the monarch"
         "become" | "becomes" => all_consuming(parse_become_monarch)
             .parse(lower)
             .ok()
@@ -19069,7 +19122,7 @@ pub(super) fn parse_imperative_family_ast(
             |(_, (_, target, _, _))| ImperativeFamilyAst::SetSchemeInMotion { target },
         ),
         // CR 500.7: "take an extra turn after this one"
-        // CR 726.1: "take the initiative"
+        // CR 727.1: "take the initiative"
         "take" | "takes" => {
             if all_consuming(terminated(
                 alt((
@@ -22674,7 +22727,7 @@ fn try_parse_incubate(lower: &str) -> Option<Effect> {
         return None;
     }
 
-    // CR 716.1: Incubate's count is part of the keyword action; if it doesn't
+    // CR 701.53a: Incubate's count is part of the keyword action; if it doesn't
     // parse, return None so the line lands in Unimplemented rather than
     // fabricating "incubate 1".
     let (count, _) = parse_count_expr(rest).ok()??;
@@ -26954,7 +27007,7 @@ mod tests {
         }
     }
 
-    // CR 723.1: Mindslaver's declarative "You control target player during that
+    // CR 724.1: Mindslaver's declarative "You control target player during that
     // player's next turn" must route through the ControlNextTurn combinator.
     #[test]
     fn parse_mindslaver_control_next_turn() {
@@ -26974,14 +27027,14 @@ mod tests {
             } => {
                 assert!(matches!(target, TargetFilter::Player));
                 assert!(!grant_extra_turn_after);
-                // CR 723.1: "next turn" → full-turn window (default).
+                // CR 724.1: "next turn" → full-turn window (default).
                 assert_eq!(window, ControlWindow::NextTurn);
             }
             other => panic!("Expected Effect::ControlNextTurn, got {other:?}"),
         }
     }
 
-    // CR 723.1: "their"-possessive duration variant with an "opponent" target
+    // CR 724.1: "their"-possessive duration variant with an "opponent" target
     // (Construct a Cosmic Cube: "you control target opponent during their next
     // turn"). Exercises the possessive `alt()` axis and the opponent target
     // filter, both of which differ from the Mindslaver "that player's"/"player"
@@ -27015,7 +27068,7 @@ mod tests {
         }
     }
 
-    // CR 723.2: Secret of Bloodbending's base leaf — "you control target opponent
+    // CR 724.2: Secret of Bloodbending's base leaf — "you control target opponent
     // during their next combat phase" — selects the NextCombatPhase window via the
     // same possessive × window combinator axis. This is the discriminating shape
     // guard for the new window arm (reverting the `alt(( .. NextCombatPhase ..))`
@@ -27047,7 +27100,7 @@ mod tests {
         }
     }
 
-    // CR 608.2k + CR 723.1: the paid-override anaphora "you control that player
+    // CR 608.2k + CR 724.1: the paid-override anaphora "you control that player
     // during their next turn" (Secret of Bloodbending's `AdditionalCostPaidInstead`
     // sub) must parse to ControlNextTurn — the "that player" reference resolves via
     // the shared event-context building block rather than failing target parsing.
@@ -27066,7 +27119,7 @@ mod tests {
         }
     }
 
-    // CR 723.1: variant that grants an extra turn afterward (e.g., Emrakul-style).
+    // CR 724.1: variant that grants an extra turn afterward (e.g., Emrakul-style).
     #[test]
     fn parse_control_next_turn_with_extra_turn_tail() {
         let text = "You control target player during that player's next turn. \
@@ -34211,7 +34264,7 @@ mod tests {
         }
     }
 
-    /// CR 724.1: "end the turn" parses to the no-target `Effect::EndTheTurn`
+    /// CR 725.1: "end the turn" parses to the no-target `Effect::EndTheTurn`
     /// (Time Stop, Sundial of the Infinite, Obeka, Glorious End).
     #[test]
     fn end_the_turn_parses_to_end_the_turn_effect() {
@@ -34227,7 +34280,7 @@ mod tests {
         );
     }
 
-    /// CR 724.2: "end the combat phase" parses to the no-target
+    /// CR 725.2: "end the combat phase" parses to the no-target
     /// `Effect::EndCombatPhase` (Mandate of Peace).
     #[test]
     fn end_the_combat_phase_parses_to_end_combat_phase_effect() {

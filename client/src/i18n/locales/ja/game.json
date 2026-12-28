@@ -2357,6 +2357,62 @@
     "attachments": "{{names}}がついている"
   },
   "optionalCost": {
+    "choose": "コストを選択",
+    "cast": {
+      "mana": "マナ・コストを使う",
+      "decline": "このコストを選ばない",
+      "base": "{{cost}}のコストを使う",
+      "waive": "マナ・コストを支払わずに唱える",
+      "other": "代替コストを使う",
+      "energy": "エネルギーを{{amount}}点支払う",
+      "evidence": "証拠収集{{amount}}を行う",
+      "life_one": "ライフを{{count}}点支払う",
+      "life_few": "ライフを{{count}}点支払う",
+      "life_many": "ライフを{{count}}点支払う",
+      "life_other": "ライフを{{count}}点支払う",
+      "color": {
+        "one": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        },
+        "two": {
+          "White": "白の",
+          "Blue": "青の",
+          "Black": "黒の",
+          "Red": "赤の",
+          "Green": "緑の"
+        }
+      },
+      "you": {
+        "title": "{{spell}}をどう唱えますか？",
+        "one": "あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード１枚を追放する",
+        "two": "あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、あなたの手札から{{color}}カード２枚を追放する"
+      },
+      "player": {
+        "title": "{{player}}は{{spell}}をどう唱えますか？",
+        "one": "{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "oneLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード１枚を追放する",
+        "two": "{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_one": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_few": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_many": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する",
+        "twoLife_other": "ライフを{{count}}点支払い、{{player}}の手札から{{color}}カード２枚を追放する"
+      }
+    },
     "tapAnyNumberOfCreatures": "アンタップ状態のクリーチャーを望む数だけタップする",
     "offspring": {
       "question": "新生コスト{{cost}}を支払いますか？",

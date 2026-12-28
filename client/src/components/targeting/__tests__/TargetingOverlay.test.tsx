@@ -2042,7 +2042,7 @@ describe("TargetingOverlay", () => {
   // CR 608.2d + CR 115.10a: a single-pick `ChooseObjectsSelection` (`max: 1`) is a
   // choice made while the effect resolves, not a target. The overlay must not call
   // it one, must offer no Cancel (the spell or ability is already resolving, so
-  // there is nothing to back out of — CR 733.1), and offers Skip only when the
+  // there is nothing to back out of — CR 734.1), and offers Skip only when the
   // engine's `min` admits choosing nothing.
   describe("single-pick object selection", () => {
     function mountSelection(data: { min: number; max?: number }) {

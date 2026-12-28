@@ -544,7 +544,8 @@ describe("additionalCostChoices — option ids are engine option indices", () =>
       ],
     };
 
-    const { options } = additionalCostChoices(threeWay);
+    const { title, options } = additionalCostChoices(threeWay);
+    expect(title).toBe("Choose a cost");
 
     expect(options.map((o) => o.id)).toEqual(["0", "1", "2"]);
   });

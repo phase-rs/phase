@@ -18,7 +18,7 @@ use engine::game::casting::{
     spell_has_effective_keywords, spell_objects_available_to_cast,
     StructurallySelectableAlternateSpellPayload,
 };
-use engine::game::combat::AttackTarget;
+use engine::game::combat::{tapped_status_bars_block, AttackTarget};
 use engine::game::engine::apply_interaction_for_simulation;
 use engine::game::functioning_abilities::{
     active_replacements, active_trigger_definitions, battlefield_active_triggers,
@@ -384,7 +384,7 @@ fn assess_pre_cast(stack: &mut StackForecast<'_>, ctx: &PolicyContext<'_>) -> Ga
         }
     }
 
-    // When a lethal attack is available (opponent has no untapped blockers and AI has
+    // When a lethal attack is available (opponent has no creature free to block and AI has
     // enough power to kill them), reject pre-combat main spells. Attacking first is
     // almost always correct — spending mana dorks or convoke creatures before attacking
     // removes them from the attack and misses the lethal window.
@@ -792,7 +792,7 @@ fn cast_has_relevant_payoff(
         .get(&caster)
         .map_or(0, |spells| spells.len());
 
-    // CR 502.2a + CR 731.2a + CR 731.2b: with shared team turns, Day/Night reads the most
+    // CR 502.2a + CR 732.2a + CR 732.2b: with shared team turns, Day/Night reads the most
     // spells any one member of the active team cast (`day_night::record_previous_turn`).
     // Whether this cast moves that across a threshold depends on the caster's team and the
     // teammates' own counts, which this narrow check does not model, so a cast by a player
@@ -2144,11 +2144,14 @@ fn target_choice_penalty(
     let effects = ctx.effects();
 
     // Pumping a tapped creature not participating in combat deals no combat benefit.
-    // CR 508.1d / CR 509.1a: Both attackers and blockers can benefit from pump.
+    // CR 508.1a + CR 509.1a: a tapped creature can't attack, but a nonactive
+    // player's may still block if a static permits it.
     let is_pump = effects.iter().any(|e| matches!(e, Effect::Pump { .. }));
     if is_pump {
         if let Some(object) = ctx.state.objects.get(object_id) {
-            if object.tapped {
+            let may_still_block = object.controller != ctx.state.active_player
+                && !tapped_status_bars_block(ctx.state, object);
+            if object.tapped && !may_still_block {
                 let in_combat = ctx.state.combat.as_ref().is_some_and(|c| {
                     c.attackers.iter().any(|a| a.object_id == *object_id)
                         || c.blocker_to_attacker.contains_key(object_id)

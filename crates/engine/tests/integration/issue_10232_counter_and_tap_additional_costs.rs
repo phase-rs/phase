@@ -360,7 +360,7 @@ fn lethal_sting_can_be_cancelled_at_the_counter_prompt() {
     assert_settled(&runner);
 }
 
-/// CR 733.1: a cast abandoned while its mana is being paid takes back the counter
+/// CR 734.1: a cast abandoned while its mana is being paid takes back the counter
 /// and the taps already paid for it.
 #[test]
 fn abandoning_the_mana_payment_reverses_the_counter_and_the_taps() {

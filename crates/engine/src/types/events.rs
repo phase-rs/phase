@@ -938,7 +938,7 @@ impl EventObjectSnapshot {
             | FilterProp::Targets { .. }
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Modal
-            // CR 722.3d: a prepare spell is a Stack-zone object by definition, so a
+            // CR 723.3d: a prepare spell is a Stack-zone object by definition, so a
             // permanent subject is a decided false, not a gap.
             | FilterProp::PrepareSpell => PermanentDomainFalse,
 
@@ -953,7 +953,7 @@ impl EventObjectSnapshot {
             // LOUDLY rather than silently reading an ungoaded snapshot. Deferred follow-up
             // (option a): snapshot goaded onto EventObjectSnapshot + ZoneChangeRecord.
             FilterProp::Goaded
-            // CR 722.3a: prepared is a designation on the LIVE permanent
+            // CR 723.3a: prepared is a designation on the LIVE permanent
             // (`GameObject::prepared`). The departure ledger carries it
             // (`LKISnapshot` / `ZoneChangeRecord::was_prepared`, read by the
             // runtime), but the event-subject projection (`EventObjectSnapshot`)
@@ -1353,7 +1353,7 @@ pub struct LibraryPileDisclosure {
     pub face_up_names: Vec<String>,
     /// CR 701.20e + CR 401.4: Private membership or order, with public length.
     pub private_cards: Vec<ObjectId>,
-    /// CR 723.4: Captured at emission and removed from viewer projections.
+    /// CR 724.4: Captured at emission and removed from viewer projections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) audience: Vec<PlayerId>,
 }
@@ -1582,10 +1582,10 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         linked_exile: Vec<LinkedAbilitySource>,
     },
-    /// CR 702.140c + CR 730.2: A mutating creature spell merged with a target
+    /// CR 702.140c + CR 731.2: A mutating creature spell merged with a target
     /// creature, forming a mutated permanent. Emitted by
     /// `merge::merge_object_onto`. `merged_id` is the surviving permanent's
-    /// `ObjectId` (the target creature's, kept per CR 730.2c); `merging_id` is the
+    /// `ObjectId` (the target creature's, kept per CR 731.2c); `merging_id` is the
     /// component card/token that merged onto it; `controller` is the merging
     /// spell's controller. "Whenever this creature mutates" triggers (CR 702.140d)
     /// listen here — downstream condition handling is deferred (no Phase-1 card
@@ -1608,7 +1608,7 @@ pub enum GameEvent {
         augmenting_id: ObjectId,
         controller: PlayerId,
     },
-    /// CR 701.42a + CR 712.4a: The two cards of a meld pair were put onto the
+    /// CR 701.42a + CR 713.1a: The two cards of a meld pair were put onto the
     /// battlefield back faces up and combined, as a single permanent represented
     /// by both cards. Emitted only once the melded permanent has entered the
     /// battlefield — never for a meld that fails (CR 701.42c). `object_id` is the
@@ -1616,7 +1616,7 @@ pub enum GameEvent {
     /// `partner_id` is the other card of the pair, now its second component.
     ///
     /// Distinct from `Mutated`: melding enters a new object onto the battlefield
-    /// (CR 701.42a), whereas a CR 730.2b merge is not a battlefield entry. No
+    /// (CR 701.42a), whereas a CR 731.2b merge is not a battlefield entry. No
     /// printed card triggers on melding, so this event dispatches no trigger key;
     /// it drives the game log and the frontend's meld animation.
     Melded {
@@ -2043,9 +2043,9 @@ pub enum GameEvent {
     GameOver {
         winner: Option<PlayerId>,
     },
-    /// CR 732.2: A mandatory auto-resolution sequence hit the engine's resource
+    /// CR 733.2: A mandatory auto-resolution sequence hit the engine's resource
     /// ceiling without settling — a net-progress loop the engine cannot
-    /// shortcut (CR 732.2 resolves these by a player-declared iteration count
+    /// shortcut (CR 733.2 resolves these by a player-declared iteration count
     /// the engine can't infer). Resolution is paused and priority returned to
     /// the active player. NOT a draw: distinct from CR 104.4b, which requires a
     /// *repeating* state (a true loop is detected separately and ends the game).
@@ -2054,7 +2054,7 @@ pub enum GameEvent {
     ResolutionHalted {
         involved: Vec<ObjectId>,
     },
-    /// CR 732.1b + CR 732.2c: marks the start of one committed repetition of a taken shortcut.
+    /// CR 733.1b + CR 733.2c: marks the start of one committed repetition of a taken shortcut.
     ShortcutRepetition {
         controller: PlayerId,
         repetition: u32,
@@ -2115,13 +2115,13 @@ pub enum GameEvent {
         /// current controller.
         countered_by_controller: PlayerId,
     },
-    /// CR 601.2 + CR 733.1: casting a spell was reversed before it finished. The
-    /// spell returns to the zone it came from, and (CR 733.1) no abilities trigger
+    /// CR 601.2 + CR 734.1: casting a spell was reversed before it finished. The
+    /// spell returns to the zone it came from, and (CR 734.1) no abilities trigger
     /// and no effects apply as a result of the undone action.
     SpellCastCancelled {
         player_id: PlayerId,
         object_id: ObjectId,
-        /// CR 733.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// CR 734.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
         /// The enclosing effect may move the card afterward, so the resulting state says where it ends up.
         /// `None` for a copy created outside the game (CR 707.13): outside the game
         /// is not a zone (CR 400.11), so there is nowhere for it to return to.
@@ -2160,14 +2160,14 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
-    /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
+    /// CR 715.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
     /// CR 608.2p is the rule this event exists to serve: once every resolution
     /// step is completed, abilities that trigger on that ability resolving
     /// trigger. Nothing else on the bus reports that moment for a chapter
     /// ability.
     ///
-    /// A chapter ability is not a distinct AST concept — CR 714.2b defines a
+    /// A chapter ability is not a distinct AST concept — CR 715.2b defines a
     /// chapter symbol as a lore-counter threshold trigger on the Saga itself.
     /// This event is the resolution half of that ability's lifecycle, which
     /// nothing else on the bus reports: `StackResolved` is emitted for fizzles
@@ -2176,7 +2176,7 @@ pub enum GameEvent {
     ///
     /// `chapter` and `final_chapter` are captured BEFORE the chapter ability
     /// executes, because a chapter ability may remove its own Saga from the
-    /// battlefield as its effect (Fable of the Mirror-Breaker III), and CR 714.4
+    /// battlefield as its effect (Fable of the Mirror-Breaker III), and CR 715.4
     /// sacrifices it as soon as the ability leaves the stack — after which
     /// neither number could be re-derived.
     SagaChapterAbilityResolved {
@@ -2195,10 +2195,10 @@ pub enum GameEvent {
         saga: Box<TriggerSourceContext>,
         /// CR 109.5: controller of the resolved chapter ability.
         controller: PlayerId,
-        /// CR 714.2b: the chapter number (lore threshold) that resolved.
+        /// CR 715.2b: the chapter number (lore threshold) that resolved.
         chapter: u32,
-        /// CR 714.2d: the greatest chapter number among this Saga's chapter
-        /// abilities. Per CR 714.2e, `chapter == final_chapter` is exactly what
+        /// CR 715.2d: the greatest chapter number among this Saga's chapter
+        /// abilities. Per CR 715.2e, `chapter == final_chapter` is exactly what
         /// makes this the Saga's *final* chapter ability.
         final_chapter: u32,
     },
@@ -2507,8 +2507,8 @@ pub enum GameEvent {
     },
     DayNightChanged {
         new_state: String,
-        /// CR 731.1a: the designation the game lost. `None` when the game gained
-        /// its first designation (CR 731.1 + CR 702.145d + CR 702.145g).
+        /// CR 732.1a: the designation the game lost. `None` when the game gained
+        /// its first designation (CR 732.1 + CR 702.145d + CR 702.145g).
         /// `day_night::set_designation` emits nothing for an unchanged designation,
         /// so `Some(_)` always represents a change from one designation to the other.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2648,7 +2648,7 @@ pub enum GameEvent {
     },
     /// Log-only narration that `player_id` faced a dilemma, published once the
     /// announcement that faced it has reached the stack (CR 601.2i / CR 602.2b /
-    /// CR 603.3b + CR 733.1: an announcement that is undone is not a completed
+    /// CR 603.3b + CR 734.1: an announcement that is undone is not a completed
     /// choice). It is not rules input and never matches a trigger: the
     /// trigger-visible event is `PlayerPerformedAction { FaceDilemma }`, emitted
     /// at the mode choice and excluded from the game log so this placement-time
@@ -2698,18 +2698,23 @@ pub enum GameEvent {
     BecameUnprepared {
         object_id: ObjectId,
     },
-    /// CR 719.3b: A Case enchantment became solved.
+    /// CR 720.3b: A Case enchantment became solved.
     CaseSolved {
         object_id: ObjectId,
     },
-    /// CR 716.2a: A Class enchantment gained a new level.
+    /// CR 717.2a: A Class enchantment gained a new level.
     ClassLevelGained {
         object_id: ObjectId,
         level: u8,
     },
-    /// CR 725: A player became the monarch.
+    /// CR 726: A player became the monarch.
     MonarchChanged {
         player_id: PlayerId,
+    },
+    /// CR 114.2: A player received an emblem in the command zone.
+    EmblemCreated {
+        player_id: PlayerId,
+        object_id: ObjectId,
     },
     /// CR 702.131b: A player gained the city's blessing (Ascend).
     CityBlessingGained {
@@ -2839,7 +2844,7 @@ pub enum GameEvent {
         player_id: PlayerId,
         scheme_id: ObjectId,
     },
-    /// CR 726.2: A player took the initiative.
+    /// CR 727.2: A player took the initiative.
     InitiativeTaken {
         player_id: PlayerId,
     },
@@ -3125,6 +3130,7 @@ impl GameEvent {
             | Self::DamageDealt { .. }
             | Self::DamagePrevented { .. }
             | Self::SpellCountered { .. }
+            | Self::EmblemCreated { .. }
             | Self::SpellCastCancelled { .. }
             | Self::CounterAdded { .. }
             | Self::SagaChapterAbilityResolved { .. }
@@ -4056,7 +4062,7 @@ mod tests {
         });
         assert_eq!(classify(&stack_prop), PermanentDomainFalse);
 
-        // CR 722.3d: a prepare spell is only ever a Stack-zone object.
+        // CR 723.3d: a prepare spell is only ever a Stack-zone object.
         let prepare_spell = TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
             controller: None,
@@ -4095,7 +4101,7 @@ mod tests {
         assert_eq!(classify(&goaded), Unsupported);
     }
 
-    /// CR 722.3a: prepared is a designation on the LIVE permanent. The
+    /// CR 723.3a: prepared is a designation on the LIVE permanent. The
     /// departure ledger now carries it (`LKISnapshot` / `ZoneChangeRecord::
     /// was_prepared`, read by the runtime), but the event-subject projection
     /// (`EventObjectSnapshot`) still does not. The reach-gate classifier must
