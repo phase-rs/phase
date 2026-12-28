@@ -69,6 +69,10 @@
 //! is reported as watched when two of its cards have such an ability, even if its loop does not use
 //! both: Mikaeus, the Unhallowed with Ashnod's Altar is never counted.
 //! Loops whose period puts non-package, non-token permanents onto the battlefield are not watched.
+//! A repetition leaves the seat no fewer tokens, untapped permanents, counters, cards in hand or
+//! floating mana, so a loop that also taps lands is counted only once those are tapped. One paid
+//! with life, -1/-1 counters, or cards from the library, graveyard or exile is counted even though
+//! it cannot go on for ever.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
 
@@ -96,9 +100,11 @@ use engine::game::bracket_estimate::{CommanderBracketTier, ACCEPTED_BRACKET_LABE
 use engine::game::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, DeckList, DeckPayload, PlayerDeckList,
 };
+use engine::game::object_reads::Reader;
 use engine::game::{evaluate_deck_compatibility, DeckCompatibilityRequest};
 use engine::types::ability::{AbilityKind, Effect};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameState, LoopDetectionMode, StackEntryKind, WaitingFor};
@@ -208,8 +214,15 @@ struct CliArgs {
     coverage_floor: Option<u8>,
     pod_report: Option<PathBuf>,
     refresh_pod_baseline: Option<PathBuf>,
-    shortcut_telemetry: bool,
-    shortcut_check: bool,
+    shortcut_mode: ShortcutMode,
+}
+
+/// How far the shortcut flags go; the furthest one given wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ShortcutMode {
+    Off,
+    Telemetry,
+    Check,
 }
 
 /// One `--games-file` line.
@@ -318,8 +331,7 @@ fn parse_cli(args: &[String], measurement_env: bool) -> Result<CliArgs, String> 
     // no-op HashSet lookup — a run that doesn't pass this flag pays nothing.
     let mut watch_cards: HashSet<String> = HashSet::new();
     let mut exact_watch_cards = HashSet::new();
-    let mut shortcut_telemetry = false;
-    let mut shortcut_check = false;
+    let mut shortcut_mode = ShortcutMode::Off;
     let mut args_iter = args.iter().skip(1).peekable();
     while let Some(arg) = args_iter.next() {
         match arg.as_str() {
@@ -375,11 +387,8 @@ fn parse_cli(args: &[String], measurement_env: bool) -> Result<CliArgs, String> 
                     return Err("error: --refresh-pod-baseline requires a path".to_string());
                 }
             },
-            "--shortcut-telemetry" => shortcut_telemetry = true,
-            "--shortcut-check" => {
-                shortcut_telemetry = true;
-                shortcut_check = true;
-            }
+            "--shortcut-telemetry" => shortcut_mode = shortcut_mode.max(ShortcutMode::Telemetry),
+            "--shortcut-check" => shortcut_mode = ShortcutMode::Check,
             "--watch-cards" => match args_iter.next() {
                 Some(v) => {
                     let names: HashSet<String> = v
@@ -538,8 +547,7 @@ fn parse_cli(args: &[String], measurement_env: bool) -> Result<CliArgs, String> 
         coverage_floor,
         pod_report,
         refresh_pod_baseline,
-        shortcut_telemetry,
-        shortcut_check,
+        shortcut_mode,
     })
 }
 
@@ -600,8 +608,7 @@ fn run(cli: CliArgs) -> i32 {
         coverage_floor,
         pod_report,
         refresh_pod_baseline,
-        shortcut_telemetry,
-        shortcut_check,
+        shortcut_mode,
     } = cli;
 
     let export_path = PathBuf::from(&cards_path).join("card-data.json");
@@ -646,7 +653,7 @@ fn run(cli: CliArgs) -> i32 {
         RunContext::Measurement => println!("ExecutionMode: measurement"),
     }
     harness_combo_table::print_provenance(&combos);
-    if shortcut_check {
+    if shortcut_mode == ShortcutMode::Check {
         println!(
             "Shortcut check: undetected loops are watched only when two of the package's cards use an activated or triggered ability of their own"
         );
@@ -750,7 +757,7 @@ fn run(cli: CliArgs) -> i32 {
             println!("  P{i}  main={main_count:>3}  commander={commander_count}");
         }
         println!();
-        let packages = if shortcut_telemetry {
+        let packages = if shortcut_mode != ShortcutMode::Off {
             seated
                 .iter()
                 .zip(0..)
@@ -805,7 +812,7 @@ fn run(cli: CliArgs) -> i32 {
             dump_actions_path: dump_actions_path.as_deref(),
             watch_cards: &watch_cards,
             run_context,
-            packages: shortcut_telemetry.then_some(table.packages.as_slice()),
+            packages: (shortcut_mode != ShortcutMode::Off).then_some(table.packages.as_slice()),
         }
     };
 
@@ -876,7 +883,7 @@ fn run(cli: CliArgs) -> i32 {
             });
         }
     }
-    if !shortcut_check {
+    if shortcut_mode != ShortcutMode::Check {
         return exit_code;
     }
     for ShortcutFailure {
@@ -1599,8 +1606,7 @@ fn record_watched_cards(
 }
 
 /// The most repetitions any loop of the engine's combo corpus had closed when its offer came. A seat
-/// past this in one step without an offer is reported as a loop the engine missed; one that spent a
-/// card each time, such as three Lightning Bolts, is not one.
+/// past this in one step without an offer is reported as a loop the engine missed.
 const OFFER_NEEDS: u32 = 2;
 
 /// The packages of `data/combo-seeds.json`, each by its cards' front-face names.
@@ -1671,33 +1677,73 @@ impl Step {
     }
 }
 
+/// A kind of thing a seat can run out of.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Supply {
+    Token(String),
+    Untapped(String),
+    Counter(CounterType),
+    /// By name, because a drawn card refills a hand to the same size.
+    Hand(String),
+    Mana,
+    /// The source and text of a spell or ability on the stack: paid for, and still to come.
+    Stack(Option<String>, Option<String>),
+}
+
 /// What a performed repetition returns to: where each of a seat's package cards is and who controls
-/// it, the names of the seat's other permanents, and at least as many of each of its tokens, so
-/// sacrificing fodder it already had is no repetition.
+/// it, the names of the seat's other permanents, and at least as much of each supply, so using up
+/// what it already had is no repetition. Life and library are no supply, because the engine offers
+/// loops that renew the rest and run them down.
 #[derive(Debug)]
 struct Snapshot {
     package: Vec<(String, Zone, PlayerId)>,
     others: Vec<String>,
-    /// The seat's tokens on the battlefield by name, apart because a loop may make more of them.
-    tokens: BTreeMap<String, usize>,
+    supplies: BTreeMap<Supply, usize>,
 }
 
 impl Snapshot {
     fn of(state: &GameState, seat: PlayerId, cards: &BTreeSet<String>) -> Self {
         let (mut package, mut others) = (Vec::new(), Vec::new());
-        let mut tokens = BTreeMap::new();
+        let floating = state.players[usize::from(seat.0)].mana_pool.total();
+        let mut supplies = BTreeMap::from([(Supply::Mana, floating)]);
+        let mut supply = |kind, count| *supplies.entry(kind).or_default() += count;
+        for entry in &state.stack {
+            let source = state.objects.get(&entry.source_id);
+            let text = entry
+                .ability()
+                .and_then(|ability| ability.description.clone());
+            supply(
+                Supply::Stack(source.map(|source| source.name.clone()), text),
+                1,
+            );
+        }
         for object in state.objects.values() {
-            if object.owner != seat {
+            let name = || object.name.clone();
+            if object.zone == Zone::Battlefield && object.controller == seat {
+                if object.is_token {
+                    supply(Supply::Token(name()), 1);
+                }
+                // A loop may bring a package card back tapped, as Reassembling Skeleton's does.
+                if !object.tapped && !cards.contains(&object.name) {
+                    supply(Supply::Untapped(name()), 1);
+                }
+                for (kind, count) in object.counters(Reader::Outside) {
+                    // A -1/-1 counter is spent by putting it on, not by taking it off.
+                    if *kind != CounterType::Minus1Minus1 {
+                        supply(Supply::Counter(kind.clone()), *count as usize);
+                    }
+                }
+            }
+            if object.owner != seat || object.is_token {
                 continue;
             }
-            if object.is_token {
-                if object.zone == Zone::Battlefield {
-                    *tokens.entry(object.name.clone()).or_default() += 1;
-                }
-            } else if cards.contains(&object.name) {
-                package.push((object.name.clone(), object.zone, object.controller));
+            if object.zone == Zone::Hand {
+                supply(Supply::Hand(name()), 1);
+            }
+            if cards.contains(&object.name) {
+                package.push((name(), object.zone, object.controller));
             } else if object.zone == Zone::Battlefield {
-                others.push(object.name.clone());
+                others.push(name());
             }
         }
         package.sort();
@@ -1705,7 +1751,7 @@ impl Snapshot {
         Self {
             package,
             others,
-            tokens,
+            supplies,
         }
     }
 
@@ -1713,9 +1759,9 @@ impl Snapshot {
         self.package == old.package
             && self.others == old.others
             && old
-                .tokens
+                .supplies
                 .iter()
-                .all(|(name, count)| self.tokens.get(name) >= Some(count))
+                .all(|(kind, count)| self.supplies.get(kind).unwrap_or(&0) >= count)
     }
 }
 
@@ -3977,17 +4023,16 @@ mod tests {
 
     #[test]
     fn the_shortcut_flags_turn_loop_detection_on() {
-        for (row, telemetry, check) in [
-            (&[][..], false, false),
-            (&["--shortcut-telemetry"][..], true, false),
-            (&["--shortcut-check"][..], true, true),
+        let (telemetry, check) = ("--shortcut-telemetry", "--shortcut-check");
+        for (row, mode) in [
+            (&[][..], ShortcutMode::Off),
+            (&[telemetry][..], ShortcutMode::Telemetry),
+            (&[check][..], ShortcutMode::Check),
+            (&[telemetry, check][..], ShortcutMode::Check),
+            (&[check, telemetry][..], ShortcutMode::Check),
         ] {
             let cli = parse_cli_args(row).expect("the row parses");
-            assert_eq!(
-                (cli.shortcut_telemetry, cli.shortcut_check),
-                (telemetry, check),
-                "{row:?}"
-            );
+            assert_eq!(cli.shortcut_mode, mode, "{row:?}");
         }
         let db = fixture_db();
         let deck_list = seated_feed_table(&db, &fixture_feed_decks(&[11, 12, 13, 14]), 4)
@@ -4137,7 +4182,7 @@ mod tests {
     /// The shortcut watch over real boards, played action by action or by the AI driver.
     mod shortcuts {
         use super::*;
-        use engine::ai_support::legal_actions;
+        use engine::ai_support::{legal_actions, legal_actions_full};
         use engine::game::engine::apply;
         use engine::game::object_reads::Reader;
         use engine::game::scenario::{GameScenario, P0, P1};
@@ -4158,6 +4203,8 @@ mod tests {
         ];
         const FAMILIAR_PACKAGE: [&str; 3] =
             ["Carrion Feeder", "Cauldron Familiar", "Samwise Gamgee"];
+        const GHAVE_PACKAGE: [&str; 3] =
+            ["Ashnod's Altar", "Doubling Season", "Ghave, Guru of Spores"];
 
         fn cards() -> &'static CardDatabase {
             static DB: OnceLock<CardDatabase> = OnceLock::new();
@@ -4215,6 +4262,11 @@ mod tests {
                 .iter()
                 .filter(|id| state.objects[*id].name == name)
                 .count()
+        }
+
+        fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
+            let counters = state.objects[&id].counters(Reader::Outside);
+            counters.get(&CounterType::Plus1Plus1).copied().unwrap_or(0)
         }
 
         /// `source`'s activated ability whose text contains `text`.
@@ -4373,6 +4425,36 @@ mod tests {
                 );
             }
 
+            /// P0 casts `name` from its hand.
+            fn cast(&mut self, name: &str, answers: &[GameAction]) {
+                let mut spells = self.state.objects.values();
+                let spell = spells
+                    .find(|object| object.name == name && object.zone == Zone::Hand)
+                    .unwrap_or_else(|| panic!("{name} is in hand"));
+                let cast = GameAction::CastSpell {
+                    object_id: spell.id,
+                    card_id: spell.card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                };
+                self.play(cast, answers);
+            }
+
+            /// Ghave trades a +1/+1 counter of `bearer` for a Saproling.
+            fn grow_saproling(&mut self, bearer: ObjectId) {
+                let ghave = named(&self.state, P0, "Ghave, Guru of Spores");
+                let grow = ability(&self.state, ghave, "Remove a +1/+1 counter");
+                self.play(grow, &[sacrifice(bearer)]);
+            }
+
+            /// P0 sacrifices a Saproling to Ashnod's Altar for {C}{C}.
+            fn ashnod(&mut self) {
+                let altar = named(&self.state, P0, "Ashnod's Altar");
+                let saproling = named(&self.state, P0, "Saproling");
+                self.act(ability(&self.state, altar, "Sacrifice a creature"));
+                self.play(sacrifice(saproling), &[]);
+            }
+
             /// P0 sacrifices `fodder` to Phyrexian Altar for {B}.
             fn altar(&mut self, fodder: ObjectId) {
                 let altar = named(&self.state, P0, "Phyrexian Altar");
@@ -4486,6 +4568,239 @@ mod tests {
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
             assert_eq!(script.violations(), []);
+        }
+
+        /// Animar and Hullbreaker Horror act on each of three different creature spells, and Beast
+        /// Whisperer's draws keep the hand at its size.
+        #[test]
+        fn three_different_creature_spells_are_no_repetition() {
+            let package = ["Animar, Soul of Elements", "Hullbreaker Horror"];
+            let creatures = ["Memnite", "Ornithopter", "Phyrexian Walker"];
+            let mut listed = vec![
+                (P1, "Grizzly Bears", Zone::Battlefield, 3),
+                (P0, "Beast Whisperer", Zone::Battlefield, 1),
+            ];
+            listed.extend(package.map(|card| (P0, card, Zone::Battlefield, 1)));
+            listed.extend(creatures.map(|card| (P0, card, Zone::Hand, 1)));
+            let mut script =
+                Script::new(board(2, LoopDetectionMode::Interactive, &listed), &package);
+            let step = Step::of(&script.state);
+            for creature in creatures {
+                let bear = script
+                    .state
+                    .battlefield
+                    .iter()
+                    .copied()
+                    .find(|id| script.state.objects[id].name == "Grizzly Bears")
+                    .expect("a Bear is left");
+                let horror = [
+                    GameAction::SelectModes { indices: vec![1] },
+                    target(TargetRef::Object(bear)),
+                ];
+                script.cast(creature, &horror);
+            }
+            assert_eq!(script.state.players[0].hand.len(), 3, "reach guard");
+            let animar = named(&script.state, P0, "Animar, Soul of Elements");
+            assert_eq!(plus_counters(&script.state, animar), 3, "reach guard");
+            assert_eq!(permanents(&script.state, "Grizzly Bears"), 0, "reach guard");
+            assert_eq!(Step::of(&script.state), step, "reach guard: one step");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Tapped tokens, as after an attack, are fodder all the same.
+        #[test]
+        fn sacrificed_tapped_tokens_are_no_repetition() {
+            let mut state = altar_board(LoopDetectionMode::Interactive, 3).state;
+            for id in state.battlefield.clone() {
+                let object = state.objects.get_mut(&id).expect("on the battlefield");
+                if object.name == "Grizzly Bears" {
+                    (object.is_token, object.tapped) = (true, true);
+                }
+            }
+            let mut script = Script::new(state, &ALTAR_PACKAGE);
+            for _ in 0..3 {
+                let bear = named(&script.state, P0, "Grizzly Bears");
+                script.altar(bear);
+            }
+            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Young Pyromancer replaces each Elemental and the Treasure pays for the next Bolt, so only
+        /// the hand runs down.
+        #[test]
+        fn three_bolts_are_no_repetition() {
+            let mut listed = vec![
+                (P0, "Young Pyromancer", Zone::Battlefield, 1),
+                (P0, "Mountain", Zone::Battlefield, 1),
+                (P0, "Reassembling Skeleton", Zone::Library, 1),
+                (P0, "Lightning Bolt", Zone::Hand, 3),
+            ];
+            listed.extend(
+                ALTAR_PACKAGE[..2]
+                    .iter()
+                    .map(|card| (P0, *card, Zone::Battlefield, 1)),
+            );
+            let state = board(2, LoopDetectionMode::Interactive, &listed);
+            let mut script = Script::new(state, &ALTAR_PACKAGE);
+            let step = Step::of(&script.state);
+            for _ in 0..3 {
+                script.cast("Lightning Bolt", &[target(TargetRef::Player(P1))]);
+                let elemental = named(&script.state, P0, "Elemental");
+                script.altar(elemental);
+            }
+            assert_eq!(script.life(P1), 11, "reach guard: three Bolts");
+            assert_eq!(permanents(&script.state, "Elemental"), 0, "reach guard");
+            assert_eq!(permanents(&script.state, "Treasure"), 1, "reach guard");
+            assert_eq!(Step::of(&script.state), step, "reach guard: one step");
+            assert_eq!(script.count(), 0);
+            assert_eq!(script.violations(), []);
+        }
+
+        /// Luminous Broodmoth, which makes this a loop, is still in the library, so each return of
+        /// the Skeleton is paid from the six Swamps, tapped as needed or all at the start.
+        #[test]
+        fn spent_mana_is_no_repetition() {
+            let package = [
+                "Pitiless Plunderer",
+                "Reassembling Skeleton",
+                "Viscera Seer",
+                "Luminous Broodmoth",
+            ];
+            for float in [false, true] {
+                let mut listed = vec![
+                    (P0, package[3], Zone::Library, 1),
+                    (P0, "Swamp", Zone::Battlefield, 6),
+                ];
+                listed.extend(
+                    package[..3]
+                        .iter()
+                        .map(|card| (P0, *card, Zone::Battlefield, 1)),
+                );
+                let state = board(2, LoopDetectionMode::Interactive, &listed);
+                let mut script = Script::new(state, &package);
+                let step = Step::of(&script.state);
+                let untapped = |state: &GameState| {
+                    let mut actions = legal_actions_full(state).2.into_values().flatten();
+                    actions.find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+                };
+                while let Some(tap) = untapped(&script.state).filter(|_| float) {
+                    script.act(tap);
+                }
+                let floating = script.state.players[0].mana_pool.total();
+                assert_eq!(floating, if float { 6 } else { 0 }, "reach guard");
+                let skeleton = named(&script.state, P0, "Reassembling Skeleton");
+                let seer = named(&script.state, P0, "Viscera Seer");
+                for _ in 0..3 {
+                    script.act(ability(&script.state, seer, "Sacrifice a creature"));
+                    script.play(sacrifice(skeleton), &[]);
+                    script.play(ability(&script.state, skeleton, "Return this card"), &[]);
+                }
+                assert_eq!(
+                    script.state.objects[&skeleton].zone,
+                    Zone::Battlefield,
+                    "reach guard"
+                );
+                assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+                assert_eq!(Step::of(&script.state), step, "reach guard: one step");
+                assert_eq!(script.count(), 0, "float: {float}");
+                assert_eq!(script.violations(), [], "float: {float}");
+            }
+        }
+
+        /// Ghave with its five +1/+1 counters, a Swamp for its first {1}, and P0's `others`, each its
+        /// owner's card with one counter of the kind.
+        fn ghave_board(
+            loop_detection: LoopDetectionMode,
+            season: Zone,
+            others: &[(PlayerId, &str, CounterType)],
+        ) -> Script {
+            let mut listed = vec![
+                (P0, "Ashnod's Altar", Zone::Battlefield, 1),
+                (P0, "Doubling Season", season, 1),
+                (P0, "Ghave, Guru of Spores", Zone::Battlefield, 1),
+                (P0, "Swamp", Zone::Battlefield, 1),
+            ];
+            let bearers = others.iter();
+            listed.extend(bearers.map(|(owner, card, _)| (*owner, *card, Zone::Battlefield, 1)));
+            let mut state = board(2, loop_detection, &listed);
+            let ghave = (P0, "Ghave, Guru of Spores", CounterType::Plus1Plus1);
+            for ((owner, card, kind), count) in [(ghave, 5)]
+                .into_iter()
+                .chain(others.iter().cloned().map(|other| (other, 1)))
+            {
+                let id = named(&state, owner, card);
+                let object = state.objects.get_mut(&id).expect("on the board");
+                object.base_controller = Some(P0);
+                object.counters_mut(Reader::Outside).insert(kind, count);
+            }
+            state.layers_dirty = LayersDirty::full();
+            engine::game::public_state::finalize_public_state(&mut state);
+            Script::new(state, &GHAVE_PACKAGE)
+        }
+
+        /// Doubling Season is still in the library, so each Saproling costs a counter for good.
+        #[test]
+        fn spent_counters_are_no_repetition() {
+            let ghave = (P0, "Ghave, Guru of Spores", CounterType::Plus1Plus1);
+            let others = [
+                (P0, "Memnite"),
+                (P0, "Grizzly Bears"),
+                (P1, "Llanowar Elves"),
+            ]
+            .map(|(owner, card)| (owner, card, CounterType::Plus1Plus1));
+            // Detection offers to spend Ghave's five, but not a counter of each of three creatures.
+            for (loop_detection, others, bearers) in [
+                (
+                    LoopDetectionMode::Off,
+                    &[][..],
+                    [ghave.clone(), ghave.clone(), ghave],
+                ),
+                (LoopDetectionMode::Interactive, &others[..], others.clone()),
+            ] {
+                let mut script = ghave_board(loop_detection, Zone::Library, others);
+                let step = Step::of(&script.state);
+                for (owner, card, _) in &bearers {
+                    let bearer = named(&script.state, *owner, card);
+                    let before = plus_counters(&script.state, bearer);
+                    script.grow_saproling(bearer);
+                    script.ashnod();
+                    let after = plus_counters(&script.state, bearer);
+                    assert_eq!(after + 1, before, "reach guard: {card}");
+                }
+                assert_eq!(permanents(&script.state, "Saproling"), 0, "reach guard");
+                assert_eq!(Step::of(&script.state), step, "reach guard: one step");
+                assert_eq!(script.count(), 0, "{bearers:?}");
+                assert_eq!(script.violations(), [], "{bearers:?}");
+            }
+        }
+
+        /// Doubling Season makes two Saprolings of a counter and two counters of a Saproling, so each
+        /// round after the Swamp's renews all it spends. The -1/-1 counter it takes off a creature was
+        /// no supply.
+        #[test]
+        fn a_loop_that_renews_its_counters_is_a_repetition() {
+            let withered = ["Grizzly Bears", "Ornithopter", "Phyrexian Walker"]
+                .map(|card| (P0, card, CounterType::Minus1Minus1));
+            let mut script = ghave_board(LoopDetectionMode::Off, Zone::Battlefield, &withered);
+            let ghave = named(&script.state, P0, "Ghave, Guru of Spores");
+            for (repetitions, (owner, card, _)) in (0..).zip(withered) {
+                let creature = named(&script.state, owner, card);
+                script.grow_saproling(ghave);
+                script.ashnod();
+                let saproling = named(&script.state, P0, "Saproling");
+                let feed = ability(&script.state, ghave, "Sacrifice a creature");
+                let answers = [target(TargetRef::Object(creature)), sacrifice(saproling)];
+                script.play(feed, &answers);
+                assert_eq!(
+                    plus_counters(&script.state, creature),
+                    1,
+                    "reach guard: one of two counters met the -1/-1 counter"
+                );
+                assert_eq!(script.count(), repetitions);
+            }
         }
 
         /// Splinter Twin's only ability is one it grants, so Midnight Guard alone can act.
