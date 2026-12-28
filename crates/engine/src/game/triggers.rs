@@ -18647,10 +18647,12 @@ fn settle_collected_mana_action_triggers(
 /// The collected state records what observing bound (`ActivationObservers`):
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
-/// may have spent a "triggers only once each turn" limit. A bound observation revokes any undo
-/// already recorded for this source (CR 605.3b; a replacement-paused
-/// activation reaches this boundary only on resume), and
-/// `mana_sources::record_undoable_mana_tap` never records one for it.
+/// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
+/// already recorded for this source, and for a land sharing a coupled trigger
+/// source (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// replacement-paused activation reaches this boundary only on resume): that
+/// undo would also remove this activation's mana.
+/// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,
     events: &mut [GameEvent],
@@ -18706,9 +18708,7 @@ pub(crate) fn collect_activation_event_at_boundary(
         *trigger_state =
             crate::types::events::ActivationTriggerState::CollectedAtActivation { observers };
     }
-    if observers == crate::types::events::ActivationObservers::Bound {
-        super::mana_sources::revoke_undoable_mana_tap(state, player, source);
-    }
+    super::mana_sources::revoke_undo_for_new_activation(state, player, source);
     resolve_and_apply_trigger_collection(
         state,
         crate::types::resolved_commands::ResolvedTriggerCollection::DeferPending {

@@ -1616,8 +1616,16 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// pass withdraws that record once a plane's trigger is set off.
 /// CR 602.1a + CR 107.5: nor is a tap recorded whose activation cost has any
 /// component other than {T} — mana (CR 118.3a), energy, tapping another
-/// permanent, counters, … ([`undo_can_refund_activation_cost`]); undo refunds
-/// the produced mana and untaps the source, nothing else.
+/// permanent, counters, … ([`undo_can_refund_activation_cost`]).
+/// CR 106.4 + CR 605.3b: undo untaps the source and removes all of its mana
+/// from the pool, and that of the trigger sources coupled to its tap
+/// (`aura_taps_for_mana_sources_for_land`). So a tap is recorded only while all
+/// of that mana is what this activation added ([`pool_holds_only_mana_from`]):
+/// mana another activation of the source made (Skyshroud Elf's "{1}: Add {R}
+/// or {W}."), or that a shared trigger source made for another land (Mana
+/// Flare), refuses the undo. A later activation of the source, or a tap of a
+/// land sharing a coupled trigger source, withdraws the record at its
+/// activation boundary ([`revoke_undo_for_new_activation`]).
 /// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first; the
 /// cost axis is decided here from the bound activation cost.
 pub(crate) fn record_undoable_mana_tap(
@@ -1626,24 +1634,34 @@ pub(crate) fn record_undoable_mana_tap(
     source_id: ObjectId,
     events: &[GameEvent],
 ) {
-    let completed_refundable_unobserved = events.iter().any(|event| {
+    // The activation being recorded is the last mana activation of this
+    // source in `events`; an earlier one in the same action does not stand in
+    // for it.
+    let Some(activation_index) = events.iter().rposition(|event| {
         matches!(
             event,
             GameEvent::AbilityActivated {
                 player_id,
                 source_id: activated,
                 kind: crate::types::events::ActivatedAbilityKind::Mana,
-                trigger_state: crate::types::events::ActivationTriggerState::CollectedAtActivation {
-                    observers: crate::types::events::ActivationObservers::Unbound,
-                },
-                activation_cost,
                 ..
-            } if *player_id == player
-                && *activated == source_id
-                && undo_can_refund_activation_cost(activation_cost)
+            } if *player_id == player && *activated == source_id
         )
-    });
+    }) else {
+        return;
+    };
+    let completed_refundable_unobserved = matches!(
+        &events[activation_index],
+        GameEvent::AbilityActivated {
+            trigger_state: crate::types::events::ActivationTriggerState::CollectedAtActivation {
+                observers: crate::types::events::ActivationObservers::Unbound,
+            },
+            activation_cost,
+            ..
+        } if undo_can_refund_activation_cost(activation_cost)
+    );
     if !completed_refundable_unobserved
+        || !pool_holds_only_mana_from(state, player, source_id, &events[activation_index..])
         || state.pending_triggered_mana_resume.is_some()
         || state
             .deferred_triggers
@@ -1660,9 +1678,87 @@ pub(crate) fn record_undoable_mana_tap(
         .push(source_id);
 }
 
+/// CR 106.4 + CR 605.3b + CR 605.1b: the objects whose mana an undo of
+/// `player`'s tap of `source_id` removes — the source, and the trigger sources
+/// coupled to its tap (`aura_taps_for_mana_sources_for_land`), exactly the set
+/// `UntapLandForMana` drains.
+fn undo_removed_mana_sources(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) -> Vec<ObjectId> {
+    let mut sources = aura_taps_for_mana_sources_for_land(state, source_id, player);
+    sources.push(source_id);
+    sources
+}
+
+/// CR 106.4 + CR 605.3b: whether every unit in `player`'s pool from the objects
+/// an undo of `source_id` drains was added in `since` (the activation being
+/// recorded, onward). Each deposited unit emits one `ManaAdded`; mana another
+/// activation of the source made, or a shared trigger source made for another
+/// land, outnumbers them and refuses the record.
+fn pool_holds_only_mana_from(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    since: &[GameEvent],
+) -> bool {
+    let sources = undo_removed_mana_sources(state, player, source_id);
+    let produced = since
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ManaAdded { player_id, source_id: added, .. }
+                    if *player_id == player && sources.contains(added)
+            )
+        })
+        .count();
+    let floating = state
+        .players
+        .iter()
+        .find(|data| data.id == player)
+        .map_or(0, |data| {
+            data.mana_pool
+                .count_where(|shape| sources.contains(&shape.source_id))
+        });
+    floating <= produced
+}
+
+/// CR 106.4 + CR 605.3b + CR 605.1b: withdraw every undo recorded for `player`
+/// that would remove mana a new activation of `source_id` makes: the record of
+/// `source_id` itself, and of any land sharing a trigger source coupled to its
+/// tap.
+pub(crate) fn revoke_undo_for_new_activation(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) {
+    let Some(recorded) = state.lands_tapped_for_mana.get(&player) else {
+        return;
+    };
+    if recorded.is_empty() {
+        return;
+    }
+    let recorded = recorded.clone();
+    let new_sources = aura_taps_for_mana_sources_for_land(state, source_id, player);
+    let stale: Vec<ObjectId> = recorded
+        .into_iter()
+        .filter(|recorded_id| {
+            *recorded_id == source_id
+                || aura_taps_for_mana_sources_for_land(state, *recorded_id, player)
+                    .iter()
+                    .any(|shared| new_sources.contains(shared))
+        })
+        .collect();
+    if let Some(tapped) = state.lands_tapped_for_mana.get_mut(&player) {
+        tapped.retain(|tapped_id| !stale.contains(tapped_id));
+    }
+}
+
 /// CR 602.1a + CR 605.3b: whether the engine's mana undo can refund every part
-/// of this activation's bound cost. Undo reverses only the source's tap and the
-/// mana it produced, so the activation is undoable only when its cost has no
+/// of this activation's bound cost. Undo untaps the source and removes its
+/// mana; it refunds no other cost, so the activation is undoable only when its cost has no
 /// component other than {T} (CR 107.5): mana paid (CR 118.3a; Cabal Coffers'
 /// {2}, Sunken Ruins' {U/B}), energy paid (CR 107.14; Aether Hub), another
 /// permanent tapped (Survivors' Encampment), counters removed (CR 122.1), and

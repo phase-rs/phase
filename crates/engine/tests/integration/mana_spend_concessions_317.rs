@@ -460,6 +460,9 @@ fn contamination_prevents_shimmering_grotto_from_paying_z() {
     }
 }
 
+/// The activation boundary now withdraws the Forest tap's undo at the paid
+/// {2}, {Q} activation, so the final refusal no longer isolates the
+/// recipient-choice revoke in `mana_abilities`, which is redundant with it.
 #[test]
 fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() {
     let mut scenario = GameScenario::new();
@@ -570,7 +573,16 @@ fn recipient_mana_activation_revokes_an_earlier_tap_undo_from_the_same_source() 
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
-    assert!(runner.state().lands_tapped_for_mana[&P0].contains(&marvin));
+    // CR 605.3b: the paid {2}, {Q} activation of the same source withdraws the
+    // Forest tap's undo; the undo would remove the {U} it made (PR #12992 F1).
+    assert!(
+        !runner
+            .state()
+            .lands_tapped_for_mana
+            .get(&P0)
+            .is_some_and(|taps| taps.contains(&marvin)),
+        "the paid activation withdraws the Forest tap's undo"
+    );
 
     let recipient = borrowed_ability(&runner, "Sacrifice a Forest");
     runner

@@ -1,11 +1,14 @@
 //! CR 602.1a + CR 107.5 + CR 605.3b: the engine's manual mana undo
 //! (`GameAction::UntapLandForMana`) is a convenience, not a rules action. It
-//! reverses exactly two things: the source's tap ({T}) and the mana that
-//! activation produced. So an activation is undoable only when every component
-//! of its activation cost is {T} (deny-by-default): mana paid (CR 118.3a),
-//! energy paid (CR 107.14), another permanent tapped, counters removed and every
-//! other cost are not refunded, so such an activation is never offered for undo
-//! and an undo of it is refused.
+//! untaps the source and removes all of that source's mana from the pool. So an
+//! activation is undoable only when every component of its activation cost is
+//! {T} (deny-by-default) — mana paid (CR 118.3a), energy paid (CR 107.14),
+//! another permanent tapped, counters removed and every other cost are not
+//! refunded — and only while all of the source's floating mana is what that
+//! activation made: Skyshroud Elf's paid "{1}: Add {R} or {W}." and Relic of
+//! Legends' tap-a-legend ability, in either order with the {T} ability, and a
+//! Mana Flare bonus made for another land, refuse the undo. Such an activation
+//! is never offered for undo and an undo of it is refused.
 //!
 //! - #12750, Cabal Coffers: "{2}, {T}: Add {B} for each Swamp you control."
 //!   Undo used to remove the {B} and untap Coffers while the lands that paid {2}
@@ -21,9 +24,18 @@
 //! - Survivors' Encampment: "{T}: Add {C}.\n{T}, Tap an untapped creature you
 //!   control: Add one mana of any color."
 //! - Basic lands: CR 305.6 intrinsic "{T}: Add [mana symbol]."
+//! - Skyshroud Elf: "{T}: Add {G}.\n{1}: Add {R} or {W}."
+//! - Relic of Legends: "{T}: Add one mana of any color.\nTap an untapped
+//!   legendary creature you control: Add one mana of any color."
+//! - Mana Flare: "Whenever a player taps a land for mana, that player adds one
+//!   mana of any type that land produced."
+//! - Isamaru, Hound of Konda: no rules text (a legendary creature for Relic of
+//!   Legends to tap).
 //!
 //! https://github.com/phase-rs/phase/issues/12750
 //! https://github.com/phase-rs/phase/issues/10798
+//! https://github.com/phase-rs/phase/pull/12992 (review: undo must never
+//! remove mana another activation of the source made)
 
 use std::collections::BTreeMap;
 
@@ -37,7 +49,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
 use engine::types::actions::GameAction;
 use engine::types::events::{BoundActivationCost, GameEvent};
-use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaType;
 use engine::types::phase::Phase;
@@ -49,6 +61,7 @@ const C: ManaType = ManaType::Colorless;
 const G: ManaType = ManaType::Green;
 const R: ManaType = ManaType::Red;
 const U: ManaType = ManaType::Blue;
+const W: ManaType = ManaType::White;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -140,6 +153,53 @@ fn activate_mana_source(runner: &GameRunner, source: ObjectId) -> GameAction {
     GameAction::ActivateManaSource {
         selection: rows.into_iter().next().unwrap(),
     }
+}
+
+/// The single `ActivateManaSource` row the engine offers for `source`'s printed
+/// mana ability at `ability_index`.
+fn mana_source_row(runner: &GameRunner, source: ObjectId, ability_index: usize) -> GameAction {
+    let rows: Vec<_> = activatable_mana_source_selections(runner.state(), P0)
+        .into_iter()
+        .filter(|selection| {
+            selection.source.object_id == source && selection.ability_index == Some(ability_index)
+        })
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "reach guard: one mana-source row for ability {ability_index}: {rows:?}"
+    );
+    GameAction::ActivateManaSource {
+        selection: rows.into_iter().next().unwrap(),
+    }
+}
+
+/// The index of `source`'s printed mana ability whose cost is exactly {T}
+/// (`tap_only`) or is anything else.
+fn mana_ability_index(runner: &GameRunner, source: ObjectId, tap_only: bool) -> usize {
+    runner.state().objects[&source]
+        .abilities
+        .iter()
+        .position(|ability| {
+            is_mana_ability(ability) && ability.cost.as_ref().is_some_and(is_tap_only) == tap_only
+        })
+        .expect("reach guard: the source has the wanted mana ability")
+}
+
+/// Answers the pending mana color prompt with `color`.
+fn choose_color(runner: &mut GameRunner, color: ManaType) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ChooseManaColor { player, .. } if player == P0),
+        "reach guard: asks for a color, got {:?}",
+        runner.state().waiting_for
+    );
+    act(
+        runner,
+        GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        },
+    );
 }
 
 fn act(runner: &mut GameRunner, action: GameAction) -> Vec<GameEvent> {
@@ -612,4 +672,262 @@ fn survivors_encampment_tap_creature_ability_is_not_undoable() {
     assert!(undo(&mut runner, encampment), "undo accepted");
     assert_eq!(pool(&runner), mana(&[]));
     assert!(!tapped(&runner, encampment));
+}
+
+// ---------------------------------------------------------------------------
+// Another activation of the same source (PR #12992 F1)
+// ---------------------------------------------------------------------------
+
+/// Asserts `source`'s undo is withdrawn and refused with P0's pool unchanged
+/// at `expected` and `source` still tapped. CR 106.4 + CR 605.3b: undo would
+/// remove all of the source's mana, including mana another activation made.
+fn assert_undo_withdrawn(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    expected: &BTreeMap<ManaType, usize>,
+    context: &str,
+) {
+    assert_eq!(
+        &pool(runner),
+        expected,
+        "{context}: reach, pool before undo"
+    );
+    assert!(
+        !tracked(runner).contains(&source),
+        "{context}: not recorded as undoable"
+    );
+    assert!(
+        !published_undos(runner, P0).contains(&source),
+        "{context}: undo not offered"
+    );
+    assert!(!undo(runner, source), "{context}: undo refused");
+    assert_eq!(&pool(runner), expected, "{context}: pool unchanged");
+    assert!(tapped(runner, source), "{context}: source still tapped");
+}
+
+/// Skyshroud Elf "{1}: Add {R} or {W}." through `ActivateManaSource`, paying
+/// {1} with the floating {R}, answering White.
+fn elf_paid_ability(runner: &mut GameRunner, elf: ObjectId) {
+    let paid = mana_ability_index(runner, elf, false);
+    let activation = mana_source_row(runner, elf, paid);
+    act(runner, activation);
+    choose_color(runner, W);
+    assert_completed(runner, "Elf {1}");
+}
+
+/// Skyshroud Elf "{T}: Add {G}." through `ActivateManaSource`.
+fn elf_tap_ability(runner: &mut GameRunner, elf: ObjectId) {
+    let tap = mana_ability_index(runner, elf, true);
+    let activation = mana_source_row(runner, elf, tap);
+    act(runner, activation);
+    assert_completed(runner, "Elf {T}");
+}
+
+/// R1 (F1): Skyshroud Elf, paid ability first. CR 118.3a: the Mountain's {R}
+/// paid "{1}: Add {R} or {W}.", which undo can't refund; a later "{T}: Add
+/// {G}." must not be undoable while the {W} floats, since undo would remove it.
+#[test]
+fn skyshroud_elf_paid_then_tap_undo_never_removes_paid_mana() {
+    let (mut runner, ids) = board(&["Skyshroud Elf", "Mountain"]);
+    let [elf, mountain] = ids[..] else {
+        unreachable!()
+    };
+    let tap = offered_tap(&runner, mountain);
+    act(&mut runner, tap);
+    elf_paid_ability(&mut runner, elf);
+    assert!(
+        tapped(&runner, mountain),
+        "reach: the Mountain's {{R}} paid"
+    );
+    assert!(!tapped(&runner, elf), "reach: {{1}} does not tap the Elf");
+    assert_eq!(pool(&runner), mana(&[(W, 1)]));
+
+    elf_tap_ability(&mut runner, elf);
+    assert!(tapped(&runner, elf));
+    assert_undo_withdrawn(&mut runner, elf, &mana(&[(G, 1), (W, 1)]), "Elf paid first");
+}
+
+/// R2 (F1): Skyshroud Elf, {T} ability first, then the paid ability through
+/// `ActivateManaSource` (`via_activate_ability == false`) or through
+/// `ActivateAbility`, the route that never calls the record. The paid
+/// activation's boundary withdraws the {T} undo.
+fn elf_tap_then_paid(via_activate_ability: bool) {
+    let route = if via_activate_ability {
+        "ActivateAbility"
+    } else {
+        "ActivateManaSource"
+    };
+    let (mut runner, ids) = board(&["Skyshroud Elf", "Mountain"]);
+    let [elf, mountain] = ids[..] else {
+        unreachable!()
+    };
+    elf_tap_ability(&mut runner, elf);
+    // Reach: the {T} activation alone is undoable, so the later refusal is the
+    // withdrawal, not a tap that was never recorded.
+    assert!(
+        published_undos(&runner, P0).contains(&elf),
+        "{route}: the Elf's {{T}} alone is undoable"
+    );
+    let tap = offered_tap(&runner, mountain);
+    act(&mut runner, tap);
+    assert_eq!(pool(&runner), mana(&[(G, 1), (R, 1)]));
+
+    if via_activate_ability {
+        let ability_index = mana_ability_index(&runner, elf, false);
+        act(
+            &mut runner,
+            GameAction::ActivateAbility {
+                source_id: elf,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+        choose_color(&mut runner, W);
+        assert_completed(&runner, "Elf {1} via ActivateAbility");
+    } else {
+        elf_paid_ability(&mut runner, elf);
+    }
+    assert!(tapped(&runner, mountain));
+    assert_undo_withdrawn(&mut runner, elf, &mana(&[(G, 1), (W, 1)]), route);
+}
+
+#[test]
+fn skyshroud_elf_tap_then_paid_activate_mana_source_withdraws_undo() {
+    elf_tap_then_paid(false);
+}
+
+#[test]
+fn skyshroud_elf_tap_then_paid_activate_ability_withdraws_undo() {
+    elf_tap_then_paid(true);
+}
+
+/// Relic of Legends "Tap an untapped legendary creature you control: Add one
+/// mana of any color." through `ActivateManaSource`, tapping Isamaru on the
+/// `PayCost` prompt, answering White.
+fn relic_tap_legend_ability(runner: &mut GameRunner, relic: ObjectId, isamaru: ObjectId) {
+    let paid = mana_ability_index(runner, relic, false);
+    let activation = mana_source_row(runner, relic, paid);
+    act(runner, activation);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::PayCost { choices, .. } if choices.contains(&isamaru)
+        ),
+        "reach guard: asks which legend to tap, got {:?}",
+        runner.state().waiting_for
+    );
+    act(
+        runner,
+        GameAction::SelectCards {
+            cards: vec![isamaru],
+        },
+    );
+    choose_color(runner, W);
+    assert_completed(runner, "Relic tap-legend");
+    assert!(tapped(runner, isamaru), "reach: Isamaru paid the cost");
+}
+
+/// Relic of Legends "{T}: Add one mana of any color.", answering Green. It asks
+/// for a color, so it is recorded before it produces mana.
+fn relic_tap_ability(runner: &mut GameRunner, relic: ObjectId) {
+    let tap = mana_ability_index(runner, relic, true);
+    let activation = mana_source_row(runner, relic, tap);
+    act(runner, activation);
+    choose_color(runner, G);
+    assert_completed(runner, "Relic {T}");
+    assert!(tapped(runner, relic));
+}
+
+/// R3 (F1): Relic of Legends, tap-a-legend first. Undo can't untap Isamaru, so
+/// a later "{T}" activation must not be undoable while the {W} floats.
+#[test]
+fn relic_of_legends_tap_legend_then_tap_undo_never_removes_paid_mana() {
+    let (mut runner, ids) = board(&["Relic of Legends", "Isamaru, Hound of Konda"]);
+    let [relic, isamaru] = ids[..] else {
+        unreachable!()
+    };
+    relic_tap_legend_ability(&mut runner, relic, isamaru);
+    assert!(
+        !tapped(&runner, relic),
+        "reach: tap-a-legend leaves Relic untapped"
+    );
+    relic_tap_ability(&mut runner, relic);
+    assert_undo_withdrawn(
+        &mut runner,
+        relic,
+        &mana(&[(G, 1), (W, 1)]),
+        "Relic paid first",
+    );
+    assert!(tapped(&runner, isamaru), "Isamaru stays tapped");
+}
+
+/// R4 (F1): Relic of Legends, {T} first. Its color-prompt route records before
+/// production; the tap-a-legend activation's boundary (reached on the `PayCost`
+/// resume) withdraws it.
+#[test]
+fn relic_of_legends_tap_then_tap_legend_withdraws_undo() {
+    let (mut runner, ids) = board(&["Relic of Legends", "Isamaru, Hound of Konda"]);
+    let [relic, isamaru] = ids[..] else {
+        unreachable!()
+    };
+    relic_tap_ability(&mut runner, relic);
+    assert!(
+        published_undos(&runner, P0).contains(&relic),
+        "reach: Relic's {{T}} alone is undoable"
+    );
+    relic_tap_legend_ability(&mut runner, relic, isamaru);
+    assert_undo_withdrawn(
+        &mut runner,
+        relic,
+        &mana(&[(G, 1), (W, 1)]),
+        "Relic {T} first",
+    );
+    assert!(tapped(&runner, isamaru), "Isamaru stays tapped");
+}
+
+/// R5: Mana Flare "Whenever a player taps a land for mana, that player adds one
+/// mana of any type that land produced." CR 605.1b: undoing a Forest also
+/// removes Mana Flare's mana, so once a second Forest's tap adds a Flare {G},
+/// neither Forest is undoable. Control: the first Forest alone is.
+#[test]
+fn mana_flare_second_land_withdraws_shared_undo() {
+    // Control: one Forest under Mana Flare stays undoable, Flare's {G} with it.
+    let (mut runner, ids) = board(&["Mana Flare", "Forest", "Forest"]);
+    let [_, forest_a, forest_b] = ids[..] else {
+        unreachable!()
+    };
+    let tap = offered_tap(&runner, forest_a);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Forest A");
+    assert_eq!(pool(&runner), mana(&[(G, 2)]), "reach: Flare added a {{G}}");
+    assert!(
+        published_undos(&runner, P0).contains(&forest_a),
+        "Forest A alone undoable"
+    );
+    let mut control = GameRunner::from_state(runner.state().clone());
+    assert!(undo(&mut control, forest_a), "control: undo accepted");
+    assert_eq!(pool(&control), mana(&[]), "control: both {{G}} removed");
+    assert!(!tapped(&control, forest_a));
+
+    let tap = offered_tap(&runner, forest_b);
+    act(&mut runner, tap);
+    assert_completed(&runner, "Forest B");
+    let both = mana(&[(G, 4)]);
+    for forest in [forest_a, forest_b] {
+        assert_undo_withdrawn(&mut runner, forest, &both, "two Forests under Flare");
+    }
+}
+
+/// R6: identity sibling. Skyshroud Elf's "{T}: Add {G}." alone stays undoable.
+#[test]
+fn skyshroud_elf_tap_alone_stays_undoable() {
+    let (mut runner, ids) = board(&["Skyshroud Elf"]);
+    let elf = ids[0];
+    elf_tap_ability(&mut runner, elf);
+    assert_eq!(pool(&runner), mana(&[(G, 1)]));
+    assert!(published_undos(&runner, P0).contains(&elf), "undo offered");
+    // CR 107.5: {T} is the whole cost, so untapping reverses it.
+    assert!(undo(&mut runner, elf), "undo accepted");
+    assert_eq!(pool(&runner), mana(&[]));
+    assert!(!tapped(&runner, elf));
 }
