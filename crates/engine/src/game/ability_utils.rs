@@ -20,8 +20,8 @@ use crate::types::ability::{
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
     ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -4663,7 +4663,7 @@ pub(crate) fn declared_slots_ahead_of(root: &ResolvedAbility, base: &ResolvedAbi
 /// mirror them. Takes the parent's context rather than the parent so callers
 /// holding `&mut` to the parent's `sub_ability` can still ask.
 fn is_paid_instead_sub(parent_context: &SpellContext, sub: &ResolvedAbility) -> bool {
-    parent_context.additional_cost_paid
+    parent_context.replacing_cost_paid()
         && matches!(
             sub.condition,
             Some(AbilityCondition::AdditionalCostPaidInstead)
@@ -6267,6 +6267,18 @@ fn validate_targets_in_chain_inner(
                 .effect
                 .target_filter()
                 .is_some_and(|f| f.is_context_ref()) =>
+            {
+                vec![OccurrenceVerdict::PassThrough; occurrence_count]
+            }
+            // CR 115.10a + CR 608.2b: a trigger event's batch, held but not chosen
+            // as targets, is not validated as targets; the pool decides which are
+            // available when the choice is made. Targets announced for the node,
+            // or carried from an announcing parent, keep the check below.
+            None if crate::game::effects::choose_from_zone::chooses_from_parent_targets(
+                &validated.effect,
+            ) && !targets_are_inherited
+                && !validated.chosen_target_slots.is_unrecorded()
+                && validated.chosen_target_slots.slots().is_empty() =>
             {
                 vec![OccurrenceVerdict::PassThrough; occurrence_count]
             }
@@ -11120,7 +11132,7 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
         }
         // CR 115.4 + CR 615.7: a single, declared recipient for a finite
         // "next N damage" shield uses the same creature/player/planeswalker/
-        // battle domain as any other damage target. Broadcast and source-scoped
+        // battle domain as any other damage target. Broadcast and target-source
         // prevention do not declare a recipient slot.
         Effect::PreventDamage {
             amount,
@@ -11133,6 +11145,15 @@ fn effect_slot_denotes_damage_any_target(effect: &Effect, slot: AbilityTargetSlo
             (matches!(amount, PreventionAmount::Next(_)) || amount_dynamic.is_some())
                 && is_any_target_filter(target)
         }
+        // CR 115.4 + CR 615.8: "the next time a source of your choice would deal
+        // damage to any target" (Martyr's Cause).
+        Effect::PreventDamage {
+            recipient_scope: EffectScope::Single,
+            damage_source_filter: Some(TargetFilter::ChosenDamageSource { .. }),
+            lifetime: RedirectionLifetime::OneOpportunity,
+            target,
+            ..
+        } => is_any_target_filter(target),
         // CR 609.7a + CR 614.9: only the role declared at THIS slot decides; a
         // declared source is never narrowed because a sibling recipient is `Any`.
         Effect::CreateDamageReplacement { .. } => match slot {
@@ -11185,7 +11206,7 @@ fn defers_conditional_target_selection(sub: &ResolvedAbility) -> bool {
         .is_some_and(AbilityCondition::has_when_you_do_marker)
         || matches!(
             &sub.condition,
-            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.additional_cost_paid
+            Some(AbilityCondition::AdditionalCostPaidInstead) if !sub.context.replacing_cost_paid()
         )
         // CR 608.2d + CR 601.2c + CR 700.2: sticker and bare-object choices are
         // made as the effect is applied and defer only their own picks, not the
@@ -17830,6 +17851,7 @@ mod tests {
                     filters: vec![TargetFilter::ParentTargetSlot { index }, artifact.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             };
             assert_declaration_witnesses(&node(prevention), broad, &expected);
         }
@@ -18577,6 +18599,7 @@ mod tests {
                     filters: vec![context.clone(), creature.clone()],
                 }),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             1,
             1,
@@ -21784,6 +21807,50 @@ mod tests {
              return's own referent and must keep its entry — narrowing the \
              root seed would silently fizzle every delayed return"
         );
+    }
+
+    /// CR 115.10a + CR 608.2b: a trigger event's batch held by a "one of them"
+    /// choice is not a set of targets, so cards in a graveyard are neither pruned
+    /// nor a reason for the ability not to resolve. The same objects announced as
+    /// targets are still checked.
+    #[test]
+    fn a_bound_event_batch_is_not_validated_as_targets() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 2);
+        let batch: Vec<TargetRef> = (0..2)
+            .map(|card| {
+                TargetRef::Object(create_object(
+                    &mut state,
+                    CardId(card),
+                    PlayerId(0),
+                    "Milled".to_string(),
+                    Zone::Graveyard,
+                ))
+            })
+            .collect();
+        let effect: Effect = serde_json::from_value(serde_json::json!({
+            "type": "ChooseFromZone",
+            "count": 1,
+            "zone": "Graveyard",
+            "candidate_source": "ParentTargets"
+        }))
+        .expect("the choice");
+        let mut ability = ResolvedAbility::new(effect, batch.clone(), ObjectId(99), PlayerId(0));
+        ability.start_target_record_recursive();
+
+        let original = flatten_specified_targets_in_chain(&ability);
+        assert_eq!(original, batch, "reach: the batch enters the check");
+        let validated = validate_targets_in_chain(&state, &ability);
+        assert_eq!(validated.targets, batch);
+        assert!(!targeting::check_fizzle(
+            &original,
+            &flatten_specified_targets_in_chain(&validated)
+        ));
+
+        ability.chosen_target_slots =
+            crate::types::ability::ChosenTargetSlots::Recorded(vec![0, 1]);
+        assert!(validate_targets_in_chain(&state, &ability)
+            .targets
+            .is_empty());
     }
 
     /// V10 — the MG1 sibling-negative. On the DEFERRED path
@@ -28071,6 +28138,73 @@ mod tests {
         );
     }
 
+    /// CR 102.3 + CR 108.3: a retarget's pool of the graveyard-card shape
+    /// (Diluvian Primordial, Sepulchral Primordial) offers the cards of every
+    /// opponent of the player it is read for, and the header follows a replaced
+    /// card to its owner (CR 108.4a).
+    #[test]
+    fn per_opponent_graveyard_fanout_retarget_reads_any_opponents_card() {
+        let primordial = crate::parser::parse_oracle_text(
+            "Flying\nWhen this creature enters, for each opponent, you may cast up to one target instant or sorcery card from that player's graveyard without paying its mana cost. If a spell cast this way would be put into a graveyard, exile it instead.",
+            "Diluvian Primordial",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let [enters] = primordial.triggers.as_slice() else {
+            panic!("expected one trigger: {primordial:#?}");
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let cards = [0, 1, 2].map(|player| {
+            let id = create_object(
+                &mut state,
+                CardId(u64::from(player) + 1),
+                PlayerId(player),
+                format!("P{player} sorcery"),
+                Zone::Graveyard,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(CoreType::Sorcery);
+            id
+        });
+        let mut ability = build_resolved_from_def(
+            enters.execute.as_deref().expect("the trigger's body"),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        ability.targets = vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(cards[1])];
+
+        for (reader, expected) in [(0, [1, 2]), (1, [0, 2])] {
+            assert_eq!(
+                per_player_fanout_retarget_options(&state, &ability, PlayerId(reader), None),
+                expected.map(|owner: usize| TargetRef::Object(cards[owner])),
+                "the pool read for player {reader}"
+            );
+        }
+
+        ability.set_target_at(1, TargetRef::Object(cards[2]), None);
+        let changed = RetargetSlotAddress {
+            path: Vec::new(),
+            slot: 1,
+        };
+        assert!(reseat_changed_fanout_targets(
+            &state,
+            &mut ability,
+            std::iter::once(&changed),
+            PlayerId(0),
+            None,
+        ));
+        assert_eq!(
+            ability.targets,
+            [TargetRef::Player(PlayerId(2)), TargetRef::Object(cards[2])]
+        );
+    }
+
     #[test]
     fn per_opponent_gain_control_runtime_transfers_all_objects_and_preserves_tail() {
         let mut state = GameState::new(FormatConfig::standard(), 3, 42);
@@ -32723,6 +32857,7 @@ mod tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: Some(source_filter),
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![],
             dromoka,

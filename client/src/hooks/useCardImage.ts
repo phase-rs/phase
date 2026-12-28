@@ -57,7 +57,7 @@ interface OwnerInput {
   faceIndex: number;
   setCode: string;
   collectorNumber: string;
-  finishedPrinting?: SourcePrinting;
+  finishedPrinting?: Required<SourcePrinting>;
   size: ImageSize;
   language: string;
   offline: boolean;

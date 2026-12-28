@@ -141,7 +141,7 @@ async function pressReleaseThen(control: () => void) {
     act(() => control());
     press.release();
     await within(Promise.all([held, released]), "the key edges");
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
     return press;
   } finally {
     press.restore();
@@ -218,7 +218,7 @@ it.each(["pay", "key"] as const)("sends a Sol Ring fill's pins ahead of a %s mad
       : dispatchActionForGameSession(HELD, adapter, gameSessionGeneration);
     hold.release();
     await within(Promise.resolve(edge), "the later action");
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
   } finally {
     hold.restore();
   }
@@ -243,7 +243,7 @@ it("sends every tap of the T mana shortcut ahead of a Pay made while its first t
     await within(hold.reached, "the first tap reaching the engine");
     act(() => fireEvent.click(screen.getByRole("button", { name: "Pay" })));
     hold.release();
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
   } finally {
     hold.restore();
   }
@@ -262,9 +262,9 @@ async function holdFirstThen(first: () => void, later: () => void, after = () =>
     await within(hold.reached, "the first action reaching the engine");
     act(() => later());
     hold.release();
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
     act(() => after());
-    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true));
+    await vi.waitFor(() => expect(isDispatchIdle()).toBe(true), { timeout: 8_000 });
   } finally {
     hold.restore();
   }

@@ -6,6 +6,8 @@ import { create } from "zustand";
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
+import { renderDescription } from "../../../utils/description.ts";
+import { stackEntryDescription } from "../../../utils/stackEntryDescription.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { dispatchInteraction } from "../../../game/dispatch";
 import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
@@ -737,9 +739,24 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const resolvingEntry = useGameStore((s) => s.gameState?.resolving_stack_entry);
   const hoverProps = useInspectHoverProps();
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
+  const matchEachDescription = data.constraint?.type === "MatchEachFilter";
+  const source = data.source_id == null ? undefined : objects?.[data.source_id];
+  let sourceRules: string | undefined;
+  if (
+    matchEachDescription &&
+    source?.display_visible_to_viewer &&
+    resolvingEntry?.source_id === source.id
+  ) {
+    sourceRules = stackEntryDescription(resolvingEntry, undefined, source.name);
+    if (!sourceRules && "ability" in resolvingEntry.kind.data) {
+      const description = resolvingEntry.kind.data.ability?.description;
+      if (description) sourceRules = renderDescription(description, source.name);
+    }
+  }
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
 
@@ -786,15 +803,17 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
       ? data.constraint.value
       : null;
 
-  const subtitle = isUpTo
-    ? budget != null
-      ? t("cardChoice.dig.subtitleManaValueUpTo", {
-        count: data.keep_count,
-        value: budget,
-        destination: destLabel,
-      })
-      : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
-    : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
+  const subtitle = matchEachDescription
+    ? t("cardChoice.dig.subtitleMatchUpTo", { count: data.keep_count })
+    : isUpTo
+      ? budget != null
+        ? t("cardChoice.dig.subtitleManaValueUpTo", {
+          count: data.keep_count,
+          value: budget,
+          destination: destLabel,
+        })
+        : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+      : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = t("cardChoice.buttons.confirmCount", {
     selected: selected.length,
     count: data.keep_count,
@@ -808,6 +827,11 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }
     >
+      {sourceRules && (
+        <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
+          {sourceRules}
+        </p>
+      )}
       <ScrollableCardStrip>
         {data.cards.map((id, index) => {
           const obj = objects[id];

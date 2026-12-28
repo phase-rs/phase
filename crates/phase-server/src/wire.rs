@@ -53,6 +53,33 @@ pub(crate) fn encode_json_message_sync(
     Ok(Message::binary(compressed))
 }
 
+/// Prefixes every chunk but the last; serde_json escapes U+0000–U+001F, so a raw U+001E never
+/// appears in a server text frame.
+// Keep this aligned with client/src/services/nativeEngineSocket.ts.
+pub(crate) const CHUNK_CONTINUES: char = '\u{1e}';
+pub(crate) const MAX_CHUNKED_TEXT_FRAME_BYTES: usize = 1 << 20;
+
+/// Splits a text frame longer than `max` bytes into frames of at most `max` bytes.
+pub(crate) fn chunk_text_frame(frame: Message, max: usize) -> Vec<Message> {
+    let text = match &frame {
+        Message::Text(text) if text.len() > max => text.as_str(),
+        _ => return vec![frame],
+    };
+    let mut frames = Vec::new();
+    let mut rest = text;
+    while rest.len() > max {
+        let (head, tail) =
+            rest.split_at(rest.floor_char_boundary(max - CHUNK_CONTINUES.len_utf8()));
+        let mut chunk = String::with_capacity(CHUNK_CONTINUES.len_utf8() + head.len());
+        chunk.push(CHUNK_CONTINUES);
+        chunk.push_str(head);
+        frames.push(Message::text(chunk));
+        rest = tail;
+    }
+    frames.push(Message::text(rest));
+    frames
+}
+
 pub async fn decode_client_envelope(
     bytes: Vec<u8>,
     max_json_bytes: usize,
@@ -119,6 +146,58 @@ mod tests {
         encoder.write_all(&[b'x'; 9]).unwrap();
         let oversized_gzip = [vec![FORMAT_GZIP], encoder.finish().unwrap()].concat();
         assert!(decode_envelope(&oversized_gzip, 8).is_err());
+    }
+
+    fn chunk_texts(frames: &[Message]) -> Vec<&str> {
+        frames
+            .iter()
+            .map(|frame| match frame {
+                Message::Text(text) => text.as_str(),
+                other => panic!("chunks are text frames: {other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn chunked_text_splits_on_char_boundaries_and_reassembles() {
+        let text = "aé€😀".repeat(40);
+        for max in [8, 9, 10, 11, 64] {
+            let frames = chunk_text_frame(Message::text(text.clone()), max);
+            let chunks = chunk_texts(&frames);
+            assert!(chunks.len() >= 2, "max {max}");
+            assert!(chunks.iter().all(|chunk| chunk.len() <= max), "max {max}");
+            let (last, continued) = chunks.split_last().unwrap();
+            assert!(continued
+                .iter()
+                .all(|chunk| chunk.starts_with(CHUNK_CONTINUES)));
+            assert!(!last.starts_with(CHUNK_CONTINUES));
+            let joined: String = continued
+                .iter()
+                .map(|chunk| chunk.strip_prefix(CHUNK_CONTINUES).unwrap())
+                .chain([*last])
+                .collect();
+            assert_eq!(joined, text, "max {max}");
+        }
+    }
+
+    #[test]
+    fn chunked_text_leaves_fitting_and_binary_frames_whole() {
+        let text = "x".repeat(16);
+        for max in [16, 17] {
+            let frames = chunk_text_frame(Message::text(text.clone()), max);
+            assert_eq!(chunk_texts(&frames), [text.as_str()]);
+        }
+        let frames = chunk_text_frame(Message::text(text.clone()), 15);
+        assert_eq!(chunk_texts(&frames).len(), 2);
+        let binary = Message::binary(vec![FORMAT_RAW; 64]);
+        assert_eq!(chunk_text_frame(binary.clone(), 8), [binary]);
+    }
+
+    #[test]
+    fn chunk_bound_fits_a_default_tungstenite_reader() {
+        let reader = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+        assert!(MAX_CHUNKED_TEXT_FRAME_BYTES <= reader.max_frame_size.unwrap());
+        assert!(MAX_CHUNKED_TEXT_FRAME_BYTES <= reader.max_message_size.unwrap());
     }
 
     #[tokio::test]

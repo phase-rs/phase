@@ -18,7 +18,7 @@ use crate::types::ability::{
     TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, TapOrigin};
 use crate::types::game_state::{ExtraPhase, GameState, TransientContinuousEffect};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -11330,11 +11330,11 @@ pub(super) fn commit_attack_declaration(
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
         // CR 702.20a: Vigilance prevents tapping on attack.
-        let Some(incarnation) = state
+        let Some((player, incarnation)) = state
             .objects
             .get(&id)
             .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
-            .map(|obj| obj.incarnation)
+            .map(|obj| (obj.controller, obj.incarnation))
         else {
             continue;
         };
@@ -11347,8 +11347,10 @@ pub(super) fn commit_attack_declaration(
         .expect("a present attacker accepts its attack tap");
         events.push(GameEvent::PermanentTapped {
             object_id: id,
+            player: Some(player),
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: Some(TapOrigin::AttackDeclaration),
         });
     }
 

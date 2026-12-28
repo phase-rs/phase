@@ -9,7 +9,7 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::{CombatDamageScope, Designation};
+use crate::types::ability::{CombatDamageScope, Designation, ParitySource};
 use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::{all_consuming, peek};
 
@@ -2968,6 +2968,38 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // CR 109.5 + CR 509.1b: "your opponents can't block with ..." restricts
+    // the opposing players' blockers, not the source or a class of attackers.
+    // Once recognized, never let an incomplete filter fall through to SelfRef.
+    if let Some((ProhibitionScope::Opponents, predicate)) =
+        strip_casting_prohibition_subject(tp.lower)
+    {
+        if let Some(rest) = nom_tag_lower(predicate, predicate, "can't block with ") {
+            let suffix = nom_tag_lower(rest, rest, "creatures ")?;
+            // CR 202.3: test the prospective blocker's mana value.
+            let (prop, consumed) = parse_mana_value_suffix(suffix, &mut ParseContext::default())?;
+            let FilterProp::ManaValueParity {
+                parity: ParitySource::Fixed(_),
+            } = prop
+            else {
+                return None;
+            };
+            all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(suffix[consumed..].trim())
+                .ok()?;
+            return Some(lower_rule_static(
+                RuleStaticPredicate::CantBlock,
+                None,
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![prop]),
+                ),
+                &text,
+            ));
+        }
+    }
+
     if let Some(def) = parse_subject_combat_rule_static(&text) {
         return Some(def);
     }
@@ -4217,9 +4249,7 @@ pub(crate) fn parse_static_line_inner(
                 .description(text.to_string()),
         );
     }
-    if nom_primitives::scan_contains(tp.lower, "can't lose the game")
-        || nom_primitives::scan_contains(tp.lower, "don't lose the game")
-    {
+    if nom_primitives::scan_contains(tp.lower, "can't lose the game") {
         let affected = parse_player_scope_filter(&tp);
         return Some(
             StaticDefinition::new(StaticMode::CantLoseTheGame)
@@ -4240,6 +4270,16 @@ pub(crate) fn parse_static_line_inner(
     // Sanctum Lurker: the controller-scoped affected filter is checked
     // per-permanent by the zero-loyalty SBA.
     if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "You don't lose the game for having 0 or less life." (CR 704.5a /
+    // CR 704.5b) ---
+    // This path returns one definition, so it takes the bare form only;
+    // `parse_static_line_multi` owns the "no maximum hand size" conjunct form.
+    if let Some(Ok([def])) =
+        parse_loss_exemption_statics(&text, tp.lower).map(<[StaticDefinition; 1]>::try_from)
+    {
         return Some(def);
     }
 
