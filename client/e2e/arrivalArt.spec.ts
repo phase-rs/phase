@@ -625,21 +625,44 @@ test.describe("an already-open lands drawer", () => {
 
     const box = (await ring.boundingBox())!;
     const cdp = await page.context().newCDPSession(page);
-    const { data } = await cdp.send("Page.captureScreenshot", {
-      format: "png", captureBeyondViewport: false,
-      clip: { x: Math.floor(box.x + box.width / 2) - 1, y: Math.floor(box.y) - 2, width: 3, height: 1, scale: 1 },
-    });
-    const painted = await page.evaluate(async (png) => {
-      const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-      const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
-      context.drawImage(bitmap, 0, 0);
-      const [red, green, blue] = context.getImageData(1, 0, 1, 1).data;
-      bitmap.close();
-      return { red, green, blue };
-    }, data);
-    expect(painted.red, "the gold ring must paint above the drawer surface").toBeGreaterThan(225);
-    expect(painted.green).toBeGreaterThan(195);
-    expect(painted.blue).toBeLessThan(170);
+    const clip = {
+      x: Math.floor(box.x + box.width / 2) - 4, y: Math.floor(box.y) - 2,
+      width: 9, height: 1, scale: 1,
+    };
+    const captureStrip = async () => {
+      const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "png", captureBeyondViewport: false, clip,
+      });
+      return page.evaluate(async (png) => {
+        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext("2d")!;
+        context.drawImage(bitmap, 0, 0);
+        const pixels = Array.from(context.getImageData(0, 0, bitmap.width, bitmap.height).data);
+        bitmap.close();
+        return pixels;
+      }, data);
+    };
+    const priorOpacity = await ring.evaluate((element) => element.style.opacity);
+    let painted: number[] = [];
+    let bare: number[] = [];
+    try {
+      painted = await captureStrip();
+      await ring.evaluate((element) => { element.style.opacity = "0"; });
+      bare = await captureStrip();
+    } finally {
+      await ring.evaluate((element, opacity) => { element.style.opacity = opacity; }, priorOpacity);
+    }
+    const pixels = Math.min(painted.length, bare.length) / 4;
+    let warmPixels = 0;
+    for (let pixel = 0; pixel < pixels; pixel++) {
+      const offset = pixel * 4;
+      const red = painted[offset]! - bare[offset]!;
+      const green = painted[offset + 1]! - bare[offset + 1]!;
+      const blue = painted[offset + 2]! - bare[offset + 2]!;
+      if (red >= 24 && green >= 24 && (red + green) / 2 - blue >= 16) warmPixels++;
+    }
+    expect(warmPixels, "the gold ring must add a warm increase across at least five ring-edge pixels")
+      .toBeGreaterThanOrEqual(5);
 
     const tap = await representative.evaluate((card) => {
       const receipt = { hit: false };

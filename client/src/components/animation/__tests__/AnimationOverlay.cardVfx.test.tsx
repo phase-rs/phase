@@ -31,7 +31,8 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildStackEntry, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor, buildPendingCast, buildPriorityWaitingFor, buildStackEntry, targetSelectionWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
+import { readIntegrationCards } from "../../../test/helpers/integrationCards.ts";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { CardRevealBurst } from "../CardRevealBurst.tsx";
 import { CARD_KNOCKBACK_MS } from "../CardSlamAnimation.tsx";
@@ -695,38 +696,99 @@ describe("commit-owned cast and arrival", () => {
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(X)).toBe(false);
   });
 
-  it("launches from the pre-submit graveyard when the pile moves while dispatch awaits the reply", async () => {
+  it("launches from the pre-submit graveyard when the pile moves while the pass awaits the reply", async () => {
+    const cards = await readIntegrationCards();
+    const printedRise = cards["rise of the dark realms"] as {
+      name: string;
+      mana_cost: Extract<GameObject["mana_cost"], { type: "Cost" }>;
+      card_type: GameObject["card_types"];
+      keywords: GameObject["keywords"];
+      abilities: GameObject["abilities"];
+      color_identity: GameObject["color"];
+      scryfall_oracle_id: string;
+    };
     vi.useFakeTimers();
     usePreferencesStore.setState({ cardAnimationStyle: "classic" });
     const { container } = render(<div />);
     const pile = mountAnchor(container, "data-graveyard-pile", 0, 10, 20);
-    const pre = stateWith(elves.inGraveyard().params({ incarnation: 1 }).build());
-    const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+    const RISE = X + 1;
+    const rise = gameObjectFactory.withId(RISE).named(printedRise.name).sorcery()
+      .withCost(printedRise.mana_cost.shards, printedRise.mana_cost.generic)
+      .colored(...printedRise.color_identity)
+      .params({
+        card_types: printedRise.card_type,
+        keywords: printedRise.keywords,
+        base_keywords: printedRise.keywords,
+        abilities: printedRise.abilities,
+        printed_ref: { oracle_id: printedRise.scryfall_oracle_id, face_name: printedRise.name },
+        display_visible_to_viewer: true,
+      });
+    const base = buildGameState();
+    const pre: GameState = {
+      ...base,
+      objects: buildObjectMap(
+        elves.inGraveyard().params({ incarnation: 1, display_visible_to_viewer: true }).build(),
+        rise.params({ zone: "Stack", incarnation: 1 }).build(),
+      ),
+      stack: [buildStackEntry({
+        id: RISE, source_id: RISE, controller: 0,
+        kind: { type: "Spell", data: { card_id: RISE, ability: { targets: [] }, actual_mana_spent: 9 } },
+      })],
+      battlefield: [],
+      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
+      priority_player: 0,
+      players: base.players.map((player) => player.id === 0 ? { ...player, graveyard: [X] } : player),
+    };
+    const post: GameState = {
+      ...base,
+      objects: buildObjectMap(
+        elves.onBattlefield().params({ incarnation: 2, display_visible_to_viewer: true }).build(),
+        rise.params({ zone: "Graveyard", incarnation: 2 }).build(),
+      ),
+      stack: [],
+      battlefield: [X],
+      waiting_for: buildPriorityWaitingFor({ data: { player: 0 } }),
+      priority_player: 0,
+      players: base.players.map((player) => player.id === 0 ? { ...player, graveyard: [RISE] } : player),
+    };
     const arrival = { type: "ZoneChanged", data: {
       object_id: X, from: "Graveyard", to: "Battlefield", record: { entered_incarnation: 2 },
     } } as const;
-    const adapter = buildEngineAdapterMock(pre, {
-      submitAction: async () => {
-        await Promise.resolve();
-        pile.getBoundingClientRect = () => new DOMRect(210, 120, 40, 56);
-        return { events: [arrival] };
-      },
-      getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+    const riseExit = { type: "ZoneChanged", data: {
+      object_id: RISE, from: "Stack", to: "Graveyard", record: { entered_incarnation: 2 },
+    } } as const;
+    const pass = { type: "PassPriority" } as const;
+    const submitAction = vi.fn(async () => {
+      await Promise.resolve();
+      pile.getBoundingClientRect = () => new DOMRect(210, 120, 40, 56);
+      return { events: [arrival, riseExit] };
     });
-    useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+    const adapter = buildEngineAdapterMock(pre, {
+      submitAction,
+      getSnapshot: async () => ({
+        state: post, legalResult: buildLegalActionsResult({ actions: [pass] }), seq: 1,
+      }),
+    });
+    useGameStore.setState({
+      adapter, gameState: pre, waitingFor: pre.waiting_for, legalActions: [pass], gameMode: "ai",
+    });
     renderOverlay();
     let run!: Promise<void>;
     await act(async () => {
-      run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+      run = dispatchAction(pass, 0);
     });
-    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    // The resolving spell's stack exit can animate before the arrival commits.
+    for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+    }
     expect(useGameStore.getState().gameState).toBe(post);
     await run;
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith(pass, 0);
     const tile = landingSurface();
     tile.dataset.permanentCard = String(X);
     container.append(tile);
     act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
-    expect(castArcs()[0]?.board?.from).toMatchObject({ x: 30, y: 48 });
+    expect(castArcs().find((arc) => arc.mode === "resolve-permanent")?.board?.from).toMatchObject({ x: 30, y: 48 });
   });
 
   it("falls back to the ordinary arrival flight when an advanced delivery skips board motion", async () => {
