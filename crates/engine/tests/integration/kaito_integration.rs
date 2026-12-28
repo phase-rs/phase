@@ -159,6 +159,7 @@ fn setup_kaito_on_battlefield(phase: Phase) -> (GameRunner, ObjectId) {
         let emblem_ability = AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::CreateEmblem {
+                kind: Default::default(),
                 statics: vec![ninja_pump_static()],
                 triggers: Vec::new(),
             },

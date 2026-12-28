@@ -674,6 +674,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         attribution: _,
         // CR 613.1: a layer cache, rebuilt by `layers::evaluate_layers`.
         remote_type_layer_recipients: _,
+        // CR 613.1f: a Layer-6 ability cache, rebuilt by `layers::evaluate_layers`.
+        remote_ability_layer_recipients: _,
         // CR 613.6: a layer cache, rebuilt by `layers::evaluate_layers`.
         started_static_effects: _,
         day_night,
@@ -7031,6 +7033,7 @@ impl AdvanceOperands for GameEvent {
                 player: _,
                 caused_by,
                 incarnation,
+                origin: _,
             } => {
                 if let Some(incarnation) = incarnation {
                     f(Operand::Incarnation(*object_id, incarnation));
@@ -7207,6 +7210,12 @@ impl AdvanceOperands for GameEvent {
             } => {
                 object_id.operands(f);
                 countered_by.operands(f);
+            }
+            Self::EmblemCreated {
+                player_id: _,
+                object_id,
+            } => {
+                object_id.operands(f);
             }
             // CR 733.1: an undone cast; only the spell it concerns is an operand.
             Self::SpellCastCancelled {
@@ -12642,6 +12651,20 @@ impl CertifiedDelta {
     /// repetition.
     pub(crate) fn budget(&self) -> (&ResourceVector, &ResourceVector) {
         (&self.budget.0, &self.budget.1)
+    }
+
+    /// `seat`'s library change over the first repetition the delta applies and its rise
+    /// per later repetition; `None` for a law that does not state it.
+    pub(crate) fn library_rate(&self, seat: PlayerId) -> Option<(i64, i64)> {
+        let rate = |vector: &ResourceVector| vector.library_delta.get(&seat).copied().unwrap_or(0);
+        match &self.stride {
+            Stride::Steady { leaf, .. } => match leaf {
+                GrowthLeaf::Linear => Some((rate(&self.budget.0), rate(&self.budget.1))),
+                GrowthLeaf::Constant => Some((rate(&self.budget.0) - rate(&self.budget.1), 0)),
+                GrowthLeaf::SelfMultiplying => None,
+            },
+            Stride::Grouped(_) | Stride::Occurrences(_) => None,
+        }
     }
 
     /// Whether `state` is the frame the delta applies from.
