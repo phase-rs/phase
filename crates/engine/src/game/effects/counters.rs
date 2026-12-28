@@ -2864,15 +2864,17 @@ pub fn resolve_multiply(
 /// player chose to perform the action; if the action is impossible the choice is
 /// never offered, so the rider must not fire.
 ///
-/// Both the presence check and the removal-prohibition check use the resolver's
-/// own authorities (`counter_removal_targets`, `counter_removal_blocked`), so
+/// The recipient binding and the removable-counter filter are the resolver's own
+/// authorities (`counter_removal_targets`, `removable_counter_entries`), so
 /// feasibility and resolution can never diverge.
 ///
 /// CR 118.3 + CR 118.12 + CR 608.2d: An optional exact counter removal ("you
 /// may remove N [kind] counters from X. If you do, ...") requires at least N
 /// removable matching counters — a player cannot choose to remove 3 counters
 /// when only 2 exist and still claim the "If you do" reward (Magnanimous
-/// Magistrate, Verazol, Mercurial Spelldancer, Nazar). `UpTo` and "remove all"
+/// Magistrate, Verazol, Mercurial Spelldancer, Nazar). Where the player chose
+/// any number of objects (Garnet, Princess of Alexandria), one of them holding
+/// the count is enough (CR 609.3). `UpTo` and "remove all"
 /// (`Fixed(-1)`) remain feasible whenever at least 1 removable matching counter
 /// exists (and an `UpTo` cap of 0 is infeasible). Returns `false` (feasible)
 /// for any non-`RemoveCounter` effect so the caller's other arms are unaffected.
@@ -2913,16 +2915,13 @@ pub(crate) fn remove_counter_optional_is_infeasible(
     // The resolver's own recipient binding: a mass population, a tracked set,
     // or the chosen/anaphoric targets.
     let targets = counter_removal_targets(state, ability);
+    let counter_match = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
     let removable_on = |obj_id: &crate::types::identifiers::ObjectId| -> u32 {
         state.objects.get(obj_id).map_or(0, |obj| {
-            obj.counters(Reader::Ability)
-                .iter()
-                .filter(|(ct, &n)| {
-                    n > 0
-                        && counter_type.as_ref().is_none_or(|expected| expected == *ct)
-                        && !counter_removal_blocked(state, *obj_id, ct)
-                })
-                .fold(0u32, |acc, (_, &n)| acc.saturating_add(n))
+            removable_counter_entries(state, obj, &counter_match)
+                .fold(0u32, |acc, (_, n)| acc.saturating_add(n))
         })
     };
     let feasible = match scope {
@@ -2933,6 +2932,17 @@ pub(crate) fn remove_counter_optional_is_infeasible(
                 targets
                     .first()
                     .is_some_and(|obj_id| removable_on(obj_id) >= required)
+            } else if ability
+                .multi_target
+                .as_ref()
+                .is_some_and(|spec| spec.min_is_fixed_zero())
+            {
+                // CR 609.3: the player chose any number of objects, so an effect
+                // that can't be done to one of them (its counters are gone) is
+                // still done to the others. The count stays per object.
+                targets
+                    .iter()
+                    .any(|obj_id| removable_on(obj_id) >= required)
             } else {
                 // CR 118.3 + CR 608.2d: `resolve_remove` removes `required` from every target in
                 // `targets`, so every target must hold at least `required` removable counters.

@@ -20,8 +20,10 @@
 //! - CR 400.7: if the dying card leaves the graveyard before the trigger
 //!   resolves, it is a new object and is not returned.
 
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -38,6 +40,19 @@ const ANGELIC_RENEWAL: &str = "Whenever a creature is put into your graveyard fr
 const MURDER_ORACLE: &str = "Destroy target creature.";
 const CLING_TO_DUST_EXILE_ORACLE: &str = "Exile target card from a graveyard.";
 
+const GARNET: &str = "Lifelink\n\
+Whenever Garnet attacks, you may remove a lore counter from each of any number of Sagas you control. Put a +1/+1 counter on Garnet for each lore counter removed this way.";
+const VAMPIRE_HEXMAGE: &str = "First strike\n\
+Sacrifice this creature: Remove all counters from target permanent.";
+
+fn lore_count(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Lore)
+        .copied()
+        .unwrap_or(0)
+}
+
 fn reprieve() -> CounterType {
     CounterType::Generic("reprieve".to_string())
 }
@@ -48,6 +63,26 @@ fn reprieve_count(runner: &GameRunner, id: ObjectId) -> u32 {
         .get(&reprieve())
         .copied()
         .unwrap_or(0)
+}
+
+/// Casts `murder` on `victim`, resolves it, and reports whether `source`'s
+/// triggered ability then reached the stack. Read off the stack because
+/// `GameEvent::AbilityTriggered` is emitted only when something observes it.
+fn kill_and_check_trigger(
+    runner: &mut GameRunner,
+    murder: ObjectId,
+    victim: ObjectId,
+    source: ObjectId,
+) -> bool {
+    runner.cast(murder).target_object(victim).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(runner.state().objects[&victim].zone, Zone::Graveyard);
+    runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.source_id == source)
 }
 
 fn step_to_optional_or_priority(runner: &mut GameRunner) {
@@ -200,47 +235,35 @@ fn magnanimous_magistrate_decline_keeps_counters_and_creature_in_graveyard() {
 }
 
 /// CR 603.4: Intervening-if "if its mana value was 1 or greater" prevents the
-/// trigger from firing when a nontoken creature with mana value 0 dies.
+/// trigger from firing when a nontoken creature with mana value 0 dies. The mana
+/// value 1 case shows that the same check does see the trigger.
 #[test]
 fn magnanimous_magistrate_mv_zero_creature_does_not_trigger() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let magistrate = scenario
-        .add_creature_from_oracle(P0, "Magnanimous Magistrate", 3, 4, MAGNANIMOUS_MAGISTRATE)
-        .id();
-    scenario.with_counter(magistrate, reprieve(), 5);
+    for (generic, triggers) in [(0, false), (1, true)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let magistrate = scenario
+            .add_creature_from_oracle(P0, "Magnanimous Magistrate", 3, 4, MAGNANIMOUS_MAGISTRATE)
+            .id();
+        scenario.with_counter(magistrate, reprieve(), 5);
 
-    let ornithopter = scenario
-        .add_creature(P0, "Ornithopter", 0, 2)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    let murder = scenario
-        .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
-        .id();
+        let thopter = scenario
+            .add_creature(P0, "Ornithopter", 0, 2)
+            .with_mana_cost(ManaCost::generic(generic))
+            .id();
+        let murder = scenario
+            .add_spell_to_hand_from_oracle(P0, "Murder", true, MURDER_ORACLE)
+            .id();
 
-    let mut runner = scenario.build();
-    let outcome = runner
-        .cast(murder)
-        .target_object(ornithopter)
-        .commit()
-        .stop_at_optional()
-        .resolve();
-
-    assert!(
-        !matches!(
-            outcome.final_waiting_for(),
-            WaitingFor::OptionalEffectChoice { .. }
-        ),
-        "CR 603.4: MV 0 creature must not trigger Magnanimous Magistrate: {:?}",
-        outcome.final_waiting_for()
-    );
-    assert_eq!(reprieve_count(&runner, magistrate), 5);
-    assert_eq!(runner.state().objects[&ornithopter].zone, Zone::Graveyard);
-    assert!(runner.state().stack.is_empty());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+        let mut runner = scenario.build();
+        // A trigger that fired for mana value 0 would read "that many" as 0 and
+        // be declined as impossible, so the end state can't tell the two apart.
+        assert_eq!(
+            kill_and_check_trigger(&mut runner, murder, thopter, magistrate),
+            triggers,
+            "CR 603.4: mana value {generic}"
+        );
+    }
 }
 
 /// CR 118.3 + CR 118.12 + CR 608.2d: When Magnanimous Magistrate has fewer
@@ -268,20 +291,19 @@ fn magnanimous_magistrate_insufficient_reprieve_counters_suppresses_optional_and
         .id();
 
     let mut runner = scenario.build();
-    let outcome = runner
-        .cast(murder)
-        .target_object(centaur)
-        .commit()
-        .stop_at_optional()
-        .resolve();
+    assert!(
+        kill_and_check_trigger(&mut runner, murder, centaur, magistrate),
+        "reach guard: the trigger must fire for the missing prompt to mean anything"
+    );
+    step_to_optional_or_priority(&mut runner);
 
     assert!(
         !matches!(
-            outcome.final_waiting_for(),
+            runner.state().waiting_for,
             WaitingFor::OptionalEffectChoice { .. }
         ),
         "CR 118.3 + CR 608.2d: removing 3 reprieve counters with only 2 present must not prompt: {:?}",
-        outcome.final_waiting_for()
+        runner.state().waiting_for
     );
     assert_eq!(
         reprieve_count(&runner, magistrate),
@@ -551,16 +573,18 @@ fn magnanimous_magistrate_and_angelic_renewal_have_no_misparse_or_coverage_gaps(
     );
 }
 
-/// CR 118.3 + CR 118.12 + CR 608.2d + CR 800.4a: If a counter-bearing permanent
-/// loses its counters (e.g. leaves with a conceding owner in multiplayer) while
-/// `OptionalEffectChoice` is open, accepting the prompt resolves as declined
-/// rather than partially removing counters and firing the "If you do" return.
+/// CR 118.3 + CR 118.12 + CR 608.2d + CR 800.4a: the Magistrate's owner leaves
+/// the game while its controller's `OptionalEffectChoice` is open, taking the
+/// Magistrate with them. Accepting then resolves as declined: there are no
+/// counters to remove, so the "If you do" return must not happen.
 #[test]
-fn magnanimous_magistrate_answer_time_recheck_declines_if_counters_lost_mid_prompt() {
-    let mut scenario = GameScenario::new();
+fn magnanimous_magistrate_owner_conceding_mid_prompt_declines_the_return() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    // Owned by P1, controlled by P0.
     let magistrate = scenario
-        .add_creature_from_oracle(P0, "Magnanimous Magistrate", 3, 4, MAGNANIMOUS_MAGISTRATE)
+        .add_creature_from_oracle(P1, "Magnanimous Magistrate", 3, 4, MAGNANIMOUS_MAGISTRATE)
+        .controlled_by(P0)
         .id();
     scenario.with_counter(magistrate, reprieve(), 5);
 
@@ -588,18 +612,29 @@ fn magnanimous_magistrate_answer_time_recheck_declines_if_counters_lost_mid_prom
             outcome.final_waiting_for(),
             WaitingFor::OptionalEffectChoice { player, .. } if *player == P0
         ),
-        "precondition: prompt must be open while 5 reprieve counters are present"
+        "precondition: prompt must be open, got {:?}",
+        outcome.final_waiting_for()
     );
 
-    // Simulate counters dropping below required count (2 -> 1) while the prompt
-    // is parked (the invariant the CR 800.4a answer-time recheck enforces).
     runner
-        .state_mut()
-        .objects
-        .get_mut(&magistrate)
-        .unwrap()
-        .counters_mut(Reader::Outside)
-        .insert(reprieve(), 1);
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("concession is accepted");
+    assert!(
+        runner
+            .state()
+            .objects
+            .get(&magistrate)
+            .is_none_or(|object| object.zone != Zone::Battlefield),
+        "CR 800.4a: the Magistrate leaves with its owner"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "reach guard: the prompt stays open, got {:?}",
+        runner.state().waiting_for
+    );
 
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
@@ -607,18 +642,104 @@ fn magnanimous_magistrate_answer_time_recheck_declines_if_counters_lost_mid_prom
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        reprieve_count(&runner, magistrate),
-        1,
-        "CR 118.3: answer-time recheck must not partially remove the remaining 1 counter"
-    );
-    assert_eq!(
         runner.state().objects[&bear].zone,
         Zone::Graveyard,
-        "CR 118.12: declined optional removal must not return the dead creature"
+        "CR 118.12: without the counter removal the dead creature must not return"
     );
     assert!(runner.state().stack.is_empty());
-    assert!(matches!(
+}
+
+/// CR 608.2d + CR 609.3: Garnet's "from each of any number of Sagas" is still
+/// offered when one chosen Saga has lost its last lore counter before the
+/// trigger resolves; the other Saga loses one and Garnet gets one counter.
+#[test]
+fn garnet_removes_from_the_saga_that_still_has_a_lore_counter() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let garnet = scenario
+        .add_creature_from_oracle(P0, "Garnet, Princess of Alexandria", 2, 2, GARNET)
+        .id();
+    let [kept, emptied] = [("Saga A", 2), ("Saga B", 1)].map(|(name, lore)| {
+        let saga = scenario
+            .add_creature(P0, name, 0, 0)
+            .as_enchantment()
+            .with_subtypes(vec!["Saga"])
+            .id();
+        scenario.with_counter(saga, CounterType::Lore, lore);
+        saga
+    });
+    let hexmage = scenario
+        .add_creature_from_oracle(P1, "Vampire Hexmage", 2, 1, VAMPIRE_HEXMAGE)
+        .id();
+
+    let mut runner = scenario.build();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(garnet, AttackTarget::Player(P1))])
+        .expect("Garnet can attack");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "Garnet's controller chooses Sagas, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(kept), TargetRef::Object(emptied)],
+        })
+        .expect("choosing both Sagas is legal");
+
+    // P1 responds by removing every counter from Saga B.
+    runner.act(GameAction::PassPriority).unwrap();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: hexmage,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("Hexmage can be activated");
+    if matches!(
         runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![TargetRef::Object(emptied)],
+            })
+            .expect("Saga B is a legal target");
+    }
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(lore_count(&runner, emptied), 0);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Garnet's trigger still waits"
+    );
+
+    step_to_optional_or_priority(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == P0
+        ),
+        "CR 609.3: the removal is still offered, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accepting must succeed");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(lore_count(&runner, kept), 1);
+    assert_eq!(lore_count(&runner, emptied), 0);
+    assert_eq!(
+        runner.state().objects[&garnet]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
+    assert!(runner.state().stack.is_empty());
 }
