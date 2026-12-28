@@ -199,6 +199,8 @@ fn setup_kaito_on_battlefield(phase: Phase) -> (GameRunner, ObjectId) {
 
         state.layers_dirty.mark_full();
     }
+    // A real game has applied Kaito's animation before anyone gets priority.
+    layers::evaluate_layers(runner.state_mut());
 
     (runner, kaito_id)
 }
@@ -351,6 +353,12 @@ fn kaito_emblem_creation() {
         state.layers_dirty.mark_full();
         id
     };
+
+    // CR 606.3: on his controller's turn Kaito is a creature, not a planeswalker.
+    assert_eq!(
+        runner.state().objects[&kaito_id].card_types.core_types,
+        vec![CoreType::Creature]
+    );
 
     // Activate +1 loyalty ability (CreateEmblem) and drive it to resolution.
     let outcome = runner.activate(kaito_id, 0).resolve();
@@ -747,6 +755,12 @@ fn kaito_surveil_and_draw() {
         .unwrap()
         .hand
         .len();
+
+    // CR 606.3: on his controller's turn Kaito is a creature, not a planeswalker.
+    assert_eq!(
+        runner.state().objects[&kaito_id].card_types.core_types,
+        vec![CoreType::Creature]
+    );
 
     // Activate 0 loyalty ability (Surveil 2, then draw for each opponent who lost life).
     // Resolve by effect shape instead of hardcoded index; this test runner object
