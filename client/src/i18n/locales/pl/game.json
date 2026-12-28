@@ -2793,6 +2793,21 @@
     "keep": "Nie odrzucaj lądu"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Przywróć {{card}} na twoją rękę",
+      "handQuestion": "Przywrócić {{card}} na twoją rękę?",
+      "handPlayer": "Przywróć {{card}} na rękę gracza {{player}}",
+      "handPlayerQuestion": "Przywrócić {{card}} na rękę gracza {{player}}?",
+      "field": "Przywróć {{card}} na pole bitwy",
+      "fieldQuestion": "Przywrócić {{card}} na pole bitwy?",
+      "fieldPlayer": "Przywróć {{card}} na pole bitwy pod kontrolą gracza {{player}}",
+      "fieldPlayerQuestion": "Przywrócić {{card}} na pole bitwy pod kontrolą gracza {{player}}?",
+      "putYouQuestion": "Umieścić {{card}} na polu bitwy pod twoją kontrolą?",
+      "putPlayerQuestion": "Umieścić {{card}} na polu bitwy pod kontrolą gracza {{player}}?",
+      "put": "Umieść {{card}} na polu bitwy",
+      "leave": "Zostaw {{card}} na twoim cmentarzu",
+      "leavePlayer": "Zostaw {{card}} na cmentarzu gracza {{player}}"
+    },
     "payDrawQuestion_one": "Zapłacić {{cost}}, aby dobrać kartę?",
     "payDrawQuestion_few": "Zapłacić {{cost}}, aby dobrać {{count}} karty?",
     "payDrawQuestion_many": "Zapłacić {{cost}}, aby dobrać {{count}} kart?",

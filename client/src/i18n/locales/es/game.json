@@ -2793,6 +2793,21 @@
     "keep": "No descartar una tierra"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Regresar {{card}} a tu mano",
+      "handQuestion": "¿Regresar {{card}} a tu mano?",
+      "handPlayer": "Regresar {{card}} a la mano de {{player}}",
+      "handPlayerQuestion": "¿Regresar {{card}} a la mano de {{player}}?",
+      "field": "Regresar {{card}} al campo de batalla",
+      "fieldQuestion": "¿Regresar {{card}} al campo de batalla?",
+      "fieldPlayer": "Regresar {{card}} al campo de batalla bajo el control de {{player}}",
+      "fieldPlayerQuestion": "¿Regresar {{card}} al campo de batalla bajo el control de {{player}}?",
+      "putYouQuestion": "¿Poner {{card}} en el campo de batalla bajo tu control?",
+      "putPlayerQuestion": "¿Poner {{card}} en el campo de batalla bajo el control de {{player}}?",
+      "put": "Poner {{card}} en el campo de batalla",
+      "leave": "Dejar {{card}} en tu cementerio",
+      "leavePlayer": "Dejar {{card}} en el cementerio de {{player}}"
+    },
     "payDrawQuestion_one": "¿Pagar {{cost}} para robar una carta?",
     "payDrawQuestion_few": "¿Pagar {{cost}} para robar {{count}} cartas?",
     "payDrawQuestion_many": "¿Pagar {{cost}} para robar {{count}} cartas?",

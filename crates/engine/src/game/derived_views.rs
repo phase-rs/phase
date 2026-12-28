@@ -951,8 +951,36 @@ pub enum CastingCostOperand {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibleCard {
+    pub object_id: ObjectId,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum MoveOrigin {
+    /// CR 400.3: a card goes to its owner's graveyard.
+    Graveyard { player: PlayerRef },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum MoveDestination {
+    /// CR 400.3: a card goes to its owner's hand.
+    Hand { player: PlayerRef },
+    /// CR 110.2a: the player putting the object onto the battlefield controls it unless stated otherwise.
+    Battlefield { controller: PlayerRef },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceQuestion {
+    /// CR 400.6: identify the proposed move between zones.
+    MoveCard {
+        card: VisibleCard,
+        from: MoveOrigin,
+        to: MoveDestination,
+    },
     /// CR 118.9d + CR 601.2f: additional costs, increases and reductions apply to the alternative.
     /// Show the offered base cost before those adjustments.
     ChooseCastingCost {
@@ -1008,6 +1036,10 @@ pub struct FixedDamageInstruction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ChoiceOutcomeLabel {
+    /// CR 603.5: choose whether to perform the move as the trigger resolves.
+    MoveCard {
+        answer: AutoMayChoice,
+    },
     /// CR 118.12: The player chooses whether to pay at resolution.
     /// The label can include the instruction that depends on that choice.
     ResolutionPayment {
@@ -1176,7 +1208,8 @@ fn choice_default(
     outcomes: &[ChoiceOutcomeView; 2],
 ) -> Option<AutoMayChoice> {
     match question {
-        ChoiceQuestion::PayResolutionMana { .. }
+        ChoiceQuestion::MoveCard { .. }
+        | ChoiceQuestion::PayResolutionMana { .. }
         | ChoiceQuestion::ChooseCastingCost { .. }
         | ChoiceQuestion::PayKeywordCost { .. }
         | ChoiceQuestion::PayKicker { .. }
@@ -1763,16 +1796,7 @@ fn choice_presentation(
         })
         .unwrap_or_default();
     let (question, outcomes) = frame
-        .and_then(|frame| {
-            typed_choice(
-                state,
-                &filtered.waiting_for,
-                frame,
-                viewer,
-                remember,
-                source.as_ref(),
-            )
-        })
+        .and_then(|frame| typed_choice(state, filtered, frame, viewer, remember, source.as_ref()))
         .unwrap_or_else(|| {
             use ChoiceOutcomeLabel as Label;
             (
@@ -2198,9 +2222,274 @@ fn payment_consequence(
         })
 }
 
+fn own_graveyard_target(target: &TargetFilter) -> bool {
+    use crate::types::ability::{ControllerRef, FilterProp};
+    let own_leaf = |filter: &TargetFilter| {
+        matches!(filter, TargetFilter::Typed(t) if t.controller == Some(ControllerRef::You)
+            && t.properties.contains(&FilterProp::InZone { zone: Zone::Graveyard }))
+    };
+    match target {
+        TargetFilter::Or { filters } => filters.iter().all(own_leaf),
+        TargetFilter::Typed(t) if t.controller.is_none() => {
+            t.properties.contains(&FilterProp::InZone {
+                zone: Zone::Graveyard,
+            }) && t.properties.contains(&FilterProp::Owned {
+                controller: ControllerRef::You,
+            })
+        }
+        _ => own_leaf(target),
+    }
+}
+
+// CR 120.1: a player can be the recipient of damage. Stack resolution
+// stamps that recipient as scoped_player even on an unscoped instruction.
+fn unscoped_return(
+    state: &GameState,
+    head: &crate::types::ability::ResolvedAbility,
+    event: &GameEvent,
+) -> bool {
+    use super::effects::bound_to_a_player_by_an_instruction;
+    if !bound_to_a_player_by_an_instruction(head) {
+        return true;
+    }
+    let GameEvent::DamageDealt {
+        target: TargetRef::Player(player),
+        ..
+    } = event
+    else {
+        return false;
+    };
+    let Some(entry) = &state.resolving_stack_entry else {
+        return false;
+    };
+    let StackEntryKind::TriggeredAbility {
+        ability,
+        trigger_event: Some(saved),
+        ..
+    } = &entry.kind
+    else {
+        return false;
+    };
+    saved == event
+        && ability.trigger_definition_ref == head.trigger_definition_ref
+        && ability.effect == head.effect
+        && ability.scoped_player.is_none()
+        && head.scoped_player == Some(*player)
+}
+
+fn isolated_move_root(
+    state: &GameState,
+    head: &crate::types::ability::ResolvedAbility,
+    trigger: &crate::types::ability::TriggerDefinition,
+) -> bool {
+    use super::engine_resolution_choices;
+    let Some(root) = trigger.execute.as_deref() else {
+        return false;
+    };
+    root.optional
+        && *root.effect == head.effect
+        && root.cost.is_none()
+        && root.modal.is_none()
+        && root.sub_ability.is_none()
+        && root.else_ability.is_none()
+        && root.multi_target.is_none()
+        && !root.optional_targeting
+        && root.optional_player.is_none()
+        && root.player_scope.is_none()
+        && root.condition.is_none()
+        && !root.forward_result
+        && root.duration.is_none()
+        && root.target_choice_timing == head.target_choice_timing
+        && head.optional
+        && engine_resolution_choices::has_direct_execution_with_trigger(head, Some(trigger))
+        && head.condition.is_none()
+        && head.optional_player.is_none()
+        && head.duration.is_none()
+        && head.target_chooser.is_none()
+        && head.target_selection_mode.is_chosen()
+        && head.context.face_down_in_exile.is_public()
+        && head.sub_ability.is_none()
+        && !head.forward_result
+        && head.multi_target.is_none()
+        && !head.optional_targeting
+        && state.ability_continuation_at_top_or_parent().is_none()
+}
+
+/// CR 603.5: the optional instruction is decided at resolution.
+fn graveyard_return(
+    state: &GameState,
+    filtered: &GameState,
+    frame: &crate::types::resolution::OptionalEffectFrame,
+    viewer: PlayerId,
+) -> Option<ChoiceQuestion> {
+    use super::{effects, players, visibility};
+    use crate::types::ability::ControllerRef;
+    use crate::types::triggers::TriggerMode;
+    let WaitingFor::OptionalEffectChoice {
+        player,
+        source_id,
+        description: Some(description),
+        decision_subject_id: Some(id),
+        ..
+    } = &filtered.waiting_for
+    else {
+        return None;
+    };
+    let WaitingFor::OptionalEffectChoice {
+        player: asked,
+        source_id: source,
+        description: Some(original),
+        decision_subject_id: Some(subject),
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let head = &frame.ability;
+    let event = frame.trigger_event.as_ref()?;
+    let captured = head.trigger_source.as_ref()?.identity.reference;
+    let trigger = head.triggered_definition()?;
+    if player != asked
+        || source != source_id
+        || subject != id
+        || description.trim().is_empty()
+        || original.trim().is_empty()
+        // CR 608.2c + CR 608.2d: the controller follows an instruction that names no
+        // other player, and announces its choice.
+        || head.controller != *asked
+        || !players::is_alive(state, *asked)
+        || frame.replacement_action.is_some()
+        || frame.return_result_occurrence.is_some()
+        || frame.completed_look.get().is_some()
+        || (!frame.trigger_events.is_empty()
+            && frame.trigger_events.as_slice() != std::slice::from_ref(event))
+        || frame.trigger_match_count.is_some_and(|n| n != 1)
+        || captured.object_id != head.source_id
+        || head.trigger_definition_ref.as_ref()?.source != captured
+        || matches!(trigger.mode, TriggerMode::Unknown(_))
+        || head.delayed_origin.is_some()
+        || !unscoped_return(state, head, event)
+        || !isolated_move_root(state, head, trigger)
+    {
+        return None;
+    }
+
+    let Effect::ChangeZone {
+        destination,
+        target,
+        enters_under,
+        ..
+    } = &head.effect
+    else {
+        return None;
+    };
+    let object = state.objects.get(id)?;
+    let visible = filtered.objects.get(id)?;
+    let owner = object.owner;
+    if state.shared_zone_holder(Zone::Graveyard).is_some()
+        || !state.graveyard_of(owner).contains(id)
+        || object.is_token
+        || object.face_down
+        || visible.face_down
+        || visible.zone != object.zone
+        || visible.id != *id
+        || visible.incarnation != object.incarnation
+        || visible.owner != owner
+        || !visibility::interaction_object_identity_is_visible(filtered, *id)
+        || visible.name.trim().is_empty()
+    {
+        return None;
+    }
+
+    let controller = if matches!(target, TargetFilter::SelfRef) {
+        if !captured.is_current(state)
+            || trigger.trigger_zones != [Zone::Graveyard]
+            || trigger.mode == TriggerMode::TurnFaceUp
+            || owner != head.controller
+            || enters_under.is_some()
+        {
+            return None;
+        }
+        None
+    } else {
+        // CR 608.2b: a target that changed zones is illegal.
+        if !super::ability_utils::node_has_stack_target_declaration(head)
+            || head.targets != [TargetRef::Object(*id)]
+            || head.target_pin_at(0).is_none()
+            || !head.target_pin_is_current(*id, state)
+        {
+            return None;
+        }
+        match enters_under {
+            None if owner == head.controller && own_graveyard_target(target) => None,
+            Some(ControllerRef::You)
+                if *destination == Zone::Battlefield
+                    && owner != head.controller
+                    && damaged_player_return(state, head, trigger, target, event, owner) =>
+            {
+                Some(head.controller)
+            }
+            _ => return None,
+        }
+    };
+    let delivery = effects::change_zone::bound_return_delivery(state, head, *id, controller)?;
+    let player = PlayerRef::relative(owner, viewer);
+    let to = match delivery.destination {
+        Zone::Hand => MoveDestination::Hand { player },
+        Zone::Battlefield => MoveDestination::Battlefield {
+            controller: PlayerRef::relative(delivery.controller, viewer),
+        },
+        Zone::Stack | Zone::Graveyard | Zone::Exile | Zone::Library | Zone::Command => return None,
+    };
+    Some(ChoiceQuestion::MoveCard {
+        card: VisibleCard {
+            object_id: visible.id,
+            name: visible.name.clone(),
+        },
+        from: MoveOrigin::Graveyard { player },
+        to,
+    })
+}
+
+fn damaged_player_return(
+    state: &GameState,
+    head: &crate::types::ability::ResolvedAbility,
+    trigger: &crate::types::ability::TriggerDefinition,
+    target: &TargetFilter,
+    event: &GameEvent,
+    owner: PlayerId,
+) -> bool {
+    use crate::types::ability::{DamageKindFilter, FilterProp, TypeFilter};
+    use crate::types::triggers::TriggerMode;
+    let TargetFilter::Typed(filter) = target else {
+        return false;
+    };
+    let GameEvent::DamageDealt {
+        source_id,
+        target: TargetRef::Player(_),
+        is_combat: true,
+        ..
+    } = event
+    else {
+        return false;
+    };
+    filter.controller.is_none()
+        && matches!(filter.type_filters.as_slice(), [TypeFilter::Creature | TypeFilter::Permanent])
+        && filter.properties == [FilterProp::InZone { zone: Zone::Graveyard }]
+        && trigger.mode == TriggerMode::DamageDone
+        && trigger.damage_kind == DamageKindFilter::CombatOnly
+        && trigger.valid_target == Some(TargetFilter::Player)
+        && trigger.valid_source == Some(TargetFilter::SelfRef)
+        && *source_id == head.source_id
+        // allow-raw-event-referent: the damaged player from the event restored on answer
+        && super::targeting::resolve_event_context_target_for_event_or_state(
+            state, &TargetFilter::TriggeringPlayer, head.source_id, Some(event),
+        ) == Some(TargetRef::Player(owner))
+}
+
 fn typed_choice(
     state: &GameState,
-    filtered: &WaitingFor,
+    filtered: &GameState,
     frame: &crate::types::resolution::OptionalEffectFrame,
     viewer: PlayerId,
     remember: bool,
@@ -2210,8 +2499,23 @@ fn typed_choice(
     use ChoiceOutcomeLabel as Label;
     let ability = &frame.ability;
     match &ability.effect {
+        Effect::ChangeZone { .. } => Some((
+            graveyard_return(state, filtered, frame, viewer)?,
+            neutral_outcomes(
+                remember,
+                Label::MoveCard {
+                    answer: AutoMayChoice::Accept,
+                },
+                Label::AlwaysAccept,
+                Label::MoveCard {
+                    answer: AutoMayChoice::Decline,
+                },
+                Label::AlwaysDecline,
+            ),
+        )),
         Effect::PayCost { payer, .. } => {
-            let question = resolution_payment(state, filtered, frame, payer, viewer, source)?;
+            let question =
+                resolution_payment(state, &filtered.waiting_for, frame, payer, viewer, source)?;
             Some((
                 question,
                 neutral_outcomes(

@@ -2793,6 +2793,21 @@
     "keep": "Ne pas se défausser d’un terrain"
   },
   "choicePrompt": {
+    "move": {
+      "hand": "Renvoyer {{card}} dans votre main",
+      "handQuestion": "Renvoyer {{card}} dans votre main ?",
+      "handPlayer": "Renvoyer {{card}} dans la main du joueur {{player}}",
+      "handPlayerQuestion": "Renvoyer {{card}} dans la main du joueur {{player}} ?",
+      "field": "Renvoyer {{card}} sur le champ de bataille",
+      "fieldQuestion": "Renvoyer {{card}} sur le champ de bataille ?",
+      "fieldPlayer": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}}",
+      "fieldPlayerQuestion": "Renvoyer {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "putYouQuestion": "Mettre {{card}} sur le champ de bataille sous votre contrôle ?",
+      "putPlayerQuestion": "Mettre {{card}} sur le champ de bataille sous le contrôle du joueur {{player}} ?",
+      "put": "Mettre {{card}} sur le champ de bataille",
+      "leave": "Laisser {{card}} dans votre cimetière",
+      "leavePlayer": "Laisser {{card}} dans le cimetière du joueur {{player}}"
+    },
     "payDrawQuestion_one": "Payer {{cost}} pour piocher une carte ?",
     "payDrawQuestion_few": "Payer {{cost}} pour piocher {{count}} cartes ?",
     "payDrawQuestion_many": "Payer {{cost}} pour piocher {{count}} cartes ?",
