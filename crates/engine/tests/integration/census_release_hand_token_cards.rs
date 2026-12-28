@@ -2,10 +2,9 @@
 //!
 //! Bandit's Talent separates opponents' payments, Borrowed Knowledge separates
 //! modes and Gerrard counts the chosen hand. Eruth replaces individual draws,
-//! Kami pays to channel and Krang draws the difference. Flamehold Grappler and
-//! Kurkesh distinguish which casts and activations to copy. Roving Actuator
-//! offers the exiled card's free copy. Peel Out and Spyglass Siren exercise the
-//! Banana and Map themselves.
+//! Kami pays to channel and Krang draws the difference. Flamehold Grappler
+//! distinguishes which casts to copy. Roving Actuator offers the exiled card's
+//! free copy. Peel Out and Spyglass Siren exercise the Banana and Map themselves.
 //!
 //! All cards come from the shared printed fixture. Only starting zones and
 //! mana are staged. Every subsequent action goes through GameRunner.
@@ -763,118 +762,6 @@ fn krang_draws_the_difference_only_below_four() {
             6 - recall_draws - krang_draws
         );
     }
-}
-
-// CR 118.12 + CR 707.10c: pay once for the copy and choose a different recipient.
-#[test]
-fn kurkesh_can_copy_a_live_or_sacrificed_artifacts_ability() {
-    for (name, damage) in [("Rod of Ruin", 1), ("Pyrite Spellbomb", 2)] {
-        for pay in [true, false] {
-            let mut s = table();
-            card(&mut s, P0, "Kurkesh, Onakke Ancient", Zone::Battlefield);
-            let source = card(&mut s, P0, name, Zone::Battlefield);
-            let mut r = s.build();
-            r.activate(source, 0)
-                .target_player(P1)
-                .stop_at_optional()
-                .resolve();
-            assert!(
-                matches!(
-                    r.state().waiting_for,
-                    WaitingFor::OptionalEffectChoice { player: P0, .. }
-                ),
-                "{:?}",
-                r.state().waiting_for
-            );
-            assert_eq!(
-                zone(&r, source),
-                if damage == 2 {
-                    Zone::Graveyard
-                } else {
-                    Zone::Battlefield
-                }
-            );
-            let total = r.state().players[0].mana_pool.total();
-            let red = r.state().players[0].mana_pool.count_color(ManaType::Red);
-            r.act(GameAction::DecideOptionalEffect { accept: pay })
-                .unwrap();
-            r.advance_until_stack_empty();
-            if pay {
-                retarget(&mut r);
-            }
-            settled(&r);
-            assert_eq!(
-                red - r.state().players[0].mana_pool.count_color(ManaType::Red),
-                if pay { 1 } else { 0 }
-            );
-            assert_eq!(
-                total - r.state().players[0].mana_pool.total(),
-                if pay { 1 } else { 0 }
-            );
-            assert_eq!(r.life(P1), 20 - damage);
-            assert_eq!(r.life(P0), if pay { 20 - damage } else { 20 });
-        }
-    }
-}
-
-#[test]
-fn kurkesh_cannot_pay_for_the_copy_with_nonred_mana() {
-    let mut s = GameScenario::new();
-    s.at_phase(Phase::PreCombatMain);
-    pool(&mut s, &[ManaType::Blue; 6]);
-    card(&mut s, P0, "Kurkesh, Onakke Ancient", Zone::Battlefield);
-    let rod = card(&mut s, P0, "Rod of Ruin", Zone::Battlefield);
-    let mut r = s.build();
-    r.activate(rod, 0)
-        .target_player(P1)
-        .stop_at_optional()
-        .resolve();
-    settled(&r);
-    assert_eq!(
-        r.state().players[0].mana_pool.count_color(ManaType::Blue),
-        3
-    );
-    assert_eq!((r.life(P0), r.life(P1)), (20, 19));
-}
-
-// CR 109.2: an artifact card activated from hand or graveyard isn't an artifact permanent.
-#[test]
-fn kurkesh_excludes_other_zones_mana_nonartifacts_and_opponents() {
-    let mut s = table();
-    card(&mut s, P0, "Kurkesh, Onakke Ancient", Zone::Battlefield);
-    let hulk = card(&mut s, P0, "Glassdust Hulk", Zone::Hand);
-    let draw = card(&mut s, P0, "Forest", Zone::Library);
-    let scrap = card(&mut s, P0, "Scrapheap Scrounger", Zone::Graveyard);
-    let fuel = card(&mut s, P0, "Grizzly Bears", Zone::Graveyard);
-    let stone = card(&mut s, P0, "Mind Stone", Zone::Battlefield);
-    let healer = card(&mut s, P0, "Soulmender", Zone::Battlefield);
-    let rod = card(&mut s, P1, "Rod of Ruin", Zone::Battlefield);
-    let mut r = s.build();
-    r.activate(hulk, 0).stop_at_optional().resolve();
-    settled(&r);
-    hand(&r, 0, &[draw]);
-    assert_eq!(zone(&r, hulk), Zone::Graveyard);
-    r.activate(scrap, 0)
-        .pay_with(&[fuel])
-        .stop_at_optional()
-        .resolve();
-    settled(&r);
-    assert_eq!(zone(&r, scrap), Zone::Battlefield);
-    assert_eq!(zone(&r, fuel), Zone::Exile);
-    let before = r.state().players[0].mana_pool.total();
-    r.act(activation(stone, 0)).unwrap();
-    settled(&r);
-    assert_eq!(r.state().players[0].mana_pool.total(), before + 1);
-    r.activate(healer, 0).stop_at_optional().resolve();
-    settled(&r);
-    assert_eq!(r.life(P0), 21);
-    priority(&mut r, P1);
-    r.activate(rod, 0)
-        .target_player(P0)
-        .stop_at_optional()
-        .resolve();
-    settled(&r);
-    assert_eq!(r.life(P0), 20);
 }
 
 // CR 111.3: check the creating instruction before the token catalog can supply abilities.

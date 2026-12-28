@@ -993,6 +993,7 @@ face = [
   { key = "kumano's blessing", class = "wrong_object", clauses = ["If a creature dealt damage by enchanted creature this turn would die, exile it instead."] },
   { key = "kumano's pupils", class = "wrong_object", clauses = ["If a creature dealt damage by this creature this turn would die, exile it instead."] },
   { key = "kumano, master yamabushi", class = "wrong_object", clauses = ["If a creature dealt damage by Kumano this turn would die, exile it instead."] },
+  { key = "kurkesh, onakke ancient", class = "wrong_zone", clauses = ["Whenever you activate an ability of an artifact, if it isn't a mana ability, you may pay {R}."] },
   { key = "kuroki, thief of talents", class = "wrong_player", clauses = ["If they do, look at that player's hand and you may cast a spell from their hand without paying its mana cost."] },
   { key = "kusari-gama", class = "wrong_object", clauses = ["Whenever equipped creature deals damage to a blocking creature, this Equipment deals that much damage to each other creature defending player controls."] },
   { key = "kylox, visionary inventor", class = "wrong_count", clauses = ["You may cast any number of instant and/or sorcery spells from among the exiled cards without paying their mana costs."] },

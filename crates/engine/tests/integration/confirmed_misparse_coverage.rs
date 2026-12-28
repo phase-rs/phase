@@ -1652,7 +1652,6 @@ fn hand_token_card_census_rows_are_retired() {
         ("gerrard capashen", MisparseClass::TargetWrong),
         ("kami of bamboo groves", MisparseClass::CostWrong),
         ("krang, master mind", MisparseClass::WrongCount),
-        ("kurkesh, onakke ancient", MisparseClass::WrongZone),
         ("peel out", MisparseClass::TargetWrong),
         ("roving actuator", MisparseClass::MissingEffect),
         ("spyglass siren", MisparseClass::ExtraEffect),
