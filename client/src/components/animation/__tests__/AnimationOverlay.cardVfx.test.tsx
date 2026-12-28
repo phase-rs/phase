@@ -693,16 +693,146 @@ describe("commit-owned cast and arrival", () => {
       expect(useGameStore.getState().presentedEvents).toBeNull();
       act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, tile));
       await run;
-      const ring = tile.querySelector("[data-arrival-flash]") !== null;
-      const reveal = vi.mocked(CardRevealBurst).mock.calls.length > 0;
-      expect(Number(ring) + Number(reveal)).toBe(1);
-      if (reveal) {
-        expect(vi.mocked(CardRevealBurst).mock.calls[0]?.[0]).toMatchObject({ position: { x: 220, y: 178 } });
+      const flashes = tile.querySelectorAll("[data-arrival-flash]");
+      expect(flashes).toHaveLength(1);
+      expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
+      expect(flashes[0]?.textContent).toBe("");
+      expect(vi.mocked(CardRevealBurst)).not.toHaveBeenCalled();
+      expect(particles.summonBurst).not.toHaveBeenCalled();
+      expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+      expect(castArcs()).toEqual([]);
+      act(() => discardPresentationTail(1));
+    },
+  );
+
+  it.each([
+    ["summary", "minimal"], ["drawer", "minimal"],
+    ["summary", "reduced motion"], ["drawer", "reduced motion"],
+  ] as const)(
+    "paints one visible still cue on an advanced reply's %s fallback anchor at %s",
+    async (anchorKind, mode) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
+      else {
+        motion.reduced = true;
+        vi.stubGlobal("matchMedia", (query: string) => ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          addEventListener() {},
+          removeEventListener() {},
+        }));
       }
-      expect(particles.summonBurst).toHaveBeenCalledTimes(mode === "reduced motion" && reveal ? 1 : 0);
-      if (mode === "reduced motion" && reveal) {
-        expect(particles.summonBurst.mock.calls[0]?.slice(0, 2)).toEqual([220, 178]);
+      const { container } = render(<div />);
+      mountAnchor(container, "data-library-pile", 0, 10, 20);
+      let fallbackAnchor: HTMLElement;
+      let claimed: HTMLElement;
+      if (anchorKind === "summary") {
+        container.dataset.zoneSummary = "lands";
+        const summary = document.createElement("button");
+        summary.dataset.groupedIds = `${X} ${X + 1}`;
+        summary.getBoundingClientRect = () => new DOMRect(300, 200, 40, 56);
+        Object.defineProperty(summary, "offsetWidth", { value: 40 });
+        Object.defineProperty(summary, "offsetHeight", { value: 56 });
+        container.append(summary);
+        fallbackAnchor = summary;
+        claimed = summary;
+      } else {
+        const drawer = document.createElement("div");
+        drawer.setAttribute("role", "dialog");
+        drawer.dataset.battlefieldDrawer = "right";
+        container.append(drawer);
+        const tile = mountAnchor(drawer, "data-permanent-card", X, 500, 100);
+        tile.dataset.objectId = String(X);
+        tile.dataset.objectIncarnation = "2";
+        fallbackAnchor = drawer;
+        claimed = tile;
       }
+      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
+      const pre = buildGameState({ objects: buildObjectMap(hidden) });
+      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+      const arrival = { type: "ZoneChanged", data: {
+        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      const adapter = buildEngineAdapterMock(pre, {
+        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
+        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+      });
+      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      renderOverlay();
+      let run!: Promise<void>;
+      await act(async () => {
+        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+      });
+      // Stop at the commit, inside the still arrival's 160 ms claim window.
+      for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      }
+      expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().presentedEvents).toBeNull();
+      act(() => takeCardLanding(X, 2, useGameStore.getState().gameSessionGeneration, 1, claimed));
+      await run;
+      const flashes = fallbackAnchor.querySelectorAll("[data-arrival-flash]");
+      expect(flashes).toHaveLength(1);
+      expect(document.querySelectorAll("[data-arrival-flash]")).toHaveLength(1);
+      expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
+      expect(flashes[0]?.textContent).toBe("");
+      expect(vi.mocked(CardRevealBurst)).not.toHaveBeenCalled();
+      expect(particles.summonBurst).not.toHaveBeenCalled();
+      expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
+      expect(castArcs()).toEqual([]);
+      act(() => discardPresentationTail(1));
+    },
+  );
+
+  it.each(["minimal", "reduced motion"] as const)(
+    "paints one visible still cue when an unclaimed advanced arrival ages out at %s",
+    async (mode) => {
+      vi.useFakeTimers();
+      layer.supported = true;
+      if (mode === "minimal") usePreferencesStore.setState({ vfxQuality: "minimal" });
+      else {
+        motion.reduced = true;
+        vi.stubGlobal("matchMedia", (query: string) => ({
+          matches: query === "(prefers-reduced-motion: reduce)",
+          addEventListener() {},
+          removeEventListener() {},
+        }));
+      }
+      const { container } = render(<div />);
+      mountAnchor(container, "data-library-pile", 0, 10, 20);
+      const tile = mountAnchor(container, "data-permanent-card", X, 200, 150);
+      tile.dataset.objectId = String(X);
+      tile.dataset.objectIncarnation = "2";
+      const hidden = { ...elves.params({ zone: "Library", incarnation: 1 }).build(), display_visible_to_viewer: false };
+      const pre = buildGameState({ objects: buildObjectMap(hidden) });
+      const post = stateWith(elves.onBattlefield().params({ incarnation: 2 }).build());
+      const arrival = { type: "ZoneChanged", data: {
+        object_id: X, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+      } } as const;
+      const adapter = buildEngineAdapterMock(pre, {
+        submitAction: async () => ({ events: [arrival], delivery: "advanced" }),
+        getSnapshot: async () => ({ state: post, legalResult: buildLegalActionsResult(), seq: 1 }),
+      });
+      useGameStore.setState({ adapter, gameState: pre, gameMode: "ai" });
+      renderOverlay();
+      let run!: Promise<void>;
+      await act(async () => {
+        run = dispatchAction({ type: "ArrangeLibraryTop", data: { arrangements: [] } }, 0);
+      });
+      for (let elapsed = 0; elapsed < 1000 && useGameStore.getState().gameState !== post; elapsed += 20) {
+        await act(async () => { await vi.advanceTimersByTimeAsync(20); });
+      }
+      expect(useGameStore.getState().gameState).toBe(post);
+      expect(useGameStore.getState().presentedEvents).toBeNull();
+      // No claim arrives inside the 160 ms window: the timeout must show the same still cue.
+      await act(async () => { await vi.advanceTimersByTimeAsync(161); });
+      await run;
+      const flashes = tile.querySelectorAll("[data-arrival-flash]");
+      expect(flashes).toHaveLength(1);
+      expect(flashes[0]?.querySelector("img, [role='img']")).toBeNull();
+      expect(flashes[0]?.textContent).toBe("");
+      expect(vi.mocked(CardRevealBurst)).not.toHaveBeenCalled();
+      expect(particles.summonBurst).not.toHaveBeenCalled();
       expect(layer.present.mock.calls.filter(([spec]) => spec.kind === "flight")).toEqual([]);
       expect(castArcs()).toEqual([]);
       act(() => discardPresentationTail(1));
@@ -1027,6 +1157,130 @@ describe("commit-owned cast and arrival", () => {
     expect(layer.present).not.toHaveBeenCalled();
     expect(castArcs()).toEqual([]);
   });
+
+  function launchGroupedFifthForestFlight() {
+    vi.useFakeTimers();
+    layer.supported = true;
+    const { container } = render(<div />);
+    const source = mountAnchor(container, "data-library-pile", 0, 10, 20);
+    const ids = [7, 8, 9, 10, 11];
+    const forest = gameObjectFactory.named("Forest").land();
+    const before = ids.map((id) => forest.withId(id).params({
+      zone: id === 11 ? "Library" : "Battlefield", incarnation: 1, display_visible_to_viewer: true,
+    }).build());
+    const after = before.map((obj): GameObject => obj.id === 11
+      ? { ...obj, zone: "Battlefield", incarnation: 2 } : obj);
+    const pre = buildGameState({ objects: buildObjectMap(...before), battlefield: ids.filter((id) => id !== 11) });
+    const post = buildGameState({ objects: buildObjectMap(...after), battlefield: ids });
+    const event = { type: "ZoneChanged", data: {
+      object_id: 11, from: "Library", to: "Battlefield", record: { entered_incarnation: 2 },
+    } } as const;
+    useGameStore.setState({ gameState: pre });
+    currentSnapshot.set(11, source.getBoundingClientRect());
+    useAnimationStore.getState().setAnimationNewState(post);
+    useAnimationStore.getState().enqueueSteps(normalizeEvents([event], {
+      preEventState: pre, postEventState: post, positions: capturePositionSnapshot(),
+    }), 1);
+    renderOverlay();
+    commitPresentedState([event]);
+    const representative = mountAnchor(container, "data-permanent-card", ids[0], 300, 200);
+    representative.dataset.objectId = String(ids[0]);
+    representative.dataset.objectIncarnation = "1";
+    representative.dataset.groupedIds = ids.join(" ");
+    representative.dataset.groupedOccurrences = ids.map((id) => `${id}:${id === 11 ? 2 : 1}`).join(" ");
+    act(() => takeCardLanding(11, 2, useGameStore.getState().gameSessionGeneration, 1, representative));
+    const offer = layer.present.mock.calls
+      .map(([spec]) => spec)
+      .find((spec): spec is Extract<CardVfxSpec, { kind: "flight" }> => spec.kind === "flight" && spec.objectId === 11);
+    expect(offer?.board).toBeDefined();
+    expect(offer?.board?.aim()).toMatchObject({ x: 320, y: 228 });
+    expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(true);
+    return { container, ids, representative, offer };
+  }
+
+  it("follows a launched grouped arrival to the entrant's own tile after the pile expands", () => {
+    const { container, ids, representative, offer } = launchGroupedFifthForestFlight();
+    representative.remove();
+    // A detached node has no layout box in the browser.
+    representative.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+    ids.slice(0, 4).forEach((id, index) => {
+      const tile = mountAnchor(container, "data-permanent-card", id, 120 + index * 75, 260);
+      tile.dataset.objectId = String(id);
+      tile.dataset.objectIncarnation = "1";
+    });
+    const entrant = mountAnchor(container, "data-permanent-card", 11, 420, 260);
+    entrant.dataset.objectId = "11";
+    entrant.dataset.objectIncarnation = "2";
+    expect(offer?.board?.aim()).toMatchObject({ x: 440, y: 288, w: 40, h: 56 });
+    expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(true);
+    act(() => { offer?.board?.complete(); });
+    expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(false);
+    act(() => discardPresentationTail(1));
+  });
+
+  it("follows a launched grouped arrival to the entrant's own tile when the representative remains as another card", () => {
+    const { container, ids, representative, offer } = launchGroupedFifthForestFlight();
+    representative.dataset.groupedIds = String(ids[0]);
+    representative.dataset.groupedOccurrences = `${ids[0]}:1`;
+    const entrant = mountAnchor(container, "data-permanent-card", 11, 420, 260);
+    entrant.dataset.objectId = "11";
+    entrant.dataset.objectIncarnation = "2";
+    expect(offer?.board?.aim()).toMatchObject({ x: 440, y: 288, w: 40, h: 56 });
+    act(() => { offer?.board?.complete(); });
+    expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(false);
+    act(() => discardPresentationTail(1));
+  });
+
+  it.each(["summary", "drawer"] as const)(
+    "gives a launched grouped arrival one valid fallback cue on the visible %s when no entrant tile remains",
+    async (anchorKind) => {
+      const { container, representative, offer } = launchGroupedFifthForestFlight();
+      representative.remove();
+      representative.getBoundingClientRect = () => new DOMRect(0, 0, 0, 0);
+      let fallbackAnchor: HTMLElement;
+      let expected: { x: number; y: number };
+      if (anchorKind === "summary") {
+        container.dataset.zoneSummary = "lands";
+        const summary = document.createElement("button");
+        summary.dataset.groupedIds = "7 8 9 10 11";
+        summary.getBoundingClientRect = () => new DOMRect(360, 220, 40, 56);
+        Object.defineProperty(summary, "offsetWidth", { value: 40 });
+        Object.defineProperty(summary, "offsetHeight", { value: 56 });
+        container.append(summary);
+        fallbackAnchor = summary;
+        expected = { x: 380, y: 248 };
+      } else {
+        const drawer = document.createElement("div");
+        drawer.setAttribute("role", "dialog");
+        drawer.dataset.battlefieldDrawer = "right";
+        container.append(drawer);
+        const copy = mountAnchor(drawer, "data-permanent-card", 7, 500, 100);
+        copy.dataset.objectId = "7";
+        copy.dataset.objectIncarnation = "1";
+        copy.dataset.groupedIds = "7 8 9 10 11";
+        copy.dataset.groupedOccurrences = "7:1 8:1 9:1 10:1 11:2";
+        fallbackAnchor = drawer;
+        expected = { x: 520, y: 128 };
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(161); });
+      const aim = offer?.board?.aim() ?? null;
+      await act(async () => { await vi.advanceTimersByTimeAsync(161); });
+      const flashes = [...fallbackAnchor.querySelectorAll("[data-arrival-flash]")];
+      const bursts = particles.summonBurst.mock.calls;
+      const reveals = vi.mocked(CardRevealBurst).mock.calls;
+      const landedOnAnchor = aim !== null
+        && Math.round(aim.x) === expected.x && Math.round(aim.y) === expected.y;
+      const paintedOnAnchor = flashes.length === 1
+        || bursts.some(([x, y]) => x === expected.x && y === expected.y)
+        || reveals.some(([props]) => props.position.x === expected.x && props.position.y === expected.y);
+      expect(landedOnAnchor || paintedOnAnchor).toBe(true);
+      expect(flashes.length === 0 || (bursts.length === 0 && reveals.length === 0)).toBe(true);
+      expect(Math.max(flashes.length, bursts.length, reveals.length)).toBeLessThanOrEqual(1);
+      act(() => { offer?.board?.complete(); });
+      expect(flightVeilCovers(useAnimationStore.getState(), 11, "Battlefield")).toBe(false);
+      act(() => discardPresentationTail(1));
+    },
+  );
 
   it("shifts a late commit's counter clock for both flights and its Classic fallback", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });

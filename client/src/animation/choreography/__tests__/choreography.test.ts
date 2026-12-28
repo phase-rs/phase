@@ -1861,7 +1861,7 @@ describe("commit-owned spell landing", () => {
     ["arriving representative", 1, false], ["arriving representative", 1, true],
     ["group with launcher and drawer", 1, false], ["summary with drawer", 1, false],
   ] as const)(
-    "shows a shared pile arrival (%s) without flight, press, veil or flash and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
+    "shows a shared pile arrival (%s) without flight, press or veil and keeps sibling slots (pace %s, reduced %s)", (kind, pace, reduceMotion) => {
     vi.useRealTimers();
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const ids = [40, 41, 42];
@@ -1904,7 +1904,7 @@ describe("commit-owned spell landing", () => {
       if (kind === "arriving representative") group.dataset.groupedIds = "41 43";
       takeCardLanding(41, 2, useGameStore.getState().gameSessionGeneration, 5, group);
       expect(group.animate).not.toHaveBeenCalled();
-      expect(group.querySelector("[data-arrival-flash]")).toBeNull();
+      expect(group.querySelectorAll("[data-arrival-flash]")).toHaveLength(reduceMotion ? 1 : 0);
     } else {
       if (kind.startsWith("summary")) group.dataset.creaturePileLauncher = "";
       else group.dataset.permanentCard = "43";
@@ -1931,11 +1931,16 @@ describe("commit-owned spell landing", () => {
       });
     }
     vi.advanceTimersByTime(1);
-    expect(calls).toEqual(["reveal", "particles.summonBurst"]);
-    expect(reveal.mock.calls[0][0]).toEqual({ x: 165, y: 286 });
+    if (reduceMotion) {
+      expect(calls).toEqual([]);
+      expect(reveal).not.toHaveBeenCalled();
+    } else {
+      expect(calls).toEqual(["reveal", "particles.summonBurst"]);
+      expect(reveal.mock.calls[0][0]).toEqual({ x: 165, y: 286 });
+    }
     vi.advanceTimersByTime(160);
-    expect(calls).toEqual(["reveal", "particles.summonBurst"]);
-    expect(group.querySelector("[data-arrival-flash]")).toBeNull();
+    expect(calls).toEqual(reduceMotion ? [] : ["reveal", "particles.summonBurst"]);
+    expect(group.querySelectorAll("[data-arrival-flash]")).toHaveLength(reduceMotion ? 1 : 0);
     expect(spawnCastArc.mock.calls.map(([, , , board]) => [board.objectId, board.timing?.leaveAtMs]))
       .toEqual(reduceMotion ? [] : [[40, committedAt], [42, committedAt + 2 * FLIGHT_STAGGER_MS * pace]]);
     expect(useAnimationStore.getState().flightVeiledObjectIds.has(41)).toBe(false);
