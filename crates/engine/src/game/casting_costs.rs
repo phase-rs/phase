@@ -26040,6 +26040,17 @@ fn auto_tap_mana_sources_inner(
                 );
                 let resolved = mana_abilities::apply_condition_instead_mana_swap(state, &resolved);
                 let override_value = production_override_for_option(&resolved.effect, &option);
+                // CR 605.3b + CR 608.2d: an earlier source of this payment can have
+                // changed the board since the plan was made. A source that would now
+                // ask after its mana stays untapped for the player.
+                if mana_abilities::automatic_activation_would_ask(
+                    state,
+                    player,
+                    option.object_id,
+                    &ability_def,
+                ) {
+                    continue;
+                }
                 // CR 602.2a + CR 602.2b: bind the activation and its still-unpaid
                 // cursor before any independent funding can suspend this frame.
                 let Ok(prepared) = mana_abilities::prepare_mana_ability_excluding(

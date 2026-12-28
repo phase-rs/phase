@@ -4100,9 +4100,11 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
         )
 }
 
-/// CR 605.3a: whether auto-tap leaves this mana ability to the player, judged by
-/// its shape alone: a choice at resolution, a cost that chooses an object, or a
-/// cost with neither {T} nor an unambiguous self-sacrifice.
+/// CR 605.3a: whether auto-tap leaves this mana ability to the player. Mostly judged by
+/// its shape: a choice at resolution, a cost that chooses an object, or a
+/// cost with neither {T} nor an unambiguous self-sacrifice. CR 608.2d + CR 616.1: also when
+/// an instruction after its mana would stop for a question on the current board
+/// (`mana_abilities::automatic_activation_would_ask`).
 fn auto_tap_never_activates(
     state: &GameState,
     controller: PlayerId,
@@ -4116,6 +4118,7 @@ fn auto_tap_never_activates(
         || !((has_tap_component(&ability.cost)
             && !mana_abilities::cost_requires_object_choice(state, controller, object_id, ability))
             || has_unambiguous_self_sacrifice_component(&ability.cost))
+        || mana_abilities::automatic_activation_would_ask(state, controller, object_id, ability)
 }
 
 /// How paying one node of a cost changes the payer's graveyard.
@@ -4265,8 +4268,9 @@ pub(super) enum WindowUse {
     MayBeUnderused,
 }
 
-/// Classifies by shape, so it copies no state: it never asks whether the ability
-/// can be activated now.
+/// Classifies by shape and never asks whether the ability can be activated now. It copies
+/// no state unless a later instruction of the ability could ask a question, by its kind or
+/// through a replacement on the board.
 pub(super) fn mana_window_use(
     state: &GameState,
     controller: PlayerId,
@@ -5749,6 +5753,12 @@ fn is_active_tap_mana_ability(
         }
     }
     activation_condition_satisfied(state, controller, object_id, ability_index, ability)
+        // CR 605.3b + CR 608.2d: automatic payment asks nothing after the mana. `Current`
+        // also answers whether the player can use the source, so it keeps it.
+        && (payability_mode == ManaPayabilityMode::Current
+            || !mana_abilities::automatic_activation_would_ask(
+                state, controller, object_id, ability,
+            ))
 }
 
 /// Scan an object's abilities for activated mana abilities with a tap cost

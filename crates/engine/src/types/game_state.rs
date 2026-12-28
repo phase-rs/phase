@@ -16012,7 +16012,8 @@ pub struct FinalizePrePaymentChecks {
     pub cast_this_way_enters_mods: crate::types::ability::PendingEntersModifications,
 }
 
-/// CR 602.2b + CR 605.3b: progress of a mana ability's activation publication.
+/// CR 602.2b + CR 605.3b: how far a mana ability's activation has got: costs unpaid,
+/// activated, or mana added with a later instruction waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ManaAbilityActivationStage {
@@ -16021,6 +16022,10 @@ pub enum ManaAbilityActivationStage {
     Unpublished,
     /// The activation event was emitted and its triggers observed.
     Published,
+    /// CR 605.3b + CR 608.2c: the mana was added, and a later instruction of the same
+    /// ability waits for a player. Everything that instruction installed is above `tail`.
+    /// Required on the wire: without it the ability can't tell when it is finished.
+    Produced { tail: ReplacementSubtreeBoundary },
 }
 
 impl ManaAbilityActivationStage {
@@ -16038,6 +16043,20 @@ pub enum ManaAbilityCostResolutionMode {
     #[default]
     Interactive,
     AutoResolved,
+}
+
+/// CR 605.3b: who follows the instructions after a mana ability's mana when no player is
+/// asked ([`GameState::unasked_mana_tail`]). `None` there means the player is asked. A
+/// [`ManaAbilityCostResolutionMode`] can't say this: a search answers color prompts itself,
+/// so it runs `Interactive` cursors, as a player does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnaskedManaTail {
+    /// CR 706.6: an automatic payment. Equal tied rolls are settled; any other question
+    /// still stops.
+    AutomaticPayment,
+    /// CR 706.6 + CR 616.1: a search on a copy of the game. Equal tied rolls are settled,
+    /// and replacement orders are answered on the copy.
+    Search,
 }
 
 /// CR 605.3b + CR 616.1: Re-entry ownership for a costed parent mana ability.
@@ -16243,7 +16262,10 @@ pub enum WardSacrificePaymentResume {
 /// event replacement choice owns `pending_replacement`.
 /// `Foretell` records the special action until its replacement-aware exile move
 /// has been delivered or prevented. `ManaAbilityPayment` owns the exact
-/// activation and unpaid payment cursor until the move has settled.
+/// activation and unpaid payment cursor until the move has settled. It also holds
+/// an activation whose costs are paid and whose mana was added
+/// (`ManaAbilityActivationStage::Produced`), while a later instruction of the
+/// ability waits for a player.
 /// `SacrificeForCost` owns a full selected sacrifice component across one or
 /// more replacement-choice action boundaries, including its event span and
 /// LKI record identities; `Cast` carries the same pair for a multi-object
@@ -16558,46 +16580,84 @@ pub enum TurnFaceUpMoveKind {
     Sacrifice,
 }
 
-/// CR 616.1 + CR 608.2c: where a parked counter-cost root's own replacement
-/// subtree stands. Private plumbing; not serialized.
+/// CR 616.1 + CR 608.2c: where the work above a parked root's boundary stands: the
+/// replacement subtree of a counter cost, or the later instructions of a mana ability that
+/// already added its mana. The name comes from the first of the two. Private plumbing; not
+/// serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CounterCostRootSubtree {
+    /// Nothing is parked, or a root of another kind.
     Absent,
     Unfinished,
     Retired,
 }
 
 impl GameState {
-    /// CR 616.1 + CR 608.2c: whether the parked root holds a counter-cost
-    /// removal, and if so whether everything that removal's replacement
-    /// installed has finished.
+    /// CR 616.1 + CR 608.2c: whether the parked root is a counter-cost removal, or a
+    /// mana ability whose later instructions are still being followed, and if so whether
+    /// everything installed above its boundary has finished. A question that is only a
+    /// `pending_replacement` installs no frame, so the root reads `Retired` while that
+    /// question is open; every boundary that resumes it also waits for the answer.
     pub(crate) fn counter_cost_root_subtree(&self) -> CounterCostRootSubtree {
         match self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
+            .and_then(PendingCostMoveResume::parked_subtree)
         {
             None => CounterCostRootSubtree::Absent,
-            Some(paused)
-                if paused
-                    .replacement_subtree
-                    .is_retired(&self.resolution_stack) =>
-            {
+            Some(subtree) if subtree.is_retired(&self.resolution_stack) => {
                 CounterCostRootSubtree::Retired
             }
             Some(_) => CounterCostRootSubtree::Unfinished,
         }
     }
 
-    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root whose
-    /// replacement subtree has retired is due: it is the innermost unfinished
-    /// work and resumes before any other resolution work.
+    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root, or a mana ability
+    /// that already added its mana, is due once the work above its boundary has retired:
+    /// it is the innermost unfinished work and resumes before any other resolution work.
+    /// An open question without a frame isn't seen here either
+    /// ([`Self::counter_cost_root_subtree`]).
     pub(crate) fn counter_cost_root_is_due(&self) -> bool {
         self.counter_cost_root_subtree() == CounterCostRootSubtree::Retired
+    }
+
+    /// CR 605.3b + CR 608.2c: whether a mana ability that already added its mana is
+    /// parked while one of its later instructions waits for a player.
+    pub(crate) fn has_produced_mana_root(&self) -> bool {
+        self.pending_cost_move_resume
+            .as_ref()
+            .is_some_and(|root| root.produced_mana_tail().is_some())
     }
 }
 
 impl PendingCostMoveResume {
+    /// CR 605.3b + CR 608.2c: where the later instructions of this root's mana ability
+    /// start, once the ability has added its mana.
+    pub(crate) fn produced_mana_tail(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let Self::ManaAbilityPayment { cursor, .. } = self else {
+            return None;
+        };
+        match &cursor.activation {
+            ManaAbilityActivationStage::Produced { tail } => Some(tail),
+            ManaAbilityActivationStage::Unpublished | ManaAbilityActivationStage::Published => None,
+        }
+    }
+
+    /// CR 616.1 + CR 608.2c: the boundary above which this root's own work is: a paused
+    /// counter removal's replacement subtree, or a mana ability's later instructions. A
+    /// counter leg is settled before the mana is produced, so a root never has both.
+    pub(crate) fn parked_subtree(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let removal = self
+            .paused_counter_removal()
+            .map(|paused| &paused.replacement_subtree);
+        let tail = self.produced_mana_tail();
+        debug_assert!(
+            removal.is_none() || tail.is_none(),
+            "a counter cost is settled before the mana is produced"
+        );
+        removal.or(tail)
+    }
+
     /// CR 601.2h + CR 616.1: the counter-cost removal this root holds paused on
     /// its replacement choice — the stack route's own record, or the mana cursor's.
     /// Exhaustive so a new root is classified.
@@ -42587,6 +42647,12 @@ declare_game_state! {
     #[serde(skip)]
     pub(crate) mana_subresolution_depth: u32,
 
+    /// CR 605.3b: who follows the later instructions of a mana ability when no player is
+    /// asked. An automatic payment sets it for one synchronous run. A search sets it once
+    /// on its own copy of the game. Never saved, and never part of state equality.
+    #[serde(skip)]
+    pub(crate) unasked_mana_tail: Option<UnaskedManaTail>,
+
     /// Debug-only witness that the trigger-construction finisher ran at most
     /// once per reducer action. The finisher is applied at the outermost handler
     /// return of each of its enumerated action seams; a second call in the same
@@ -50375,8 +50441,9 @@ impl GameState {
     /// CR 608.2c + CR 608.2e + CR 101.4 + CR 118.12a: make the continuation
     /// directly below the active paused drain that drain's active child, as
     /// `ResolutionStack::promote_ability_continuation_after_post_replacement_draw`
-    /// does — unless it sits below a parked counter-cost root's replacement
-    /// subtree. A continuation below the root's boundary is outer work (a later
+    /// does — unless it sits below the subtree of a parked counter-cost root, or of a
+    /// mana ability whose later instructions are still being followed. A continuation
+    /// below the root's boundary is outer work (a later
     /// seat's "unless" choice of a resolving ability, say), and outer work never
     /// rises above the root's subtree: it stays where it is, and the drain retires
     /// as the top. The stack is `[.., continuation, drain]` here, so the
@@ -50388,10 +50455,8 @@ impl GameState {
         let continuation_is_outer = self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
-            .is_some_and(|paused| {
-                self.resolution_stack.len() < paused.replacement_subtree.resolution_depth + 2
-            });
+            .and_then(PendingCostMoveResume::parked_subtree)
+            .is_some_and(|subtree| self.resolution_stack.len() < subtree.resolution_depth + 2);
         if continuation_is_outer {
             return Ok(false);
         }
@@ -54033,6 +54098,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: None,
             active_accepted_triggered_mana_node: None,
             mana_subresolution_depth: 0,
+            unasked_mana_tail: None,
             trigger_construction_finisher_ran_this_action: false,
             settle_witness: SettleWitness::default(),
             current_step_targets_hydrated_from_event_context: false,
@@ -55759,6 +55825,7 @@ impl GameState {
         clone.next_return_result_occurrence_id = 0;
         clone.active_paid_resolution_offer_tail = None;
         clone.active_auto_tap_row_policy = None;
+        clone.unasked_mana_tail = None;
         // CR 104.4b: pip-id counter is a volatile monotonic field; zero it (like
         // next_object_id) so two otherwise-identical loop states compare equal.
         clone.next_pip_id = 0;
@@ -58915,6 +58982,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: _,
             active_accepted_triggered_mana_node: _,
             mana_subresolution_depth: _,
+            unasked_mana_tail: _,
             trigger_construction_finisher_ran_this_action: _,
             settle_witness: _,
             current_step_targets_hydrated_from_event_context: _,
@@ -60482,6 +60550,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_trigger_construction_priority_recipient: _,
         active_accepted_triggered_mana_node: _,
         mana_subresolution_depth: _,
+        unasked_mana_tail: _,
         trigger_construction_finisher_ran_this_action: _,
         // A memo of a CR 117.5 settle, not position; PartialEq does not compare it.
         settle_witness: _,
@@ -89662,8 +89731,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
+        state.unasked_mana_tail = Some(UnaskedManaTail::Search);
 
         let serialized = serde_json::to_string(&state).expect("state must serialize");
+        assert!(
+            !serialized.contains("unasked_mana_tail"),
+            "unasked_mana_tail must be skipped by serde: {serialized}"
+        );
         assert!(
             !serialized.contains("active_auto_tap_row_policy"),
             "active_auto_tap_row_policy must be skipped by serde: {serialized}"
@@ -89698,6 +89772,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(
             deserialized.active_auto_tap_row_policy, None,
             "deserialized active_auto_tap_row_policy must be None"
+        );
+        assert_eq!(
+            deserialized.unasked_mana_tail, None,
+            "deserialized unasked_mana_tail must be None"
         );
     }
 
@@ -95734,5 +95812,146 @@ mod client_unread_journal_tests {
             unobserved.is_empty(),
             "members empty on both legs, so their omission is unobserved: {unobserved:?}"
         );
+    }
+}
+
+/// CR 605.3b + CR 608.2c: when a mana ability that already added its mana can be finished.
+#[cfg(test)]
+mod produced_mana_root_tests {
+    use super::*;
+    use crate::types::ability::{Effect, ResolvedAbility, TargetFilter};
+    use crate::types::resolution::AbilityContinuationFrame;
+
+    const P0: PlayerId = PlayerId(0);
+
+    fn park(state: &mut GameState, activation: ManaAbilityActivationStage) {
+        let pending = PendingManaAbility {
+            player: P0,
+            source_id: ObjectId(7),
+            ability_snapshot: None,
+            granted_activation_payment: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            ability_index: Some(0),
+            rules_execution_node: None,
+            color_override: None,
+            resume: ManaAbilityResume::Priority,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        };
+        let cursor = serde_json::json!({ "remaining": [] });
+        let mut cursor: ManaAbilityCostCursor =
+            serde_json::from_value(cursor).expect("a cursor with nothing left to pay");
+        cursor.activation = activation;
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ManaAbilityPayment {
+            pending: Box::new(pending),
+            cursor,
+        });
+    }
+
+    fn produced(state: &GameState) -> ManaAbilityActivationStage {
+        ManaAbilityActivationStage::Produced {
+            tail: ReplacementSubtreeBoundary::at(&state.resolution_stack),
+        }
+    }
+
+    #[test]
+    fn a_mana_ability_is_unfinished_while_its_later_instructions_have_a_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Retired
+        );
+        let chain = Box::new(ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            ObjectId(7),
+            P0,
+        ));
+        let pending = PendingContinuation::new(chain, &state);
+        state.push_ability_continuation(AbilityContinuationFrame {
+            pending,
+            choose_zone_trigger_context: None,
+        });
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Unfinished
+        );
+    }
+
+    #[test]
+    fn a_mana_ability_still_paying_its_cost_has_no_later_instructions() {
+        let mut state = GameState::new_two_player(42);
+        park(&mut state, ManaAbilityActivationStage::Published);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Absent
+        );
+        assert!(!state.has_produced_mana_root());
+    }
+
+    /// CR 616.1: the order question of a later instruction installs no frame, and the ability
+    /// still waits for its answer.
+    #[test]
+    fn a_mana_ability_waits_for_an_order_that_has_no_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
+            damage_delivery_owner: None,
+            settled_damage_guards: Default::default(),
+            proposed: ProposedEvent::LifeGain {
+                player_id: PlayerId(0),
+                amount: 1,
+                applied: HashSet::new(),
+                damage_source: Default::default(),
+            },
+            sacrifice_provenance: None,
+            destroy_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: UnrepresentablePolicy::default(),
+            token_substitute: None,
+        });
+        assert!(state.counter_cost_root_is_due());
+        let waiting = crate::game::engine::drain_pending_cost_move_resume(
+            &mut state,
+            &mut Vec::new(),
+            crate::game::engine::CostMoveDrainBoundary::PriorityBoundary,
+        )
+        .expect("nothing is resumed");
+        assert!(waiting.is_none());
+        assert!(state.has_produced_mana_root());
     }
 }

@@ -6050,6 +6050,12 @@ impl ResolutionStack {
         while self.frames.pop().is_some() {}
     }
 
+    /// CR 800.4a: retire every frame above `depth`, the work of an ability whose player
+    /// left the game while it was being followed. Everything below stays as it is.
+    pub(crate) fn abandon_frames_above(&mut self, depth: usize) {
+        while self.len() > depth && self.frames.pop().is_some() {}
+    }
+
     /// Install an outer continuation below the active operation.
     ///
     /// CR 731.3 + CR 608.2c: a merged permanent's component child and the
@@ -7021,7 +7027,10 @@ impl ResolutionStack {
 /// Version 34 records the ballot ledger and remaining result slots on a paused
 /// vote. Earlier readers would lose later results or refuse an aggregate slot's
 /// explicit null voter. Earlier individual ballots default both lists to empty.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
+/// Version 35 parks a mana ability whose mana was added while a later instruction waits
+/// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
+/// writers never record it.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 35;
 
 /// The last writer whose vote frame carried only an individual ballot iteration.
 const LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
@@ -8612,6 +8621,7 @@ impl ResolutionStateWire {
             | 31
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
+            | 34
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -16296,7 +16306,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 34);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 35);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16320,6 +16330,7 @@ mod tests {
             31,
             LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
+            34,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16807,7 +16818,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in 17..=33 {
+        for version in 17..=34 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16832,6 +16843,7 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(32, 31).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(33, 32).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(35, 34).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

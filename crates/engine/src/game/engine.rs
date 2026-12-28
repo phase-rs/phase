@@ -14386,12 +14386,18 @@ fn store_legacy_auto_pass_request(
 /// choice it asks for (Mana Flare's type) is part of producing mana too. Its
 /// prompt is an effect-resolution one; the parked continuation is what marks it.
 ///
+/// CR 605.3b + CR 608.2c: an activation that already added its mana is parked the same
+/// way while a later instruction waits for a player. That question can be of any kind
+/// (which tied roll to ignore, a replacement order), so any wait but `Priority` is its own.
+///
 /// This pass-turn predicate deliberately keeps its own shape; the shared carrier
 /// walk `engine_payment_choices::begun_mana_ability_root` lists where the two
 /// differ.
 fn mana_ability_activation_continues(state: &GameState) -> bool {
     state.waiting_for.is_mana_ability_continuation()
         || state.pending_triggered_mana_resume.is_some()
+        || (state.has_produced_mana_root()
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. }))
         || (matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
             && matches!(
                 state.pending_cost_move_resume,
@@ -18073,7 +18079,9 @@ fn apply_non_priority_pass_action(
                     // Treasures, etc.) with the same color. Sibling cost/mana
                     // events append before the shared trigger scan below, so each
                     // sacrifice's observers fire exactly once.
-                    if count > 1 {
+                    // CR 605.3b: each ability resolves before the next is activated, so not
+                    // while the first one still waits.
+                    if count > 1 && !state.has_produced_mana_root() {
                         engine_casting::batch_activate_mana_siblings(
                             state,
                             pending_mana_ability,
