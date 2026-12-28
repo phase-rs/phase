@@ -4,6 +4,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::object_reads::Reader;
+use engine::game::replacement::measure_replacement_work;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -207,6 +208,26 @@ fn lethal_sting_needs_a_creature_that_can_get_the_counter() {
     let (bears, victim) = (board.own[1], board.victim);
     announce(&mut board, victim, CastPaymentMode::Auto);
     assert_eq!(counter_prompt(&board), vec![bears]);
+}
+
+/// Each creature asked whether it can get the counter copies the game, and one that can
+/// is enough (CR 118.3), so more creatures must not mean more copies.
+#[test]
+fn offering_lethal_sting_asks_one_creature_whatever_the_board() {
+    let asked = |creatures: usize| {
+        let board = board(&vec![BEARS; creatures], 3);
+        let (actions, work) = measure_replacement_work(|| legal_actions(board.runner.state()));
+        assert!(
+            actions.iter().any(
+                |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == board.sting)
+            ),
+            "{creatures} creatures: the cast must be offered"
+        );
+        work.pipeline_entries
+    };
+    let one = asked(1);
+    assert!(one > 0, "the offer must reach the counter check");
+    assert_eq!(asked(8), one);
 }
 
 /// CR 118.11: a cost a replacement reduces to nothing is still paid.

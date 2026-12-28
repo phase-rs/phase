@@ -7759,7 +7759,8 @@ fn pay_deferred_counter_cost_at_commit(
         target,
         &counter_type,
         count,
-    );
+    )
+    .collect::<Vec<_>>();
     if choices.is_empty() {
         return Err(EngineError::SpellCastReversed {
             player,
@@ -12197,11 +12198,12 @@ pub(crate) fn handle_put_counter_for_cost(
         target,
         counter_type,
         count,
-    );
+    )
+    .any(|id| id == recipient);
     let Some(object) = state
         .objects
         .get(&recipient)
-        .filter(|_| legal_creatures.contains(&recipient) && eligible.contains(&recipient))
+        .filter(|_| legal_creatures.contains(&recipient) && eligible)
     else {
         return Err(EngineError::InvalidAction(
             "Selected creature cannot get the counter".to_string(),

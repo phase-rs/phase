@@ -83,15 +83,17 @@ pub(crate) fn counter_cost_creatures(
     })
 }
 
-/// The live creatures that can receive a counter cost's payment. For a positive
-/// count each candidate copies the state, so they are found one at a time.
-fn counter_cost_recipients(
-    state: &GameState,
+/// The creatures `candidates` holds that can receive a counter cost's payment. For a
+/// positive count each one asked copies the state, so they are asked one at a time and
+/// every cheaper filter goes on `candidates`.
+fn counter_cost_recipients<'a>(
+    state: &'a GameState,
     player: PlayerId,
     count: u32,
     counter_type: CounterType,
-) -> impl Iterator<Item = ObjectId> + '_ {
-    counter_cost_creatures(state, player, count, counter_type.clone()).filter(move |id| {
+    candidates: impl Iterator<Item = ObjectId> + 'a,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    candidates.filter(move |id| {
         let object = &state.objects[id];
         crate::game::effects::counters::preview_counter_addition(
             state,
@@ -105,33 +107,42 @@ fn counter_cost_recipients(
     })
 }
 
+fn blight_recipients(
+    state: &GameState,
+    player: PlayerId,
+    count: u32,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    let counter_type = CounterType::Minus1Minus1;
+    let creatures = counter_cost_creatures(state, player, count, counter_type.clone());
+    counter_cost_recipients(state, player, count, counter_type, creatures)
+}
+
 /// Every live creature that can receive a Blight payment.
 pub fn eligible_blight_creatures(state: &GameState, player: PlayerId, count: u32) -> Vec<ObjectId> {
-    counter_cost_recipients(state, player, count, CounterType::Minus1Minus1).collect()
+    blight_recipients(state, player, count).collect()
 }
 
 /// CR 118.3 + CR 614.17b: the creatures `player` controls that match a counter
-/// cost's filter and can get the counters.
-pub(crate) fn eligible_counter_cost_creatures(
-    state: &GameState,
+/// cost's filter and can get the counters. Whether the cost can be paid needs only
+/// the first.
+pub(crate) fn eligible_counter_cost_creatures<'a>(
+    state: &'a GameState,
     player: PlayerId,
     spell: ObjectId,
-    target: &TargetFilter,
+    target: &'a TargetFilter,
     counter_type: &CounterType,
     count: u32,
-) -> Vec<ObjectId> {
+) -> impl Iterator<Item = ObjectId> + 'a {
     let context = FilterContext::from_source_with_controller(spell, player);
-    counter_cost_recipients(state, player, count, counter_type.clone())
-        .filter(|id| matches_target_filter(state, *id, target, &context))
-        .collect()
+    let matching = counter_cost_creatures(state, player, count, counter_type.clone())
+        .filter(move |id| matches_target_filter(state, *id, target, &context));
+    counter_cost_recipients(state, player, count, counter_type.clone(), matching)
 }
 
 /// CR 701.68b: whether some creature can receive a Blight payment. Stops at the
 /// first one.
 pub(crate) fn can_pay_blight(state: &GameState, player: PlayerId, count: u32) -> bool {
-    counter_cost_recipients(state, player, count, CounterType::Minus1Minus1)
-        .next()
-        .is_some()
+    blight_recipients(state, player, count).next().is_some()
 }
 
 /// CR 101.4 + CR 608.2c + CR 701.68b: the generic gate's judge of an optional blight, asked

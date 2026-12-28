@@ -2733,7 +2733,7 @@ impl AbilityCostLegPayability for AbilityCost {
                         counter_type,
                         count,
                         target,
-                    }) => !super::effects::blight::eligible_counter_cost_creatures(
+                    }) => super::effects::blight::eligible_counter_cost_creatures(
                         state,
                         player,
                         source,
@@ -2742,7 +2742,8 @@ impl AbilityCostLegPayability for AbilityCost {
                         super::quantity::resolve_quantity(state, count, player, source).max(0)
                             as u32,
                     )
-                    .is_empty(),
+                    .next()
+                    .is_some(),
                     Some(SpellEffectCost::RevealHand) => true,
                     Some(SpellEffectCost::Unrecognized) | None => !matches!(
                         effect.as_ref(),
