@@ -223,7 +223,7 @@ fn bind_chooser(state: &mut GameState, player: PlayerId) {
 }
 
 fn public_pile_identity(object: &GameObject) -> (String, Option<&str>) {
-    // CR 712.1 + CR 712.4 + CR 712.6: A revealed double-faced card can be
+    // CR 712.1 + CR 713.1 + CR 712.4 + CR 713.3: A revealed double-faced or meld card can be
     // inspected on both sides, including the oversized face of a meld pair.
     match object.back_face.as_ref() {
         Some(back)

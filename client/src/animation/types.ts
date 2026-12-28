@@ -295,6 +295,8 @@ export function damageLandingMs(effect: StepEffect, causeState: GameState | null
 /** Base "your turn / opponent's turn" banner display duration, before any
  *  pacing multipliers apply. */
 export const TURN_BANNER_DURATION_MS = 1500;
+/** The normal-motion banner's root fades to transparent in this time. */
+export const TURN_BANNER_FADE_MS = 250;
 
 /** Base time an ability roll's result stays on screen after its dice or coin
  *  land, before the animation speed multiplier. The overlay's close countdown

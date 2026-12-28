@@ -1578,7 +1578,7 @@ export function aiActorFromWaitingFor(
     );
   }
 
-  // CR 723.5: Under a turn-control effect (Emrakul, the Promised End / Worst
+  // CR 724.5: Under a turn-control effect (Emrakul, the Promised End / Worst
   // Fears / Mindslaver) the seat that must *submit* this decision is the
   // authorized submitter, NOT the semantic acting player
   // (`waiting_for.data.player`, which is the controlled seat). The engine is the
@@ -1589,7 +1589,7 @@ export function aiActorFromWaitingFor(
   // multiplayer. This mirrors the `aiController.ts` fix for #2012. With no
   // turn-control effect, `priority_player === data.player` for every
   // single-acting state, so this is a no-op.
-  // CR 805.5a + CR 723.5: on a shared-team priority window the parked
+  // CR 805.5a + CR 724.5: on a shared-team priority window the parked
   // representative is not the only seat that may act. Drive the first AI
   // AUTHORIZED ACTOR among the engine-authored pending decision bindings so
   // an AI teammate stays eligible while the window sits on its
@@ -1613,7 +1613,7 @@ export function aiActorFromWaitingFor(
         ?.authorized_actor ?? null
     );
   }
-  // CR 732.2a: LoopShortcut's data field is `proposer`, not `player`; route to
+  // CR 733.2a: LoopShortcut's data field is `proposer`, not `player`; route to
   // the engine-derived authorized submitter (priority_player) exactly like the
   // `player in` states so an AI-owned controller seat drives the declare.
   return "player" in waitingFor.data
@@ -2498,7 +2498,7 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.disposed) throw hostDisposedError();
   }
 
-  // CR 732.1 + CR 732.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
+  // CR 733.1 + CR 733.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
   private runStateRefusal(action: GameAction, message: string): AdapterError | null {
     if (this.gameRunState === "running"
       || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal")) return null;
@@ -2846,7 +2846,7 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
         return advanced;
       }
-      // CR 732.2a: under Tournament loop detection an AI seat reports its loop-recording key
+      // CR 733.2a: under Tournament loop detection an AI seat reports its loop-recording key
       // as a human client does, whether or not it owns the pending decision.
       const proposal = (state.loop_detection?.type === "Tournament"
         ? await this.wasm.getAiLoopKeyProposal(this.aiSeatIndices())
@@ -7151,7 +7151,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /**
-   * CR 732.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
+   * CR 733.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
    * releases it. A native host's server does this when the suspended seat's socket closes.
    */
   private releaseAwaySeatLoopKey(pid: PlayerId): void {

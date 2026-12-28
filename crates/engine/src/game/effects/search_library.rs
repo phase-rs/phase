@@ -165,7 +165,7 @@ fn library_search_top_limit(state: &GameState, searcher_id: PlayerId) -> Option<
 
 /// CR 701.23a: whether `searcher`'s search of `library_owner`'s library is theirs alone over all of
 /// it: their own library, no top-N restriction (CR 701.23f), and no other player making its
-/// decisions (CR 723.5). Only such a search writes its searcher's record.
+/// decisions (CR 724.5). Only such a search writes its searcher's record.
 fn search_is_recorded(state: &GameState, searcher: PlayerId, library_owner: PlayerId) -> bool {
     searcher == library_owner
         && library_search_top_limit(state, searcher).is_none()
@@ -856,7 +856,7 @@ pub(crate) fn prepare_effective_search(
             .get(&candidate.object_id)
             .is_some_and(|object| object.zone == Zone::Graveyard)
     });
-    // CR 723.1a + CR 723.5: choose the newest applicable player-control effect
+    // CR 724.1a + CR 724.5: choose the newest applicable player-control effect
     // before exposing hidden information, then use the same snapshotted
     // controller for both audience and decision authority.
     let effective_library_owner = searched_library.then_some(searched_zone_owner);

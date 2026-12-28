@@ -713,7 +713,7 @@ fn counter_replacement_zone_gate_ignores_mixed_and_negated_type_descriptions() {
     }
 }
 
-/// Replay equivalence (CR 733 P2 + CR 400.7): a recorded zone exit of the
+/// Replay equivalence (CR 734 P2 + CR 400.7): a recorded zone exit of the
 /// suspended card, applied through `apply_resolved_zone_change` to the state
 /// before it, ends the grant exactly where the live path did. Both paths call
 /// `prune_object_bound_effects_on_exit`; measured before the shared authority,

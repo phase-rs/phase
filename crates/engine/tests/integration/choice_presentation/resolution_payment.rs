@@ -762,7 +762,7 @@ fn first_main_transformations() {
 #[test]
 fn copied_transform_payment() {
     let (mut r, source, _) = first_main(BRIGID, P0, Some(|_, _| {}));
-    // CR 707.10 + CR 701.27f: both payments are independent, but the
+    // CR 707.10 + CR 701.27g: both payments are independent, but the
     // original cannot transform the permanent again after the copy does.
     let forests: Vec<_> = r
         .state()
@@ -805,7 +805,7 @@ fn copied_transform_payment() {
 
 #[test]
 fn copied_transform_same_face_generation_guard() {
-    // Projection control for CR 701.27f. Change only the generation so a
+    // Projection control for CR 701.27g. Change only the generation so a
     // copied stack stamp cannot pass by matching the face or object ID.
     let (mut r, source, _) = first_main(
         BRIGID,

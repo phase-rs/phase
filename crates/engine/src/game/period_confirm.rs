@@ -1,4 +1,4 @@
-//! CR 732.2a: the confirmer. It replays a candidate period the play trace names, twice, from the
+//! CR 733.2a: the confirmer. It replays a candidate period the play trace names, twice, from the
 //! priority frame it is asked at, on the proposer's own information set, and certifies the
 //! replay's frames through the recurrence cover and the sign check. A period that spends
 //! something of its proposer's own is not shown to repeat; it is counted by replaying it until a
@@ -56,37 +56,37 @@ use crate::types::resolved_commands::DrawnResult;
 /// Why the confirmer did not confirm a span, in the order its stages read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfferRefusal {
-    /// CR 732.3: optional plays or answers from more than one player.
+    /// CR 733.3: optional plays or answers from more than one player.
     Fragmented { seats: Vec<PlayerId> },
-    /// Engine policy under CR 732.2a: a span is offered to the player whose optional plays and
+    /// Engine policy under CR 733.2a: a span is offered to the player whose optional plays and
     /// answers it is made of; the holder is not offered `seat`'s span.
     ForeignSeat { seat: PlayerId },
-    /// CR 732.2a: a replayed action's next action turns on a game event's outcome its holder can't
+    /// CR 733.2a: a replayed action's next action turns on a game event's outcome its holder can't
     /// predict.
     UnpredictableOutcome { source: OutcomeSource },
     /// A prompt the replay reached that no recorded answer answers.
     UnanswerablePrompt,
-    /// CR 732.2a: the reducer rejected a replayed play.
+    /// CR 733.2a: the reducer rejected a replayed play.
     IllegalReplayedPlay,
     /// CR 400.7: an object a replayed cost moved arrived somewhere other than where it did.
     ArrivalDiverged,
-    /// CR 732.2a: a take's repetition fired triggers or moved published axes other than the
+    /// CR 733.2a: a take's repetition fired triggers or moved published axes other than the
     /// holder's-view replay of it did.
     RepetitionDiverged,
-    /// CR 732.1b: the step ended or the game ended before the period came round again.
+    /// CR 733.1b: the step ended or the game ended before the period came round again.
     NoRecurrence,
     /// The replay's frames do not cover one another.
     Cover(ObjectGrowthVerdict),
     /// The period makes no progress for its controller.
     NoAxis,
-    /// CR 732.2a + CR 613.4c: the period grows history a static reads, so each repetition's delta
+    /// CR 733.2a + CR 613.4c: the period grows history a static reads, so each repetition's delta
     /// grows and neither a threshold count nor a constant per-repetition delta is true of it.
     GrowingLoss,
     /// The replayed play or answer settled a player-counter or energy change the engine cannot
     /// represent. This is an engine limit, not a rules outcome: the replay propagates it so the
     /// public shortcut entry can reject the take instead of silently stopping the repetition.
     LifeChangeUnrepresentable { player: PlayerId },
-    /// CR 732.2a: the period's growth copies its own trigger's source, each repetition resolves
+    /// CR 733.2a: the period's growth copies its own trigger's source, each repetition resolves
     /// more than the last and a loss may end it, which neither the law, the unbounded road's, nor
     /// the threshold, a repeated loss's, counts.
     UncertifiedMultiplier,
@@ -140,7 +140,7 @@ pub(crate) struct PeriodItem {
 }
 
 impl PeriodItem {
-    /// CR 732.2a + CR 117.3c + CR 405.5: a recorded play is made at its seat's priority, with the
+    /// CR 733.2a + CR 117.3c + CR 405.5: a recorded play is made at its seat's priority, with the
     /// stack at its depth and the entry it held priority over on top.
     fn due(&self, replay: &GameState, end: &FrameEnd) -> bool {
         let depth = end.depth_at(replay);
@@ -210,7 +210,7 @@ fn floor_of(items: &[PeriodItem]) -> usize {
     .unwrap_or(0)
 }
 
-/// CR 732.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
+/// CR 733.2a: the plays and answers of a confirmed period, as an offer carries them to its take.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfirmedPeriod {
     items: Vec<PeriodItem>,
@@ -220,7 +220,7 @@ pub struct ConfirmedPeriod {
     /// The least stack height the period reaches, beneath which the entries stand through it.
     #[serde(default)]
     standing_depth: usize,
-    /// CR 732.2a: the game choices the first replayed cycle's prompts were answered with, which a
+    /// CR 733.2a: the game choices the first replayed cycle's prompts were answered with, which a
     /// recorded take performs.
     #[serde(default)]
     choices: Vec<PinnedDecision>,
@@ -230,13 +230,13 @@ pub struct ConfirmedPeriod {
     /// How one repetition is performed; `None` when no plays were read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     performance: Option<PeriodPerformance>,
-    /// CR 732.2a: how far each declaration the offer published reaches when performed from the
+    /// CR 733.2a: how far each declaration the offer published reaches when performed from the
     /// offer frame, and on a proposal the declaration it was made with when that pins a defender
     /// ([`ConfirmedPeriod::admitting_declared`]); empty on an offer that published no performed
     /// declaration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) performed: Vec<PerformedReach>,
-    /// CR 732.2a: how far the recorded answers reach when performed, on an offer that publishes
+    /// CR 733.2a: how far the recorded answers reach when performed, on an offer that publishes
     /// no declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) recorded: Option<PerformedReach>,
@@ -244,24 +244,24 @@ pub struct ConfirmedPeriod {
     /// the replay that certified the period did.
     #[serde(default, skip_serializing_if = "Outcomes::is_refused")]
     outcomes: Outcomes,
-    /// CR 732.2a + CR 732.2b: what submitted answers to the offer have already performed, read
+    /// CR 733.2a + CR 733.2b: what submitted answers to the offer have already performed, read
     /// beside the offer's own records so a resubmitted answer performs nothing. Never serialized:
     /// `state_revision`, which keys them, is not either.
     #[serde(skip)]
     pub(crate) receipts: AnswerReceipts,
-    /// CR 732.2a: every seat's standing answers as the confirming frame held them.
+    /// CR 733.2a: every seat's standing answers as the confirming frame held them.
     #[serde(default)]
     pub(crate) standing: StandingAnswers,
-    /// CR 401.2 + CR 732.2a: on a period whose departures the certificate certifies, the keys it
+    /// CR 401.2 + CR 733.2a: on a period whose departures the certificate certifies, the keys it
     /// relieves; a take holds each live repetition to the holder's-view replay of it. `None`
     /// relieves no key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     judged: Option<Vec<FiredTrigger>>,
-    /// CR 732.2a + CR 732.1b: the first repetition, counted from the offer (1 is its first), that
+    /// CR 733.2a + CR 733.1b: the first repetition, counted from the offer (1 is its first), that
     /// the offer's statement does not describe; `None` when it describes every repetition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) stated_until: Option<u32>,
-    /// CR 732.2a: the seats in the game on the board the offer was made on.
+    /// CR 733.2a: the seats in the game on the board the offer was made on.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) seats: BTreeSet<PlayerId>,
     /// CR 701.23a: on a period whose holder searches their own library, what each repetition
@@ -278,7 +278,7 @@ pub(crate) struct SearchedLibrary {
     pub(crate) per_repetition: BTreeMap<String, u32>,
 }
 
-/// CR 732.2a: the standing answers a period's prompts read before any choice surfaces, each
+/// CR 733.2a: the standing answers a period's prompts read before any choice surfaces, each
 /// seat's, as the confirming frame held them. A performance answers from these, never from the
 /// live stores a window may change.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -320,8 +320,8 @@ impl StandingAnswers {
         }
     }
 
-    /// CR 732.2a + CR 732.2c: `frame` answers as the certificate does: its standing stores
-    /// become the certificate's, and its standing passes are withheld (CR 732.1: the period's
+    /// CR 733.2a + CR 733.2c: `frame` answers as the certificate does: its standing stores
+    /// become the certificate's, and its standing passes are withheld (CR 733.1: the period's
     /// own passes are the ones confirmed).
     pub(crate) fn answer_frame(&self, frame: &mut GameState) {
         frame.may_trigger_auto_choices = self.may_triggers.clone();
@@ -344,7 +344,7 @@ impl StandingAnswers {
         crate::game::priority::clear_pass_automation_for_probe(frame);
     }
 
-    /// CR 732.2a + CR 732.2c: `perform` run on the live `state` answered as [`Self::answer_frame`]
+    /// CR 733.2a + CR 733.2c: `perform` run on the live `state` answered as [`Self::answer_frame`]
     /// answers, returning the repetitions it delivered. Afterwards each seat's slot the window
     /// changed keeps the window's value and every other slot what the performance left; the
     /// withheld sessions stay withheld, each seat's passing mode is given back, and each living
@@ -381,7 +381,7 @@ impl StandingAnswers {
         performed
     }
 
-    /// CR 117.3d + CR 732.2c: each seat's interruption latch as one repetition of `period`,
+    /// CR 117.3d + CR 733.2c: each seat's interruption latch as one repetition of `period`,
     /// performed on a clone of the `answered` frame with the seats' `modes` and `interrupted` put
     /// back, leaves it; `None` when no seat holds `AutoPass` or the repetition does not come
     /// round.
@@ -515,7 +515,7 @@ fn keep_seat_slots<V: Clone + PartialEq>(
     }
 }
 
-/// CR 732.2a + CR 732.2b: the performances submitted answers to one offer made.
+/// CR 733.2a + CR 733.2b: the performances submitted answers to one offer made.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AnswerReceipts {
     /// The `state_revision` they were taken at, carried only to a revision of the same position.
@@ -526,11 +526,11 @@ pub(crate) struct AnswerReceipts {
     declared: Vec<PerformedReach>,
     /// Repetitions the offer's declarations spent, summed; no revision change resets it.
     declared_spent: u32,
-    /// CR 732.2b: per responder, the forward performances every place they name is read from.
+    /// CR 733.2b: per responder, the forward performances every place they name is read from.
     shortened: Vec<ShortenRuns>,
 }
 
-/// CR 732.2b + CR 401.2: a responder's two performances of the take: on the game, which a take
+/// CR 733.2b + CR 401.2: a responder's two performances of the take: on the game, which a take
 /// adopts, and on the game with only what neither the responder nor the proposer can see
 /// blanked, which decides each place's verdict.
 #[derive(Debug, Clone)]
@@ -555,7 +555,7 @@ impl ShortenRuns {
     }
 }
 
-/// CR 732.2b + CR 732.2c: a take to place `p` is the first `p` repetitions of a longer take, so one
+/// CR 733.2b + CR 733.2c: a take to place `p` is the first `p` repetitions of a longer take, so one
 /// performance, extended only as far as the furthest place asked, decides every place `seat` names
 /// whose frame it materialized; a place inside a stretch it applied in closed form is decided from
 /// that stretch's start. It retains one state per frontier and per stretch, and only the one
@@ -611,7 +611,7 @@ pub(crate) struct RunFrontier {
     pub(crate) first_reanswer: Option<u32>,
     /// The place `state` is the frame after.
     pub(crate) place: u32,
-    /// CR 732.2c: the frame the run's one performance from its start began on, and that
+    /// CR 733.2c: the frame the run's one performance from its start began on, and that
     /// performance's record, when it came round at `place` with no seat leaving.
     pub(crate) take: Option<(GameState, Vec<GameEvent>)>,
 }
@@ -676,7 +676,7 @@ impl ShortenRun {
         self.stretches.retain(|stretch| stretch.to < stop);
     }
 
-    /// CR 732.2c: the frame and record a take of `n` from `take_start` reaches, when the run's
+    /// CR 733.2c: the frame and record a take of `n` from `take_start` reaches, when the run's
     /// frontier is its one performance from its start, at `n`, begun on a frame equal to it.
     pub(crate) fn take_to(
         &self,
@@ -692,7 +692,7 @@ impl ShortenRun {
     }
 }
 
-/// CR 732.2a: a receipt memoises a take over the position it was taken on and is no part of that
+/// CR 733.2a: a receipt memoises a take over the position it was taken on and is no part of that
 /// position, so, like `LifeTotalReading`, it never makes two otherwise equal states differ.
 /// Under `RenderingStrict` it compares by rendering: its `RunFrontier` has no `PartialEq`.
 impl PartialEq for AnswerReceipts {
@@ -780,7 +780,7 @@ impl AnswerReceipts {
     }
 }
 
-/// CR 732.2a: one declaration performed forward from an offer frame, repetition by repetition.
+/// CR 733.2a: one declaration performed forward from an offer frame, repetition by repetition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PerformedReach {
     /// The performed declaration's pins, which key the record.
@@ -846,7 +846,7 @@ fn library_cost_play(body: &[TraceEntry], frame: &GameState) -> Option<PlayLocus
     })
 }
 
-/// CR 732.2a: which authority states the count of a confirmed period's offer; its take answers to
+/// CR 733.2a: which authority states the count of a confirmed period's offer; its take answers to
 /// the same one.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CountedBy {
@@ -859,7 +859,7 @@ pub(crate) enum CountedBy {
     Replay(Box<Replayed>),
 }
 
-/// CR 732.2a: what the counting replay recorded of the repetitions it counted.
+/// CR 733.2a: what the counting replay recorded of the repetitions it counted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Replayed {
     /// The seats that left the game in each repetition it performed, the one that ended the count
@@ -886,7 +886,7 @@ impl ConfirmedPeriod {
         floor_of(&self.items)
     }
 
-    /// CR 732.2a: `proposer`'s recorded answers that answer the prompt `state` holds, each naming
+    /// CR 733.2a: `proposer`'s recorded answers that answer the prompt `state` holds, each naming
     /// the objects `state` holds for it.
     pub(crate) fn proposer_answers<'a>(
         &'a self,
@@ -905,7 +905,7 @@ impl ConfirmedPeriod {
         self.items.is_empty() && self.performance.is_none()
     }
 
-    /// CR 732.2a: how far `decisions` reaches performed from the offer frame, when the offer or a
+    /// CR 733.2a: how far `decisions` reaches performed from the offer frame, when the offer or a
     /// submitted answer at `revision` already performed it.
     pub(crate) fn declared_reach(
         &self,
@@ -924,7 +924,7 @@ impl ConfirmedPeriod {
             .map(|record| record.reach)
     }
 
-    /// CR 732.2a: this period with the record of `declared`'s performance from the offer frame,
+    /// CR 733.2a: this period with the record of `declared`'s performance from the offer frame,
     /// which a submitted answer at `revision` left in the receipts, added to `performed` when
     /// `declared` pins a defender and no record there holds its decisions, so a take of it is
     /// bounded by what it reaches. It reads the receipts and changes neither them nor the declare
@@ -962,13 +962,13 @@ impl ConfirmedPeriod {
         self.performance
     }
 
-    /// CR 732.2a: the answers a take of this period performs, which a declaration must agree
+    /// CR 733.2a: the answers a take of this period performs, which a declaration must agree
     /// with; `None` when no period was confirmed.
     pub fn recorded_answers(&self) -> Option<&[PinnedDecision]> {
         (!self.is_empty()).then_some(self.choices.as_slice())
     }
 
-    /// CR 732.2a: the departures the counting replay saw, for a period it counted; `None` for a
+    /// CR 733.2a: the departures the counting replay saw, for a period it counted; `None` for a
     /// period it did not count.
     pub(crate) fn replayed_departures(&self) -> Option<&[PredictedDeparture]> {
         match &self.counted_by {
@@ -977,7 +977,7 @@ impl ConfirmedPeriod {
         }
     }
 
-    /// CR 121.4 + CR 732.2a: the cards its holder's library held after repetition `repetition` (1
+    /// CR 121.4 + CR 733.2a: the cards its holder's library held after repetition `repetition` (1
     /// is the offer's first) of the counting replay's count from the offer frame; `None` for a
     /// period the replay did not count or a repetition its record does not reach.
     pub(crate) fn replayed_library(&self, repetition: u32) -> Option<u32> {
@@ -1005,7 +1005,7 @@ pub(crate) struct Confirmation {
     /// The printed identity of each triggered ability the first replayed cycle resolved, in order.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) performed: Vec<String>,
-    /// CR 732.2a: the offer at its stated count — a loss period's as the threshold authority
+    /// CR 733.2a: the offer at its stated count — a loss period's as the threshold authority
     /// measured it on the replayed frames (CR 704.5a), or a spend period's as the counting replay
     /// performed it; `None` on the unbounded road.
     pub(crate) bounded: Option<BoundedOfferParts>,
@@ -1017,11 +1017,11 @@ pub(crate) struct Confirmation {
     /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
     /// one performed only what fit.
     pub(crate) representable: Option<u32>,
-    /// CR 732.2a: the first compared repetition, on every road.
+    /// CR 733.2a: the first compared repetition, on every road.
     pub(crate) stated: StatedRepetition,
 }
 
-/// CR 732.2a: one repetition of a confirmed period, `before → after`, with the sources it carried
+/// CR 733.2a: one repetition of a confirmed period, `before → after`, with the sources it carried
 /// out, measured only for an offer being installed.
 #[derive(Debug, Clone)]
 pub(crate) struct StatedRepetition {
@@ -1034,7 +1034,7 @@ pub(crate) struct StatedRepetition {
 }
 
 impl StatedRepetition {
-    /// CR 732.2a: the unbounded road's per-repetition signature, read against `frame`.
+    /// CR 733.2a: the unbounded road's per-repetition signature, read against `frame`.
     pub(crate) fn signature(
         &self,
         frame: &GameState,
@@ -1050,7 +1050,7 @@ impl StatedRepetition {
         }
     }
 
-    /// CR 732.2a: what this repetition names among `frame`'s objects, keeping what it moves only
+    /// CR 733.2a: what this repetition names among `frame`'s objects, keeping what it moves only
     /// under a signature of one counted repetition, the one offer whose net change reads it.
     pub(crate) fn objects(
         &self,
@@ -1079,7 +1079,7 @@ impl StatedRepetition {
 }
 
 impl Confirmation {
-    /// CR 732.2a: this confirmation carrying `frame`'s standing answers, which the period's
+    /// CR 733.2a: this confirmation carrying `frame`'s standing answers, which the period's
     /// replays met.
     fn answered_by(mut self, frame: &GameState) -> Self {
         self.period.standing = StandingAnswers::of(frame);
@@ -1101,7 +1101,7 @@ pub(crate) struct BoundedOfferParts {
 }
 
 /// The refusal of a span whose optional choices are not `holder`'s alone: more than one seat's
-/// is a fragmented loop (CR 732.3), and one other seat's is that seat's period.
+/// is a fragmented loop (CR 733.3), and one other seat's is that seat's period.
 fn seat_refusal(body: &[TraceEntry], holder: PlayerId) -> Option<OfferRefusal> {
     let mut seats: Vec<PlayerId> = body
         .iter()
@@ -1642,7 +1642,7 @@ fn within_charge(edge: i64, moved: i64, charge: i64) -> bool {
     (edge.saturating_sub(charge)..=edge).contains(&moved)
 }
 
-/// CR 603.2c + CR 732.2a: what one repetition did that a judged take is held to: how often each
+/// CR 603.2c + CR 733.2a: what one repetition did that a judged take is held to: how often each
 /// counted trigger fired, and its motion.
 #[derive(Debug, Clone, Default, PartialEq)]
 struct RepetitionResult {
@@ -1656,7 +1656,7 @@ struct RepetitionResult {
 #[derive(Debug, Clone, PartialEq)]
 struct ReferenceEnd;
 
-/// CR 732.2a: what a run does with each repetition's result.
+/// CR 733.2a: what a run does with each repetition's result.
 #[derive(Debug, Clone, Default)]
 enum Judging {
     #[default]
@@ -1705,7 +1705,7 @@ impl Judge {
     }
 
     /// CR 603.2c: counts each entry new on the stack; a counted key firing more often than the
-    /// reference's ends the repetition before it resolves (CR 732.2a).
+    /// reference's ends the repetition before it resolves (CR 733.2a).
     fn walk(&mut self, replay: &GameState, end: &FrameEnd) -> Result<(), OfferRefusal> {
         let relieved = end.judged.as_deref().unwrap_or_default();
         for entry in replay.stack.iter() {
@@ -1724,7 +1724,7 @@ impl Judge {
             }
             let count = self.fired.entry(key.clone()).or_insert(0);
             *count += 1;
-            // CR 732.2a + CR 603.2c: more firings than the replay made.
+            // CR 733.2a + CR 603.2c: more firings than the replay made.
             if let Judging::Against {
                 reference: Ok((reference, _)),
                 ..
@@ -1768,7 +1768,7 @@ impl Judge {
         Ok(())
     }
 
-    /// CR 732.2a: at the end of a performed repetition, `ended` how it ended when it did not come
+    /// CR 733.2a: at the end of a performed repetition, `ended` how it ended when it did not come
     /// round, records its result on a reference run, or holds a judged one to the reference.
     fn finish(
         self,
@@ -1797,7 +1797,7 @@ impl Judge {
                     .as_ref()
                     .and_then(|statement| statement.charge(*index + 1, end.first_reanswer()));
                 let held = match (stated, ended) {
-                    // CR 732.2a + CR 732.2c: a repetition that came round moves what the offer
+                    // CR 733.2a + CR 733.2c: a repetition that came round moves what the offer
                     // states for it on the seats still in the game, or the take ends before it.
                     (Some(stated), None) => {
                         let seats = seats(replay);
@@ -1824,7 +1824,7 @@ impl Judge {
                                 && (stated, stated_pooled) == (live, live_pooled)
                         })
                     }
-                    // CR 732.2a + CR 603.2c: the replay's result, how it ended included; a game
+                    // CR 733.2a + CR 603.2c: the replay's result, how it ended included; a game
                     // that ends mid-repetition moves only part of a stated one.
                     // CR 401.2: the holder's-view reference fires nothing on hidden cards, so the
                     // proposer's life may fall short of it by the statement's charge, else by the
@@ -1864,28 +1864,28 @@ struct FrameEnd {
     top: Option<TopOfStack>,
     /// The period's least stack height ([`period_standing`]), counted as `depth_at` counts.
     standing_depth: usize,
-    /// CR 104.4b + CR 732.2a: the frame as `play_trace::period_start` bounds its period.
+    /// CR 104.4b + CR 733.2a: the frame as `play_trace::period_start` bounds its period.
     base: play_trace::FrameBase,
     /// CR 800.4a: the seats in the game where the run of repetitions began.
     seats: BTreeSet<PlayerId>,
     /// CR 603.3b: each order the record made, by the triggers it ordered, as the run applied it.
     related: std::cell::RefCell<Vec<Vec<OrderKey>>>,
-    /// CR 514.1 + CR 732.2a: whether the run answers its holder's cleanup discard by selection.
+    /// CR 514.1 + CR 733.2a: whether the run answers its holder's cleanup discard by selection.
     cleanup: CleanupBound,
-    /// CR 603.3d + CR 732.2a: the target answers the run gave triggers the record does not answer.
+    /// CR 603.3d + CR 733.2a: the target answers the run gave triggers the record does not answer.
     announced: std::cell::RefCell<Vec<PinnedDecision>>,
-    /// CR 732.2a: in the confirmer's runs, the start frame's next object id; only objects below it
+    /// CR 733.2a: in the confirmer's runs, the start frame's next object id; only objects below it
     /// are selected.
     selects_below: Option<u64>,
     /// The period's relieved keys when its take is judged ([`ConfirmedPeriod`]'s `judged`).
     judged: Option<Vec<FiredTrigger>>,
-    /// CR 732.2a: what the offer a take performs states, and through which repetition.
+    /// CR 733.2a: what the offer a take performs states, and through which repetition.
     statement: Option<TakeStatement>,
-    /// CR 732.2a: on a declared run observed against a record, the record and the first
+    /// CR 733.2a: on a declared run observed against a record, the record and the first
     /// repetition at which the run answered a prompt otherwise.
     reanswered: Option<Reanswered>,
     judging: std::cell::RefCell<Judging>,
-    /// CR 401.2 + CR 732.2a: on a take's re-performed repetition, what it does about the cards
+    /// CR 401.2 + CR 733.2a: on a take's re-performed repetition, what it does about the cards
     /// hidden from its holder at its start.
     reveal: std::cell::RefCell<Option<Reveal>>,
     /// The first item the run's last repetition had not made when it refused.
@@ -1895,7 +1895,7 @@ struct FrameEnd {
     standing: Vec<StandingRead>,
     /// CR 701.23a: each answer the run gave its holder's search inside its window, in order.
     searched: std::cell::RefCell<Vec<SearchAnswer>>,
-    /// CR 701.23h + CR 732.2a: on a take, the cards its holder's one dialogue chose for all of
+    /// CR 701.23h + CR 733.2a: on a take, the cards its holder's one dialogue chose for all of
     /// its searches.
     picks: Vec<ObjectId>,
 }
@@ -1942,7 +1942,7 @@ impl SearchAnswer {
     }
 }
 
-/// CR 732.2a: what a run does with a recorded answer whose prompt never comes.
+/// CR 733.2a: what a run does with a recorded answer whose prompt never comes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnaskedAnswers {
     /// It stays pending: the run holds a repetition to its recorded game choices.
@@ -1951,7 +1951,7 @@ enum UnaskedAnswers {
     Lapse,
 }
 
-/// CR 401.2 + CR 732.2a: what a take's re-performed repetition does about the cards hidden from
+/// CR 401.2 + CR 733.2a: what a take's re-performed repetition does about the cards hidden from
 /// its holder at its start.
 #[derive(Clone, Debug)]
 pub(crate) enum Reveal {
@@ -1965,7 +1965,7 @@ pub(crate) enum Reveal {
     StopAfter(usize),
 }
 
-/// CR 732.2a: a declaration, walked or taken, changes a statement only from the first repetition
+/// CR 733.2a: a declaration, walked or taken, changes a statement only from the first repetition
 /// whose replay gives a different answer than the record gave.
 #[derive(Clone)]
 struct Reanswered {
@@ -1987,7 +1987,7 @@ impl Reanswered {
     }
 }
 
-/// CR 732.2a: what a take is held to: the offer's signature, through the repetition before
+/// CR 733.2a: what a take is held to: the offer's signature, through the repetition before
 /// `until` (the period's `stated_until`).
 #[derive(Clone)]
 pub(crate) struct TakeStatement {
@@ -1996,7 +1996,7 @@ pub(crate) struct TakeStatement {
 }
 
 impl TakeStatement {
-    /// CR 732.2a: the motion stated for repetition `k` (1 is the offer's first), before `until`
+    /// CR 733.2a: the motion stated for repetition `k` (1 is the offer's first), before `until`
     /// and before the run's first re-answered 0-based repetition `reanswered`.
     fn stated(
         &self,
@@ -2039,7 +2039,7 @@ pub(crate) type OrderKey = (
     usize,
 );
 
-/// CR 732.2a + CR 800.4a + CR 104.2a: how one replayed repetition ended.
+/// CR 733.2a + CR 800.4a + CR 104.2a: how one replayed repetition ended.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CycleEnd {
     /// It came round at its frame end.
@@ -2093,7 +2093,7 @@ fn stopped(
     refusal: OfferRefusal,
 ) -> CycleEnd {
     if refusal == OfferRefusal::RepetitionDiverged {
-        // CR 732.2a + CR 732.2c: a diverged repetition is not the one proposed, whatever else
+        // CR 733.2a + CR 733.2c: a diverged repetition is not the one proposed, whatever else
         // happened in it, so the take ends before it.
         CycleEnd::Refused(refusal)
     } else if replay
@@ -2167,7 +2167,7 @@ impl FrameEnd {
         self.stop.get()
     }
 
-    /// CR 732.2a: what the run's statement states for the repetition at 0-based `index`.
+    /// CR 733.2a: what the run's statement states for the repetition at 0-based `index`.
     fn stated(
         &self,
         index: u32,
@@ -2176,7 +2176,7 @@ impl FrameEnd {
             .and_then(|statement| statement.stated(index + 1, self.first_reanswer()))
     }
 
-    /// CR 732.2a: notes the answer the run gave at 0-based `iteration`, rejected by `as_recorded`
+    /// CR 733.2a: notes the answer the run gave at 0-based `iteration`, rejected by `as_recorded`
     /// when the record answers that prompt otherwise.
     fn note_answer(&self, iteration: u32, as_recorded: impl FnOnce(&DecisionTemplate) -> bool) {
         let Some(reanswered) = &self.reanswered else {
@@ -2233,7 +2233,7 @@ impl FrameEnd {
         state.stack.len() + self.gone_beneath(state)
     }
 
-    /// CR 732.2a: performs one repetition of `items` from `replay` and classifies how it ended.
+    /// CR 733.2a: performs one repetition of `items` from `replay` and classifies how it ended.
     fn repeat(
         &self,
         replay: &mut GameState,
@@ -3003,7 +3003,7 @@ pub(crate) fn forced_coin() -> Option<crate::types::ability::CoinFlipResult> {
 /// Upper bound on the actions one replayed cycle may take.
 const CYCLE_BEATS: usize = 512;
 
-/// Applies one action, refusing a random outcome drawn by it (CR 732.2a) unless outcomes are
+/// Applies one action, refusing a random outcome drawn by it (CR 733.2a) unless outcomes are
 /// admitted; its events are appended to `events`.
 fn step(
     replay: &mut GameState,
@@ -3056,7 +3056,7 @@ fn close_ended_search_window(replay: &mut GameState) {
     }
 }
 
-/// CR 732.2a + CR 401.2: what a replayed cycle in a view has seen of its holder's own library.
+/// CR 733.2a + CR 401.2: what a replayed cycle in a view has seen of its holder's own library.
 #[derive(Default)]
 struct SearchWatch {
     /// The holder's search window opened.
@@ -3085,7 +3085,7 @@ impl SearchWatch {
             let recorded = pending_answers(items, done).and_then(|mut pending| {
                 pending.find(|&at| !done[at] && items[at].searched_library == Some(holder))
             });
-            // CR 732.2a: the holder cannot predict the pool their fixed pick rests on.
+            // CR 733.2a: the holder cannot predict the pool their fixed pick rests on.
             if recorded.is_some_and(|at| {
                 matches!(&items[at].action, GameAction::SelectCards { cards } if !cards.is_empty())
             }) {
@@ -3212,7 +3212,7 @@ fn rebind_cost_selection(
     }
 }
 
-/// CR 701.23h + CR 732.2a: for each card `recorded` names, the first of `picks` in `library` with
+/// CR 701.23h + CR 733.2a: for each card `recorded` names, the first of `picks` in `library` with
 /// that card's name and not already chosen; `None` when a name has none.
 fn dialogue_selection(
     recorded: &[ObjectId],
@@ -3307,7 +3307,7 @@ pub(crate) fn ordered_labels(state: &GameState, order: &[usize]) -> Option<Vec<L
     order.iter().map(|&at| labels.get(at).cloned()).collect()
 }
 
-/// CR 603.3b + CR 732.2a: at a grown prompt, one holding every trigger `recorded` placed and more,
+/// CR 603.3b + CR 733.2a: at a grown prompt, one holding every trigger `recorded` placed and more,
 /// the prompt indices that keep the record's order. `None` at any other prompt, which the recorded
 /// indices answer.
 // CR 603.2c: an event with several occurrences triggers an ability once for each, so a prompt
@@ -3373,7 +3373,7 @@ fn order_keys(replay: &GameState) -> Option<Vec<OrderKey>> {
     Some(keys)
 }
 
-/// CR 603.3b + CR 732.2a: the ordering prompt at `replay`, past the record, answered with an order
+/// CR 603.3b + CR 733.2a: the ordering prompt at `replay`, past the record, answered with an order
 /// the record made. With no departure the same triggers meet the same choice, so only a recorded
 /// order naming every trigger the prompt asks about answers it, consuming no recorded answer.
 /// After a departure, the record's order of the triggers that remain answers it, consuming the
@@ -3836,7 +3836,7 @@ fn replay_cycle_ordered(
     );
     match (out, judge) {
         (Err(refusal), Some(judge)) if refusal != OfferRefusal::RepetitionDiverged => {
-            // CR 732.2c: a repetition that ends the game or a seat's stay is performed, so it is
+            // CR 733.2c: a repetition that ends the game or a seat's stay is performed, so it is
             // judged where it ended.
             let ended = stopped(replay, end.holder, &started, refusal.clone());
             if ended.performed() {
@@ -3906,7 +3906,7 @@ fn replay_cycle_judged(
                         *last = Some(beat);
                     }
                 }
-                // CR 732.2a: the shortcut ends at the holder's first priority after the last
+                // CR 733.2a: the shortcut ends at the holder's first priority after the last
                 // card it could not predict is shown.
                 Reveal::StopAfter(from) => {
                     if beat >= *from
@@ -3929,7 +3929,7 @@ fn replay_cycle_judged(
                 .take_while(|entry| stacked.insert(entry.id))
                 .count();
         }
-        // CR 117.4 + CR 732.2c: a take's repetition (the take guard holds) also passes priority
+        // CR 117.4 + CR 733.2c: a take's repetition (the take guard holds) also passes priority
         // once per seat for each entry it puts on the stack, up to `MAX_OBJECT_GROWTH` entries, so
         // draining them never ends it partway.
         if beat >= CYCLE_BEATS + passers * pushed.min(MAX_OBJECT_GROWTH) {
@@ -3964,7 +3964,7 @@ fn replay_cycle_judged(
                         end.came_round(replay, record);
                     }
                 });
-                // CR 732.2a: a lapsing run comes round once its plays are made.
+                // CR 733.2a: a lapsing run comes round once its plays are made.
                 if cycle_complete(items, done)
                     || ((lapse || end.departed(replay)) && only_answers_unmade(items, done))
                 {
@@ -3978,7 +3978,7 @@ fn replay_cycle_judged(
             // CR 117.4: passing on an empty stack ends the step, so only a period inside one step
             // goes past it.
             let next = match &pending {
-                // CR 732.2a: a lapsing run's answers whose prompt has not come by the holder's
+                // CR 733.2a: a lapsing run's answers whose prompt has not come by the holder's
                 // priority at the frame's depth lapse, and the next play is due.
                 Some(range)
                     if lapse
@@ -4074,7 +4074,7 @@ fn replay_cycle_judged(
             }
         };
         if !answered {
-            // CR 616.1 + CR 732.2a: an order among replacement effects the record never made is
+            // CR 616.1 + CR 733.2a: an order among replacement effects the record never made is
             // the declaration's.
             if let Some((action, seat)) =
                 declared_replacement(replay, declared).zip(replay.waiting_for.acting_player())
@@ -4094,7 +4094,7 @@ fn replay_cycle_judged(
                 )?;
                 continue;
             }
-            // CR 514.1 + CR 732.2a: a cleanup discard the record does not answer.
+            // CR 514.1 + CR 733.2a: a cleanup discard the record does not answer.
             if let Some(action) =
                 declared_cleanup_discard(replay, end, items, done, choices, declared)?
             {
@@ -4107,7 +4107,7 @@ fn replay_cycle_judged(
                 )?;
                 continue;
             }
-            // CR 603.3b + CR 732.2a: an order the record made answers the triggers it names.
+            // CR 603.3b + CR 733.2a: an order the record made answers the triggers it names.
             if let Some((order, seat)) =
                 related_order(replay, end, items, done).zip(replay.waiting_for.acting_player())
             {
@@ -4120,7 +4120,7 @@ fn replay_cycle_judged(
                 )?;
                 continue;
             }
-            // CR 603.3d + CR 732.2a: a trigger's target past the record.
+            // CR 603.3d + CR 733.2a: a trigger's target past the record.
             if let Some((action, seat)) = unrecorded_target(replay, end, items, choices, declared) {
                 step(
                     replay,
@@ -4142,7 +4142,7 @@ fn replay_cycle_judged(
                     .as_ref()
                     .is_some_and(|ask| ask.refuses_at_prompt(replay, done))
                 {
-                    // CR 732.2a + CR 401.2: the answer acted on a card its asking resolution drew
+                    // CR 733.2a + CR 401.2: the answer acted on a card its asking resolution drew
                     // from a zone hidden from its holder.
                     return Err(OfferRefusal::UnpredictableOutcome {
                         source: OutcomeSource::HiddenCard,
@@ -4193,7 +4193,7 @@ fn cleanup_discard_pin(state: &GameState, items: &[PeriodItem]) -> Option<Pinned
     })
 }
 
-/// CR 514.1 + CR 732.2a: the holder's cleanup discard made with cards in hand that no period item
+/// CR 514.1 + CR 733.2a: the holder's cleanup discard made with cards in hand that no period item
 /// names: the newest when any card answers, or, when only shown cards answer, the first in hand
 /// whose identity the holder sees on `replay` (CR 402.3 + CR 401.2). `None` when too few remain.
 fn cleanup_discard_selection(
@@ -4244,7 +4244,7 @@ fn cleanup_discard_selection(
     Some(GameAction::SelectCards { cards: chosen })
 }
 
-/// CR 514.1 + CR 732.2a: the selection answering the holder's cleanup discard where the record
+/// CR 514.1 + CR 733.2a: the selection answering the holder's cleanup discard where the record
 /// does not, when the declaration pins the period's cleanup point, or in a confirmer's run of a
 /// period whose discard is answered, which records the pin. A recorded discard it stands for is
 /// made.
@@ -4291,7 +4291,7 @@ fn declared_cleanup_discard(
     Ok(Some(action))
 }
 
-/// CR 603.3d + CR 601.2c + CR 732.2a: the answer to a one-target prompt of a trigger the record
+/// CR 603.3d + CR 601.2c + CR 733.2a: the answer to a one-target prompt of a trigger the record
 /// does not answer here: the declaration's pin for its source, else the record's answer to that
 /// source in this repetition, else the run's; failing those, only in a confirmer's run with no
 /// declaration and only for a source no recorded answer names, the lowest-id legal object present
@@ -4322,7 +4322,7 @@ fn unrecorded_target(
     let prompted = |source: &crate::analysis::decision_template::DecisionSource| {
         crate::game::engine::slot_source_prompted(replay, source, source_id)
     };
-    // CR 732.2a: the proposal covers "the predictable results of the sequence of choices", so an
+    // CR 733.2a: the proposal covers "the predictable results of the sequence of choices", so an
     // occurrence the repetition's own events add takes its source's one pin.
     if let Some((template, iteration)) = declared {
         if let Some(decision) = take_answer(
@@ -4370,14 +4370,14 @@ fn unrecorded_target(
             })?;
         return Some((GameAction::SelectTargets { targets }, player));
     }
-    // CR 732.2a: a source the player answered keeps the player's own choices.
+    // CR 733.2a: a source the player answered keeps the player's own choices.
     if items
         .iter()
         .any(|item| item.rebound_trigger_source(replay) == Some(source_id))
     {
         return None;
     }
-    // CR 732.2a: the proposal is stated at the offer, where no object a repetition
+    // CR 733.2a: the proposal is stated at the offer, where no object a repetition
     // creates exists, and the lowest id makes every selecting run choose alike.
     let below = end.selects_below.filter(|_| declared.is_none())?;
     #[expect(clippy::disallowed_methods, reason = "lowest legal object id")]
@@ -4412,7 +4412,7 @@ fn declared_replacement(replay: &GameState, declared: Declared<'_>) -> Option<Ga
     let WaitingFor::ReplacementChoice { candidates, .. } = &replay.waiting_for else {
         return None;
     };
-    // CR 732.2a: an order pin describes no answer to a "may" or a destination choice.
+    // CR 733.2a: an order pin describes no answer to a "may" or a destination choice.
     if replay.waiting_for.option_point() != Some(ChoicePoint::ReplacementOrder) {
         return None;
     }
@@ -4465,7 +4465,7 @@ fn replacement_orders(replay: &GameState) -> Vec<Vec<PinnedDecision>> {
         .collect()
 }
 
-/// CR 732.2a + CR 401.2: in a run that owes its unasked answers, the asking entry of a recorded
+/// CR 733.2a + CR 401.2: in a run that owes its unasked answers, the asking entry of a recorded
 /// answer that acted on a card its resolution drew from a zone hidden from the answer's holder.
 struct HiddenAsk {
     bound: Option<(ObjectId, Bound)>,
@@ -4496,7 +4496,7 @@ impl HiddenAsk {
             } else if !replay.stack.iter().any(|e| e.id == entry)
                 && replay.resolving_stack_entry.as_ref().map(|e| e.id) != Some(entry)
             {
-                // CR 732.2a + CR 401.2: the answer acted on a card its asking resolution drew
+                // CR 733.2a + CR 401.2: the answer acted on a card its asking resolution drew
                 // from a zone hidden from its holder.
                 return Err(OfferRefusal::UnpredictableOutcome {
                     source: OutcomeSource::HiddenCard,
@@ -4689,7 +4689,7 @@ fn pinned_defender(
     }
 }
 
-/// CR 508.1b + CR 732.2c: answers the declare-attackers prompt with the recorded attack among
+/// CR 508.1b + CR 733.2c: answers the declare-attackers prompt with the recorded attack among
 /// `candidates`, each attacker whose `AttackTarget` slot `declared` pins attacking the defender its
 /// pin names at this repetition, and every other attacker as recorded (`reaimed_attack`); `false`
 /// when the declaration pins no attacker of the recorded attack. A pinned defender that no longer
@@ -4929,7 +4929,7 @@ fn answer(
             .cost_move
             .as_ref()
             .map_or(&[][..], |recorded| recorded.chosen.as_slice());
-        // CR 603.3b + CR 732.2a: at a grown prompt the record's order answers by the triggers it
+        // CR 603.3b + CR 733.2a: at a grown prompt the record's order answers by the triggers it
         // placed; any other prompt takes the recorded indices, as today. The keyed answer submits
         // no preference.
         let keyed = match &item.ordered {
@@ -4945,7 +4945,7 @@ fn answer(
         let action = keyed.unwrap_or_else(|| {
             rebind_cost_selection(&item.action, rebound(item, replay), chosen, replay)
         });
-        // CR 701.23h + CR 732.2a: a take's searches find the cards its dialogue chose.
+        // CR 701.23h + CR 733.2a: a take's searches find the cards its dialogue chose.
         let action = match (&item.action, &replay.waiting_for) {
             (
                 GameAction::SelectCards { cards: recorded },
@@ -5012,7 +5012,7 @@ fn answer(
         };
         match stepped {
             Ok(()) => {}
-            // CR 514.1 + CR 732.2a: a recorded discard of cards no longer in hand is made by the
+            // CR 514.1 + CR 733.2a: a recorded discard of cards no longer in hand is made by the
             // selection in a confirmer's run of a period whose discard is answered.
             Err(OfferRefusal::UnanswerablePrompt)
                 if matches!(end.cleanup, CleanupBound::Answered { .. })
@@ -5062,7 +5062,7 @@ fn answer(
     Ok(false)
 }
 
-/// CR 732.2a: records `choice` as the next occurrence of its source and point, so each time a
+/// CR 733.2a: records `choice` as the next occurrence of its source and point, so each time a
 /// cycle asks one source the same choice is a slot a declaration can name.
 fn record_choice(
     choices: &mut Vec<PinnedDecision>,
@@ -5092,7 +5092,7 @@ fn convoke_choice(replay: &GameState) -> Option<PinnedDecision> {
     })
 }
 
-/// CR 732.2a: the game choice `action` makes at the prompt in hand, as a declaration names it: a
+/// CR 733.2a: the game choice `action` makes at the prompt in hand, as a declaration names it: a
 /// target (CR 601.2c, CR 603.3d), a cost's tapped creatures (CR 601.2h), a mana color (CR 605.3a),
 /// a "may" (CR 603.5), a proliferate set (CR 701.34a), or a set chosen at resolution (CR 608.2d);
 /// `None` for any other answer.
@@ -5189,10 +5189,10 @@ fn answered_choice(replay: &GameState, action: &GameAction) -> Option<PinnedDeci
 /// The objects of `state` the period's plays cast: each cast card, and for a prepared copy cast,
 /// the copy linked to its prepared permanent and the copy it cast, if that is still on the stack.
 ///
-/// CR 722.3c + CR 400.7: each time the permanent becomes prepared its controller creates a new
+/// CR 723.3c + CR 400.7: each time the permanent becomes prepared its controller creates a new
 /// copy of its prepare spell in exile, so a period that casts one and re-prepares the permanent
 /// holds a different copy in each frame. The exiled copy is stripped only while its permanent is
-/// prepared on the battlefield, since only then does CR 722.3c make it a function of that
+/// prepared on the battlefield, since only then does CR 723.3c make it a function of that
 /// permanent, which the frames still compare. CR 601.2a: the cast moves the copy to the stack,
 /// where a frame taken before it resolves still holds it.
 fn period_casts(state: &GameState, items: &[PeriodItem]) -> Vec<ObjectId> {
@@ -5276,7 +5276,7 @@ struct ReplayedPeriod {
     _probe: SimulationProbeGuard,
 }
 
-/// CR 117.3d + CR 732.2a: the frame a replay starts from, `holder`'s view with the standing-pass
+/// CR 117.3d + CR 733.2a: the frame a replay starts from, `holder`'s view with the standing-pass
 /// overlays cleared, since the replay takes only the period's own passes.
 fn replay_base(frame: &GameState, holder: PlayerId) -> GameState {
     without_standing_passes(crate::game::visibility::proposer_hidden_view(frame, holder))
@@ -5338,7 +5338,7 @@ impl ReplayedPeriod {
         )
     }
 
-    /// CR 701.23a + CR 732.2a: what the first compared repetition found in its holder's own
+    /// CR 701.23a + CR 733.2a: what the first compared repetition found in its holder's own
     /// library, and the repetitions the first replayed search's pool holds cards for, by name;
     /// `None` when no repetition found a card there. A name another card shares (CR 201.2a) only
     /// narrows the count.
@@ -5392,7 +5392,7 @@ impl ReplayedPeriod {
     }
 }
 
-/// CR 732.2a: replays the span `span` of the current trace twice from `frame`, a priority frame;
+/// CR 733.2a: replays the span `span` of the current trace twice from `frame`, a priority frame;
 /// the first cycle's refusal refuses, and the second's is kept for the reader. `confirming` is the
 /// confirmer's cleanup verdict, whose runs select (`FrameEnd::confirming`); `frames`, when given,
 /// records the replay's priority frames.
@@ -5457,7 +5457,7 @@ fn replay_period(
     #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     let performed = match (lead_in, pinned) {
         (Ok(performed), None) => performed,
-        // CR 104.2a + CR 732.2a: a won first repetition that drew no outcome offers one repetition.
+        // CR 104.2a + CR 733.2a: a won first repetition that drew no outcome offers one repetition.
         (Err(refusal), None)
             if replay.rng.outcome_draws() == s_n.rng.outcome_draws()
                 && matches!(
@@ -5535,7 +5535,7 @@ fn replay_period(
     })
 }
 
-/// CR 732.2a: every source a replay carried out, in the order the scan found it, with the
+/// CR 733.2a: every source a replay carried out, in the order the scan found it, with the
 /// stretches the first compared repetition's frame pairs and events fill, which its statement names.
 #[derive(Debug, Clone, Default)]
 struct SourceScan {
@@ -5614,7 +5614,7 @@ pub(crate) enum Admission {
     Crossing,
 }
 
-/// CR 732.2a: confirms the span `span` of the current trace as a period `frame`'s priority
+/// CR 733.2a: confirms the span `span` of the current trace as a period `frame`'s priority
 /// holder may propose to repeat.
 pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation, OfferRefusal> {
     confirm_replay(frame, span).map(|confirmation| confirmation.answered_by(frame))
@@ -5665,7 +5665,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1], holder);
     let judged =
         (departure_certified.as_ref()).map(|certified| FiredTrigger::relieved(certified, &s_n1));
-    // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
+    // CR 603.3d + CR 733.2a: the confirmer's selections, its floors' third cycle included, are
     // points the offer publishes.
     for pin in end.announced.borrow().iter() {
         record_choice(&mut choices, Some(pin.clone()))?;
@@ -5693,7 +5693,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         sources: scan,
         holder,
     };
-    // CR 104.2a + CR 732.2a: the holder won in the first repetition, so that one repetition is the
+    // CR 104.2a + CR 733.2a: the holder won in the first repetition, so that one repetition is the
     // count the offer states.
     if let Some(points) = ended_points {
         let mut count = Count::new(0, None);
@@ -5745,7 +5745,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         Some(floors),
         Some(&executed),
     );
-    // CR 732.2a: one count per offer. Something of its proposer's own falling makes the period
+    // CR 733.2a: one count per offer. Something of its proposer's own falling makes the period
     // the counting replay's; any other period with a loss axis is the threshold authority's.
     // A spend verdict asks the sign check only for its refusals.
     let sign = match (&verdict, verdict.certifies()) {
@@ -5777,8 +5777,8 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             period_sign_check(&s_n, &s_n1, holder, library_cost)
         }
         // CR 603.5 + CR 104.4b: a period of answers alone, one of them optional, is no mandatory
-        // loop, so it is a finite proposal with its answers pinned (CR 732.2a) that each other
-        // player may shorten (CR 732.2b).
+        // loop, so it is a finite proposal with its answers pinned (CR 733.2a) that each other
+        // player may shorten (CR 733.2b).
         Err(OfferRefusal::NoAxis)
             if play_trace::span_entries(frame, span).is_some_and(|entries| {
                 let body = || entries.iter().skip(span.start).take(span.end - span.start);
@@ -5793,7 +5793,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         }
         sign => sign,
     };
-    // CR 800.4a + CR 732.2a: a loss period another seat left in, its holder still in the game, is
+    // CR 800.4a + CR 733.2a: a loss period another seat left in, its holder still in the game, is
     // the threshold authority's, read on its first cycle alone, however its second cycle ended: it
     // may have stopped at a board the record does not answer, such as a target announced among the
     // remaining seats (CR 603.3d + CR 601.2c). A cycle its holder left in is counted by replay.
@@ -5835,13 +5835,13 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 .is_some_and(|second| crossing_explains(first, second))
         })
     };
-    // CR 104.2a + CR 732.2a: a second cycle the game ended in with its holder the winner was
+    // CR 104.2a + CR 733.2a: a second cycle the game ended in with its holder the winner was
     // performed, so the counting replay counts the period.
     let (sign, admission) = match (sign, &second) {
         (Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)), CycleEnd::HolderWon(_)) => {
             (Ok(PeriodSign::Spend), Admission::Covered)
         }
-        // CR 732.2a: so was a second cycle stopped where the count ends, a repetition the counting
+        // CR 733.2a: so was a second cycle stopped where the count ends, a repetition the counting
         // replay counts but does not offer; that cycle's pair compares a frame with itself, so the
         // cover is read on the first pair alone.
         (
@@ -5851,7 +5851,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             period_sign_check(&s_n, &s_n1, holder, library_cost).map(|_| PeriodSign::Spend),
             Admission::Covered,
         ),
-        // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
+        // CR 614.1a + CR 614.15 + CR 733.2a: a conditional multiplier that crosses between the
         // replayed repetitions explains a pair the cover did not certify, so the period is signed.
         (
             Err(OfferRefusal::Cover(
@@ -5868,7 +5868,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     let multiplies_itself = derived_fodder_classes(&s_n, &s_n1).is_some_and(|classes| {
         (classes.iter()).any(|(class, _)| admitted_only_as_self_multiplying(class))
     });
-    // CR 732.2a: a period whose second repetition resolves more than its first, as one whose
+    // CR 733.2a: a period whose second repetition resolves more than its first, as one whose
     // self-copying tokens each trigger again, grows past the last repetition every time.
     let grows_each_time = second == CycleEnd::CameRound
         && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
@@ -5897,11 +5897,11 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     // explains is read from the first repetition alone.
     let explained_growth = std::cell::Cell::new(false);
     let until = || stated_until(both_cycles && !explained_growth.get(), certified(), current);
-    // CR 707.2 + CR 732.2a: a certified law counts a self-multiplying period in closed form.
+    // CR 707.2 + CR 733.2a: a certified law counts a self-multiplying period in closed form.
     let multiplying = (multiplies_itself && matches!(sign, Ok(PeriodSign::Unbounded(_))))
         .then(|| certified().and_then(|certified| certified.object_law()))
         .flatten();
-    // CR 732.2a: a loop that "repeats a specified number of times" is offered at a count its take
+    // CR 733.2a: a loop that "repeats a specified number of times" is offered at a count its take
     // performs, so only performing a period that grows each time, without a certified law, counts
     // the repetitions a take reaches: it is the counting replay's, as a spend is.
     let sign = match sign {
@@ -5924,7 +5924,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     {
         return Err(stopped.clone());
     }
-    // CR 732.2a + CR 118.3: the count is the repetitions the reducer performs, and the offer
+    // CR 733.2a + CR 118.3: the count is the repetitions the reducer performs, and the offer
     // states no other.
     let count_by_replay = |choices: &[PinnedDecision],
                            limit: u32|
@@ -5985,7 +5985,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             );
             count.extend(counted);
             performed_on = Some(on);
-            // CR 603.3d + CR 732.2a: the counting run's own selections are points too.
+            // CR 603.3d + CR 733.2a: the counting run's own selections are points too.
             let confirmed = end.announced.borrow().len();
             for pin in run.0.announced.borrow().iter().skip(confirmed) {
                 record_choice(&mut choices, Some(pin.clone()))?;
@@ -5993,7 +5993,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         }
         let points = pinned_decisions_to_points(&choices, frame, holder)
             .ok_or(OfferRefusal::UnanswerablePrompt)?;
-        // CR 508.1b + CR 732.2a: a defender the record cannot name is the proposal's; each
+        // CR 508.1b + CR 733.2a: a defender the record cannot name is the proposal's; each
         // candidate's declaration is performed under the counting replay's
         // charge, and the one reaching furthest is published with its record.
         let recorded_run = DefenderRun {
@@ -6119,7 +6119,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             let (delta, departure) = *unbounded;
             (delta, departure, None, CountedBy::Threshold)
         }
-        // CR 704.5a + CR 732.2a: a loss period may be repeated only up to the threshold crossings
+        // CR 704.5a + CR 733.2a: a loss period may be repeated only up to the threshold crossings
         // the authority measures on its replayed frames, and is offered at the count its
         // published declaration reaches when performed.
         Ok(PeriodSign::LossAxis(unbounded)) => {
@@ -6137,7 +6137,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             let growth_read = grows
                 && verdict
                     == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::GrowthRead));
-            // CR 614.1a + CR 614.15 + CR 732.2a: a conditional multiplier that crosses between the
+            // CR 614.1a + CR 614.15 + CR 733.2a: a conditional multiplier that crosses between the
             // replayed repetitions is counted by performance, from the first repetition's frames.
             let turn_cycle = verdict
                 == ObjectGrowthVerdict::ResourceRecurrence(Some(RecurrenceCover::TurnCycle));
@@ -6156,7 +6156,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                         .as_ref()
                         .is_some_and(|second| crossing_explains(first_frames, second)));
             explained_growth.set(explained);
-            // CR 732.2a: the two replayed repetitions charge differently, and only a cover that
+            // CR 733.2a: the two replayed repetitions charge differently, and only a cover that
             // certified the growth (CR 613.4c) makes that difference repeat.
             if grows && !growth_read && !explained {
                 return Err(OfferRefusal::GrowingLoss);
@@ -6166,7 +6166,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 _ => first_frames,
             };
             // CR 514.1: a turn-cycle period's count is bounded by its cleanup discard, unless the
-            // proposal answers it (CR 732.2a).
+            // proposal answers it (CR 733.2a).
             let discard_pin = cleanup_discard_pin(frame, &items)
                 .filter(|_| matches!(end.cleanup, CleanupBound::Answered { .. }));
             let cleanup = turn_cycle
@@ -6193,7 +6193,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             } else {
                 measure_seat_takes(frame, holder, &s_n, &items, &end, frames, &choices)
             };
-            // CR 732.2a + CR 616.1e: a replacement order the record never made is a choice the
+            // CR 733.2a + CR 616.1e: a replacement order the record never made is a choice the
             // proposal names, so each order is declared, measured and performed, and the offer
             // publishes whichever reaches furthest.
             let mut runs = vec![(choices.clone(), takes)];
@@ -6254,7 +6254,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     });
                 }
             }
-            // CR 508.1b + CR 732.2a: the defenders the record cannot name are the proposal's, each
+            // CR 508.1b + CR 733.2a: the defenders the record cannot name are the proposal's, each
             // declared and performed as the kept run's choices were.
             let best = best.map(|kept| {
                 let takes = kept.offer.3.clone();
@@ -6302,7 +6302,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     })
                 })
             });
-            // CR 614.1a + CR 732.2a: a condition the threshold road reads only at its frames may
+            // CR 614.1a + CR 733.2a: a condition the threshold road reads only at its frames may
             // cross inside its horizon, so a period with an in-class read is also counted by
             // performance, and that count is published when it reaches further.
             if !in_class_reads(first_frames.iter().chain(second_frames.iter().flatten())).is_empty()
@@ -6338,7 +6338,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     let delta = ResourceVector::period(prior, current);
                     (delta, None, Some(parts), CountedBy::Threshold)
                 }
-                // CR 732.2a: the unbounded road states no growth.
+                // CR 733.2a: the unbounded road states no growth.
                 None if grows => return Err(OfferRefusal::GrowingLoss),
                 // No threshold: the unbounded road's.
                 None => {
@@ -6367,7 +6367,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         .min(representable.unwrap_or(crate::game::engine::MAX_SHORTCUT_CYCLES));
         let horizon = budget.saturating_sub(if both_cycles { 2 } else { 1 });
         use crate::analysis::repetition_delta::{foreign_breakpoint, ForeignCrossing};
-        // CR 732.2a: an unbounded offer holds only as far as its repetitions stay the same; a
+        // CR 733.2a: an unbounded offer holds only as far as its repetitions stay the same; a
         // crossing on the loop's own axes keeps the unbounded certificate.
         let counts =
             match certified().map(|certified| foreign_breakpoint(certified, current, horizon)) {
@@ -6386,7 +6386,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             }
         }
     }
-    // CR 707.2 + CR 732.2a: a multiplying period's repetitions each move more than the last, so
+    // CR 707.2 + CR 733.2a: a multiplying period's repetitions each move more than the last, so
     // no fixed per-repetition delta states it.
     let stated = stated_as(
         (bounded.is_none() && multiplying.is_none() && both_cycles).then(|| replay.clone()),
@@ -6423,7 +6423,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     })
 }
 
-/// CR 732.2a + CR 732.1b: the first repetition, counted from the offer (1 is its first), that the
+/// CR 733.2a + CR 733.1b: the first repetition, counted from the offer (1 is its first), that the
 /// offer's statement does not describe: the second where it states the first repetition alone
 /// (`states_second` false); else the first breakpoint `certified` names after `current`, the frame
 /// after the second replayed repetition; else the first past the two measured repetitions.
@@ -6454,7 +6454,7 @@ fn earlier(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     }
 }
 
-/// CR 732.2a: one repetition's published signature terms — `first` the offer's first repetition's
+/// CR 733.2a: one repetition's published signature terms — `first` the offer's first repetition's
 /// frames and `second`, when it came round, the next one's, whose difference is the growth.
 fn period_signature(
     state: &GameState,
@@ -6478,7 +6478,7 @@ fn period_signature(
     }
 }
 
-/// CR 732.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
+/// CR 733.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
 /// `pair` the frames its delta is read across and `records` the performances of the declaration it
 /// publishes; a confirmation only once its first compared repetition is stated.
 struct Counted {
@@ -6538,7 +6538,7 @@ impl Counted {
                 receipts: AnswerReceipts::default(),
                 standing: StandingAnswers::default(),
                 judged,
-                // CR 732.2a: a counted statement describes its first repetition alone.
+                // CR 733.2a: a counted statement describes its first repetition alone.
                 stated_until: earlier(Some(2), walked_until),
                 seats: BTreeSet::new(),
                 searched,
@@ -6593,7 +6593,7 @@ fn in_class_reads<'a>(
     reads
 }
 
-/// CR 614.1a + CR 614.15 + CR 732.2a: whether an in-class condition answers differently at some
+/// CR 614.1a + CR 614.15 + CR 733.2a: whether an in-class condition answers differently at some
 /// aligned frame of the two replayed repetitions `first` and `second`.
 fn crossing_explains(first: &[GameState], second: &[GameState]) -> bool {
     use crate::game::ability_scan::ComparatorRead;
@@ -6740,7 +6740,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
     }
 }
 
-/// CR 732.2a: whether the cover certified the first of a verdict's two frame pairs; only a
+/// CR 733.2a: whether the cover certified the first of a verdict's two frame pairs; only a
 /// fodder-growth verdict reports its pairs apart.
 fn first_pair_certifies(verdict: &ObjectGrowthVerdict) -> bool {
     match verdict {
@@ -6749,14 +6749,14 @@ fn first_pair_certifies(verdict: &ObjectGrowthVerdict) -> bool {
     }
 }
 
-/// CR 104.4b + CR 732.4: whether the mandatory span `span`, replayed twice from `frame`, recurs
+/// CR 104.4b + CR 733.4: whether the mandatory span `span`, replayed twice from `frame`, recurs
 /// for every living player, with net progress or none, and nothing moving toward a state-based
 /// action: no loss axis (CR 704.5c), no driving resource falling on a carried permanent and no
 /// marked damage growing (CR 704.5g, CR 704.5i, CR 704.5q), and no -1/-1 counter growth
 /// (CR 704.5f). A player counter nothing in the loop reads is no way to stop it (CR 122.1), so
 /// no unmeasured axis bars the period. A condition still to switch does not fail it either: that
 /// is [`MandatoryReading::awaited_crossings`]' to say. A period that holds is returned as its take
-/// performs it (CR 732.2a), keeping the outcomes its replay kept.
+/// performs it (CR 733.2a), keeping the outcomes its replay kept.
 pub(crate) fn mandatory_period_holds(
     frame: &GameState,
     span: NamedSpan,
@@ -6990,7 +6990,7 @@ impl MandatoryReading {
         awaited
     }
 
-    /// CR 732.2a + CR 401.2: what an offer of this reading of `span` at `frame` publishes — one
+    /// CR 733.2a + CR 401.2: what an offer of this reading of `span` at `frame` publishes — one
     /// repetition's signature and objects, read on a replay of its holder's view with no random
     /// outcome admitted (CR 705.1, CR 706.1), and the first repetition the signature does not
     /// describe ([`ConfirmedPeriod`]'s `stated_until`); nothing where that replay refuses or ends
@@ -7154,7 +7154,7 @@ impl OfferedCount {
         delta: &ResourceVector,
         approach: Approach,
     ) -> crate::analysis::decision_template::IterationCount {
-        // CR 732.2a: a repetition that shows its holder a card it could not look at (CR 401.2,
+        // CR 733.2a: a repetition that shows its holder a card it could not look at (CR 401.2,
         // CR 402.3, CR 406.3, CR 708.5) has no predictable result past that card.
         if self.reveals
             || approach == Approach::Nearing
@@ -7188,9 +7188,9 @@ pub(crate) enum ReadOn {
 
 /// The mandatory span `span` replayed for two cycles from `frame` on the board `on` names. On
 /// `ReadOn::Game` it is the engine's reading, on that view, whose draw or win no player declares
-/// (CR 104.4b, CR 104.2a, CR 732.4) and where an out in any player's hand that is legal only
-/// mid-period is a way to stop the loop (CR 732.5); on `ReadOn::Holder` it is the holder's, the
-/// reading an offer publishes (CR 732.2a, CR 401.2).
+/// (CR 104.4b, CR 104.2a, CR 733.4) and where an out in any player's hand that is legal only
+/// mid-period is a way to stop the loop (CR 733.5); on `ReadOn::Holder` it is the holder's, the
+/// reading an offer publishes (CR 733.2a, CR 401.2).
 pub(crate) fn mandatory_reading(
     frame: &GameState,
     span: NamedSpan,
@@ -7278,7 +7278,7 @@ pub(crate) fn mandatory_reading(
         [&s1.loop_decision_marks_with(out)],
         &s2.loop_decision_marks_with(out),
     );
-    // CR 732.5: an out held at any frame, or a blanked card a seat may still act with.
+    // CR 733.5: an out held at any frame, or a blanked card a seat may still act with.
     if !profile.members.contains(&LoopDecision::Optional)
         && ((on == ReadOn::Game
             && blanked_out(
@@ -7346,7 +7346,7 @@ pub(crate) fn mandatory_reading(
     })
 }
 
-/// CR 732.5 + CR 401.2: whether a seat may act with a card the view blanked, read from the grant
+/// CR 733.5 + CR 401.2: whether a seat may act with a card the view blanked, read from the grant
 /// layer of that card's zone, never the card (CR 702.143a + CR 702.143d, CR 406.3a).
 fn blanked_out(start: &GameState, replayed: &[&GameState], blanked: &BTreeSet<ObjectId>) -> bool {
     use crate::types::zones::Zone;
@@ -7431,7 +7431,7 @@ impl Outcomes {
     }
 }
 
-/// CR 603.3b + CR 732.2a: the every-option proof of the mandatory span `span` for the period read
+/// CR 603.3b + CR 733.2a: the every-option proof of the mandatory span `span` for the period read
 /// as `profile`, read from the trace when kept. A random profile is never forced, so only its
 /// proof, or one under `certificate`, may keep an outcome a replay draws.
 pub(crate) fn span_option_proof(
@@ -7860,7 +7860,7 @@ pub(crate) fn seats(state: &GameState) -> BTreeSet<PlayerId> {
         .collect()
 }
 
-/// CR 732.2a: the repetitions the reducer performed, with the seats that left the game in each.
+/// CR 733.2a: the repetitions the reducer performed, with the seats that left the game in each.
 pub(crate) struct Count {
     repetitions: u32,
     start: u32,
@@ -7954,7 +7954,7 @@ impl Count {
         self.libraries.len() == (self.repetitions - self.start) as usize
     }
 
-    /// CR 732.2a: counts `k` more repetitions, recording the charged seat's library after each.
+    /// CR 733.2a: counts `k` more repetitions, recording the charged seat's library after each.
     pub(crate) fn advance(&mut self, k: u32, after: Library<'_>) {
         let recorded = self
             .charge
@@ -8008,7 +8008,7 @@ impl Count {
         }
         self.advance(1, Library::After(after));
         let mut left: BTreeSet<PlayerId> = before.difference(&seats(after)).copied().collect();
-        // CR 704.5a + CR 732.2a: the seat whose life the assumed firings take to 0 leaves here.
+        // CR 704.5a + CR 733.2a: the seat whose life the assumed firings take to 0 leaves here.
         let charged_out = self.charge.as_mut().is_some_and(|counted| {
             counted.charged += charge;
             before.contains(&counted.seat)
@@ -8030,7 +8030,7 @@ impl Count {
     }
 }
 
-/// CR 104.2a + CR 732.2a: how the last counted repetition, whose events are `last`, ends the game,
+/// CR 104.2a + CR 733.2a: how the last counted repetition, whose events are `last`, ends the game,
 /// when it `ended` with `holder` the winner.
 fn counted_ending(
     holder: PlayerId,
@@ -8041,7 +8041,7 @@ fn counted_ending(
     matches!(ended, CycleEnd::HolderWon(_)).then(|| recorded_win_kind(holder, state, last))
 }
 
-/// CR 104.2a + CR 732.2a: the win a performed repetition `holder` won names, read from the reasons
+/// CR 104.2a + CR 733.2a: the win a performed repetition `holder` won names, read from the reasons
 /// its `events` record for the holder's opponents (CR 102.3): one reason names its own win, several
 /// or none name `ImmediateWin`.
 fn recorded_win_kind(holder: PlayerId, state: &GameState, events: &[GameEvent]) -> WinKind {
@@ -8065,7 +8065,7 @@ fn recorded_win_kind(holder: PlayerId, state: &GameState, events: &[GameEvent]) 
     }
 }
 
-/// CR 732.2c: performs one cycle of `period` from `state`, a frame where `run`'s holder has
+/// CR 733.2c: performs one cycle of `period` from `state`, a frame where `run`'s holder has
 /// priority, ending where the cycle comes round again; the events it emits are appended to `events`. A
 /// `declared` declaration answers the target prompts it pins at its repetition index.
 pub(crate) fn perform_cycle(
@@ -8088,7 +8088,7 @@ pub(crate) enum Frame {
     HolderView,
 }
 
-/// CR 732.2c: one repetition of a period as a consumer performs it, in its run and on its frame.
+/// CR 733.2c: one repetition of a period as a consumer performs it, in its run and on its frame.
 /// `charge` is the seat a counting replay charges hidden firings to, with what it has charged.
 pub(crate) struct Repetition<'a> {
     pub(crate) run: &'a TakeRun,
@@ -8118,7 +8118,7 @@ impl<'a> Repetition<'a> {
         }
     }
 
-    /// CR 732.2a: performs the repetition at 0-based `index` from `state`, its events appended to
+    /// CR 733.2a: performs the repetition at 0-based `index` from `state`, its events appended to
     /// `events`; the declaration answers the prompts it pins at that index.
     pub(crate) fn perform_one(
         &self,
@@ -8131,7 +8131,7 @@ impl<'a> Repetition<'a> {
             Frame::HolderView => {}
         }
         let _admitted = (self.outcomes == Outcomes::Admitted).then(OutcomesAdmitted::enter);
-        // CR 732.2a: holder's-view runs are never judged; their frame is the reference's. A live
+        // CR 733.2a: holder's-view runs are never judged; their frame is the reference's. A live
         // repetition is judged where the period's departures are certified or the take has a
         // statement.
         // A repetition performed to its holder's priority after its last reveal is not judged:
@@ -8156,7 +8156,7 @@ impl<'a> Repetition<'a> {
         )
     }
 
-    /// CR 401.2 + CR 732.2a: the repetition at `index` as the confirmer performs it from where the
+    /// CR 401.2 + CR 733.2a: the repetition at `index` as the confirmer performs it from where the
     /// take stands, on its holder's view of `state`, with the run's order memory and announced
     /// targets and with the outcome record and occurrence tally set aside.
     /// Beside the result, the life the cards it moved out of a library are assumed to cost the
@@ -8212,7 +8212,7 @@ impl<'a> Repetition<'a> {
     }
 }
 
-/// CR 732.2c: the run a take performs a period in, from the frame where its holder has priority.
+/// CR 733.2c: the run a take performs a period in, from the frame where its holder has priority.
 pub(crate) struct TakeRun(FrameEnd);
 
 impl TakeRun {
@@ -8222,7 +8222,7 @@ impl TakeRun {
         std::mem::replace(&mut *self.0.reveal.borrow_mut(), reveal)
     }
 
-    /// CR 603.3d + CR 732.2a: the run answers each target point the offer published as it stated,
+    /// CR 603.3d + CR 733.2a: the run answers each target point the offer published as it stated,
     /// and its judged repetitions move what `statement` states through the period's
     /// `stated_until`, until `declared` answers a prompt otherwise than the period's record.
     pub(crate) fn of(
@@ -8273,7 +8273,7 @@ impl TakeRun {
         run
     }
 
-    /// CR 701.23h + CR 732.2a: the run with the dialogue's `picks` answering its searches.
+    /// CR 701.23h + CR 733.2a: the run with the dialogue's `picks` answering its searches.
     pub(crate) fn with_picks(self, picks: Vec<ObjectId>) -> Self {
         Self(FrameEnd { picks, ..self.0 })
     }
@@ -8294,7 +8294,7 @@ impl TakeRun {
     }
 }
 
-/// CR 732.2b: whether a proposed sequence, or a shortened one, can still be performed.
+/// CR 733.2b: whether a proposed sequence, or a shortened one, can still be performed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PeriodVerdict {
     Performs,
@@ -8427,7 +8427,7 @@ struct DefuseSearch<'a> {
     holder: PlayerId,
 }
 
-/// CR 732.2a + CR 732.2b: whether `holder` can still perform `period` from `frame`, a priority
+/// CR 733.2a + CR 733.2b: whether `holder` can still perform `period` from `frame`, a priority
 /// it holds after a responder shortened the sequence at `window`: each rotation of the period
 /// replayed twice on the holder's view, with the plays a refusal lost filled by Engine B's fillers.
 pub(crate) fn performability(
@@ -8734,7 +8734,7 @@ impl DefuseSearch<'_> {
     }
 }
 
-/// CR 732.2a: performs `declared` (the recorded answers when `None`) forward from `start`, a frame
+/// CR 733.2a: performs `declared` (the recorded answers when `None`) forward from `start`, a frame
 /// where `holder` has priority, to `until` with its hidden firings charged to `charge` (CR 401.2),
 /// and states how far it reached, returning beside that record the replay it ended on, how its
 /// last repetition ended and the repetitions it counted. A performance ends at the first
@@ -8821,7 +8821,7 @@ fn perform_declared_to(
     }
 }
 
-/// CR 732.2a: whether two declarations give every repetition before `below` the same answers; a
+/// CR 733.2a: whether two declarations give every repetition before `below` the same answers; a
 /// scheduled target is read only at a repetition's index, every other pin at every repetition.
 fn answer_alike(a: Option<&[PinnedDecision]>, b: Option<&[PinnedDecision]>, below: u32) -> bool {
     let target_alike = |p: &TargetPin, q: &TargetPin| match (p, q) {
@@ -9033,7 +9033,7 @@ fn measure_seat_takes(
             }));
         }
     }
-    // CR 704.5g + CR 732.2a: a zero measured at a seat lasts as many repetitions as the period
+    // CR 704.5g + CR 733.2a: a zero measured at a seat lasts as many repetitions as the period
     // still comes round with every slot measured there declared there, where it stops with no
     // seat having left; one that outlasts a seat is read as lasting.
     let cap = crate::analysis::resource::cascade_horizon(frame);
@@ -9089,7 +9089,7 @@ pub(crate) struct DefenderStop {
     candidates: Vec<AnnouncementSubject>,
 }
 
-/// CR 732.2a: where a declared performance stood before its last attempted repetition, from which
+/// CR 733.2a: where a declared performance stood before its last attempted repetition, from which
 /// a declaration answering every earlier repetition alike performs the rest.
 struct ResumePoint {
     start: crate::game::period_batch::RepetitionStart,
@@ -9291,7 +9291,7 @@ pub(crate) struct DefenderRun<T> {
     offer: T,
 }
 
-/// CR 508.1b + CR 732.2a: `declared` with each slot `stop` stopped answering `candidate` from the
+/// CR 508.1b + CR 733.2a: `declared` with each slot `stop` stopped answering `candidate` from the
 /// stopped repetition on, its earlier repetitions keeping what its performance declared there.
 fn extend_defenders(
     declared: &[PinnedDecision],
@@ -9315,7 +9315,7 @@ fn extend_defenders(
     extended
 }
 
-/// CR 732.2a + CR 508.1b + CR 800.4a: the furthest-reaching run of the defender-order tree below
+/// CR 733.2a + CR 508.1b + CR 800.4a: the furthest-reaching run of the defender-order tree below
 /// `kept`, each candidate at a stop declared through `run` (`None`: an offer the caller cannot
 /// state). Every candidate's run is completed before it is ranked, because a seat's permanents
 /// leave with it (CR 800.4a), so runs that tie at the next stop can end apart. Ties go to the
@@ -9408,7 +9408,7 @@ struct Performed {
 
 /// The declarations performed from one offer frame, each kept with its record and defender stop:
 /// a performance is a function of the frame, the period, the declaration's pins and its bound
-/// (CR 732.2a), so an equal declaration is not performed again.
+/// (CR 733.2a), so an equal declaration is not performed again.
 struct Performances<'a> {
     start: &'a GameState,
     items: &'a [PeriodItem],
@@ -9439,7 +9439,7 @@ impl<'a> Performances<'a> {
         }
     }
 
-    /// CR 732.2a: the first repetition (1 is the offer's first) at which `declared`, a walk's kept
+    /// CR 733.2a: the first repetition (1 is the offer's first) at which `declared`, a walk's kept
     /// declaration over `frame`'s points, performed to `count`, answers a prompt otherwise than
     /// `measured`, the record the statement was measured with; `None` when it answers as it.
     fn walked_until(
@@ -9497,7 +9497,7 @@ impl<'a> Performances<'a> {
                 done.libraries.clone(),
             );
         }
-        // CR 732.2a: a declaration answering an earlier one alike up to that one's last start
+        // CR 733.2a: a declaration answering an earlier one alike up to that one's last start
         // performs the same repetitions there, so it performs only what follows.
         let point = self
             .performed
@@ -9649,7 +9649,7 @@ fn check_resumed(resumed: &DeclaredRun, whole: impl FnOnce() -> DeclaredRun) {
     });
 }
 
-/// CR 732.2a: performs the offer's own declaration and its suggestion — of two witnesses, the one
+/// CR 733.2a: performs the offer's own declaration and its suggestion — of two witnesses, the one
 /// that reaches further — to the count the threshold authority published,
 /// publishes the suggestion's reach (the own's without one; the recorded answers' without either),
 /// withdraws a suggestion that reaches no further than the own, and returns the declarations'
@@ -9867,7 +9867,7 @@ mod tests {
         state
     }
 
-    /// CR 732.2a: a scan lists every pair's and event's sources in order, and its bookmarks span
+    /// CR 733.2a: a scan lists every pair's and event's sources in order, and its bookmarks span
     /// exactly the frame pairs and events inside its first ranges.
     #[test]
     fn a_source_scan_bookmarks_the_pairs_and_events_of_its_first_ranges() {
@@ -9952,7 +9952,7 @@ mod tests {
         assert_eq!(distance(LT, true, far), far + 1);
     }
 
-    /// CR 603.3b + CR 732.2a: a prompt past the record with no departure takes the first recorded
+    /// CR 603.3b + CR 733.2a: a prompt past the record with no departure takes the first recorded
     /// order naming every trigger it asks about, in that order; a trigger no recorded order names,
     /// or an equal trigger ranked past every recorded one, leaves it uncovered. A is Intruder
     /// Alarm's ("Whenever a creature enters, untap all creatures."), B Impact Tremors' ("Whenever a
@@ -10009,13 +10009,13 @@ mod tests {
     /// Which offer of a mandatory loop [`first_mandatory_recurrence`] reads.
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FrameAt {
-        /// The first offer made for a recurrence span (CR 732.2a).
+        /// The first offer made for a recurrence span (CR 733.2a).
         Offer,
-        /// The first such offer made after an earlier offer was declined (CR 732.2a).
+        /// The first such offer made after an earlier offer was declined (CR 733.2a).
         AfterDecline,
     }
 
-    /// CR 732.2a + CR 732.5: a mandatory loop's recurrence offer read `at`, as the priority frame
+    /// CR 733.2a + CR 733.5: a mandatory loop's recurrence offer read `at`, as the priority frame
     /// it was made at, the recurrence span it offered, and the offer's counted take.
     fn first_mandatory_recurrence(
         runner: &mut crate::game::scenario::GameRunner,
@@ -10073,7 +10073,7 @@ mod tests {
         panic!("the loop never offered a mandatory recurrence read there");
     }
 
-    /// CR 104.4b + CR 732.4: the MANDATORY-REPLAY caller over real damage history.
+    /// CR 104.4b + CR 733.4: the MANDATORY-REPLAY caller over real damage history.
     ///
     /// Marauding Raptor ("Whenever another creature you control enters, this creature deals 2
     /// damage to it. ...") and Polyraptor ("Enrage — Whenever this creature is dealt damage,
@@ -10148,7 +10148,7 @@ mod tests {
         );
     }
 
-    /// CR 104.4b + CR 732.2c + CR 732.4 + CR 608.2k: the MANDATORY-REPLAY caller settling a
+    /// CR 104.4b + CR 733.2c + CR 733.4 + CR 608.2k: the MANDATORY-REPLAY caller settling a
     /// take that PERFORMS, while a real damage event waits under the loop for a real reader of
     /// its recipient. Every card is the printed card from the card database except Matsu-Tribe
     /// Sniper, which the test fixture lacks and which is built from its printed text and 1/1.
@@ -10164,8 +10164,8 @@ mod tests {
     /// returned Animate Dead reanimates the Dragon, whose entry exiles it again: a loop with no
     /// choice in it, above the Sniper's trigger, which it never reaches (CR 405.5), and in
     /// which the Warden gains life each cycle. P1's Mountain and Lightning Bolt are the out
-    /// that turns the loop into an offer (CR 732.5). The frame read is the one the engine offers
-    /// the shortcut from (CR 732.2a), restored to the proposer's priority. The counters are reset
+    /// that turns the loop into an offer (CR 733.5). The frame read is the one the engine offers
+    /// the shortcut from (CR 733.2a), restored to the proposer's priority. The counters are reset
     /// there, then `mandatory_period_holds` replays the offered span and covers its frames.
     ///
     /// What it shows: the engine's offer carries a performing take; the period holds, so its take
@@ -10345,7 +10345,7 @@ mod tests {
         assert_eq!(
             spanned,
             period.performed.len(),
-            "CR 104.4b + CR 732.2a: the offered span records the whole period its replay performs"
+            "CR 104.4b + CR 733.2a: the offered span records the whole period its replay performs"
         );
         assert!(
             scans >= rows,
@@ -10373,7 +10373,7 @@ mod tests {
         assert_eq!(applied.len(), 6, "{applied:?}");
     }
 
-    /// CR 603.3b + CR 732.2a: a recorded order answers a grown prompt by placing each further
+    /// CR 603.3b + CR 733.2a: a recorded order answers a grown prompt by placing each further
     /// equal trigger beside its class, as the record placed that class, a class it never ordered
     /// last, and no other prompt.
     #[test]
@@ -10424,7 +10424,7 @@ mod tests {
         }
     }
 
-    /// CR 603.3b + CR 732.2a: a grown ordering prompt keeps the record's order by trigger, not by
+    /// CR 603.3b + CR 733.2a: a grown ordering prompt keeps the record's order by trigger, not by
     /// position, wherever in the prompt the triggers the record never saw stand; a prompt that has
     /// not grown, or no longer holds a trigger the record ordered, is not answered this way.
     /// CR 603.2c: a prompt holding the record several times over, each Goblin Krenko makes
@@ -10581,7 +10581,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a departure's second cycle excuses only the refusal its self-compared pair
+    /// CR 733.2a: a departure's second cycle excuses only the refusal its self-compared pair
     /// makes, never one the first pair makes.
     #[test]
     fn only_the_first_pairs_cover_is_read_for_a_departed_second_cycle() {
@@ -10683,7 +10683,7 @@ mod tests {
         assert_eq!(done, [true, false]);
     }
 
-    /// CR 616.1 + CR 732.2a: placing Battletide Alchemist before Fiendish Duo re-parks its
+    /// CR 616.1 + CR 733.2a: placing Battletide Alchemist before Fiendish Duo re-parks its
     /// "may prevent" as an accept/decline prompt; the order answers the order prompt, not that "may".
     #[test]
     fn a_replacement_order_pin_answers_the_order_prompt_and_not_its_sources_may() {
@@ -10755,7 +10755,7 @@ mod tests {
         assert_eq!(declared_replacement(&state, Some((&template, 0))), None);
     }
 
-    /// CR 603.3d + CR 732.2a: a mandatory answer is excused only when the replay went past it to
+    /// CR 603.3d + CR 733.2a: a mandatory answer is excused only when the replay went past it to
     /// a later made item, so a two-occurrence period whose second target answer is still owed has
     /// not come round at its half-period frame.
     #[test]
@@ -10953,7 +10953,7 @@ mod tests {
         assert_eq!(decision_paths(&prompt, 3), None);
     }
 
-    /// CR 723.5: a controlled seat's answers are submitted by its controller, so the paths of
+    /// CR 724.5: a controlled seat's answers are submitted by its controller, so the paths of
     /// a prompt under turn control are the uncontrolled prompt's.
     #[test]
     fn decision_paths_under_turn_control_are_the_seats_own_paths() {
@@ -11069,7 +11069,7 @@ mod tests {
         );
     }
 
-    /// CR 603.5 + CR 732.3: a remembered answer is its seat's optional choice; resolutions and
+    /// CR 603.5 + CR 733.3: a remembered answer is its seat's optional choice; resolutions and
     /// mandatory answers attribute no seat.
     #[test]
     fn a_remembered_answer_attributes_the_span_to_its_seat() {
@@ -11233,7 +11233,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2a + CR 401.2: a stamped answer binds to its asking entry at priority and refuses
+    /// CR 733.2a + CR 401.2: a stamped answer binds to its asking entry at priority and refuses
     /// only once that entry's resolution is past it, at the next beat or at that resolution's own
     /// prompt; an unstamped, made or foreign answer never refuses.
     #[test]
@@ -11504,12 +11504,12 @@ mod tests {
         assert_eq!(choice_options(&wide, usize::MAX), None);
     }
 
-    /// CR 732.2a: two offers differing only in a recorded declaration are one position outside
+    /// CR 733.2a: two offers differing only in a recorded declaration are one position outside
     /// the comparator's scope and differ under it, as their renderings do. Marauding Raptor's and
     /// Polyraptor's mandatory loop ("Whenever another creature you control enters, this creature
     /// deals 2 damage to it. ..."; "Enrage — Whenever this creature is dealt damage, create a token
     /// that's a copy of this creature.") is offered once Shock deals the first damage, with
-    /// P1's Prodigal Sorcerer as the out (CR 732.5).
+    /// P1's Prodigal Sorcerer as the out (CR 733.5).
     #[test]
     fn an_offer_differs_in_its_answer_receipts_under_the_comparator() {
         use crate::analysis::repetition_delta::{
@@ -11880,7 +11880,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2b + CR 732.2c: a place inside an applied stretch below a stopped run is reached by
+    /// CR 733.2b + CR 733.2c: a place inside an applied stretch below a stopped run is reached by
     /// the take, so it is decided from the stretch's start, not admitted; a place past the stop is
     /// never reached, so it is admitted.
     #[test]
@@ -11896,7 +11896,7 @@ mod tests {
         assert!(matches!(live.resume(9), Resume::Frontier(frontier) if frontier.place == 6));
     }
 
-    /// CR 732.2c: no verdict or stretch at or past the first repetition a take does not commit is
+    /// CR 733.2c: no verdict or stretch at or past the first repetition a take does not commit is
     /// kept.
     #[test]
     fn a_shorten_run_keeps_nothing_past_its_reach() {
@@ -11946,7 +11946,7 @@ mod tests {
         assert_eq!(run.related_prefix(3), orders);
     }
 
-    /// CR 732.2c: a run's frontier is a take only from the frame its one performance began on,
+    /// CR 733.2c: a run's frontier is a take only from the frame its one performance began on,
     /// compared as positions are: the order of P1's hand is theirs to arrange (CR 402.3), and a
     /// tapped permanent leaves the object count as it was.
     #[test]
@@ -12718,7 +12718,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a + CR 117.3c + CR 405.5: a play is due only at its seat's priority and its depth,
+    /// CR 733.2a + CR 117.3c + CR 405.5: a play is due only at its seat's priority and its depth,
     /// and above the standing depth only with the entry it was made over on top.
     #[test]
     fn a_play_is_due_at_its_seat_and_depth_over_its_own_entry() {
@@ -13040,7 +13040,7 @@ mod tests {
             );
         }
 
-        /// CR 701.17a + CR 701.24a + CR 732.2a: P0's Icetill Explorer ("Landfall — Whenever a land
+        /// CR 701.17a + CR 701.24a + CR 733.2a: P0's Icetill Explorer ("Landfall — Whenever a land
         /// you control enters, mill a card.") or Hedron Crab ("Landfall — Whenever a land you
         /// control enters, target player mills three cards.") aimed at P0 mills cards of a library
         /// no player knows the order of, so the period's next recorded Forest pick is refused on

@@ -43,7 +43,7 @@ import { ManaSymbol } from "../mana/ManaSymbol.tsx";
 import { DialogShell } from "./DialogShell.tsx";
 
 /**
- * CR 732.2a/b/c: the interactive loop-shortcut declare + accept-or-shorten
+ * CR 733.2a/b/c: the interactive loop-shortcut declare + accept-or-shorten
  * modals. A game MAGNITUDE — a consequence the shortcut causes, such as life lost or cards
  * milled — is rendered only as a direct read of a published engine schema/proposal/response-spec
  * field; the client never computes, scales or re-attributes one. The player's own DECLARATION is
@@ -156,7 +156,7 @@ function shortcutReplyCandidates(
  *  routing, rendering and the dispatch cannot disagree about which point is answered. */
 type TargetsControl = { kind: "allocation"; point: InteractionShortcutPoint };
 
-/** CR 732.2a + CR 601.2c: the control an announced-target point opens under the offer's published count. */
+/** CR 733.2a + CR 601.2c: the control an announced-target point opens under the offer's published count. */
 function targetsControlFor(
   count: ShortcutSpec["count"],
   point: InteractionShortcutPoint,
@@ -232,7 +232,7 @@ function SubjectControl({ subject, children }: { subject: string; children: Reac
   );
 }
 
-// CR 732.1b: render the engine-proposed repeat mode — the offer's own stated count, echoed
+// CR 733.1b: render the engine-proposed repeat mode — the offer's own stated count, echoed
 // verbatim. The picker below narrows WITHIN the engine's published window; this line is the
 // offer, not the pick.
 function CountLine({ count }: { count: IterationCount }) {
@@ -250,7 +250,7 @@ function countText(t: TFunction<"game">, count: IterationCount): string {
   }
 }
 
-// CR 732.2a: the outcome the ENGINE projected for the selected ending, a pure key lookup. The
+// CR 733.2a: the outcome the ENGINE projected for the selected ending, a pure key lookup. The
 // dialog never reads the raw classification: whether an ending reaches an outcome is the engine's
 // answer (`loop_check::outcome_at_ending`), published on the response spec.
 function OutcomeLine({ kind }: { kind: InteractionShortcutOutcomeKind | null }) {
@@ -274,7 +274,7 @@ function FamilyBadges({ axes }: { axes: ResourceAxis[] }) {
 }
 
 /**
- * CR 732.2a: what the offer's stated count actually DOES, per axis. Every magnitude is read
+ * CR 733.2a: what the offer's stated count actually DOES, per axis. Every magnitude is read
  * straight off the engine's published preview — already multiplied, already signed. The heading
  * names `preview.count` because these numbers describe that count and no other, so a player can
  * never read them against a different one; the display layer multiplies nothing.
@@ -321,7 +321,7 @@ function objectLabel(surface: InteractionPresentationSurface): string {
 }
 
 /**
- * CR 732.2a: what one repetition does, as the engine states it — its net change (absent when the
+ * CR 733.2a: what one repetition does, as the engine states it — its net change (absent when the
  * offer states no per-repetition signature), the objects it changes and the cards whose abilities
  * make it up.
  */
@@ -379,7 +379,7 @@ function changeText(
   }
 }
 
-/** CR 732.2a: the recorded mana color each read-only color point repeats. */
+/** CR 733.2a: the recorded mana color each read-only color point repeats. */
 function ManaColorLines({
   points,
   candidates,
@@ -410,7 +410,7 @@ function ManaColorLines({
 }
 
 /**
- * CR 732.2a: the priority holder (the proposer) may declare the shortcut OR decline it —
+ * CR 733.2a: the priority holder (the proposer) may declare the shortcut OR decline it —
  * "the player with priority may suggest a shortcut" is
  * optional. Declining dispatches `DeclineShortcut`, which restores ordinary
  * priority engine-side; the opponent-side escape hatch (accept/shorten) lives in
@@ -461,7 +461,7 @@ function DeclareShortcutOffer({
   const candidates = publishedCandidates ?? [];
   const { certificate, schema } = data;
 
-  // CR 732.2a: the offer's own published points and preview decide which declaration the client
+  // CR 733.2a: the offer's own published points and preview decide which declaration the client
   // may author. Null-safe at this component's own typing — `spec` is the prop's declared
   // `ShortcutSpec | null`.
   const points = spec?.points ?? [];
@@ -509,7 +509,7 @@ function DeclareShortcutOffer({
   // route gate lives in the binding and cannot be omitted at one of its consumers.
   const mayPoints = pinRoute ? points.filter((p) => !p.readOnly && p.kind === "mayChoice") : [];
 
-  // CR 732.2a: the count window is ENGINE-OWNED. `null` when this offer publishes no finite
+  // CR 733.2a: the count window is ENGINE-OWNED. `null` when this offer publishes no finite
   // window (WithoutEnd) or when the transport published no interaction projection at all — in
   // both cases no picker renders and the offer's own count is declared verbatim, as before.
   const countSpec = spec?.count.type === "fixed" ? spec.count.data : null;
@@ -519,18 +519,18 @@ function DeclareShortcutOffer({
   // `parseAmount` is the shared sanitization authority — it REJECTS out-of-window entries rather
   // than clamping, so a count the engine did not offer can never be declared.
   const chosen = countSpec === null ? null : parseAmount(raw, countSpec.min, countSpec.max);
-  // CR 732.2a: each published element's `count` travels with its own magnitudes, so the match
+  // CR 733.2a: each published element's `count` travels with its own magnitudes, so the match
   // is EXACT — no nearest-match, no interpolation, and nothing rendered for a count the engine
   // stated no magnitudes for.
   const previewed = chosen === null ? undefined : spec?.preview?.find((e) => e.count === chosen);
-  // CR 732.2a: the engine's projected outcome, stated either for whatever ending is selected
+  // CR 733.2a: the engine's projected outcome, stated either for whatever ending is selected
   // (`count === null`) or for exactly one picker count — the same exact-match pairing as above.
   const outcome =
     spec?.outcome != null && (spec.outcome.count === null || spec.outcome.count === chosen)
       ? spec.outcome.kind
       : null;
 
-  // CR 732.2a + CR 601.2c: the declared count's partition across the announcement subjects
+  // CR 733.2a + CR 601.2c: the declared count's partition across the announcement subjects
   // `choice_ids` names. The state is RAW STRINGS keyed by published choice id — the same shape the
   // count picker above uses, and for the same reason: `AmountInput` is controlled by a `raw` prop
   // and deliberately does not re-guard, so a parent holding numbers could only drop or coerce the
@@ -547,13 +547,13 @@ function DeclareShortcutOffer({
   const latest = useRef<PreviewRequestId | null>(null);
   const minted = useRef(0);
 
-  // CR 732.2a: magnitudes are read off a CONFIRMABLE answer only. `?? null` collapses the
+  // CR 733.2a: magnitudes are read off a CONFIRMABLE answer only. `?? null` collapses the
   // binding's optional-and-nullable spellings into the one absent state.
   const authoredPreview =
     answer?.status.type === "confirmable" ? (answer.shortcutPreview ?? null) : null;
 
   const published: AmountAssignment[] = previewed?.allocation ?? [];
-  // CR 732.2a + CR 601.2c: what the rows read. The offer publishes elements for a bounded SAMPLE
+  // CR 733.2a + CR 601.2c: what the rows read. The offer publishes elements for a bounded SAMPLE
   // of its own count window, so at an unsampled count there is no published split to seed them
   // from and the engine's answer to the request below carries one. The answer is read only for
   // the count it itself states, so an answer still in flight when the picker moves cannot seed
@@ -614,12 +614,12 @@ function DeclareShortcutOffer({
   const confirmDisabled =
     (countSpec !== null && chosen === null) || (pinRoute && !declarationComplete);
 
-  // CR 732.2a + CR 601.2c: the declaration this offer currently states, built ONCE and read by
+  // CR 733.2a + CR 601.2c: the declaration this offer currently states, built ONCE and read by
   // both consumers — the submission and the preview request — so what the player is shown and
   // what the player sends are the same object rather than two constructions that agree.
   const declaredResponse = (): InteractionResponse | null => {
     if (!pinRoute) return null;
-    // CR 732.2a: a refused count entry has no count to declare. The `null` arm is the type-level
+    // CR 733.2a: a refused count entry has no count to declare. The `null` arm is the type-level
     // half of the same refusal — it is what lets `iterations` be the PARSED value rather than an
     // assertion, a default, a clamp or a fallback.
     const decision: InteractionShortcutDecision | null =
@@ -690,7 +690,7 @@ function DeclareShortcutOffer({
     void dispatchInteraction(submission).catch(() => undefined);
   };
 
-  // CR 732.2a: the count the picker offers may be one the offer's bounded sample published no
+  // CR 733.2a: the count the picker offers may be one the offer's bounded sample published no
   // element for, and then the engine is the only source of the canonical split. `declaredResponse`
   // already builds the pin that asks for it — naming nothing, because nothing is authored here.
   // Shares `custom`'s leading conjuncts. A second announced-target point drops `pinRoute`
@@ -722,7 +722,7 @@ function DeclareShortcutOffer({
           .join(",")
       : "";
 
-  // CR 732.2a: the settled declaration stated as primitives, so one request is issued per SETTLED
+  // CR 733.2a: the settled declaration stated as primitives, so one request is issued per SETTLED
   // edit rather than one per keystroke. `null` while there is nothing to preview.
   const declarationKey =
     offerId !== null && ((custom && declarationComplete) || unsampled)
@@ -759,7 +759,7 @@ function DeclareShortcutOffer({
   }, [declarationKey]);
 
   const handleDecline = useCallback(() => {
-    // CR 732.2a: decline the auto-offer; the engine restores ordinary priority.
+    // CR 733.2a: decline the auto-offer; the engine restores ordinary priority.
     dispatch({ type: "DeclineShortcut" });
   }, [dispatch]);
 
@@ -778,7 +778,7 @@ function DeclareShortcutOffer({
       >
         {t("comboShortcut.confirm")}
       </button>
-      {/* CR 732.2a: declining is offered only when the engine says this offer may be declined. */}
+      {/* CR 733.2a: declining is offered only when the engine says this offer may be declined. */}
       {(spec?.allowDecline ?? true) && (
         <button
           onClick={handleDecline}
@@ -923,7 +923,7 @@ function DeclareShortcutOffer({
 }
 
 /**
- * CR 732.2b/c: after the proposer declares, each other living player, in APNAP
+ * CR 733.2b/c: after the proposer declares, each other living player, in APNAP
  * order, may accept the shortcut or shorten it by naming the place where the sequence stops.
  * The range of places a responder may name is the ENGINE's, published on the reply spec and read
  * here rather than derived — a bound this modal states and does not own. A range that holds no
@@ -969,7 +969,7 @@ export function RespondToShortcutWatchOverlay() {
   return <RespondToShortcutWatch data={waitingFor.data} />;
 }
 
-/** CR 732.2b: the proposal as every seat that cannot answer it sees it, read-only. */
+/** CR 733.2b: the proposal as every seat that cannot answer it sees it, read-only. */
 function RespondToShortcutWatch({ data }: { data: RespondData }) {
   const { t } = useTranslation("game");
   const idle = useSyncExternalStore(subscribeDispatchIdle, isDispatchIdle);
@@ -1008,7 +1008,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
   const spec = useGameStore((s) => shortcutReplySpec(s.viewerInteraction));
   const publishedCandidates = useGameStore((s) => shortcutReplyCandidates(s.viewerInteraction));
 
-  // CR 732.2b: the two ends of the range of places this responder may name. Read live off the
+  // CR 733.2b: the two ends of the range of places this responder may name. Read live off the
   // published spec, so a re-published narrower range immediately re-gates an entry already typed.
   // `null` when the transport published no reply spec at all.
   const minIteration = spec?.minIteration ?? null;
@@ -1045,7 +1045,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
 
   const { proposal } = data;
   const candidates = publishedCandidates ?? [];
-  // CR 732.2b: everything below is a direct read of a published field. The count, the partition,
+  // CR 733.2b: everything below is a direct read of a published field. The count, the partition,
   // every per-seat magnitude and every answer are the engine's; this modal states them.
   const declared = spec?.declared ?? null;
   const points = spec?.points ?? [];
@@ -1099,7 +1099,7 @@ function RespondToShortcut({ data }: { data: RespondData }) {
       >
         {t("comboShortcut.accept")}
       </button>
-      {/* CR 732.2b: offered only where the published range holds a place to name. */}
+      {/* CR 733.2b: offered only where the published range holds a place to name. */}
       {offersShorten && (
         <button
           onClick={handleShorten}
@@ -1163,11 +1163,11 @@ function RespondToShortcut({ data }: { data: RespondData }) {
             {mayRows}
           </div>
         )}
-        {/* CR 732.2b + CR 732.2c: what naming a place commits the responder to. */}
+        {/* CR 733.2b + CR 733.2c: what naming a place commits the responder to. */}
         {offersShorten && (
           <p className="text-xs text-slate-400">{t("comboShortcut.shortenExplain")}</p>
         )}
-        {/* CR 732.2b: the place the responder names, over the engine's published range. The three
+        {/* CR 733.2b: the place the responder names, over the engine's published range. The three
             aria labels are the count picker's own: the named place becomes the proposal's new
             count, so the number in this box IS a number of iterations. No `setMaximum` label, so
             that optional control stays off. */}

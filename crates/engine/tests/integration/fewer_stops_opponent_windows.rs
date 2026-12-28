@@ -441,7 +441,7 @@ fn only_the_seat_on_fewer_stops_passes_the_opponent_windows() {
     }
 }
 
-/// CR 723.5: the mode read is the authorized submitter's. P2 controls P1's turn
+/// CR 724.5: the mode read is the authorized submitter's. P2 controls P1's turn
 /// (3 seats). Everything is read as the seat that actually holds the decision:
 /// the controller P2's own viewer-scoped action list, recommendation and
 /// published view; the controlled seat P1 is offered nothing and is told
@@ -528,7 +528,7 @@ fn the_controller_is_offered_and_told_the_controlled_seats_window() {
     let applied = submit_interaction(&mut live, P2, submission)
         .expect("the controller submits the controlled seat's pass");
     assert_eq!(applied.action, GameAction::PassPriority);
-    // CR 117.4 + CR 723.5: the pass is recorded for the SEAT whose window it was (P1), not
+    // CR 117.4 + CR 724.5: the pass is recorded for the SEAT whose window it was (P1), not
     // for the controller who submitted it (P2); priority then moves to the next seat in
     // turn order, P2 (CR 117.3d).
     assert!(
@@ -573,7 +573,7 @@ fn the_controller_is_offered_and_told_the_controlled_seats_window() {
     assert!(published(&opponent, P0).auto_pass_recommended);
 }
 
-/// CR 723.5 + CR 117.3a: phase stops of a controlled turn belong to the
+/// CR 724.5 + CR 117.3a: phase stops of a controlled turn belong to the
 /// controller, and `OpponentsTurns` is judged from the controller's seat.
 #[test]
 fn a_controlled_seats_phase_stops_belong_to_the_controller() {
@@ -770,7 +770,7 @@ fn a_spectators_published_view_carries_no_recommendation() {
     assert!(!view.can_submit);
 }
 
-/// A 2HG board at End with Team A's shared turn controlled by P2 (CR 723.5): P2 owns the
+/// A 2HG board at End with Team A's shared turn controlled by P2 (CR 724.5): P2 owns the
 /// pending decisions of both P0 and P1 (CR 805.5b). `bolt_seat` gets a castable Bolt.
 fn controlled_team_window(bolt_seat: Option<PlayerId>) -> GameRunner {
     let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
@@ -783,7 +783,7 @@ fn controlled_team_window(bolt_seat: Option<PlayerId>) -> GameRunner {
     runner
 }
 
-/// Team A's shared turn is controlled by P2 and its window is on P0 (CR 723.5).
+/// Team A's shared turn is controlled by P2 and its window is on P0 (CR 724.5).
 fn control_team_turn(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.active_player = P0;
@@ -794,7 +794,7 @@ fn control_team_turn(runner: &mut GameRunner) {
     state.turn_decision_controller = Some(P2);
 }
 
-/// CR 723.5 + CR 805.5b + CR 810.2: a controller owns SEVERAL pending decisions. In 2HG
+/// CR 724.5 + CR 805.5b + CR 810.2: a controller owns SEVERAL pending decisions. In 2HG
 /// the opposing team's seat P2 controls Team A's shared turn, so P0's and P1's End
 /// windows are both P2's. The engine enumerates the controlled team's actions for each
 /// of those windows, so a Bolt on either seat is in the holder's own list and holds
@@ -854,7 +854,7 @@ Whenever you tap this creature for mana, it deals 1 damage to each opponent.";
 
 /// Reachable mixed passability, read through the real publication
 /// (`derive_viewer_interaction`, which asks `viewer_pass_recommendation` with no supplied
-/// list). P2 controls Team A's main-phase window and owns both pending decisions (CR 723.5,
+/// list). P2 controls Team A's main-phase window and owns both pending decisions (CR 724.5,
 /// CR 805.5b). The Druid's G1 hold belongs to ONE seat's own board, so exactly one of the
 /// two windows is held whichever seat controls the Druid; the controller is told to pass
 /// only when neither is. With no Druid both windows pass.
@@ -1012,7 +1012,7 @@ fn a_real_upkeep_or_draw_trigger_is_not_skipped_and_the_window_after_it_is() {
     assert_empty_window_passes(&mut runner, Phase::Draw);
 }
 
-/// CR 723.5 + CR 805.8: a controlled team turn reached by public actions. P2
+/// CR 724.5 + CR 805.8: a controlled team turn reached by public actions. P2
 /// casts Worst Fears at P0, so on Team A's next turn P2 makes both teammates'
 /// decisions. The End window with a payable Bolt follows P2's mode, not P0's,
 /// and no auto-pass refusal is published.

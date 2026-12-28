@@ -253,7 +253,7 @@ fn threshold_vote_tie_breaker_survives_choose_option_path() {
     );
 }
 
-/// CR 701.38a + CR 725.1: the same production vote continuation executes the
+/// CR 701.38a + CR 726.1: the same production vote continuation executes the
 /// selected `BecomeMonarch { Controller }` payload when the guilty choice wins.
 #[test]
 fn threshold_vote_guilty_winner_makes_the_ability_controller_monarch() {

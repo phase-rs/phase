@@ -125,7 +125,7 @@ impl CardDatabase {
                 continue;
             }
             if colorless || !requested_colors.is_empty() {
-                // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split
+                // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.6a: off-stack a split
                 // card's colors are the combined colors of both halves, a
                 // double-faced card's its front face's.
                 let colors = self.off_stack_colors(header);
@@ -135,7 +135,7 @@ impl CardDatabase {
                     continue;
                 }
             }
-            // CR 712.8a + CR 709.4c: the type filter reads the whole card's
+            // CR 712.6a + CR 709.4c: the type filter reads the whole card's
             // off-stack type line, as the color and mana-value filters read its
             // off-stack colors and mana value, so every filter sees one card.
             if !type_needle.is_empty()
@@ -144,7 +144,7 @@ impl CardDatabase {
                 continue;
             }
             if let Some(max) = query.cmc_max {
-                // CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split card's mana
+                // CR 202.3d + CR 709.4b + CR 712.6a: off-stack a split card's mana
                 // value is the combined value of both halves, a double-faced
                 // card's its front face's.
                 if self.off_stack_mana_value(header) > max {
@@ -171,7 +171,7 @@ impl CardDatabase {
                 }
             }
 
-            // CR 712.8a: Outside the game or in a zone other than the
+            // CR 712.6a: Outside the game or in a zone other than the
             // battlefield or stack, a double-faced card has only its front-face
             // characteristics. Deduplicate multi-face cards by oracle id while
             // scanning the precomputed front-face order.
@@ -280,7 +280,7 @@ impl CardDatabase {
 }
 
 impl CardDatabase {
-    /// CR 712.8a + CR 710.2 + CR 715.4: the storage key of the front face the
+    /// CR 712.6a + CR 710.2 + CR 716.4: the storage key of the front face the
     /// database records (face order 0) among the faces sharing `oracle_id`.
     /// `None` for a card with no recorded face order (a single-faced card).
     fn front_face_key(&self, oracle_id: Option<&str>) -> Option<&str> {
@@ -291,7 +291,7 @@ impl CardDatabase {
             .map(String::as_str)
     }
 
-    /// CR 712.8a + CR 710.2 + CR 715.4: the recorded front face of the card
+    /// CR 712.6a + CR 710.2 + CR 716.4: the recorded front face of the card
     /// `face` belongs to when `face` is ANOTHER face of a double-faced, flip or
     /// adventurer card: the face whose characteristics the whole card has off
     /// the battlefield and stack. `None` when `face` is that front face
@@ -306,7 +306,7 @@ impl CardDatabase {
         (front.name != face.name).then_some(front)
     }
 
-    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.8a: The database-ordered
+    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: The database-ordered
     /// front face (face index 0: left half of a split card, front face of a
     /// DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) for `face`, regardless of
     /// which face `face` represents. Returns `None` when no recorded multi-face
@@ -327,11 +327,11 @@ impl CardDatabase {
         })
     }
 
-    /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
+    /// CR 712.6a + CR 202.3d + CR 709.4b: The faces to combine for an
     /// OFF-STACK characteristic of the whole card `header` belongs to,
     /// whichever face `header` is. Off the battlefield and stack a
     /// double-faced, flip or adventurer card has only its front face's
-    /// characteristics (CR 712.8a, CR 710.2, CR 715.4), so every layout starts
+    /// characteristics (CR 712.6a, CR 710.2, CR 716.4), so every layout starts
     /// from the front face the database records (`front_face_key`); a SPLIT
     /// card's mana value and colors are the COMBINED value of both halves, so
     /// this returns BOTH halves for a split card, and just the front face for
@@ -372,7 +372,7 @@ impl CardDatabase {
         }
     }
 
-    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card —
+    /// CR 202.3d + CR 709.4b + CR 712.6a: off-stack mana value of the whole card —
     /// the combined mana value of both halves for a split card, else its front
     /// face's mana value.
     fn off_stack_mana_value(&self, header: FaceHeaderView<'_>) -> u32 {
@@ -382,7 +382,7 @@ impl CardDatabase {
             .sum()
     }
 
-    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// CR 709.4b + CR 712.6a: each half's own mana cost for a split card (face
     /// order), else just the front face's. An effect that refers to the symbols
     /// in a split card's mana cost sees the separate symbols rather than the
     /// whole mana cost.
@@ -393,7 +393,7 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 105.2 + CR 709.4b + CR 712.8a: combine the resolved colors of both
+    /// CR 105.2 + CR 709.4b + CR 712.6a: combine the resolved colors of both
     /// split halves off the stack. For double-faced cards use the front face.
     /// Return colors in canonical WUBRG order.
     fn off_stack_colors(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
@@ -417,20 +417,20 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 105.2 + CR 709.4b + CR 712.8a: the card's colors off the stack,
+    /// CR 105.2 + CR 709.4b + CR 712.6a: the card's colors off the stack,
     /// combining split halves and reading only the front of double-faced cards.
     pub fn off_stack_colors_for_face(&self, face: &CardFace) -> Vec<ManaColor> {
         self.off_stack_colors(FaceHeaderView::of_face(face))
     }
 
-    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card
+    /// CR 202.3d + CR 709.4b + CR 712.6a: off-stack mana value of the whole card
     /// `face` belongs to — the combined mana value of both halves for a split
     /// card, else its front face's mana value.
     pub(crate) fn off_stack_mana_value_for_face(&self, face: &CardFace) -> u32 {
         self.off_stack_mana_value(FaceHeaderView::of_face(face))
     }
 
-    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// CR 709.4b + CR 712.6a: each half's own mana cost for a split card (face
     /// order), else just the front face's. An effect that refers to the symbols
     /// in a split card's mana cost sees the separate symbols rather than the
     /// whole mana cost.
@@ -438,7 +438,7 @@ impl CardDatabase {
         self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
 
-    /// CR 712.8a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
+    /// CR 712.6a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
     /// card `face` belongs to, whichever face names it: its front face's type
     /// line, since a double-faced card's back face never supplies it. A split
     /// card "has each card type specified on either of its halves", so this is
@@ -918,7 +918,7 @@ mod tests {
         assert_eq!(
             result_names(&res),
             vec!["The Legend of Kyoshi"],
-            "CR 712.8a: transform DFCs are represented by their front face outside the battlefield"
+            "CR 712.6a: transform DFCs are represented by their front face outside the battlefield"
         );
         assert_eq!(
             db.get_face_by_oracle_id("o-kyoshi")
@@ -1178,7 +1178,7 @@ mod tests {
         ])
     }
 
-    /// CR 712.8a + CR 105.2: every search filter reads the whole card's
+    /// CR 712.6a + CR 105.2: every search filter reads the whole card's
     /// off-stack characteristics, so Bala Ged is a green sorcery to the color,
     /// type and mana-value filters together -- never a green land -- and either
     /// face's name still finds it.
@@ -1211,7 +1211,7 @@ mod tests {
         }
     }
 
-    /// CR 712.8a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
+    /// CR 712.6a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
     /// "modal_dfc"; front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged
     /// Sanctuary, a Land) has only its front face's characteristics off the
     /// battlefield and stack, whichever face's name selected it: one

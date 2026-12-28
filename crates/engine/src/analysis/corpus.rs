@@ -96,13 +96,13 @@ pub(crate) enum RowSpec {
 /// What a row's driver must read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expect {
-    /// CR 732.2a: the loop offered at the count its cards bound it at.
+    /// CR 733.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
     /// CR 104.1: the game end the loop detector declares: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
     /// (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
-    /// CR 732.2a: the refusal the rules require, derived from the cards: a final reading, not a
+    /// CR 733.2a: the refusal the rules require, derived from the cards: a final reading, not a
     /// deferral.
     RulesRefusal(OfferRefusal),
     /// What the driver reads in place of that offer.
@@ -1303,12 +1303,12 @@ pub enum RowStatus {
 /// What confirmed a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirmation {
-    /// The engine offered the loop (CR 732.2a).
+    /// The engine offered the loop (CR 733.2a).
     Offered,
     /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
     DetectorDeclaredEnd { winner: Option<PlayerId> },
-    /// CR 732.2a: the engine refused the shortcut as the rules require.
+    /// CR 733.2a: the engine refused the shortcut as the rules require.
     RulesRefusal,
 }
 
@@ -1399,7 +1399,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
                 },
             }
         }
-        // CR 104.4b + CR 732.4: the detector declared a loop of mandatory actions a draw.
+        // CR 104.4b + CR 733.4: the detector declared a loop of mandatory actions a draw.
         (
             Expect::DetectorDeclaredEnd { winner: None },
             Driven::GameOver {
@@ -2736,7 +2736,7 @@ pub(crate) fn build_drain_board_n(
         let state = runner.state_mut();
         state.active_player = P0;
         state.priority_player = P0;
-        // CR 732.2a: this harness exercises the live combo-detector, so it opts the
+        // CR 733.2a: this harness exercises the live combo-detector, so it opts the
         // (default-OFF) detector ON. Without this the reconcile-seam shortcut is gated off
         // and no drain cascade would be shortcut to its GameOver — see `GameState::loop_detection`.
         state.loop_detection = crate::types::game_state::LoopDetectionMode::Interactive;
@@ -3131,7 +3131,7 @@ fn settle_to_offer(
     Ok(offered_or_over(runner.state()))
 }
 
-/// CR 732.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
+/// CR 733.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
 /// cast from where that cost put it, then that cast, cycle by cycle through `apply()` on a
 /// four-seat board with `beside` until the engine offers the loop; the offer, or after four
 /// cycles the newest span's verdict. `trigger_target` answers a payoff trigger's target (CR 117.1a: the cast waits for the stack
@@ -3347,7 +3347,7 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<Driven> {
 /// Actions past a driver's stop within which P0 must get priority again.
 const STOP_TAIL: usize = 400;
 
-/// CR 732.2a: answers every frame with `answer` until the engine offers the loop or the game
+/// CR 733.2a: answers every frame with `answer` until the engine offers the loop or the game
 /// ends; after `stop` actions, the newest span's verdict at P0's next priority.
 fn answer_to_offer(
     runner: &mut GameRunner,
@@ -3590,7 +3590,7 @@ pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<D
     .ok()
 }
 
-/// CR 722.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
+/// CR 723.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
 /// its prepared Seething Song copy ("Add {R}{R}{R}{R}{R}.") for {2}{R}, and Displacer Kitten
 /// ("Whenever you cast a noncreature spell, exile up to one target nonland permanent you control,
 /// then return that card to the battlefield under its owner's control.") blinks Firesinger, which
@@ -5460,7 +5460,7 @@ fn drive_scute_coralhelm_mixed_library(db: &CardDatabase) -> Option<Driven> {
     .played()
 }
 
-/// CR 732.2a: from one Forest, Scute Swarm's "If you control six or more lands, create a token
+/// CR 733.2a: from one Forest, Scute Swarm's "If you control six or more lands, create a token
 /// that's a copy of this creature instead" counts each found Forest toward six, so the read of the
 /// found card stays live while the count rises.
 fn drive_scute_coralhelm_three_lands(db: &CardDatabase) -> Option<Driven> {
@@ -5475,7 +5475,7 @@ pub(crate) fn scute_coralhelm_three_lands_board(db: &CardDatabase) -> Option<Boa
     Some(board)
 }
 
-/// CR 732.2a: from two Forests the switch to copies at six lands is a predictable result of the
+/// CR 733.2a: from two Forests the switch to copies at six lands is a predictable result of the
 /// repetitions, not a conditional action.
 fn drive_scute_coralhelm_two_lands(db: &CardDatabase) -> Option<Driven> {
     scute_coralhelm_board_over(db, &[], &[("Forest", 20)], 2)?.played()
@@ -6113,7 +6113,7 @@ fn drive_chulane_selvala_bell_ringer(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// [`drive_chulane_selvala_bell_ringer`]'s board with Chulane's land drop accepted: the hand is
-/// empty, so the accept puts the drawn card only when it is a land (CR 121.1, CR 732.2a).
+/// empty, so the accept puts the drawn card only when it is a land (CR 121.1, CR 733.2a).
 fn drive_chulane_selvala_bell_ringer_accepted(db: &CardDatabase) -> Option<Driven> {
     chulane_selvala_bell_ringer(db, |s, a| {
         names_card(s, a, "Village Bell-Ringer") * 2 + accepts(a)
@@ -6229,7 +6229,7 @@ const KRENKO_DECLINES: usize = 30;
 /// color" on the tokens, and Aggravated Assault's "{3}{R}{R}: Untap all creatures you control.
 /// After this main phase, there is an additional combat phase followed by an additional main
 /// phase": one main phase and one unattacked combat a repetition. Each repetition instead offers
-/// the token-sacrifice sub-span (CR 732.2a), first at three: five Goblins make five tokens, two are
+/// the token-sacrifice sub-span (CR 733.2a), first at three: five Goblins make five tokens, two are
 /// sacrificed before the offer. P0 declines each, none of [`KRENKO_DECLINES`] such offers names
 /// `CombatPhases`, and the driver returns the first.
 fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
@@ -6619,7 +6619,7 @@ fn accepting_chulane(s: &GameState, a: &GameAction) -> i32 {
 }
 
 /// [`drive_drake_earthcraft_chulane`] with a Forest held: the accept is owed whatever is drawn,
-/// and the land choice puts the drawn Island over the Forest (CR 121.1, CR 732.2a).
+/// and the land choice puts the drawn Island over the Forest (CR 121.1, CR 733.2a).
 fn drive_drake_earthcraft_chulane_over_forest(db: &CardDatabase) -> Option<Driven> {
     drive_drake_earthcraft(
         db,
@@ -6643,7 +6643,7 @@ fn drive_drake_earthcraft_chulane_held_island(db: &CardDatabase) -> Option<Drive
 }
 
 /// [`drive_drake_earthcraft_chulane`] with two Forests held: Chulane's land choice offers the
-/// Forests and the drawn Island, and puts the Island (CR 121.1, CR 732.2a).
+/// Forests and the drawn Island, and puts the Island (CR 121.1, CR 733.2a).
 fn drive_drake_earthcraft_chulane_over_two_forests(db: &CardDatabase) -> Option<Driven> {
     drive_drake_earthcraft(
         db,
@@ -6706,7 +6706,7 @@ fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
-/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
+/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 733.2a).
 fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
     drive_drake_earthcraft(
         db,
@@ -6815,7 +6815,7 @@ mod tests {
         ));
     }
 
-    /// CR 723.5 + CR 732.2a: once P1's Opposition Agent ("You control your opponents while
+    /// CR 724.5 + CR 733.2a: once P1's Opposition Agent ("You control your opponents while
     /// they're searching their libraries.") controls P0's searches, a replay of the Scute Swarm,
     /// Retreat to Coralhelm and Wight of the Reliquary period reads a search P0 does not make
     /// alone, and refuses on the hidden cards it would read.
@@ -6951,7 +6951,7 @@ mod tests {
         forests
     }
 
-    /// CR 701.23h + CR 732.2a: an accepted Scute Swarm, Retreat to Coralhelm and Wight of the
+    /// CR 701.23h + CR 733.2a: an accepted Scute Swarm, Retreat to Coralhelm and Wight of the
     /// Reliquary take asks P0 once for every Forest its repetitions find, and finds exactly those.
     #[test]
     fn an_accepted_search_take_asks_for_its_picks_in_one_dialogue() {
@@ -7077,7 +7077,7 @@ mod tests {
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     }
 
-    /// CR 701.24a + CR 732.2a: a take that stops where Hedron Crab mills the Grizzly Bears buried
+    /// CR 701.24a + CR 733.2a: a take that stops where Hedron Crab mills the Grizzly Bears buried
     /// in P1's library into Syr Konrad, the Grim's trigger still releases P0's library.
     #[test]
     fn a_take_stopped_short_releases_the_held_library() {
@@ -7136,7 +7136,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
     }
 
-    /// CR 732.2b + CR 732.2c: P1, holding Lightning Bolt ("Lightning Bolt deals 3 damage to any
+    /// CR 733.2b + CR 733.2c: P1, holding Lightning Bolt ("Lightning Bolt deals 3 damage to any
     /// target.") with a Mountain, shortens to the third repetition; the dialogue asks for three
     /// Forests and the take finds the three P0 chose, then gives P1 priority.
     #[test]
@@ -7398,7 +7398,7 @@ mod tests {
         unchanged(at_dialogue.state(), restored.state());
     }
 
-    /// CR 732.2a + CR 117.3d: on P1's turn, a take P0 proposed that is withdrawn — a seat leaves
+    /// CR 733.2a + CR 117.3d: on P1's turn, a take P0 proposed that is withdrawn — a seat leaves
     /// during the dialogue, or a restore drops P0's search record — hands priority back to P0.
     #[test]
     fn a_take_withdrawn_on_another_players_turn_hands_priority_to_its_proposer() {

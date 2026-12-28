@@ -28,7 +28,7 @@ const REPLICATE_ORACLE: &str = "Create a token that's a copy of target creature 
 /// Citanul Woodreaders — verbatim Scryfall Oracle text. Its Kicker keyword and
 /// its kicked-gated entry trigger are the live-only mutation this fixture
 /// measures. CR 707.2: a copy acquires cast-time choices ("whether it was
-/// kicked") only "for an object on the stack" — a token copy of a permanent is
+/// kicked") only "when copying a spell" — a token copy of a permanent is
 /// not one, so it never acquires the kicked-ness. CR 702.33a: the Kicker
 /// keyword itself IS acquired with the rules text, but it "functions while the
 /// spell with kicker is on the stack", so it is inert on a permanent — which is

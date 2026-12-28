@@ -909,22 +909,28 @@ fn parse_number_of_cards_discarded_this_turn(input: &str) -> OracleResult<'_, Qu
     Ok((rest, QuantityRef::CardsDiscardedThisTurn { player }))
 }
 
-/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" — the
-/// drawing seat's own discards from the ability's earlier instruction (Your
-/// Plans Mean Nothing's "cards equal to the number of cards that player
-/// discarded minus one"). Unlike the "discarded this turn" sibling, the bare
-/// past tense is ability-scoped per the card's ruling ("Players who didn't
-/// discard cards this way won't draw any cards"): the count reads the
-/// resolution's tracked set filtered to members the SEAT owns
-/// (`Owned{ScopedPlayer}` — each player discards their own hand) and stamped
-/// with the discard cause, so other seats' discards never count. Cards
+/// CR 608.2c + CR 701.9a + CR 109.5: "card[s] that player discarded" / "card[s]
+/// they discarded this way" — the live seat's own discards from the ability's
+/// earlier instruction. The first is Your Plans Mean Nothing's drawing seat
+/// ("cards equal to the number of cards that player discarded minus one"), the
+/// second Mind Bomb's damaged player ("damage to each player equal to 3 minus
+/// the number of cards they discarded this way"). Unlike the "discarded this
+/// turn" sibling, the bare past tense is ability-scoped per Your Plans Mean
+/// Nothing's ruling ("Players who didn't discard cards this way won't draw any
+/// cards"): the count reads the resolution's tracked set filtered to members the
+/// SEAT owns (`Owned{ScopedPlayer}` — each player discards their own hand) and
+/// stamped with the discard cause, so other seats' discards never count. Cards
 /// discarded through madness still count even though they are exiled
-/// (CR 702.35a). "that player" binds the live per-recipient seat, mirroring
-/// "that player has drawn this turn".
+/// (CR 702.35a). "that player" / "they" bind the live per-recipient seat,
+/// mirroring "that player has drawn this turn".
 fn parse_number_of_cards_that_player_discarded(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, _) = tag("card").parse(input)?;
     let (rest, _) = opt(tag("s")).parse(rest)?;
-    let (rest, _) = tag(" that player discarded").parse(rest)?;
+    let (rest, _) = alt((
+        tag(" that player discarded"),
+        tag(" they discarded this way"),
+    ))
+    .parse(rest)?;
     Ok((
         rest,
         QuantityRef::FilteredTrackedSetSize {
@@ -3742,6 +3748,7 @@ fn is_admissible_zone_card_count_property(property: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -4123,7 +4130,7 @@ fn parse_zone_card_population<'a>(
         }
     }
     let (rest, (zone, scope)) = parse_scoped_zone_ref(rest)?;
-    // CR 715.2: Hearth Elemental counts cards that are instants, sorceries,
+    // CR 716.2: Hearth Elemental counts cards that are instants, sorceries,
     // and/or have an Adventure. Adventure cards have their permanent face's
     // types in the graveyard, so type filters alone undercount this set.
     let (rest, includes_adventure) = opt(nom::bytes::complete::tag_no_case(
@@ -7084,7 +7091,7 @@ pub(crate) fn parse_cards_named_like_cost_modified_spell(
     ))
 }
 
-/// CR 108.3 + CR 400.1 + CR 715.2a: "card[s] you own in <zone> [and in
+/// CR 108.3 + CR 400.1 + CR 716.2a: "card[s] you own in <zone> [and in
 /// <zone>]* [that's <card description list>]" — one population of owned cards
 /// spread over coordinated zones, optionally restricted by a disjunctive card
 /// description shared by every zone (Sailors' Bane: "card you own in exile and
@@ -7144,7 +7151,7 @@ fn parse_owned_zone_phrase(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// CR 205.2a + CR 715.2a: One item of a card description list — "an instant
+/// CR 205.2a + CR 716.2a: One item of a card description list — "an instant
 /// card" or "a card <relative clause>" ("a card that has an Adventure"). The
 /// relative clause reads through the shared `parse_that_clause_suffix`
 /// property authority.
@@ -7159,7 +7166,7 @@ fn parse_card_description(input: &str) -> OracleResult<'_, TargetFilter> {
     .parse(rest)
 }
 
-/// CR 715.2a: "card <relative clause>" ("card that has an Adventure").
+/// CR 716.2a: "card <relative clause>" ("card that has an Adventure").
 fn parse_card_with_relative_clause(input: &str) -> OracleResult<'_, TargetFilter> {
     let (after_card, _) = tag("card").parse(input)?;
     // The shared property authority reads lowercase text; an ASCII fold keeps
@@ -8288,7 +8295,7 @@ fn parse_object_possessive_scope(input: &str) -> OracleResult<'_, ObjectScope> {
         value(ObjectScope::Target, tag("target creature's")),
         value(ObjectScope::Target, tag("target permanent's")),
         value(ObjectScope::EventSource, tag("that spell's")),
-        // CR 608.2k + CR 714.2e: "that Saga's mana value" (Narci, Fable Singer).
+        // CR 608.2k + CR 715.2e: "that Saga's mana value" (Narci, Fable Singer).
         // Same shape as the "that spell's" arm above and bound the same way: an
         // untargeted back-reference to the object the TRIGGER CONDITION named,
         // not a threaded target. The "that <core type>'s" arms below bind to
@@ -14207,7 +14214,7 @@ mod tests {
         assert_eq!(rest, "");
     }
 
-    /// CR 715.2: Hearth Elemental includes Adventure cards whose front face is
+    /// CR 716.2: Hearth Elemental includes Adventure cards whose front face is
     /// a permanent, in addition to instant and sorcery cards.
     #[test]
     fn test_parse_quantity_ref_instant_sorcery_or_adventure_in_graveyard() {
@@ -18073,6 +18080,37 @@ mod tests {
             matches!(q, QuantityRef::TargetObjectManaValue { .. }),
             "targeted of-form must stay TargetObjectManaValue, got {q:?}"
         );
+    }
+
+    /// CR 608.2c + CR 701.9a: both anaphors for the live seat's own discards
+    /// bind the discard-caused tracked members that seat owns, never the
+    /// table-wide tracked-set size.
+    #[test]
+    fn live_seat_discard_anaphors_count_that_seats_own_cards() {
+        for phrase in [
+            "cards they discarded this way",
+            "card they discarded this way",
+            "cards that player discarded",
+        ] {
+            let (rest, qty) = parse_number_of_cards_that_player_discarded(phrase).unwrap();
+            assert_eq!(rest, "", "{phrase}");
+            let QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(ThisWayCause::Discarded),
+                destination: None,
+            } = qty
+            else {
+                panic!("{phrase}: expected a discard-caused filtered count, got {qty:?}");
+            };
+            assert_eq!(
+                *filter,
+                TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::Owned {
+                    controller: ControllerRef::ScopedPlayer,
+                }])),
+                "{phrase}"
+            );
+        }
+        assert!(parse_number_of_cards_that_player_discarded("cards they discarded").is_err());
     }
 
     /// V7b — CR 608.2c + CR 608.2i: the widened "greatest number of cards a

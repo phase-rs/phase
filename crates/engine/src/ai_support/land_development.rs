@@ -132,7 +132,7 @@ pub fn analyze_land_plays_with_work(
             .then_some(object_id)
         })
         .collect::<Option<Vec<_>>>()?;
-    // CR 712.12: include modal land backs even when the front is a spell.
+    // CR 712.9: include modal land backs even when the front is a spell.
     // Require one issued play per hand land before using the ids for outlook.
     let mut hand_lands = 0;
     for id in hand {
@@ -182,7 +182,7 @@ pub fn analyze_land_plays_with_work(
     let statics = applying_statics(state).collect::<Vec<_>>();
     let mut facts = Vec::with_capacity(ids.len());
     for (&land, c) in ids.iter().zip(lands) {
-        // CR 712.12: inspect the elected land face.
+        // CR 712.9: inspect the elected land face.
         let original = &state.objects[&land];
         let projected = land_face_played(original);
         let face = projected.as_ref().unwrap_or(original);
