@@ -33314,15 +33314,39 @@ fn rebind_returned_objects_controller_to_owner(effect: &mut Effect) {
     each_target_filter_mut(effect, &mut rebind);
 }
 
+/// CR 608.2c + CR 115.1a: Rebind player anaphors in one clause — the target
+/// slots `each_target_filter_mut` visits and each `GenericEffect` static's
+/// `affected` — from `TriggeringPlayer`/`ParentTargetController` to the
+/// declared-player reference from `reference`. `ParentTarget`, `SelfRef`,
+/// and object filters (including `Typed` controller refs) are left untouched.
 fn replace_player_anaphor(effect: &mut Effect, mut reference: impl FnMut() -> TargetFilter) {
-    each_target_filter_mut(effect, &mut |filter| {
+    fn rebind_player_anaphor(
+        filter: &mut TargetFilter,
+        reference: &mut impl FnMut() -> TargetFilter,
+    ) {
         if matches!(
             filter,
             TargetFilter::TriggeringPlayer | TargetFilter::ParentTargetController
         ) {
             *filter = reference();
         }
+    }
+    each_target_filter_mut(effect, &mut |filter| {
+        rebind_player_anaphor(filter, &mut reference);
     });
+    // CR 608.2c: "they gain protection from everything" lowers to a
+    // GenericEffect whose static affected is ParentTargetController; the
+    // clause's declared-player rebinding must reach that static filter too.
+    if let Effect::GenericEffect {
+        static_abilities, ..
+    } = effect
+    {
+        for static_def in static_abilities {
+            if let Some(affected) = &mut static_def.affected {
+                rebind_player_anaphor(affected, &mut reference);
+            }
+        }
+    }
 }
 
 /// CR 608.2k (issue #319): True when `ctx` carries a *typed* trigger subject
@@ -37379,6 +37403,42 @@ fn clause_names_no_other_player(effect: &Effect) -> bool {
     )
 }
 
+/// CR 608.2c: True for a `GenericEffect` whose non-empty statics all affect
+/// the player declared earlier in this chain (`DeclaredPlayer`, or a `Typed`
+/// filter controlled by `DeclaredPlayer`, through `Or`/`And`) and whose own
+/// `target` is `None` or such a declared-player filter. Such a clause names
+/// no other player, so the declaration walk continues past it.
+fn clause_acts_only_on_declared_player(effect: &Effect) -> bool {
+    fn declared_player_filter(filter: &TargetFilter) -> bool {
+        match filter {
+            TargetFilter::DeclaredPlayer { .. } => true,
+            TargetFilter::Typed(typed) => {
+                matches!(typed.controller, Some(ControllerRef::DeclaredPlayer { .. }))
+            }
+            TargetFilter::Or { filters } | TargetFilter::And { filters } => {
+                !filters.is_empty() && filters.iter().all(declared_player_filter)
+            }
+            _ => false,
+        }
+    }
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    !static_abilities.is_empty()
+        && static_abilities.iter().all(|static_def| {
+            static_def
+                .affected
+                .as_ref()
+                .is_some_and(declared_player_filter)
+        })
+        && target.as_ref().is_none_or(declared_player_filter)
+}
+
 /// The shared walk behind `chain_prior_player_declaration` and
 /// `chain_prior_player_reference`.
 fn chain_prior_player_antecedent(clauses: &[ClauseIr]) -> Option<PriorPlayerAntecedent<'_>> {
@@ -37413,6 +37473,7 @@ fn chain_prior_player_antecedent(clauses: &[ClauseIr]) -> Option<PriorPlayerAnte
         ) || has_typed_target_widened(&prev.parsed.effect)
             || matches!(prev.parsed.effect, Effect::Unimplemented { .. })
             || clause_names_no_other_player(&prev.parsed.effect)
+            || clause_acts_only_on_declared_player(&prev.parsed.effect)
         {
             continue;
         }

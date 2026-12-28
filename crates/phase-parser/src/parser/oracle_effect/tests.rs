@@ -133519,3 +133519,817 @@ fn targeted_tap_and_for_each_sacrifice_keep_their_readings() {
         "{sacrifice:#?}"
     );
 }
+
+mod declared_player_generic_effect_binding_tests {
+    use super::*;
+    use crate::parser::oracle_ir::ast::parsed_clause;
+    use crate::parser::oracle_ir::effect_chain::{ClauseDisposition, ClauseIr, ClauseIrBuilder};
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+
+    fn generic_effect(
+        static_abilities: Vec<StaticDefinition>,
+        target: Option<TargetFilter>,
+    ) -> Effect {
+        Effect::GenericEffect {
+            static_abilities,
+            duration: None,
+            target,
+            end_cost: None,
+        }
+    }
+
+    fn protection_static(affected: TargetFilter) -> StaticDefinition {
+        StaticDefinition::continuous()
+            .affected(affected)
+            .modifications(vec![ContinuousModification::AddKeyword {
+                keyword: Keyword::Protection(ProtectionTarget::Everything),
+            }])
+    }
+
+    fn parsed_chain(effects: impl IntoIterator<Item = Effect>) -> Vec<ClauseIr> {
+        let mut builder = ClauseIrBuilder::new("");
+        for effect in effects {
+            builder
+                .clause(
+                    "",
+                    parsed_clause(effect),
+                    None,
+                    ClauseDisposition::Emit {
+                        intrinsic: None,
+                        followup: None,
+                    },
+                )
+                .push();
+        }
+        builder.finish()
+    }
+
+    /// CR 608.2c + CR 115.1a: "Choose target opponent. They gain protection
+    /// from everything." (verbatim clauses from Teferi's Reproach, without the
+    /// not-yet-supported `Until that player's next turn,`; the duration form
+    /// uses only Teferi's Protection's already-supported leading duration)
+    /// binds the protection grant to the declared player group, not the raw
+    /// `ParentTargetController` anaphor.
+    #[test]
+    fn two_sentence_declaration_rebinds_protection_to_declared_group() {
+        let controller_duration = Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        });
+        for (text, expected_duration) in [
+            (
+                "Choose target opponent. They gain protection from everything.",
+                None,
+            ),
+            (
+                "Choose target opponent. Until your next turn, they gain protection from everything.",
+                controller_duration,
+            ),
+        ] {
+            let parsed = parse_oracle_text(text, "Row", &[], &["Instant".to_string()], &[]);
+            assert!(
+                parsed.parse_warnings.is_empty(),
+                "{text}: {:?}",
+                parsed.parse_warnings
+            );
+            assert_eq!(parsed.abilities.len(), 1, "{text}: {parsed:#?}");
+            let root = &parsed.abilities[0];
+            let Effect::TargetOnly { target } = &*root.effect else {
+                panic!(
+                    "{text}: expected the declaring TargetOnly root, got {:?}",
+                    root.effect
+                );
+            };
+            assert_eq!(
+                *target,
+                TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+                "{text}"
+            );
+            let group = root
+                .declares_chosen_group
+                .expect("reach guard: the declaring clause tags its group");
+            let sub = root
+                .sub_ability
+                .as_deref()
+                .expect("reach guard: the protection clause follows the declaration");
+            assert_eq!(sub.duration, expected_duration, "{text}");
+            let Effect::GenericEffect {
+                static_abilities,
+                duration,
+                target,
+                ..
+            } = &*sub.effect
+            else {
+                panic!(
+                    "{text}: expected the protection GenericEffect, got {:?}",
+                    sub.effect
+                );
+            };
+            assert!(target.is_none(), "{text}: {target:?}");
+            assert_eq!(*duration, expected_duration, "{text}");
+            assert_eq!(static_abilities.len(), 1, "{text}: {static_abilities:#?}");
+            assert_eq!(
+                static_abilities[0].affected,
+                Some(TargetFilter::DeclaredPlayer { group }),
+                "{text}"
+            );
+            assert!(
+                static_abilities[0]
+                    .modifications
+                    .iter()
+                    .any(|modification| matches!(
+                        modification,
+                        ContinuousModification::AddKeyword {
+                            keyword: Keyword::Protection(ProtectionTarget::Everything)
+                        }
+                    )),
+                "{text}: expected Protection(Everything) in {:?}",
+                static_abilities[0].modifications
+            );
+        }
+    }
+
+    /// CR 608.2c + CR 115.1 + CR 702.26a: the later "All nonland permanents
+    /// they control phase out." clause reads the same declared player group
+    /// across the protection GenericEffect, and phase 1's typed scope stays
+    /// `All`. Synthetic three-sentence chain from Teferi's Reproach's verbatim
+    /// clauses (without U2's leading `Until that player's next turn,`).
+    #[test]
+    fn three_sentence_declaration_keeps_group_across_protection_to_phase_out() {
+        let parsed = parse_oracle_text(
+            "Choose target opponent. They gain protection from everything. All nonland permanents they control phase out.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!(
+                "expected the declaring TargetOnly root, got {:?}",
+                root.effect
+            );
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+        );
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: the declaring clause tags its group");
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the protection clause");
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &*protection.effect
+        else {
+            panic!(
+                "reach guard: expected the protection GenericEffect, got {:?}",
+                protection.effect
+            );
+        };
+        assert_eq!(static_abilities.len(), 1, "{static_abilities:#?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        let phase_out = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the phase-out clause");
+        let Effect::PhaseOut { target, scope } = &*phase_out.effect else {
+            panic!(
+                "reach guard: expected the PhaseOut clause, got {:?}",
+                phase_out.effect
+            );
+        };
+        assert_eq!(*scope, EffectScope::All);
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer { group }),
+                properties: vec![],
+            })
+        );
+    }
+
+    /// CR 608.2c: standalone "They gain protection from everything." (synthetic
+    /// clause derived from Teferi's Reproach by removing its unsupported leading
+    /// duration; no printed card prints this sentence alone) has no declared
+    /// player antecedent, so the clause pass never invents a DeclaredPlayer.
+    #[test]
+    fn standalone_they_gain_protection_stays_parent_target() {
+        let parsed = parse_oracle_text(
+            "They gain protection from everything.",
+            "Row",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert!(parsed.triggers.is_empty());
+        assert!(parsed.statics.is_empty());
+        assert!(parsed.replacements.is_empty());
+        assert_eq!(parsed.abilities.len(), 1, "{parsed:#?}");
+        let root = &parsed.abilities[0];
+        assert!(root.declares_chosen_group.is_none());
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &*root.effect
+        else {
+            panic!(
+                "reach guard: expected the standalone GenericEffect, got {:?}",
+                root.effect
+            );
+        };
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(static_abilities.len(), 1, "{static_abilities:#?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::ParentTarget)
+        );
+        assert!(
+            static_abilities[0]
+                .modifications
+                .iter()
+                .any(|modification| matches!(
+                    modification,
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Protection(ProtectionTarget::Everything)
+                    }
+                )),
+            "expected Protection(Everything) in {:?}",
+            static_abilities[0].modifications
+        );
+    }
+
+    /// CR 608.2c + CR 115.1a: the GenericEffect static `affected` pass rewrites
+    /// exactly the player-anaphor filters (`TriggeringPlayer` /
+    /// `ParentTargetController`) through the supplied reference closure, leaving
+    /// object filters (`Typed`, even when controller-scoped), `ParentTarget`,
+    /// and `SelfRef` untouched.
+    #[test]
+    fn replace_player_anaphor_rewrites_generic_effect_static_affected_player_anaphors() {
+        let group = ChosenGroupId(7);
+        let typed_parent_controller = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ParentTargetController),
+        );
+        let typed_declared = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let mut effect = generic_effect(
+            vec![
+                StaticDefinition::continuous().affected(TargetFilter::TriggeringPlayer),
+                StaticDefinition::continuous().affected(TargetFilter::ParentTargetController),
+                StaticDefinition::continuous().affected(TargetFilter::ParentTarget),
+                StaticDefinition::continuous().affected(TargetFilter::SelfRef),
+                StaticDefinition::continuous().affected(typed_parent_controller.clone()),
+                StaticDefinition::continuous().affected(typed_declared.clone()),
+            ],
+            Some(TargetFilter::ParentTargetController),
+        );
+        let mut calls = 0;
+        super::replace_player_anaphor(&mut effect, || {
+            calls += 1;
+            TargetFilter::DeclaredPlayer { group }
+        });
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &effect
+        else {
+            panic!("expected GenericEffect, got {effect:?}");
+        };
+        let affected: Vec<Option<TargetFilter>> = static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect();
+        assert_eq!(
+            affected,
+            vec![
+                Some(TargetFilter::DeclaredPlayer { group }),
+                Some(TargetFilter::DeclaredPlayer { group }),
+                Some(TargetFilter::ParentTarget),
+                Some(TargetFilter::SelfRef),
+                Some(typed_parent_controller),
+                Some(typed_declared),
+            ]
+        );
+        assert_eq!(*target, Some(TargetFilter::DeclaredPlayer { group }));
+        assert_eq!(calls, 3, "the closure runs for the target and two statics");
+
+        let mut no_target = generic_effect(
+            vec![StaticDefinition::continuous().affected(TargetFilter::ParentTargetController)],
+            None,
+        );
+        let mut no_target_calls = 0;
+        super::replace_player_anaphor(&mut no_target, || {
+            no_target_calls += 1;
+            TargetFilter::DeclaredPlayer { group }
+        });
+        let Effect::GenericEffect {
+            static_abilities,
+            target,
+            ..
+        } = &no_target
+        else {
+            panic!("expected GenericEffect, got {no_target:?}");
+        };
+        assert!(target.is_none(), "{target:?}");
+        assert_eq!(
+            static_abilities[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        assert_eq!(no_target_calls, 1);
+    }
+
+    /// CR 608.2c: `clause_acts_only_on_declared_player` is true exactly for a
+    /// `GenericEffect` whose non-empty statics all affect the declared player
+    /// (`DeclaredPlayer`, or a `Typed` filter controlled by `DeclaredPlayer`,
+    /// through `Or`/`And`) and whose target is `None` or one such filter. The
+    /// two-static life-lock shape is the phase-3 target shape of Teferi's
+    /// Reproach's middle clause (Teferi's Protection shows the existing
+    /// two-static life-lock GenericEffect).
+    #[test]
+    fn clause_acts_only_on_declared_player_accepts_only_player_only_generic_effects() {
+        let group = ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let declared_typed = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let declared_object = TargetFilter::Typed(
+            TypedFilter::permanent().controller(ControllerRef::DeclaredPlayer { group }),
+        );
+        let life_lock_statics = || {
+            vec![
+                StaticDefinition::new(StaticMode::CantGainLife).affected(declared.clone()),
+                StaticDefinition::new(StaticMode::CantLoseLife).affected(declared.clone()),
+            ]
+        };
+
+        let positives = [
+            (
+                "single DeclaredPlayer static",
+                generic_effect(vec![protection_static(declared.clone())], None),
+            ),
+            (
+                "two life-lock statics",
+                generic_effect(life_lock_statics(), None),
+            ),
+            (
+                "Typed controlled by DeclaredPlayer",
+                generic_effect(
+                    vec![StaticDefinition::continuous().affected(declared_typed.clone())],
+                    None,
+                ),
+            ),
+            (
+                "Or of declared-player filters",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or {
+                        filters: vec![declared.clone(), declared_typed.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "And of declared-player filters",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And {
+                        filters: vec![declared_typed.clone(), declared.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "DeclaredPlayer target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared.clone()),
+                ),
+            ),
+            (
+                "Typed declared-player target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared_typed.clone()),
+                ),
+            ),
+            (
+                "object Typed controlled by DeclaredPlayer target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(declared_object),
+                ),
+            ),
+        ];
+        for (label, effect) in positives {
+            assert!(
+                super::clause_acts_only_on_declared_player(&effect),
+                "positive rejected: {label}: {effect:?}"
+            );
+        }
+
+        let all_players = TargetFilter::Typed(TypedFilter::default());
+        let negatives: Vec<(&str, Effect)> = vec![
+            ("empty statics", generic_effect(vec![], None)),
+            (
+                "missing affected",
+                generic_effect(vec![StaticDefinition::continuous()], None),
+            ),
+            (
+                "mixed statics",
+                generic_effect(
+                    vec![
+                        protection_static(declared.clone()),
+                        protection_static(all_players.clone()),
+                    ],
+                    None,
+                ),
+            ),
+            (
+                "ParentTarget static",
+                generic_effect(vec![protection_static(TargetFilter::ParentTarget)], None),
+            ),
+            (
+                "SelfRef static",
+                generic_effect(vec![protection_static(TargetFilter::SelfRef)], None),
+            ),
+            (
+                "Typed controller None",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default(),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller You",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::You),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller Opponent",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::Opponent),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Typed controller ParentTargetController",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Typed(
+                        TypedFilter::default().controller(ControllerRef::ParentTargetController),
+                    ))],
+                    None,
+                ),
+            ),
+            (
+                "Not(DeclaredPlayer)",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Not {
+                        filter: Box::new(declared.clone()),
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "Or with a non-declared leg",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or {
+                        filters: vec![declared.clone(), TargetFilter::ParentTarget],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "And with a non-declared leg",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And {
+                        filters: vec![declared_typed.clone(), all_players.clone()],
+                    })],
+                    None,
+                ),
+            ),
+            (
+                "empty Or",
+                generic_effect(
+                    vec![protection_static(TargetFilter::Or { filters: vec![] })],
+                    None,
+                ),
+            ),
+            (
+                "empty And",
+                generic_effect(
+                    vec![protection_static(TargetFilter::And { filters: vec![] })],
+                    None,
+                ),
+            ),
+            (
+                "ParentTarget target",
+                generic_effect(
+                    vec![protection_static(declared.clone())],
+                    Some(TargetFilter::ParentTarget),
+                ),
+            ),
+            (
+                "non-GenericEffect PhaseOut",
+                Effect::PhaseOut {
+                    target: TargetFilter::Typed(
+                        TypedFilter::permanent()
+                            .controller(ControllerRef::DeclaredPlayer { group }),
+                    ),
+                    scope: EffectScope::All,
+                },
+            ),
+            (
+                "non-GenericEffect Draw",
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: declared.clone(),
+                },
+            ),
+        ];
+        for (label, effect) in negatives {
+            assert!(
+                !super::clause_acts_only_on_declared_player(&effect),
+                "negative accepted: {label}: {effect:?}"
+            );
+        }
+    }
+
+    /// CR 608.2c: a player-only GenericEffect (the protection grant and the
+    /// phase-3 life-lock shape) keeps the declaration walk alive to the nearest
+    /// earlier player declaration; a GenericEffect affecting other players
+    /// breaks the walk, and a later declaration is nearer than an earlier one.
+    #[test]
+    fn declaration_walk_continues_across_protection_and_life_lock_player_only_clauses() {
+        let group = ChosenGroupId(7);
+        let declaration = || Effect::TargetOnly {
+            target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+        };
+        let protection = || {
+            generic_effect(
+                vec![protection_static(TargetFilter::DeclaredPlayer { group })],
+                None,
+            )
+        };
+        let declared_life_lock = || {
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                ],
+                None,
+            )
+        };
+        let all_players_life_lock = || {
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                ],
+                None,
+            )
+        };
+
+        let clauses = parsed_chain([declaration(), protection(), declared_life_lock()]);
+        assert_eq!(clauses.len(), 3);
+        assert!(
+            super::clause_acts_only_on_declared_player(&clauses[1].parsed.effect),
+            "reach guard: the protection clause acts only on the declared player"
+        );
+        assert!(
+            super::clause_acts_only_on_declared_player(&clauses[2].parsed.effect),
+            "reach guard: the life-lock clause acts only on the declared player"
+        );
+        let found = super::chain_prior_player_declaration(&clauses)
+            .expect("the walk crosses both player-only GenericEffects");
+        assert!(
+            std::ptr::eq(found, &clauses[0]),
+            "the walk must return the declaring clause, not a player-only clause"
+        );
+
+        let all_player_clauses =
+            parsed_chain([declaration(), protection(), all_players_life_lock()]);
+        assert!(!super::clause_acts_only_on_declared_player(
+            &all_player_clauses[2].parsed.effect
+        ));
+        assert!(
+            super::chain_prior_player_declaration(&all_player_clauses).is_none(),
+            "an all-player GenericEffect breaks the declaration walk"
+        );
+
+        let mixed_clauses = parsed_chain([
+            declaration(),
+            protection(),
+            generic_effect(
+                vec![
+                    StaticDefinition::new(StaticMode::CantGainLife)
+                        .affected(TargetFilter::DeclaredPlayer { group }),
+                    StaticDefinition::new(StaticMode::CantLoseLife)
+                        .affected(TargetFilter::Typed(TypedFilter::default())),
+                ],
+                None,
+            ),
+        ]);
+        assert!(!super::clause_acts_only_on_declared_player(
+            &mixed_clauses[2].parsed.effect
+        ));
+        assert!(
+            super::chain_prior_player_declaration(&mixed_clauses).is_none(),
+            "a mixed player-only/all-player GenericEffect breaks the declaration walk"
+        );
+
+        let redeclared = parsed_chain([declaration(), protection(), declaration()]);
+        let found = super::chain_prior_player_declaration(&redeclared)
+            .expect("the later declaration is reached");
+        assert!(
+            std::ptr::eq(found, &redeclared[2]),
+            "nearest declaration wins"
+        );
+        assert!(!std::ptr::eq(found, &redeclared[0]));
+    }
+
+    fn generic_affected(def: &AbilityDefinition) -> Vec<Option<TargetFilter>> {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = def.effect.as_ref()
+        else {
+            panic!("expected GenericEffect, got {:?}", def.effect);
+        };
+        static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect()
+    }
+
+    /// CR 608.2c + CR 614.1a + CR 614.6: the third production caller
+    /// (`lower.rs::rewrite_player_anaphor_targets_in_definition`, reached from
+    /// the Instead-override arm in assembly.rs) rewrites `GenericEffect` static
+    /// `affected` player anaphors to `ParentTarget` across the root, sub-ability,
+    /// and else-ability definitions, beside the existing target-slot rewrite.
+    /// Synthetic shape: no printed card combines an explicit-player-target
+    /// Instead base with a player-scoped GenericEffect static in the override
+    /// body; nearest printed cards are Careful Consideration ("Target player
+    /// draws four cards, then discards three cards. If you cast this spell
+    /// during your main phase, instead that player draws four cards, then
+    /// discards two cards.") and Flare of Faith ("Target creature gets +2/+2
+    /// until end of turn. If it's a Human, instead it gets +3/+3 and gains
+    /// indestructible until end of turn.").
+    #[test]
+    fn instead_override_rewrites_generic_effect_static_affected_to_parent_target() {
+        let group = ChosenGroupId(11);
+        let typed_parent_controller = TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::ParentTargetController),
+        );
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let mut root = AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![
+                    StaticDefinition::continuous().affected(TargetFilter::ParentTargetController),
+                    StaticDefinition::continuous().affected(typed_parent_controller.clone()),
+                    StaticDefinition::continuous().affected(declared.clone()),
+                    StaticDefinition::continuous().affected(TargetFilter::SelfRef),
+                ],
+                None,
+            ),
+        );
+        let mut sub = AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![StaticDefinition::continuous().affected(TargetFilter::TriggeringPlayer)],
+                None,
+            ),
+        );
+        sub.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTargetController,
+            },
+        )));
+        root.sub_ability = Some(Box::new(sub));
+        root.else_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            generic_effect(
+                vec![StaticDefinition::continuous().affected(TargetFilter::ParentTarget)],
+                None,
+            ),
+        )));
+
+        assert_eq!(
+            generic_affected(&root),
+            vec![
+                Some(TargetFilter::ParentTargetController),
+                Some(typed_parent_controller.clone()),
+                Some(declared.clone()),
+                Some(TargetFilter::SelfRef),
+            ],
+            "reach guard: all root statics exist before the rewrite"
+        );
+        let sub_ref = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: sub-ability");
+        let draw_ref = sub_ref
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: sub-sub Draw");
+        let else_ref = root
+            .else_ability
+            .as_deref()
+            .expect("reach guard: else-ability");
+        assert_eq!(
+            generic_affected(sub_ref),
+            vec![Some(TargetFilter::TriggeringPlayer)]
+        );
+        assert!(matches!(
+            draw_ref.effect.as_ref(),
+            Effect::Draw {
+                target: TargetFilter::ParentTargetController,
+                ..
+            }
+        ));
+        assert_eq!(
+            generic_affected(else_ref),
+            vec![Some(TargetFilter::ParentTarget)]
+        );
+
+        super::lower::rewrite_player_anaphor_targets_in_definition(&mut root);
+
+        assert_eq!(
+            generic_affected(&root),
+            vec![
+                Some(TargetFilter::ParentTarget),
+                Some(typed_parent_controller),
+                Some(declared),
+                Some(TargetFilter::SelfRef),
+            ],
+            "root: player anaphor rewritten; object/Typed/DeclaredPlayer/SelfRef preserved"
+        );
+        let sub_ref = root
+            .sub_ability
+            .as_deref()
+            .expect("sub-ability after rewrite");
+        let draw_ref = sub_ref
+            .sub_ability
+            .as_deref()
+            .expect("sub-sub Draw after rewrite");
+        let else_ref = root
+            .else_ability
+            .as_deref()
+            .expect("else-ability after rewrite");
+        assert_eq!(
+            generic_affected(sub_ref),
+            vec![Some(TargetFilter::ParentTarget)],
+            "the sub-ability recursion rewrites its TriggeringPlayer static"
+        );
+        assert!(
+            matches!(
+                draw_ref.effect.as_ref(),
+                Effect::Draw {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "the existing target-slot rewrite still turns Draw.target into ParentTarget: {:?}",
+            draw_ref.effect
+        );
+        assert_eq!(
+            generic_affected(else_ref),
+            vec![Some(TargetFilter::ParentTarget)],
+            "the else-ability recursion preserves an existing ParentTarget"
+        );
+    }
+}
