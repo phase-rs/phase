@@ -101,7 +101,7 @@ const flurry = (totalDamage: number) =>
   paintFrames((handle) => handle.damageFlurry([FROM], TO, HITS, totalDamage, DELAY));
 
 /** The same flurry through the choreography, with the real particle canvas behind it. */
-function presented(steps: AnimationStep[][], objectPosition: (sourceId: number) => typeof FROM = () => FROM) {
+function presented(steps: AnimationStep[][], objectPosition: (sourceId: number) => typeof FROM = () => FROM, reduceMotion = false) {
   let cues: number[] = [];
   const painted = paintFrames((handle) => {
     const effect = steps.flat().flatMap(({ effects }) => effects)
@@ -116,7 +116,7 @@ function presented(steps: AnimationStep[][], objectPosition: (sourceId: number) 
       snapshotSeq: 1,
       pace: 1,
       vfxQuality: "full",
-      reduceMotion: false,
+      reduceMotion,
       classic: {
         particles: handle,
         damageTargetPosition: () => TO,
@@ -243,6 +243,12 @@ describe("ParticleCanvas damage flurry", () => {
 
     // Without declared attack order, the four stopped swings follow the eight landed hits.
     expectMixedTravel(stepsOf(name, { responses: [{ combat: null, events }] }), landed);
+  });
+
+  it("keeps the mixed flurry shield without trails or a landing burst under reduced motion", () => {
+    const { painted, cues } = presented(stepsOf("elves_mending_hands"), undefined, true);
+    expect(cues).toEqual([4]);
+    expect(painted).toEqual([]);
   });
 
   it("bursts a partial flurry for what landed, with one shield for the rest", () => {
