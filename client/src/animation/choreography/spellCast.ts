@@ -10,11 +10,14 @@ import { flashCardArrival, playCardLanding, rememberCardLanding } from "../cardL
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import { holdFlightVeil } from "../presenters/flightVeilHold.ts";
 import { takeRelease } from "../releaseOrigin.ts";
+import { getPerspectivePlayerId, getPlayerId } from "../../hooks/usePlayerId.ts";
 import { drawnPendingCastHold, pendingCastHoldPose, stackCardPose, stackEntryHidden } from "../stackAnchor.ts";
 import { type GameStore, useGameStore } from "../../stores/gameStore.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { pendingCastObjectId } from "../../viewmodel/pendingCast.ts";
 import type { BoardArcRequest, BoardLaunchPlacement, Choreography } from "../presenters/types.ts";
+
+type BoardArcAdmission = Pick<BoardArcRequest, "snapshotSeq" | "accepts" | "stillThere">;
 
 /** Whether the stack surface a cast, stack exit or landing travels to/from is
  *  on screen and expanded. A collapsed tab or a hidden panel shows no stack slide. */
@@ -112,7 +115,7 @@ export const presentBoardFlight = (
   const waitForAim = route.to === "Hand"
     ? () => placementAtLaunch().layer === "drawer" && handReturnAwaitingDrawer(route.ownerId, objectId)
     : undefined;
-  const launch = (aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"]): boolean => {
+  const launch = (aim: () => CardPose | null, artAim?: BoardArcRequest["artAim"], admission?: BoardArcAdmission): boolean => {
     if (!from || context.presentationLifetime?.aborted) {
       releaseVeil?.();
       return false;
@@ -128,6 +131,7 @@ export const presentBoardFlight = (
       ...(waitForAim && { waitForAim }),
       accepts,
       stillThere,
+      ...admission,
       onSettled: () => {
         // A host that refuses the flight (hidden tab, motion off, speed 0,
         // aborted snapshot) settles it synchronously inside spawnCastArc.
@@ -169,7 +173,7 @@ export const presentBoardFlight = (
     // The drawer portal covers its inline copy without unmounting it.
     const visibleArrivalSurface = (): HTMLElement | null =>
       drawerPermanentSurface(objectId) ?? inlineArrivalSurface() ?? battlefieldSummary(objectId);
-    const arrive = (surface: HTMLElement, commit = useGameStore.getState()): boolean => {
+    const arrive = (surface: HTMLElement, commit = useGameStore.getState(), admission?: BoardArcAdmission): boolean => {
       const pose = viewportCardPose(surface);
       const { gameState, presentedEvents } = commit;
       if (!pose || context.presentationLifetime?.aborted || !acceptedAtCommit(gameState, presentedEvents)) {
@@ -204,14 +208,15 @@ export const presentBoardFlight = (
       const sharedSurface = pileArrival && !hasOwnArtSurface(surface);
       const artAim = !sharedSurface && alone && endFace?.faceIndex === 0 && !endFace.faceDownMarker && sameFace
         ? arrivalArtAim(surface, gameState?.objects[objectId], pileArrival ? false : context.presentationLifetime) : undefined;
-      if (!pileArrival || (!sharedSurface && !isFoldedSurface(surface))) {
+      if (!pileArrival || (!newTravel && !sharedSurface && !isFoldedSurface(surface))) {
         return launch(() => viewportCardPose(surface), artAim);
       }
-      // Even its own folded face can disappear when the row becomes button-only.
+      // Any New pile destination can be replaced by a summary, a drawer copy,
+      // or another inline tile, including an initially ungrouped card.
       let artStillAimed = artAim !== undefined;
       let cued = false;
       return launch(() => {
-        if (context.presentationLifetime?.aborted || !stillThere(useGameStore.getState().gameState)) {
+        if (context.presentationLifetime?.aborted || !(admission?.stillThere ?? stillThere)(useGameStore.getState().gameState)) {
           artStillAimed = false;
           return null;
         }
@@ -227,7 +232,7 @@ export const presentBoardFlight = (
         }
         // No board pose: the renderer settles and the overlay drops its veil.
         return pose;
-      }, artAim && ((front) => artStillAimed ? artAim(front) : null));
+      }, artAim && ((front) => artStillAimed ? artAim(front) : null), admission);
     };
     const refused = pileArrival ? (commit = useGameStore.getState()) => {
       if (still) {
@@ -238,15 +243,37 @@ export const presentBoardFlight = (
       if (!context.presentationLifetime?.aborted && acceptedAtCommit(commit.gameState, commit.presentedEvents)
         && stillThere(useGameStore.getState().gameState)) presentZoneChanged(effect, context);
     } : undefined;
-    // A grouped or folded card may never mount its own node: New still flies it
-    // to the tile standing in for it, where Classic keeps its burst. If the
-    // representative cannot take the flight (a later commit superseded the
-    // captured one), fall through to the captured commit's validated Classic cue.
+    const viewer = newTravel && pileArrival ? getPlayerId() : undefined;
+    const perspective = newTravel && pileArrival ? getPerspectivePlayerId() : undefined;
+    const arrived = post?.objects[objectId];
+    const sameArrival: BoardArcRequest["stillThere"] = (game) => {
+      const object = game?.objects[objectId];
+      return !!arrived && !!object && stillThere(game) && getPlayerId() === viewer && getPerspectivePlayerId() === perspective
+        && object.controller === arrived.controller && object.display_visible_to_viewer === arrived.display_visible_to_viewer
+        && object.face_down === arrived.face_down && object.flipped === arrived.flipped && object.transformed === arrived.transformed
+        && object.name === arrived.name && object.printed_ref?.oracle_id === arrived.printed_ref?.oracle_id
+        && object.printed_ref?.face_name === arrived.printed_ref?.face_name;
+    };
+    // A covered card may never mount its own node. The original commit receipt
+    // still authorizes its event; a newer committed board can only admit and aim
+    // the flight if it still shows that occurrence to the same viewer.
     const unclaimed = refused ? (commit: GameStore) => {
       if (newTravel) {
+        const current = useGameStore.getState();
+        let admission: BoardArcAdmission | undefined;
+        if (current.lastCommittedSeq > snapshotSeq) {
+          if (current.gameSessionGeneration !== state.gameSessionGeneration || current.rewindCount !== state.rewindCount
+            || current.pendingUndoId !== null || !sameArrival(current.gameState)) return;
+          admission = {
+            snapshotSeq: current.lastCommittedSeq,
+            accepts: (game, events) => game === current.gameState && events === current.presentedEvents && sameArrival(game),
+            stillThere: sameArrival,
+          };
+        }
         const surface = visibleArrivalSurface();
         if (surface && !usesClassicFallback(surface)
-          && (surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface)) && arrive(surface)) return;
+          && (admission || surface.hasAttribute("data-grouped-ids") || isFoldedSurface(surface))
+          && arrive(surface, commit, admission)) return;
       }
       refused(commit);
     } : undefined;
