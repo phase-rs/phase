@@ -3801,7 +3801,7 @@ pub(crate) fn bound_return_delivery(
         return None;
     };
     if *object_id != id
-        || to != destination
+        || zones::horde_hand_redirect_destination(state, object.owner, *to) != *destination
         || *controller_override != expected_controller
         || !enter_with_counters.is_empty()
         || replacement::graveyard_return_may_be_replaced(state, &proposal)

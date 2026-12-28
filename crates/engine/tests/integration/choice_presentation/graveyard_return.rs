@@ -407,6 +407,35 @@ fn h2_self_hand_before_spell_and_at_upkeep() {
     }
 }
 
+#[test]
+fn classic_horde_squee_returns_to_the_top_with_a_generic_prompt() {
+    use engine::types::format::{ChallengeDeck, FormatConfig};
+
+    let mut rules = ChallengeDeck::CybermanHorde.default_ruleset();
+    rules.survivor_setup_turns = 1;
+    let mut config = FormatConfig::horde(rules);
+    config.archenemy_player = Some(P1);
+    let mut s = GameScenario::new_with_format(config, 2, 42);
+    s.at_phase(Phase::End).with_library_top(P1, &["Forest"]);
+    let id = card(&mut s, P1, SQUEE, Zone::Graveyard);
+    let mut r = next_upkeep(s);
+    self_trigger(&r, id);
+    resolve(&mut r, id);
+    generic(&r, P1);
+    answer(&mut r, id, Zone::Library, P1, AutoMayChoice::Accept);
+    assert_eq!(r.state().library_of(P1).front(), Some(&id));
+    finished(&r);
+
+    let mut s = setup(2, Phase::End);
+    let id = card(&mut s, P1, SQUEE, Zone::Graveyard);
+    let mut r = next_upkeep(s);
+    self_trigger(&r, id);
+    resolve(&mut r, id);
+    named(&r, P1, id, id, Zone::Hand);
+    answer(&mut r, id, Zone::Hand, P1, AutoMayChoice::Accept);
+    finished(&r);
+}
+
 fn landfall(s: &mut GameScenario, name: &str) -> (ObjectId, ObjectId) {
     (
         card(s, P0, name, Zone::Graveyard),
