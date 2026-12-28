@@ -24250,6 +24250,22 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
     }
 
+    /// Jhoira, Weatherlight Corsair (FRC): the reveal-until-then-put-and-lose
+    /// compound now lowers without a swallow warning, so the production coverage
+    /// predicate records the card as supported with zero gaps.
+    #[test]
+    fn jhoira_weatherlight_corsair_reads_supported_through_the_production_coverage_predicate() {
+        let (face, coverage) = exported_coverage(
+            "Jhoira, Weatherlight Corsair",
+            "Whenever Jhoira enters or attacks, target opponent reveals cards from the top of their library until they reveal a historic permanent card. You put that card onto the battlefield under your control and lose life equal to that permanent's mana value. That player puts the rest of the revealed cards on the bottom of their library in a random order.",
+            &["Creature"],
+            &["Human", "Pirate"],
+        );
+        assert!(face.parse_warnings.is_empty(), "{:?}", face.parse_warnings);
+        assert!(coverage.supported, "{:?}", coverage.gap_details);
+        assert_eq!(coverage.gap_count, 0, "{:?}", coverage.gap_details);
+    }
+
     /// Pipe-form rows keep the accounting they have always had. Druid of the
     /// Emerald Grove's "9 or less | …" is the one pipe-form row the grammar accepts
     /// and neither pipe recognizer folds, so the card counts two effective lines
