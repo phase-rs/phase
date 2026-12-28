@@ -1,6 +1,6 @@
-# Hash-locked zig cross-toolchain for the musl and macOS phase-server
-# builds, installed with --require-hashes by the workflows that cross-compile and by the
-# Dockerfile's compile stage.
+# Hash-locked zig cross-toolchain for the musl and macOS phase-server builds,
+# installed with --require-hashes by the workflows that cross-compile and by
+# the Dockerfile's compile stage.
 #
 # The pins name particular wheels, not merely versions, and PyPI permits wheels
 # to be added to an already-published version. A hash mismatch here is therefore
