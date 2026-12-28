@@ -1147,6 +1147,7 @@ fn filterprop_reads_only_candidate_fp(p: &FilterProp) -> bool {
         // tallies) via the controller's inner PlayerFilter predicate.
         | FilterProp::CastThisTurn { .. }
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking

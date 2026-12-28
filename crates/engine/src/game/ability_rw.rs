@@ -2741,6 +2741,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): player-anchor labels are live
         // per-player state, not one of the frozen-12 event-context refs.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads live pile order, not an event-context ref.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 608.2i: the controller look-back predicate reads live turn-history
         // (damage ledger, life-lost tallies) via its inner PlayerFilter — not one
         // of the frozen-12 event-context refs. Mirrors ControllerChoseLabel.
@@ -3062,6 +3064,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         // CR 607.2d / CR 607.2m (by analogy): this reads durable per-player anchor
         // state keyed by controller, not per-source member-bound storage.
         FilterProp::ControllerChoseLabel { .. } => false,
+        // CR 404.2: reads the owner's pile, not per-source member-bound storage.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 607.2a: this consults the resolving source's linked-exile set, so
         // normalized siblings with different sources are not one shared function.
         FilterProp::SameNameAsExiledBySource => true,
@@ -4638,6 +4642,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { zone: _ }
         | FilterProp::CastThisTurn { .. }
