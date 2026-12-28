@@ -34,6 +34,7 @@ import { attackLungeBand } from "../../animation/attackLunge.ts";
 import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import { ownCombatMotion } from "../animation/CardSlamAnimation.tsx";
 import { takeCardLanding } from "../../animation/cardLanding.ts";
+import { useFacePhasing } from "../../animation/phasingCues.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -59,6 +60,7 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
 import { PermanentStatuses } from "./PermanentStatuses.tsx";
+import { PhasingDecoration } from "./PhasingDecoration.tsx";
 import {
   boardChoiceMaxSelection,
   buildBoardChoiceAction,
@@ -663,9 +665,13 @@ export const PermanentCard = memo(function PermanentCard({
   // A landing is owed at any speed above zero; the effects pacing slider does not decide it.
   const landingSpeed = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const tapped = obj?.tapped === true;
-  const restingRotate = tapped ? tapAngle : 0;
   const incarnation = obj?.incarnation;
   const tapVisible = obj != null && !isVeiledByAnimation && !flightHidden;
+  const effectsEnabled = !reduceMotion && effectPace > 0;
+  const canAnimateTap = tapVisible && effectsEnabled;
+  // Only the individual face sweeps, never a counted stand-in.
+  const { isPhasedOut, phaseCue, showPhasedOpacity } = useFacePhasing(obj, effectsEnabled && !countBadge);
+  const restingRotate = tapped ? tapAngle : 0;
   const tapEvents = useGameStore((s) => s.events);
   // Capture pre-commit paint before either surface's layout effect updates it.
   // Each surface consumes sequences independently; later batches do not erase
@@ -697,7 +703,7 @@ export const PermanentCard = memo(function PermanentCard({
   const [completedTapTurn, setCompletedTapTurn] = useState<number | null>(null);
   const [expiredTapFlash, setExpiredTapFlash] = useState<number | null>(null);
   const previousTap = tapSeen.objectId === objectId ? tapSeen.painted : undefined;
-  const tapEdgeEligible = !reduceMotion && effectPace > 0 && tapVisible && previousTap?.visible === true
+  const tapEdgeEligible = canAnimateTap && previousTap?.visible === true
     && previousTap.incarnation === incarnation && previousTap.sessionGeneration === sessionGeneration
     && previousTap.rewindCount === rewindCount;
 
@@ -846,7 +852,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const lungeY = lunge?.yKeyframes ?? null;
   const lungeScale = lunge?.scaleKeyframes ?? null;
-  const tapFlashActive = tapEdge?.tapped === tapped && tapVisible && !reduceMotion && effectPace > 0;
+  const tapFlashActive = canAnimateTap && tapEdge?.tapped === tapped;
   const tapTurnCompleted = completedTapTurn === tapEdge?.sequence;
   const activeTapTurn = tapFlashActive && !tapTurnCompleted ? tapEdge : null;
   // Keep the last declarative target while the imperative edge owns rotation.
@@ -960,10 +966,17 @@ export const PermanentCard = memo(function PermanentCard({
 
   const landingSeq = useGameStore((s) => s.lastCommittedSeq);
   useLayoutEffect(() => {
-    if (cardRef.current && landingSpeed > 0) {
-      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, cardRef.current);
+    const card = cardRef.current;
+    if (!card || !(landingSpeed > 0)) return;
+    // AttachLayer gets first refusal in its layout effect later in this commit.
+    if (isAttachment) {
+      queueMicrotask(() => {
+        if (cardRef.current === card) takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
+      });
+    } else {
+      takeCardLanding(objectId, incarnation ?? 0, sessionGeneration, landingSeq, card);
     }
-  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed]);
+  }, [objectId, incarnation, sessionGeneration, landingSeq, landingSpeed, isAttachment]);
   if (!obj) return null;
 
   const isLand = obj.card_types.core_types.includes("Land");
@@ -1100,14 +1113,6 @@ export const PermanentCard = memo(function PermanentCard({
       "ring-2 ring-white shadow-[0_0_8px_2px_rgba(255,255,255,0.6)]";
   }
 
-  // CR 702.26: Per-permanent phasing — phased-out permanents stay on the
-  // battlefield but are treated as though they don't exist (CR 702.26d). We
-  // surface this with the same sky-blue "ethereal plane" tint used for
-  // player-area phasing (PlayerArea.tsx), plus a mild opacity drop so the
-  // card stays readable. Player-area phasing is rendered separately on
-  // PlayerArea; both can be active independently.
-  const isPhasedOut = obj.phase_status?.status === "PhasedOut";
-
   // CR 707.2: A token-copy of a real card (Twinflame, Helm of the Host, or a
   // debug `CreateTokenCopy`) is `is_token` yet keeps `display_source = "Card"`,
   // so it renders pixel-identical to the printed permanent. Generic tokens
@@ -1132,7 +1137,7 @@ export const PermanentCard = memo(function PermanentCard({
   // CR 702.26: Phased-out permanents render at 70% opacity (matching the
   // player-area phasing treatment in PlayerArea.tsx commit 4d6cfb506) so the
   // sky-blue tint reads as "ethereal" rather than overpowering the art.
-  const tapOpacity = isPhasedOut ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
+  const tapOpacity = showPhasedOpacity ? Math.min(tapBaseOpacity, 0.7) : tapBaseOpacity;
   const isRotatedFull = obj.tapped;
 
   const attackSlide = isAttacking ? attackDirection * attackStep : 0;
@@ -1462,28 +1467,14 @@ export const PermanentCard = memo(function PermanentCard({
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
           <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} keepsFace />
-          {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
-              matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
-          {isPhasedOut && (
-            <div
-              data-phased-out="true"
-              className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
-            />
-          )}
+          <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           <BlockedAbilitiesBadge obj={obj} />
         </div>
       ) : (
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
             <CardImage battlefieldTile tileFace={tileFaceOf(obj)} cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" labelsName unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
-            {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
-                matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
-            {isPhasedOut && (
-              <div
-                data-phased-out="true"
-                className="absolute inset-0 z-20 bg-sky-500/25 mix-blend-screen pointer-events-none rounded-lg"
-              />
-            )}
+            <PhasingDecoration phasedOut={isPhasedOut} cue={phaseCue} />
           </div>
 
           {/* P/T box for creatures */}
@@ -1542,7 +1533,7 @@ export const PermanentCard = memo(function PermanentCard({
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
-              // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+              // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
               // counter unboundedly — render ∞ instead of the (still-finite) real count.
               const unbounded = isUnbounded(row);
               return (

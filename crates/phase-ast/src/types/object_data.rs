@@ -136,7 +136,7 @@ pub struct BackFaceData {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parse_warnings: Vec<crate::types::oracle_diagnostic::OracleDiagnostic>,
     /// Source layout kind — distinguishes Modal DFCs from Transform DFCs
-    /// so the engine can offer face-choice for MDFCs (CR 712.12).
+    /// so the engine can offer face-choice for MDFCs (CR 712.9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_kind: Option<LayoutKind>,
     /// #7565: set when this stored face is a swap SNAPSHOT of the object's

@@ -62197,7 +62197,7 @@ mod auto_pass_refusal_wire_tests {
         assert!(derived.choice_presentation.is_none());
     }
 
-    /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
+    /// CR 733.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
     /// Chain of Smog) refuses the obliged player's end-of-turn auto-pass, and
     /// the refusal survives the wire; the other player's frame carries none.
     #[test]

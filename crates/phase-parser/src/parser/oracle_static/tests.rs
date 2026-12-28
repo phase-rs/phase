@@ -206,6 +206,7 @@ fn dynamic_power_value(modification: &ContinuousModification) -> Option<&Quantit
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -6854,7 +6855,7 @@ fn static_this_spell_cost_less_self_scoped_in_castable_zones() {
     );
 }
 
-/// CR 601.2f + CR 715.2: Hearth Elemental's variable reduction must retain the
+/// CR 601.2f + CR 716.2: Hearth Elemental's variable reduction must retain the
 /// instant/sorcery/Adventure graveyard predicate and function from hand.
 #[test]
 fn static_hearth_elemental_cost_reduction_includes_adventures() {
@@ -10064,6 +10065,41 @@ fn static_block_shadow_does_not_match_plain_shadow_grant() {
 }
 
 #[test]
+fn static_tapped_creatures_can_block_keeps_subject_scope() {
+    // CR 509.1a + CR 609.4: Masako the Humorless, then Siege Elemental.
+    for (line, affected) in [
+        (
+            "Tapped creatures you control can block as though they were untapped.",
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::Tapped]),
+        ),
+        (
+            "Tapped creatures can block.",
+            TypedFilter::creature().properties(vec![FilterProp::Tapped]),
+        ),
+    ] {
+        let def = parse_static_line(line).unwrap();
+        assert_eq!(def.mode, StaticMode::CanBlockWhileTapped, "{line}");
+        assert_eq!(def.affected, Some(TargetFilter::Typed(affected)), "{line}");
+        assert!(def.condition.is_none(), "{line}");
+    }
+}
+
+#[test]
+fn static_other_block_lines_do_not_lift_tapped_status() {
+    for (line, mode) in [
+        ("Untapped creatures can't block.", StaticMode::CantBlock),
+        (
+            "~ can block creatures with shadow as though it had shadow.",
+            StaticMode::CanBlockShadow,
+        ),
+    ] {
+        assert_eq!(parse_static_line(line).unwrap().mode, mode, "{line}");
+    }
+}
+
+#[test]
 fn static_can_attack_despite_defender_self_conditional() {
     // CR 702.3b + CR 611.3a: ~ subject + "as long as" condition
     // (Bristlepack Sentry pattern).
@@ -11550,7 +11586,7 @@ fn cant_untap_gate_rejects_every_unenforceable_leaf_at_any_depth() {
         StaticCondition::CastingAsVariant {
             variant: crate::types::game_state_kinds::CastingVariant::Flashback,
         },
-        // CR 725.1: scoped-player designation with no binding authority here.
+        // CR 726.1: scoped-player designation with no binding authority here.
         StaticCondition::IsMonarch {
             player: PlayerScope::ScopedPlayer,
         },
@@ -11606,7 +11642,7 @@ fn cant_untap_gate_passes_through_every_enforceable_leaf() {
         StaticCondition::Not {
             condition: Box::new(StaticCondition::HasEnduringStory),
         },
-        // CR 725.1: controller-scoped designations DO bind.
+        // CR 726.1: controller-scoped designations DO bind.
         StaticCondition::IsMonarch {
             player: PlayerScope::Controller,
         },
@@ -19550,7 +19586,7 @@ fn rogue_class_level_three_play_permission_is_level_gated() {
         &["Enchantment".to_string()],
         &["Class".to_string()],
     );
-    // CR 716.2a: a Class level's abilities apply only at that level or above.
+    // CR 717.2a: a Class level's abilities apply only at that level or above.
     assert!(
         parsed
             .statics
@@ -25767,7 +25803,7 @@ fn control_enchanted_creature() {
     assert_eq!(def2.mode, StaticMode::Continuous);
 }
 
-/// CR 303.4e + CR 613.1b + CR 725.5: "The monarch controls enchanted
+/// CR 303.4e + CR 613.1b + CR 726.5: "The monarch controls enchanted
 /// creature" (Fealty to the Realm pattern) — structural twin of the Control
 /// Magic arm: same affected filter, designation-anchored modification.
 #[test]
@@ -33348,7 +33384,7 @@ fn restrict_search_to_top_does_not_claim_plain_search_effect() {
     );
 }
 
-// --- CR 723.1a + CR 723.5: search-scoped player control ---
+// --- CR 724.1a + CR 724.5: search-scoped player control ---
 
 #[test]
 fn control_players_during_own_library_search_parses_scoped_static() {
@@ -40038,6 +40074,65 @@ fn scan_loss_enumeration_recognizes_land_types() {
     );
 }
 
+/// CR 613.1f + CR 602.1: "lose(s) this ability" is the singular object of the
+/// same lose-verb head, and lowers to `RemoveSourceAbility` with the printed
+/// slot left unbound for the post-assembly stamp.
+///
+/// Cards: the thirteen Licids, where it heads the compound predicate. Great
+/// Fang Chroniclers prints "…, then this creature loses this ability", whose
+/// intra-sentence tail is not yet chunked, so it does not reach this arm.
+#[test]
+fn lose_this_ability_lowers_to_a_single_printed_ability_removal() {
+    assert_eq!(
+        scan_loss_enumeration("lose this ability"),
+        vec![LossMember::ThisAbility]
+    );
+    assert_eq!(
+        parse_continuous_modifications("lose this ability"),
+        vec![ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }],
+    );
+    // Licid shape: the removal heads the compound, the animation follows.
+    let licid = parse_continuous_modifications(
+        "lose this ability and becomes an Aura enchantment with enchant creature",
+    );
+    assert!(
+        licid.contains(&ContinuousModification::RemoveSourceAbility {
+            ability_index: None,
+            ability: None
+        }),
+        "the removal conjunct must survive the compound, got {licid:?}"
+    );
+    assert!(
+        licid.len() > 1,
+        "reach: the animation conjuncts are still produced, got {licid:?}"
+    );
+}
+
+/// The singular arm must not swallow the total one, nor the keyword one.
+/// Paired negatives for `lose_this_ability_lowers_to_a_single_printed_ability_removal`.
+#[test]
+fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
+    // CR 613.1f: "loses all abilities" stays the total wipe.
+    let all = parse_continuous_modifications("loses all abilities");
+    assert_eq!(all, vec![ContinuousModification::RemoveAllAbilities]);
+    assert!(!all
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. })));
+    // CR 702: "loses flying" stays a keyword removal.
+    let keyword = parse_continuous_modifications("loses flying");
+    assert_eq!(
+        keyword,
+        vec![ContinuousModification::RemoveKeyword {
+            keyword: crate::types::keywords::Keyword::Flying
+        }]
+    );
+    // A bare "this ability" with no lose verb is not a removal.
+    assert!(scan_loss_enumeration("has this ability").is_empty());
+}
+
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and
 /// has "{T}: Add {C}" and "{T}, Pay 1 life: Add one mana of any color.""
 /// CR 205.3i (land-type removal) + CR 613.1d (Layer 4) / CR 613.1f (Layer 6,
@@ -40505,7 +40600,7 @@ fn static_self_dynamic_pump_for_each_other_creature_on_battlefield_with_keyword(
     );
 }
 
-/// CR 701.27g + CR 613.4c: Mutagen Connoisseur's "for each transformed
+/// CR 701.27h + CR 613.4c: Mutagen Connoisseur's "for each transformed
 /// permanent you control" must lower through the production static parser to a
 /// dynamic object count over `FilterProp::Transformed`, not a flat +1/+0 pump.
 #[test]
@@ -48913,7 +49008,7 @@ fn parenthesized_own_cast_zone_rule_rejects_other_shapes() {
     }
 }
 
-/// CR 715.3a: the full Dark Tutor face text parses to its zone rule and its
+/// CR 716.3a: the full Dark Tutor face text parses to its zone rule and its
 /// spell ability; the parenthesis is not dropped as reminder text.
 #[test]
 fn dark_tutor_face_carries_its_cast_zone_rule() {

@@ -1260,7 +1260,7 @@ impl TriggerCollectionSession {
 /// virtual source authority, ordered semantic operations, and collected
 /// contexts. Each continuation reconstructs an ephemeral staged clone from the
 /// current live state and replays the operations before collecting its next
-/// event slice. Dropping it is cancellation (CR 733.1): neither operations nor
+/// event slice. Dropping it is cancellation (CR 734.1): neither operations nor
 /// contexts escape to the live game.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingActivationTriggerCollection {
@@ -9633,7 +9633,7 @@ fn collect_pending_triggers_with_collection(
     // CR 603.2c: Track which batched triggers (source_id, trig_idx) have already
     // fired in this pass so "one or more" triggers fire at most once per batch.
     let mut batched_this_pass: HashSet<(ObjectId, usize)> = HashSet::new();
-    // CR 726.2: the initiative steal is "whenever ONE OR MORE creatures a
+    // CR 727.2: the initiative steal is "whenever ONE OR MORE creatures a
     // player controls deal combat damage", so each damaging player steals at
     // most once per pass no matter how many of their creatures connect.
     let mut initiative_stolen_this_pass: HashSet<PlayerId> = HashSet::new();
@@ -11536,7 +11536,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: At the beginning of the monarch's end step, that player draws a card.
+        // CR 726.2: At the beginning of the monarch's end step, that player draws a card.
         // Synthetic game-rule trigger — not attached to any permanent.
         if let GameEvent::PhaseChanged { phase: Phase::End } = event {
             if let Some(monarch_id) = state.monarch {
@@ -11548,7 +11548,7 @@ fn collect_pending_triggers_with_collection(
                     let draw_ability =
                         ResolvedAbility::new(draw_effect, Vec::new(), ObjectId(0), monarch_id);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 725.2: the label a viewer sees for this sourceless ability.
+                        // CR 726.2: the label a viewer sees for this sourceless ability.
                         .description("The Monarch".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -11572,7 +11572,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: At the beginning of the initiative holder's upkeep,
+        // CR 727.2: At the beginning of the initiative holder's upkeep,
         // that player ventures into the Undercity. Synthetic game-rule trigger.
         if let GameEvent::PhaseChanged {
             phase: Phase::Upkeep,
@@ -11586,7 +11586,7 @@ fn collect_pending_triggers_with_collection(
                     let venture_ability =
                         ResolvedAbility::new(venture_effect, Vec::new(), ObjectId(0), init_holder);
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 726.2 (NOT 725.2, which is the monarch): the label a viewer
+                        // CR 727.2 (NOT 726.2, which is the monarch): the label a viewer
                         // sees for this sourceless ability.
                         .description("The Initiative".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
@@ -11655,7 +11655,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 725.2: When a creature deals combat damage to the monarch, its controller
+        // CR 726.2: When a creature deals combat damage to the monarch, its controller
         // becomes the monarch. Synthetic game-rule trigger.
         if let GameEvent::DamageDealt {
             source_id,
@@ -11669,7 +11669,7 @@ fn collect_pending_triggers_with_collection(
                 if let Some(attacker) = state.objects.get(source_id) {
                     let new_monarch = attacker.controller;
                     if new_monarch != *target_player {
-                        // CR 725.2: the synthetic trigger's controller IS the
+                        // CR 726.2: the synthetic trigger's controller IS the
                         // new monarch, so the printed-default subject axis is
                         // exactly right here.
                         let become_effect = Effect::BecomeMonarch {
@@ -11684,7 +11684,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         become_ability.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Monarch steal (CR 725.2)".to_string());
+                            .description("Monarch steal (CR 726.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_monarch,
@@ -11708,7 +11708,7 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 726.2: When one or more creatures a player controls deal combat
+        // CR 727.2: When one or more creatures a player controls deal combat
         // damage to the initiative holder, that player takes the initiative.
         if let GameEvent::DamageDealt {
             source_id,
@@ -11732,7 +11732,7 @@ fn collect_pending_triggers_with_collection(
                         );
                         take_init.set_trigger_source_recursive(source_context);
                         let trig_def = TriggerDefinition::new(TriggerMode::DamageDone)
-                            .description("Initiative steal (CR 726.2)".to_string());
+                            .description("Initiative steal (CR 727.2)".to_string());
                         pending.push(PendingTriggerContext::single(PendingTrigger {
                             source_id: *source_id,
                             controller: new_holder,
@@ -11806,11 +11806,11 @@ fn collect_pending_triggers_with_collection(
             }
         }
 
-        // CR 728.1: At the beginning of each player's precombat main phase,
+        // CR 729.1: At the beginning of each player's precombat main phase,
         // if that player has one or more rad counters, that player mills cards
         // equal to their rad counter count. For each nonland card milled,
         // that player loses 1 life and removes one rad counter.
-        // CR 728.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
+        // CR 729.1 + CR 805.4d + CR 805.9: one instance for each turn player, controlled by that
         // player, one of the active players.
         if let GameEvent::PhaseChanged {
             phase: Phase::PreCombatMain,
@@ -11831,7 +11831,7 @@ fn collect_pending_triggers_with_collection(
                         active,
                     );
                     let trig_def = TriggerDefinition::new(TriggerMode::Phase)
-                        // CR 728.1: the label a viewer sees for this sourceless ability.
+                        // CR 729.1: the label a viewer sees for this sourceless ability.
                         .description("Rad counters".to_string());
                     pending.push(PendingTriggerContext::single(PendingTrigger {
                         source_id: ObjectId(0),
@@ -13548,10 +13548,10 @@ fn apply_trigger_order_template(
                 | PinnedDecision::Mode { .. }
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
-                // CR 608.2d: a mana-color pin is a CR 732.2a loop-choice template pin, never a
+                // CR 608.2d: a mana-color pin is a CR 733.2a loop-choice template pin, never a
                 // CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ManaColor { .. }
-                // CR 601.2h: a convoke cost-payment pin is a CR 732.2a loop-choice
+                // CR 601.2h: a convoke cost-payment pin is a CR 733.2a loop-choice
                 // template pin, never a CR 603.3b trigger-ordering pin.
                 | PinnedDecision::ConvokeTaps { .. }
                 | PinnedDecision::CleanupDiscard { .. } => None,
@@ -13796,8 +13796,8 @@ pub fn drain_order_triggers_with_identity(
 ///
 /// CR 113.7 defines an ability's source as the object that generated it; CR
 /// 113.8 instead defines an ability's controller. The inherent ability rules
-/// modeled here directly make four abilities sourceless: CR 725.2 (the monarch),
-/// CR 726.2 (the initiative), CR 728.1 (rad counters), and CR 702.179d (speed).
+/// modeled here directly make four abilities sourceless: CR 726.2 (the monarch),
+/// CR 727.2 (the initiative), CR 729.1 (rad counters), and CR 702.179d (speed).
 /// CR 901.8 separately makes Planechase's planeswalking ability sourceless. The
 /// engine models the four triggers here faithfully, which leaves the wire with
 /// nothing to name.
@@ -14191,7 +14191,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
         | GameEvent::EmblemCreated { .. }
-        // CR 733.1: no abilities trigger from an undone cast.
+        // CR 734.1: no abilities trigger from an undone cast.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -17180,8 +17180,8 @@ fn push_pending_trigger_to_stack_with_firing_and_duration_events(
     // "From <name>" without rebinding an old trigger to a reused id.
     let source_name =
         trigger_source_display_name(state, source_id, &ability, description.as_deref());
-    // The four source-less inherent triggers constructed here (CR 725.2 monarch,
-    // CR 726.2 initiative, CR 728.1 rad counters, CR 702.179d speed) use the
+    // The four source-less inherent triggers constructed here (CR 726.2 monarch,
+    // CR 727.2 initiative, CR 729.1 rad counters, CR 702.179d speed) use the
     // `ObjectId(0)` no-source sentinel. CR 113.7 governs source; CR 113.8 governs
     // controller, while CR 901.8 separately makes the planeswalking ability
     // sourceless. A viewer cannot dereference the sentinel, so such an entry MUST
@@ -20442,6 +20442,7 @@ fn latched_property_kind(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -21531,7 +21532,7 @@ pub(crate) fn filter_consumed_trigger_events(
 /// sites that construct a `ZoneChanged` into an event buffer ship the index
 /// `restrictions::record_zone_change` assigned: `move_to_zone`'s tail,
 /// `record_and_emit_entry_from_no_zone`, `move_to_library_at_index` when
-/// `from != Zone::Library`, and `merge.rs`'s CR 730.3c component split. Only
+/// `from != Zone::Library`, and `merge.rs`'s CR 731.3c component split. Only
 /// the same-library reorder branch emits neither a `ZoneChanged` event nor a
 /// ledger row. The recorder is the SOLE grower of `state.zone_changes_this_turn` (it reads
 /// `len()`, stamps, then pushes) and the ledger never shrinks mid-turn, so two
@@ -21558,7 +21559,7 @@ pub(crate) fn filter_consumed_trigger_events(
 ///     `state.deferred_triggers`, so a witness that survives a turn boundary
 ///     could in principle alias a reset index. The queue is bounded only by
 ///     drain-at-priority (`drain_deferred_trigger_queue_unchecked`), by the
-///     CR 724 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
+///     CR 725 end-the-turn / end-the-combat-phase EFFECTS, and by elimination
 ///     — NOT by the turn boundary.
 ///   * R2 — deserialized states bypass the recorder.
 ///     `PersistedGameState::into_game_state` (`types/game_state.rs`)
@@ -22021,7 +22022,7 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
             }
         },
         // CR 608.2c + CR 602.2a: the per-turn use ledgers of THIS printed
-        // ability, keyed `(source_id, ability_index)`.
+        // ability, keyed by `AbilityResolutionKey` and `AbilityUsageKey`.
         AbilityCondition::AbilityUseCountThisTurn { .. } => match reader {
             // The fire-time leg has no resolution to publish them.
             BindingReader::DelayedTriggerFireTime => true,
@@ -22133,13 +22134,13 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
         | AbilityCondition::CurrentPhaseIs { .. }
         | AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
-        // CR 731.1: day/night is a designation the GAME has.
+        // CR 732.1: day/night is a designation the GAME has.
         | AbilityCondition::DayNightIs { .. }
         | AbilityCondition::DayNightIsNeither
         // Controller-keyed designations and per-game/per-turn accumulators. The
         // fire-time leg is handed the delayed ability's own controller
-        // (CR 109.5), so each reads the same player's row: CR 725.1 monarch,
-        // CR 726.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
+        // (CR 109.5), so each reads the same player's row: CR 726.1 monarch,
+        // CR 727.1 initiative, CR 702.131a city's blessing, CR 702.195b enduring
         // story, CR 701.54b Ring-bearer, CR 702.179e max speed, CR 309.7 dungeon
         // completion, CR 903.3 commander control.
         | AbilityCondition::IsMonarch
@@ -23180,6 +23181,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         // CR 400.7 + CR 301.5 + CR 303.4: source-relative reads, all served by
         // the `TriggerSourceContext` the fire-time leg carries.
         | FilterProp::SameName
@@ -23223,7 +23225,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::Foretold
-        // CR 722.3d: live per-object prepare-spell marker plus zone, scanned
+        // CR 723.3d: live per-object prepare-spell marker plus zone, scanned
         // identically on both legs.
         | FilterProp::PrepareSpell
         | FilterProp::Suspected
@@ -25584,8 +25586,8 @@ fn check_trigger_constraint_with_ref(
             };
             comparator.evaluate(nth_in_turn as i32, *n as i32)
         }
-        // CR 716.2a: "When this Class becomes level N" — fire only at the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: "When this Class becomes level N" — fire only at the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerConstraint::AtClassLevel { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() == *level)
         }
@@ -25690,7 +25692,7 @@ pub fn hypothetical_trigger_fireable(
     // CR 603.2-603.4: the trigger's own constraint, in hypothetical (no-event)
     // mode — the shared authority the live pipeline also uses. The source
     // context is supplied (a current snapshot of `source`) so SOURCE-sensitive
-    // constraints like `AtClassLevel` (CR 716) read the real class level; only
+    // constraints like `AtClassLevel` (CR 717) read the real class level; only
     // the triggering EVENT is withheld (`None`), so event-dependent constraints
     // stay conservatively not-fireable.
     let source_context = trigger_source_context_for_latch(state, source);
@@ -25721,7 +25723,7 @@ pub fn hypothetical_trigger_fireable(
 /// CR 603.2 + CR 603.6a + CR 603.10 + CR 611.3c + CR 608.3a + CR 110.2b: the triggered
 /// abilities of the permanent spell `entrant` itself that would trigger if it resolved and
 /// entered the battlefield now. The entry starts with its spell's controller (its
-/// `StackEntryKind::Spell` controller) and its entering face (CR 712.8c + CR 712.13: a
+/// `StackEntryKind::Spell` controller) and its entering face (CR 712.6b + CR 712.10: a
 /// spell cast transformed enters back face up; the engine keeps it front face up on the
 /// stack, so the face comes from its paid facts, as resolution reads it). Read-only:
 /// replacement effects settle the entry on a detached board (CR 614.12 + CR 707.5),
@@ -25767,7 +25769,7 @@ pub fn own_triggers_on_entry(state: &GameState, entrant: ObjectId) -> Vec<Trigge
     else {
         return Vec::new();
     };
-    // CR 712.8c + CR 712.13 + CR 310.12b: the face it enters with, from the finalized
+    // CR 712.6b + CR 712.10 + CR 310.12b: the face it enters with, from the finalized
     // paid facts `stack::resolve_top` reads to set `enter_transformed`.
     let cast_transformed = state
         .stack_paid_facts
@@ -26564,7 +26566,7 @@ fn evaluate_trigger_condition_with_source(
             count,
         } => attackers_declared_count(state, trigger_event, controller, source_context, subject)
             .is_some_and(|actual| comparator.evaluate(actual as i32, *count as i32)),
-        // CR 603.4 + CR 719.3a: recheck the fired ability's condition, not any
+        // CR 603.4 + CR 720.3a: recheck the fired ability's condition, not any
         // replacement text the permanent gained, and use its current designation.
         TriggerCondition::SolveConditionMet => source_context.is_some_and(|source| {
             !source.source_read(state).case_is_solved()
@@ -26576,8 +26578,8 @@ fn evaluate_trigger_condition_with_source(
                         evaluate_solve_condition(state, condition, controller, source)
                     })
         }),
-        // CR 716.2a: True when the source Class is at or above the specified level.
-        // CR 716.2d: an absent stored level reads as 1 (`GameObject::level`).
+        // CR 717.2a: True when the source Class is at or above the specified level.
+        // CR 717.2d: an absent stored level reads as 1 (`GameObject::level`).
         TriggerCondition::ClassLevelGE { level } => {
             source_context.is_some_and(|source| source.source_read(state).level() >= *level)
         }
@@ -27350,7 +27352,7 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SpellCastWithVariantThisTurn { variant } => {
             crate::game::restrictions::spell_cast_with_variant_this_turn(state, variant)
         }
-        // CR 725.1 + CR 603.4: the monarch check is evaluated against the player
+        // CR 726.1 + CR 603.4: the monarch check is evaluated against the player
         // the condition names. `PlayerScope::Controller` is CR 109.5's "you";
         // every other scope is an event/combat anchor resolved from the SAME
         // explicit `trigger_event` this function threads everywhere else, so the
@@ -27413,9 +27415,9 @@ fn evaluate_trigger_condition_with_source(
             );
             matches!((subject, anchor), (Some(a), Some(b)) if a == b)
         }
-        // CR 726.3: True when the controller has the initiative.
+        // CR 727.3: True when the controller has the initiative.
         TriggerCondition::IsInitiative => eval_is_initiative(state, controller),
-        // CR 725.1: True when no player holds the monarch designation.
+        // CR 726.1: True when no player holds the monarch designation.
         TriggerCondition::NoMonarch => eval_no_monarch(state),
         // CR 702.131a: True when the controller has the city's blessing.
         TriggerCondition::HasCityBlessing => eval_has_city_blessing(state, controller),
@@ -27463,7 +27465,7 @@ fn evaluate_trigger_condition_with_source(
                 source_context.is_some_and(|source| source.source_read(state).lki().tapped)
             }
         }
-        // CR 701.27g: True when the trigger source is a transformed permanent (DFC
+        // CR 701.27h: True when the trigger source is a transformed permanent (DFC
         // with its back face up). Negation wraps via `Not { Box::new(SourceIsTransformed) }`.
         TriggerCondition::SourceIsTransformed => {
             source_context.is_some_and(|source| source.source_read(state).transformed())
@@ -28484,7 +28486,7 @@ fn stack_condition_for_trigger(
     }
 }
 
-/// CR 719.3a: Evaluate the "To solve" condition against the current game state.
+/// CR 720.3a: Evaluate the "To solve" condition against the current game state.
 fn evaluate_solve_condition(
     state: &GameState,
     condition: &crate::types::ability::SolveCondition,
@@ -28516,7 +28518,7 @@ fn evaluate_solve_condition(
                 .count() as i32;
             comparator.evaluate(count, *threshold as i32)
         }
-        // CR 719.3a: A general game-state solve condition is evaluated at the
+        // CR 720.3a: A general game-state solve condition is evaluated at the
         // controller's end step through the single condition
         // evaluator that powers intervening-ifs and static abilities.
         SolveCondition::Condition { condition } => {
@@ -44231,7 +44233,7 @@ pub mod tests {
         assert!(output
             .iter()
             .any(|e| matches!(e, GameEvent::StackPushed { object_id, .. } if *object_id == entry)));
-        // CR 800.4a / CR 724.1a: departure and ending the turn can retire
+        // CR 800.4a / CR 725.1a: departure and ending the turn can retire
         // construction without a failed-target decision. Neither owns that receipt.
         for departing in [Some(P0), Some(PlayerId(2)), None] {
             let mut cleanup = state.clone();
@@ -49329,7 +49331,7 @@ pub mod tests {
 
     #[test]
     fn test_no_monarch_trigger_condition() {
-        // CR 725.1: NoMonarch is true only when no player holds the monarch.
+        // CR 726.1: NoMonarch is true only when no player holds the monarch.
         let mut state = setup();
         let source = ObjectId(10);
         let condition = TriggerCondition::NoMonarch;
@@ -49391,7 +49393,7 @@ pub mod tests {
         }
     }
 
-    /// CR 725.1 + CR 109.5: the controller subject is CR 109.5's "you".
+    /// CR 726.1 + CR 109.5: the controller subject is CR 109.5's "you".
     #[test]
     fn is_monarch_controller_subject_reads_the_ability_controller() {
         let (mut state, source) = monarch_setup();
@@ -49418,7 +49420,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 725.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
+    /// CR 726.1 + CR 508.5 + CR 603.4: the defending-player subject reads the
     /// player the TRIGGERING creature is attacking, not the ability controller.
     ///
     /// Revert-failing: an arm that ignores `player` and calls
@@ -49719,7 +49721,7 @@ pub mod tests {
         assert!(!check(&state, &guard, None));
     }
 
-    /// CR 725.1: vacancy and identity stay distinct predicates after the
+    /// CR 726.1: vacancy and identity stay distinct predicates after the
     /// subject axis is added.
     #[test]
     fn monarch_vacancy_and_identity_remain_distinct_cr_725_1() {
@@ -50701,7 +50703,7 @@ pub mod tests {
         ));
     }
 
-    // === CR 701.27g + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
+    // === CR 701.27h + CR 708.2: Source-state predicates (Transformed/FaceUp/FaceDown) ===
 
     #[test]
     fn source_is_transformed_fires_when_object_transformed() {
@@ -50758,7 +50760,7 @@ pub mod tests {
         ));
     }
 
-    /// CR 701.27g: a live source answers `SourceIsTransformed` through
+    /// CR 701.27h: a live source answers `SourceIsTransformed` through
     /// `transform::is_transformed_permanent`, so a modal double-faced card back face up is a
     /// transformed permanent and a front-face-up one with both flags set is not. Synthetic:
     /// `SourceIsTransformed` has no parser producer; the nearest printed reader of

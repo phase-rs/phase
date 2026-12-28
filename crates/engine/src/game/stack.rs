@@ -340,7 +340,7 @@ fn push_to_stack_with_firing(
         .objects
         .get(&entry.source_id)
         .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
-    // CR 701.27f: an activated or triggered ability of a permanent may
+    // CR 701.27g: an activated or triggered ability of a permanent may
     // transform that permanent only if it has not transformed/converted since
     // the ability was put onto the stack. Spells and keyword actions do not
     // receive this guard.
@@ -369,7 +369,7 @@ fn push_to_stack_with_firing(
             .filter(|object| object.back_face.is_some());
         let count = source.map(|object| object.transformation_count);
         if let Some(ability) = entry.ability_mut() {
-            // CR 701.27f: delayed triggered abilities already carry their
+            // CR 701.27g: delayed triggered abilities already carry their
             // creation-time generation and must not be restamped when fired.
             if ability.context.source_transformation_count.is_none() {
                 ability.set_source_transformation_count_recursive(count);
@@ -385,7 +385,7 @@ fn push_to_stack_with_firing(
     events.push(GameEvent::StackPushed {
         object_id: entry.id,
     });
-    // CR 733: journal the settled push after every source-referential stamp
+    // CR 734: journal the settled push after every source-referential stamp
     // above has been written into the entry, so the record carries the stamped
     // values themselves rather than the state they were derived from.
     journal_stack_push(state, &entry, trigger_firing, ResolvedStackPushOrigin::Put);
@@ -403,7 +403,7 @@ fn push_to_stack_with_firing(
 /// they disagree on the two source-referential stamps, so they are separate
 /// authorities rather than one funnel:
 ///
-/// * CR 701.27f generation — a copy captures the source's generation at
+/// * CR 701.27g generation — a copy captures the source's generation at
 ///   *copy-creation* time and must overwrite whatever the copied ability
 ///   inherited from the original's earlier stack push. [`push_to_stack`]
 ///   deliberately guards its stamp with `is_none()` (delayed triggered
@@ -446,12 +446,12 @@ pub(crate) fn push_copy_to_stack(
             ability.set_cast_occurrence_recursive(None);
         }
     }
-    // CR 701.27f: an activated or triggered ability of a permanent may transform
+    // CR 701.27g: an activated or triggered ability of a permanent may transform
     // that permanent only if it hasn't transformed since the ability was put
     // onto the stack. Copying such an ability puts a NEW ability onto the stack,
     // so the copy compares against the source at copy-creation time rather than
     // the original ability's earlier stack-entry time. Spell copies are outside
-    // the rule entirely — CR 701.27f covers only "an activated or triggered
+    // the rule entirely — CR 701.27g covers only "an activated or triggered
     // ability of a permanent" — so this stamp is inert for spell-copy callers.
     if matches!(
         entry.kind,
@@ -469,7 +469,7 @@ pub(crate) fn push_copy_to_stack(
     events.push(GameEvent::StackPushed {
         object_id: entry.id,
     });
-    // CR 733: same journal point as [`push_to_stack`]. The copy's deliberately
+    // CR 734: same journal point as [`push_to_stack`]. The copy's deliberately
     // different stamping is already baked into `entry`, so this records the same
     // operand set under a different origin rather than a sibling command.
     let trigger_firing = matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
@@ -524,7 +524,7 @@ fn journal_stack_push(
 /// Installs one already-resolved stack push verbatim.
 ///
 /// CR 405.1 / CR 707.10: the recorded entry is pushed exactly as it was
-/// recorded. Nothing is restamped — the CR 701.27f generation, the CR 400.7
+/// recorded. Nothing is restamped — the CR 701.27g generation, the CR 400.7
 /// incarnation, and the CR 509.1c force-block referent all travel inside the
 /// entry, so replay never repeats the live `state.objects` lookups that produced
 /// them. Re-deriving the force-block binding in particular would swap a
@@ -872,7 +872,7 @@ pub(crate) struct PoppedStackEntry {
 /// Empties the stack together with every per-entry table [`PoppedStackEntry`] carries, the bulk
 /// counterpart of [`remove_stack_entry_at_unobserved`]: a new per-entry table joins both.
 ///
-/// It neither journals the removal (CR 733) nor records delayed-trigger outcomes, so it is only
+/// It neither journals the removal (CR 734) nor records delayed-trigger outcomes, so it is only
 /// for throwaway comparison copies.
 pub(crate) fn clear_stack_with_entry_tables(state: &mut GameState) {
     state.stack.clear();
@@ -902,8 +902,8 @@ fn take_stack_trigger_firing(state: &mut GameState, entry: &StackEntry) -> Optio
 ///
 /// The single authority for every one-entry stack removal — the CR 405.5
 /// resolution pop and the drain loops (batched resolution, inert no-op batches,
-/// CR 724.1b stack exile) via [`pop_top_stack_entry`], the CR 701.6a counter,
-/// and the CR 733.1 cast rollbacks. Each call removes exactly one
+/// CR 725.1b stack exile) via [`pop_top_stack_entry`], the CR 701.6a counter,
+/// and the CR 734.1 cast rollbacks. Each call removes exactly one
 /// object, so a drain of N entries is N removals rather than one bulk mutation.
 ///
 /// Both side tables are dropped here rather than by the callers because they are
@@ -938,7 +938,7 @@ fn remove_stack_entry_at_unobserved(
     let trigger_firing = take_stack_trigger_firing(state, &entry);
     state.trigger_placements.forget(entry.id);
 
-    // CR 733: journal once every per-entry removal has settled, so the record
+    // CR 734: journal once every per-entry removal has settled, so the record
     // describes a stack the entry has already left. An out-of-range index is the
     // one case that journals nothing — `?` returns above, because no mutation
     // happened at all.
@@ -1010,7 +1010,7 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
 /// `remove_nonresolving_stack_entry_at` (a departed spell is also recorded at its zone
 /// exit, `zones.rs::apply_zone_exit_cleanup`). A resolution pop records nothing: the
 /// object resolved. An end-the-turn exile
-/// (CR 724.1b, `pop_nonresolving_top_stack_entry`) records nothing either, because
+/// (CR 725.1b, `pop_nonresolving_top_stack_entry`) records nothing either, because
 /// every trigger that could name the object is exiled in the same pass.
 fn record_departed_stack_entry(state: &mut GameState, entry: &StackEntry) {
     match &entry.kind {
@@ -1201,7 +1201,7 @@ pub(super) fn pop_uncommitted_pending_trigger_entry(
         );
     }
 
-    // CR 733: journal AFTER the removal settles, and journal BOTH outcomes. The
+    // CR 734: journal AFTER the removal settles, and journal BOTH outcomes. The
     // `.take()` above is unconditional, so a guard that declines to pop still
     // consumed the cursor — recording only the popping case would leave a replay
     // of the other holding a `pending_trigger_entry` the real execution cleared.
@@ -1388,7 +1388,7 @@ pub(crate) fn restore_alternative_spell_normal_face(
     if let Some(obj) = state.objects.get_mut(&object_id) {
         // #7565: the shared swap preserves the stored slot's layout_kind.
         super::printed_cards::swap_object_faces(obj);
-        // CR 715.2a + CR 715.4 (#7714): restoring the creature face after an
+        // CR 716.2a + CR 716.4 (#7714): restoring the creature face after an
         // Adventure/Omen spell leaves the stack must retain the card's
         // alternative-characteristics identity for later casts from exile —
         // the cast's variant is authoritative over whatever the stored slot
@@ -1499,7 +1499,7 @@ fn deliver_resolved_spell_off_stack(
     result
 }
 
-/// CR 400.7 + CR 712.11a + CR 715.3d + CR 720.3d: the bookkeeping a spell's
+/// CR 400.7 + CR 712.8a + CR 716.3d + CR 721.3d: the bookkeeping a spell's
 /// stack exit owes by how it was cast: a face-swapped spell reverts to its
 /// front face unless it resolved onto the battlefield, an Adventure exiled
 /// this way may be played from exile, and an Omen's owner shuffles.
@@ -1509,7 +1509,7 @@ fn finish_spell_stack_exit(
     casting_variant: CastingVariant,
     events: &mut Vec<GameEvent>,
 ) {
-    // CR 400.7 + CR 712.11a: face-swapped stack spells revert to front
+    // CR 400.7 + CR 712.8a: face-swapped stack spells revert to front
     // face when leaving the stack unless they resolved as that face onto
     // the battlefield.
     if casting_variant.restores_front_face_after_stack_exit()
@@ -1518,12 +1518,12 @@ fn finish_spell_stack_exit(
         restore_alternative_spell_normal_face(state, spell_id, casting_variant);
     }
 
-    // CR 715.3d: When an Adventure spell resolves to exile, grant the
+    // CR 716.3d: When an Adventure spell resolves to exile, grant the
     // AdventureCreature permission: the player who exiled it may play the card
     // from exile (the engine grants the owner; see the variant doc) — cast its
     // permanent face, or play a land face as a land (CR 116.2a).
     // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
-    // Comprehensive Rules entry, so the Adventure follow-on cast (CR 715.3d,
+    // Comprehensive Rules entry, so the Adventure follow-on cast (CR 716.3d,
     // which names "a spell that was cast as an Adventure") isn't granted.
     if casting_variant == CastingVariant::Adventure {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
@@ -2148,7 +2148,7 @@ pub(crate) fn bind_triggered_resolution_scope(
     true
 }
 
-/// CR 714.2 + CR 714.2d: The Saga-chapter identity of a stack entry that is
+/// CR 715.2 + CR 715.2d: The Saga-chapter identity of a stack entry that is
 /// about to resolve, or `None` if the entry is not a Saga chapter ability.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ResolvingSagaChapter {
@@ -2158,7 +2158,7 @@ struct ResolvingSagaChapter {
     final_chapter: u32,
 }
 
-/// CR 714.2 + CR 400.7: Classify an about-to-resolve stack entry as a Saga
+/// CR 715.2 + CR 400.7: Classify an about-to-resolve stack entry as a Saga
 /// chapter ability, reading everything from the trigger's own source context.
 ///
 /// Deliberately does NOT consult live state by `source_id`. `source_id` is
@@ -2180,10 +2180,10 @@ fn resolving_saga_chapter(entry: &StackEntry) -> Option<ResolvingSagaChapter> {
     };
     let saga = ability.trigger_source.as_ref()?;
 
-    // CR 714.2: chapter numbers come from the chapter-symbol provenance on the
+    // CR 715.2: chapter numbers come from the chapter-symbol provenance on the
     // source incarnation's own trigger entries, never from a live lore count.
     let chapter = ability.triggered_definition()?.saga_chapter?;
-    // CR 714.2d: greatest chapter number among that same incarnation's chapter
+    // CR 715.2d: greatest chapter number among that same incarnation's chapter
     // abilities.
     #[expect(clippy::disallowed_methods, reason = "printed chapter number")]
     let final_chapter = saga
@@ -2429,8 +2429,8 @@ fn arm_on_resolution_hooks(
         // record WHOSE hand, then both halves move together.
         // CR 702.88a + CR 608.2n: rebound replaces only "putting it into your
         // graveyard as it resolves", the final part of the resolution. A spell that
-        // already left the stack, exiled by its own end procedure (CR 724.1b /
-        // CR 724.2b) or moved by its own instruction ("Exile Treasured Find."), has
+        // already left the stack, exiled by its own end procedure (CR 725.1b /
+        // CR 725.2b) or moved by its own instruction ("Exile Treasured Find."), has
         // no such move left to replace, so no upkeep cast is set up.
         let final_move_is_still_due =
             resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack;
@@ -2497,12 +2497,12 @@ fn resolved_spell_destination(
         // queued by `arm_rebound`.
         Zone::Exile
     } else if casting_variant == CastingVariant::Adventure {
-        // CR 715.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
+        // CR 716.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
         // (Dark Tutor) shares this destination for its printed "Then exile it." The
         // follow-on casting permission is handled at stack exit.
         Zone::Exile
     } else if casting_variant == CastingVariant::Omen {
-        // CR 720.3d: Omen spell resolves → shuffle into owner's library.
+        // CR 721.3d: Omen spell resolves → shuffle into owner's library.
         Zone::Library
     } else if casting_variant == CastingVariant::Harmonize {
         // CR 702.180a: If the harmonize cost was paid, exile this card instead of putting it anywhere else.
@@ -2764,8 +2764,8 @@ pub(crate) fn resolving_spell_is_still_on_the_stack(
 /// owed or already ran and parked a question of its own (a CR 616.1 ordering of
 /// its own move). `resolve_top` popped it from `state.stack` as it began
 /// resolving, so `targeting::zone_object_ids(Zone::Stack)` cannot list it; the
-/// player-leaves-the-game procedure and the end procedures (CR 724.1b /
-/// CR 724.2b) ask for it here. A card that is again a
+/// player-leaves-the-game procedure and the end procedures (CR 725.1b /
+/// CR 725.2b) ask for it here. A card that is again a
 /// live stack entry is a new cast of it, not this resolution. Permanent spells
 /// (CR 608.3) keep their own paused-entry carrier and are not included.
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
@@ -2904,7 +2904,7 @@ fn finish_deferred_resolution_of_departed_spell(
         // CR 400.7 + CR 601.2a + CR 608.2g: its card was cast again during this
         // resolution. That spell is a new object with its own characteristics and
         // records under the same storage id, so the departed spell has nothing
-        // left to settle — no face to restore, no Adventure permission (CR 715.3d:
+        // left to settle — no face to restore, no Adventure permission (CR 716.3d:
         // the card no longer remains exiled), no Omen shuffle.
         ResolvingSpellPresence::CastAgain => {}
     }
@@ -3706,7 +3706,7 @@ fn finish_stack_resolution(
                     *enter_tapped = crate::types::proposed_event::EtbTapState::Tapped;
                 }
             }
-            // CR 712.8c + CR 712.11a + CR 712.13 + CR 310.12b: if this spell was
+            // CR 712.6b + CR 712.8a + CR 712.10 + CR 310.12b: if this spell was
             // finalized from an ExileWithAltCost permission with
             // `cast_transformed`, the permanent enters the battlefield
             // transformed (resolving to its back face) — a spell cast
@@ -3742,7 +3742,7 @@ fn finish_stack_resolution(
                 // the ZoneChange ProposedEvent so Doubling-Season-class
                 // AddCounter replacements (CR 614.1a) see and modify them as
                 // the replacement pipeline runs.
-                // CR 712.8c + CR 712.11a + CR 712.13: for cast_transformed (Craft /
+                // CR 712.6b + CR 712.8a + CR 712.10: for cast_transformed (Craft /
                 // ExileWithAltCost / a Siege's victory cast), a spell cast
                 // transformed has its back face up with only its back face's
                 // characteristics and resolves onto the battlefield with that
@@ -3750,7 +3750,7 @@ fn finish_stack_resolution(
                 // swaps to the back face at entry — read loyalty/defense from
                 // the back face directly so the replacement pipeline sees the
                 // correct counter count. Lore is not seeded — the back face's
-                // own CR 714.3a replacement applies through the CR 614.12
+                // own CR 715.3a replacement applies through the CR 614.12
                 // projection (`replacement::stage_transformed_entry_projection`).
                 let intrinsic = match (cast_transformed, obj.back_face.as_ref()) {
                     (true, Some(back)) => super::printed_cards::intrinsic_face_entry_counters(
@@ -3975,8 +3975,8 @@ fn finish_stack_resolution(
                                     return;
                                 }
                             }
-                            // CR 702.146b / CR 702.162a + CR 712.11a + CR
-                            // 712.13: Disturb and MTMTE put the spell on the
+                            // CR 702.146b / CR 702.162a + CR 712.8a + CR
+                            // 712.10: Disturb and MTMTE put the spell on the
                             // stack with its back face up. A resolving DFC
                             // spell becomes a permanent with the same face up;
                             // mark the battlefield object transformed without
@@ -5561,7 +5561,7 @@ fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Opti
             };
             (measured, Some(consumed))
         }
-        // CR 732.2c + CR 111.1: the accepted shortcut takes these resolutions; each tallied token
+        // CR 733.2c + CR 111.1: the accepted shortcut takes these resolutions; each tallied token
         // is still its own object.
         OccurrenceTally::Measured {
             run,
@@ -10086,7 +10086,7 @@ mod tests {
         );
     }
 
-    /// CR 724.1b: "end the turn" exiles every object on the stack, including
+    /// CR 725.1b: "end the turn" exiles every object on the stack, including
     /// the resolving spell itself. Discriminating against routing the source
     /// through the normal CR 608.2n instant/sorcery graveyard path.
     #[test]
@@ -13012,7 +13012,7 @@ mod tests {
             assert_eq!(state.stack.len(), 2);
         }
 
-        /// CR 117.3b + CR 117.4 + CR 732.2b: once every participant is a
+        /// CR 117.3b + CR 117.4 + CR 733.2b: once every participant is a
         /// representative with a verified pass, the Recheck session authorizes
         /// the whole fenced prefix in one boundary.
         #[test]
@@ -13056,7 +13056,7 @@ mod tests {
             assert_eq!(token_ids(&state).len(), 1);
         }
 
-        /// CR 723.5: the Full Control preference that refuses a skipped window
+        /// CR 724.5: the Full Control preference that refuses a skipped window
         /// belongs to the player making the seat's decisions, so a
         /// turn-controlled seat follows its controller's mode, not its own.
         #[test]
@@ -19231,7 +19231,7 @@ mod tests {
         assert_eq!(state.current_trigger_match_count, None);
     }
 
-    /// CR 306.5b + CR 712.14a: A permanent spell cast transformed enters as its
+    /// CR 306.5b + CR 712.11a: A permanent spell cast transformed enters as its
     /// back face, so the stack resolution path must seed loyalty counters from
     /// that back face rather than the front-face spell object.
     #[test]
@@ -19288,7 +19288,7 @@ mod tests {
         assert_eq!(obj.loyalty(Reader::Outside), Some(6));
     }
 
-    /// CR 310.4b + CR 712.14a: The same cast-transformed stack path must use the
+    /// CR 310.4b + CR 712.11a: The same cast-transformed stack path must use the
     /// back face's printed defense when the resolving back face is a battle.
     #[test]
     fn cast_transformed_spell_seeds_back_face_defense_counters() {
@@ -20322,7 +20322,7 @@ mod stack_bound_reveal_release_tests {
 
     /// CR 701.20a + CR 608.2n: the CR 405.5 resolution pop only begins
     /// resolution, so the lease survives it and ends when the carrier finishes;
-    /// a non-resolving drain of the top entry (CR 724.1b) ends it at once.
+    /// a non-resolving drain of the top entry (CR 725.1b) ends it at once.
     #[test]
     fn only_the_carrier_finish_or_a_nonresolving_pop_releases_the_lease() {
         let mut state = GameState::new_two_player(3);

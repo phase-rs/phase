@@ -9,8 +9,9 @@ use nom::sequence::{delimited, pair, preceded, terminated};
 use nom::Parser;
 
 use super::animation::{
-    animation_modifications_with_replacement, has_in_addition_to_other_colors,
-    has_in_addition_to_other_types, parse_animation_spec, split_in_addition_tail,
+    animation_modifications_with_replacement, core_type_from_animation_word,
+    has_in_addition_to_other_colors, has_in_addition_to_other_types, parse_animation_spec,
+    split_in_addition_tail,
 };
 use super::imperative;
 use super::lower::BOUNDED_TARGET_CARDINALITIES;
@@ -264,7 +265,7 @@ pub(super) fn try_parse_subject_predicate_ast(
         return None;
     }
 
-    // CR 723.1 / CR 723.2: "you control [target] during [possessive] next turn /
+    // CR 724.1 / CR 724.2: "you control [target] during [possessive] next turn /
     // next combat phase" (Mindslaver / Secret of Bloodbending) is a
     // `ControlNextTurn` imperative, not a subject-predicate grant. The imperative
     // path owns the window axis; without this deferral the subject grammar
@@ -5900,7 +5901,7 @@ pub(super) fn static_affected_for_application(application: &SubjectApplication) 
     }
 }
 
-/// CR 115.10a + CR 722.3a + CR 722.3b: the `(target, scope)` of "<subject>
+/// CR 115.10a + CR 723.3a + CR 723.3b: the `(target, scope)` of "<subject>
 /// becomes (un)prepared", read from the shape of the already-parsed subject.
 ///
 /// Like `BecomeSaddled`, the effect's `target` IS the selection slot, and a
@@ -6910,6 +6911,58 @@ fn build_pt_choice_clause(
     })
 }
 
+/// CR 205.1a + CR 612.1: True when the predicate states a type-set EXCLUSION
+/// (`"… instead of a <card type>"`) that `parse_continuous_modifications` does
+/// not perform.
+///
+/// CR 205.1a: "Some effects set an object's card type. In most such cases, the
+/// new card type(s) replaces any existing card types." The continuous-modification
+/// grammar emits `SetCardTypes` over only the types it RECOGNIZED in the
+/// predicate, so an explicitly excluded type survives the animation. Flanking
+/// Licid — "becomes a creature enchantment that reads \"Enchanted creature gains
+/// flanking\" INSTEAD OF A CREATURE" — lowered to
+/// `SetCardTypes{[Creature, Enchantment]}`, keeping the very type the clause
+/// excludes. Its `that reads "…"` half is a CR 612.1 text-changing effect — "some
+/// continuous effects change an object's text … such an effect is a
+/// text-changing effect" — and the engine has no `ContinuousModification` for
+/// one at all, so that half is unmodelled too. (CR 612.1 only DEFINES the
+/// category; it is cited here for the classification, not for any claim about
+/// what the replacement does.)
+///
+/// Consumed by exactly one caller: `build_continuous_clause` strips
+/// `RemoveSourceAbility` from such a clause.
+///
+/// Keyed on the grammatical exclusion — the `instead of a[n]` qualifier plus a
+/// `CoreType` word recognized by the shared animation type vocabulary — never on
+/// any card's sentence. One corpus card reaches it today (Flanking Licid).
+///
+/// # Death condition
+///
+/// This helper and the strip it feeds must be DELETED with the gap they
+/// proxy. `flanking_licid_type_exclusion_gap_tripwire`
+/// (`oracle_effect/tests.rs`) asserts the GAP itself — that the lowering still
+/// keeps the excluded type — so it FAILS the moment the
+/// `becomes <type> … instead of a <type>` lowering lands. That failure is the
+/// signal to remove both, and is why this guard cannot outlive its gap
+/// silently.
+fn predicate_states_unmodeled_type_exclusion(predicate: &str) -> bool {
+    let lower = predicate.to_ascii_lowercase();
+    nom_primitives::scan_at_word_boundaries(lower.as_str(), |input| {
+        value(
+            (),
+            preceded(
+                (tag("instead of a"), opt(tag("n")), tag(" ")),
+                verify(
+                    alt((take_till1(|c: char| !c.is_ascii_alphabetic()), rest)),
+                    |word: &str| core_type_from_animation_word(word).is_some(),
+                ),
+            ),
+        )
+        .parse(input)
+    })
+    .is_some()
+}
+
 /// "<population> get|have|gain <G0> if it has <quality 0>, …" as a resolving effect
 /// (Akroma, Vision of Ixidor): one definition per grant, its quality in the affected
 /// filter.
@@ -6969,9 +7022,10 @@ fn build_recipient_qualified_grant_clause(
 }
 
 /// Continuous-clause builder. Unstated durations default to Permanent for
-/// Suspend grants, in-addition-to-types grants, Licid attachable subtypes,
-/// clauses that set characteristics (`modifications_set_characteristics`), and
-/// pure `GrantTrigger` grants (CR 611.2a).
+/// Suspend grants, "loses this ability" on the source itself (CR 113.10),
+/// in-addition-to-types grants, Licid attachable subtypes, clauses that set
+/// characteristics (`modifications_set_characteristics`), and pure
+/// `GrantTrigger` grants (CR 611.2a).
 fn build_continuous_clause(
     application: SubjectApplication,
     predicate: &str,
@@ -7103,7 +7157,11 @@ fn build_continuous_clause(
         });
     }
 
-    let modifications = parse_continuous_modifications(predicate_text);
+    let mut modifications = parse_continuous_modifications(predicate_text);
+    // A clause whose CR 205.1a type exclusion is not modelled gets no ability removal.
+    if predicate_states_unmodeled_type_exclusion(predicate_text) {
+        modifications.retain(|m| !matches!(m, ContinuousModification::RemoveSourceAbility { .. }));
+    }
     if modifications.is_empty() {
         return None;
     }
@@ -7125,6 +7183,38 @@ fn build_continuous_clause(
             keyword: crate::types::keywords::Keyword::Suspend { .. },
         }]
     ) {
+        Some(Duration::Permanent)
+    } else {
+        duration
+    };
+
+    // CR 113.10 + CR 611.2a: "<object> loses this ability" states no duration,
+    // and a continuous effect with no stated duration lasts until the end of
+    // the game. Left at `None` it would flip to `UntilEndOfTurn` in
+    // `effect.rs::resolve` and the removed ability would come back at cleanup —
+    // Great Fang Chroniclers' activated ability would be reusable next turn,
+    // and a Licid would regain the ability it is printed to lose while still an
+    // Aura. Only fires when NO duration was parsed, so an explicit turn-scoped
+    // loss would keep its stated duration. Mirrors the Suspend precedent above
+    // and the `build_become_clause` (CR 611.2a) default-permanent rule rather
+    // than flipping the global `effect.rs` fallback.
+    //
+    // Gated on the affected set being the SOURCE ITSELF, exactly like the
+    // animate-then-attach rule below: `RemoveSourceAbility`'s index is the
+    // source's printed slot (CR 602.1), so `layers.rs` refuses to apply it to
+    // any other object. A clause that names some other affected set
+    // ("enchanted creature loses this ability") therefore removes nothing, and
+    // promoting the rest of its grant to `Permanent` on the strength of a
+    // removal that never happens would be wrong. No corpus card has that shape.
+    let duration = if duration.is_none()
+        && matches!(
+            static_affected_for_application(&application),
+            TargetFilter::SelfRef
+        )
+        && modifications
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+    {
         Some(Duration::Permanent)
     } else {
         duration
@@ -7502,7 +7592,7 @@ fn try_parse_become_basic_land_type_modifications(
     })
 }
 
-/// CR 725.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
+/// CR 726.1 + CR 109.5: map the parsed subject of "`<subject>` become[s] the
 /// monarch" onto [`Effect::BecomeMonarch`]'s `target` axis.
 ///
 /// - a TARGETED PLAYER subject keeps its own parsed filter (CR 115.1) — that is
@@ -7514,7 +7604,7 @@ fn try_parse_become_basic_land_type_modifications(
 ///   already-shipping "you become the monarch" card, so a stricter
 ///   `affected == Controller` test would regress them for no gain. `Controller`
 ///   is a context ref, so it surfaces no target slot.
-/// - a targeted NON-player subject has no reading at all under CR 725.3 (only a
+/// - a targeted NON-player subject has no reading at all under CR 726.3 (only a
 ///   player can hold the designation), so it declines and the caller emits an
 ///   honest gap
 fn monarch_subject_target(application: &SubjectApplication) -> Option<TargetFilter> {
@@ -7531,7 +7621,7 @@ fn build_become_clause(
 ) -> Option<ParsedEffectClause> {
     let normalized = deconjugate_verb(predicate);
     let (predicate, stated_duration) = super::strip_trailing_duration(&normalized);
-    // CR 725.1: "become the monarch" sets the monarch designation, not an animation.
+    // CR 726.1: "become the monarch" sets the monarch designation, not an animation.
     let predicate_lower = predicate.to_lowercase();
     let (become_rest, _) = tag::<_, _, OracleError<'_>>("become ")
         .parse(predicate_lower.as_str())
@@ -7539,7 +7629,7 @@ fn build_become_clause(
     let consumed = predicate_lower.len() - become_rest.len();
     let become_text = predicate[consumed..].trim();
     if become_text.eq_ignore_ascii_case("the monarch") {
-        // CR 725.1 + CR 109.5: the designation's SUBJECT is the parsed subject
+        // CR 726.1 + CR 109.5: the designation's SUBJECT is the parsed subject
         // phrase, not the ability's controller. Dropping it made every
         // "target opponent becomes the monarch" card (M'Baku, Jabari Chieftain;
         // Garland, Royal Kidnapper; Jared Carthalion, True Heir) crown its own
@@ -7566,7 +7656,7 @@ fn build_become_clause(
         return Some(clause);
     }
 
-    // CR 731.1: "it becomes night" / "it becomes day" — set game day/night designation.
+    // CR 732.1: "it becomes night" / "it becomes day" — set game day/night designation.
     // Must intercept before parse_animation_spec which produces AddSubtype("Night"/"Day").
     if let Some(clause) = try_parse_set_day_night(become_text) {
         return Some(clause);
@@ -7717,7 +7807,7 @@ fn build_become_clause(
         });
     }
 
-    // CR 722.3a + CR 722.3b: Prepare — "becomes prepared" / "becomes
+    // CR 723.3a + CR 723.3b: Prepare — "becomes prepared" / "becomes
     // unprepared" gives or removes the prepared designation. Must
     // intercept before parse_animation_spec which would try to classify
     // "prepared" / "unprepared" as a subtype. `all_consuming` enforces that
@@ -7738,7 +7828,7 @@ fn build_become_clause(
     )))
     .parse(become_lower.as_str())
     {
-        // CR 722.3a + CR 722.3b: Resolve the prepare/unprepare target and its
+        // CR 723.3a + CR 723.3b: Resolve the prepare/unprepare target and its
         // scope from the subject (`prepared_designation_subject`). Like
         // `BecomeSaddled` below, a declared target keeps its typed filter as
         // the selection slot; an anaphor, self reference, or untargeted
@@ -8314,7 +8404,7 @@ fn try_parse_set_life_total(
     })
 }
 
-/// CR 731.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
+/// CR 732.1: Parse "night" / "day" after "becomes" into SetDayNight effect.
 /// Accepts a trailing "as ~ enters" timing qualifier and ignores it.
 fn try_parse_set_day_night(become_text: &str) -> Option<ParsedEffectClause> {
     let lower = become_text.to_lowercase();
@@ -10802,7 +10892,7 @@ pub(crate) const PREDICATE_VERBS: &[&str] = &[
     "search",
     "shuffle",
     "surveil",
-    // CR 726.1: "take the initiative" / CR 500.7: "take an extra turn" — the
+    // CR 727.1: "take the initiative" / CR 500.7: "take an extra turn" — the
     // subject layer must recognize "take" so subject-prefixed forms ("you take
     // the initiative", "they take an extra turn") split correctly; the bare
     // imperative is already handled by first-word dispatch in imperative.rs.
@@ -13239,7 +13329,7 @@ mod tests {
         }
     }
 
-    /// CR 726.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
+    /// CR 727.1: "you take the initiative" (Seasoned Dungeoneer's ETB). The
     /// "you" subject must split off so the predicate "take the initiative"
     /// reaches the imperative dispatcher — this requires "take" in
     /// PREDICATE_VERBS. Without it, the whole clause falls to Unimplemented.

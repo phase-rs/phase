@@ -402,10 +402,10 @@ fn tap_land_for_mana(r: &mut GameRunner, land: ObjectId) {
     );
 }
 
-/// CR 601.2h + CR 733.1: with exactly `{2}`, choosing the Merfolk makes the
+/// CR 601.2h + CR 734.1: with exactly `{2}`, choosing the Merfolk makes the
 /// total `{4}`. The activation can't be completed legally, so it is reversed
 /// ENTIRELY, to priority, with the state from before `ActivateAbility`: the
-/// target declaration and every other pre-lock trace are gone. CR 733.2: a
+/// target declaration and every other pre-lock trace are gone. CR 734.2: a
 /// fresh, legal activation choosing the Bear then succeeds.
 #[test]
 fn an_unaffordable_target_reverses_the_whole_activation_to_priority() {
@@ -441,7 +441,7 @@ fn an_unaffordable_target_reverses_the_whole_activation_to_priority() {
     assert_eq!(r.state().objects[&fodder].zone, Zone::Battlefield);
     assert_eq!(stack_len(&r), 0);
 
-    // CR 733.2: a fresh activation, choosing the untaxed Bear.
+    // CR 734.2: a fresh activation, choosing the untaxed Bear.
     act(
         &mut r,
         GameAction::ActivateAbility {
@@ -3484,7 +3484,7 @@ fn prompt_commands_since(
         .collect()
 }
 
-/// CR 601.2h + CR 602.2b + CR 733.1: Icy Manipulator's {1} becomes {3} on Kopala's Merfolk,
+/// CR 601.2h + CR 602.2b + CR 734.1: Icy Manipulator's {1} becomes {3} on Kopala's Merfolk,
 /// which one mana can't pay, so the activation is reversed entirely: the state, journal
 /// included, is the one before `ActivateAbility`. The untaxed Grizzly Bears accept it.
 #[test]
@@ -3561,7 +3561,7 @@ fn loop_decisions(r: &GameRunner) -> u64 {
         .unwrap_or(0)
 }
 
-/// CR 601.2f + CR 601.2h + CR 733.1: Emiel's {3} on the Bears reaches totals 0 and 1 under
+/// CR 601.2f + CR 601.2h + CR 734.1: Emiel's {3} on the Bears reaches totals 0 and 1 under
 /// Hojo and Training Grounds; electing 1 with an empty pool reverses the activation entirely,
 /// so its answered target and that answer's loop-decision tally return with the journal.
 /// Electing 0 is accepted.
@@ -3649,9 +3649,9 @@ fn a_reversed_activation_returns_its_answered_tally_and_journal() {
     );
 }
 
-/// CR 104.3a + CR 800.4a + CR 733.1: a player who concedes while another player's activation
-/// is open stays out of the game when that activation is reversed, and their Hill Giant does
-/// not come back.
+/// CR 104.3a + CR 800.4a + CR 734.1: a player who concedes while another player's activation
+/// is open stays out of the game when that activation is reversed, and their Hill Giant leaves
+/// the game with them.
 #[test]
 fn a_concession_during_an_open_activation_survives_its_reversal() {
     let p2 = PlayerId(2);

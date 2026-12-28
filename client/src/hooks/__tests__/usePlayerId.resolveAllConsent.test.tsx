@@ -90,7 +90,7 @@ describe("useCanActForWaitingState — Resolve All consent routing", () => {
   });
 
   it("shows the dialog to the controller the engine issued the answers to", () => {
-    // CR 723.5: seat 2 controls representative 1's turn.
+    // CR 724.5: seat 2 controls representative 1's turn.
     setLocalSeat(2, answers(), { turnController: 2 });
     expect(canAct()).toBe(true);
     render(<Prompt />);

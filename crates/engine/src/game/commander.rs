@@ -1658,7 +1658,7 @@ mod tests {
         assert_eq!(
             state.stack.len(),
             stack_len_before,
-            "CR 601.2 + CR 733.1: cancelled cast must not leave the spell on the stack"
+            "CR 601.2 + CR 734.1: cancelled cast must not leave the spell on the stack"
         );
         assert_eq!(
             state.objects[&cmd_id].zone,
@@ -2032,7 +2032,7 @@ mod tests {
         // Commander on battlefield (merge TARGET — keeps its ObjectId as survivor).
         let cmd_id = make_creature(&mut state, PlayerId(0), "Surrak Dragonclaw", true);
 
-        // Merge rider on top of the commander — survivor stays as cmd_id (CR 730.2c).
+        // Merge rider on top of the commander — survivor stays as cmd_id (CR 731.2c).
         let mut events = Vec::new();
         crate::game::merge::merge_object_onto(
             &mut state,
@@ -2171,7 +2171,7 @@ mod tests {
         state.active_player = PlayerId(0);
 
         // Non-commander is the TARGET — it keeps its ObjectId as the survivor
-        // (CR 730.2c). It travels through move_to_zone on leave.
+        // (CR 731.2c). It travels through move_to_zone on leave.
         let host_id = make_creature(&mut state, PlayerId(0), "Trumpeting Gnarr", false);
         // Commander is the MERGING object — it becomes an absorbed component
         // routed through put_component_into_zone on leave.

@@ -275,7 +275,7 @@ pub struct ResolvedObjectCounterCommand {
 
 /// One exact CR 701.27a transform of a double-faced permanent.
 ///
-/// CR 613.7g + CR 730.2i: a double-faced permanent that transforms receives a new timestamp,
+/// CR 613.7g + CR 731.2i: a double-faced permanent that transforms receives a new timestamp,
 /// and a merged permanent keeps its own; `resulting_timestamp` is the settled one, which
 /// orders it against continuous effects in the layer system. Replay installs
 /// the exact recorded timestamp instead of re-drawing one from
@@ -290,7 +290,7 @@ pub struct ResolvedObjectTransformCommand {
     pub expected_old_transformed: bool,
     pub resulting_transformed: bool,
     pub resulting_timestamp: u64,
-    /// CR 701.27f: the post-transform count used to ignore stale self-transform
+    /// CR 701.27g: the post-transform count used to ignore stale self-transform
     /// instructions from abilities already on the stack.
     pub resulting_transformation_count: u32,
     pub cause: RulesExecutionNodeRef,
@@ -1304,7 +1304,7 @@ pub enum ResolvedTokenCreationReplayInvariantError {
     UnreplayableCopyModifications { object: ObjectId, count: usize },
 }
 
-/// CR 707.10 + CR 707.12 + CR 722.3c: one copy birth on the stack or in exile.
+/// CR 707.10 + CR 707.12 + CR 723.3c: one copy birth on the stack or in exile.
 /// The body is the copy as its writer built it; replay inserts it verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedCopyCreationCommand {
@@ -1476,11 +1476,11 @@ pub enum ResolvedLoopDecisionCounter {
 }
 
 /// The key of one per-turn tally, as its `GameState` map keys it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTurnTally {
+    #[serde(deserialize_with = "deserialize_ability_resolved")]
     AbilityResolved {
-        source: ObjectId,
-        ability_index: usize,
+        key: super::game_state::AbilityResolutionKey,
     },
     /// CR 400.7: the exact incarnation that became tapped.
     ObjectTapped {
@@ -1497,6 +1497,33 @@ pub enum ResolvedTurnTally {
     CardsDiscarded {
         player: PlayerId,
     },
+}
+
+/// The current `{ key }` shape, or the `{ source, ability_index }` shape earlier writers journaled, which names a slot.
+fn deserialize_ability_resolved<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<super::game_state::AbilityResolutionKey, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Current {
+            key: super::game_state::AbilityResolutionKey,
+        },
+        Legacy {
+            source: ObjectId,
+            ability_index: usize,
+        },
+    }
+    Ok(match Wire::deserialize(deserializer)? {
+        Wire::Current { key } => key,
+        Wire::Legacy {
+            source,
+            ability_index,
+        } => super::game_state::AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        },
+    })
 }
 
 /// The direction of one `ResolvedLedgerEdit::TurnTally` change.
@@ -2223,7 +2250,7 @@ pub enum ResolvedStackPushOrigin {
 /// This is ONE parameterized command rather than a CR 405.1 sibling and a
 /// CR 707.10 sibling because the two authorities' divergence is entirely
 /// upstream of this record. Both stamp their source-referential values *into*
-/// `entry` before pushing — `push_to_stack` stamps the CR 701.27f generation
+/// `entry` before pushing — `push_to_stack` stamps the CR 701.27g generation
 /// only when unset, additionally stamps the CR 400.7 incarnation, and binds the
 /// CR 509.1c force-block source; `push_copy_to_stack` stamps the generation
 /// unconditionally and deliberately leaves the force-block binding alone. Every
@@ -2560,8 +2587,8 @@ pub enum ResolvedUncommittedTriggerRemovalReplayInvariantError {
 ///
 /// Recorded by `stack::remove_stack_entry_at`, the single authority behind every
 /// one-entry stack removal: the CR 405.5 resolution pop, the drain loops
-/// (batched resolution, inert no-op batches, CR 724.1b stack exile), the
-/// CR 701.6a counter, and the CR 733.1 cast rollbacks.
+/// (batched resolution, inert no-op batches, CR 725.1b stack exile), the
+/// CR 701.6a counter, and the CR 734.1 cast rollbacks.
 ///
 /// PARAMETERIZED BY `index` RATHER THAN SPLIT INTO POP/REMOVE-AT SIBLINGS. A
 /// top-of-stack pop is exactly the removal at `index == resulting_depth`, so a
@@ -2661,7 +2688,7 @@ pub enum ResolvedRulesCommand {
 pub enum JournalRetention {
     /// Read only inside the recording action or while the cast it belongs to is live: by the
     /// cast-scoped `entries_since` classifications a live `SpellCastReversal` anchors
-    /// (CR 601.2 + CR 733.1), by the offer a cancelled cast returns to
+    /// (CR 601.2 + CR 734.1), by the offer a cancelled cast returns to
     /// (`originating_cast_offer`), and by a take's repetition measurement and replay.
     Action,
     /// Read after the recording action: by a keyed journal index, by the load validator's
@@ -3706,7 +3733,7 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
 }
 
 impl ResolvedRulesJournal {
-    /// CR 601.2 + CR 733.1: keeps, in a serialized journal, only the records below its
+    /// CR 601.2 + CR 734.1: keeps, in a serialized journal, only the records below its
     /// allocators, so a rewound cast drops what was recorded after the point it returns to.
     pub(crate) fn retain_allocated_serialized(
         value: &mut serde_json::Value,
@@ -4326,7 +4353,7 @@ impl ResolvedRulesJournal {
         &mut self,
         mut command: ResolvedFrameTransitionCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        // The journal keeps only the rules operands that replay and CR 733.1
+        // The journal keeps only the rules operands that replay and CR 734.1
         // reversal need. A private look is presentation for its live frame and
         // never enters history.
         match &mut command.transition {
@@ -4415,7 +4442,7 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`, and each
+    /// CR 733.1b: retires the [`JournalRetention::Action`] entries at and after `start`, and each
     /// proposal node opened there that they leave holding only its opening slot.
     ///
     /// The shortcut rules settle how many times a loop's actions repeat without the players
@@ -4674,7 +4701,7 @@ impl ResolvedRulesJournal {
     }
 
     fn validate_serialized_authority(&self) -> Result<(), ResolvedRulesJournalError> {
-        // CR 732.1b: command and node ordinals ascend below their allocators but may skip, where
+        // CR 733.1b: command and node ordinals ascend below their allocators but may skip, where
         // a taken shortcut's repetition retired an action-scoped entry or a proposal node it left
         // holding only its opening slot (`retire_action_scoped_since`).
         if self
@@ -7085,7 +7112,7 @@ mod tests {
         }
     }
 
-    /// CR 732.1b: retiring the action-scoped entries from a position keeps every entry read after
+    /// CR 733.1b: retiring the action-scoped entries from a position keeps every entry read after
     /// its action — mana, a delayed install, a player leave's sweep — and the earlier entries
     /// untouched, drops each proposal node opened there that it leaves holding only its opening
     /// slot, with that slot, prunes each retired ordinal from its node, keeps the index the one a
@@ -7254,7 +7281,7 @@ mod tests {
         );
     }
 
-    /// CR 732.1b + CR 601.2i: a tracked-set rewrite is read only inside its action, so retiring
+    /// CR 733.1b + CR 601.2i: a tracked-set rewrite is read only inside its action, so retiring
     /// from a position drops it, while a spell-cast edit, which a later finalize's load check
     /// names, is kept.
     #[test]
@@ -7318,7 +7345,7 @@ mod tests {
         }
     }
 
-    /// CR 732.1b: a prompt transition is read only by its action's repetition measurement and
+    /// CR 733.1b: a prompt transition is read only by its action's repetition measurement and
     /// replay, so retiring drops it, while a spell-cast edit is kept.
     #[test]
     fn retiring_drops_a_prompt_transition_and_keeps_a_spell_cast_edit() {
@@ -7429,7 +7456,7 @@ mod tests {
             object: ObjectIncarnationRef::of(ObjectId(3), 2),
         };
         let increase = ResolvedLedgerEdit::TurnTally {
-            tally,
+            tally: tally.clone(),
             expected_old: 0,
             by: 1,
             change: ResolvedTallyChange::Increase,
@@ -7477,7 +7504,7 @@ mod tests {
         assert!(ledger_edit_is_invalid(&edit(1, 0)));
     }
 
-    /// CR 732.1b: a turn tally and a loop-decision tally live on the state, so retiring drops
+    /// CR 733.1b: a turn tally and a loop-decision tally live on the state, so retiring drops
     /// their edits, while a spell-cast edit is kept.
     #[test]
     fn retiring_drops_the_tallies_and_keeps_a_spell_cast_edit() {
@@ -7588,7 +7615,7 @@ mod tests {
         }
     }
 
-    /// CR 732.1b: retiring drops, with its opening slot, each proposal node opened at or after the
+    /// CR 733.1b: retiring drops, with its opening slot, each proposal node opened at or after the
     /// start that it leaves holding only that slot, and keeps one holding a kept command, one a
     /// later node names, one that produced mana, one that never held a command and one opened
     /// before the start; the index stays the one a reload derives.
@@ -7646,7 +7673,7 @@ mod tests {
         assert_eq!(reloaded, journal);
     }
 
-    /// CR 732.1b: a journal whose node ordinals skip where a retirement dropped nodes loads, and
+    /// CR 733.1b: a journal whose node ordinals skip where a retirement dropped nodes loads, and
     /// the load validator still refuses each reference to a missing node and each misordered or
     /// overrun node ordinal.
     #[test]
@@ -7783,7 +7810,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2 + CR 733.1: with a journal's allocators written back over its later records,
+    /// CR 601.2 + CR 734.1: with a journal's allocators written back over its later records,
     /// retaining the allocated records restores that journal, and leaves an unextended one as is.
     #[test]
     fn retaining_the_allocated_records_restores_the_journal_its_allocators_name() {

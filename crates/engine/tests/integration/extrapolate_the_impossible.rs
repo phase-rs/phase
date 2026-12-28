@@ -1454,7 +1454,7 @@ fn advance_to_main_phase_of(runner: &mut GameRunner, player: PlayerId) {
     panic!("never reached {player:?}'s precombat main phase");
 }
 
-/// F1 (CR 723.4 + CR 101.3 + Mindslaver ruling 2024-04-12): While P1 controls
+/// F1 (CR 724.4 + CR 101.3 + Mindslaver ruling 2024-04-12): While P1 controls
 /// P0's turn via Mindslaver, P0 cannot be instructed to choose any card from
 /// outside the game — casting P0's `Extrapolate the Impossible` resolves
 /// cleanly directly to `Priority { player: P0 }` with zero prompts, zero
@@ -1553,7 +1553,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
                 runner.state().waiting_for,
                 WaitingFor::OptionalEffectChoice { .. } | WaitingFor::OutsideGameChoice { .. }
             ),
-            "CR 723.4 + CR 101.3: controlled Extrapolate must not open an unanswerable prompt, got {:?}",
+            "CR 724.4 + CR 101.3: controlled Extrapolate must not open an unanswerable prompt, got {:?}",
             runner.state().waiting_for
         );
         if runner.state().stack.is_empty()
@@ -1567,7 +1567,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
 
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
-        "CR 723.4: controlled Extrapolate must settle cleanly to Priority {{ player: P0 }}, got {:?}",
+        "CR 724.4: controlled Extrapolate must settle cleanly to Priority {{ player: P0 }}, got {:?}",
         runner.state().waiting_for
     );
     assert!(runner.state().stack.is_empty());
@@ -1580,7 +1580,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
     assert_eq!(
         runner.state().players[P0.0 as usize].hand.len(),
         hand_before - 1,
-        "CR 723.4: zero cards may be brought into P0's hand"
+        "CR 724.4: zero cards may be brought into P0's hand"
     );
     assert!(runner.state().outside_game_cards_brought_in.is_empty());
     assert!(
@@ -1592,7 +1592,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
                     ..
                 }
         )),
-        "CR 723.4: controlled Extrapolate must emit zero CardsRevealed and zero EffectResolved(SearchOutsideGame), got {all_events:?}"
+        "CR 724.4: controlled Extrapolate must emit zero CardsRevealed and zero EffectResolved(SearchOutsideGame), got {all_events:?}"
     );
 
     // 2. Defense-in-depth: manually seed a Stage 1 sideboard prompt while P1 still
@@ -1681,7 +1681,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
             },
         )
         .is_err(),
-        "CR 723.4 defense-in-depth: reducer must reject forged Sideboard selection under turn control"
+        "CR 724.4 defense-in-depth: reducer must reject forged Sideboard selection under turn control"
     );
 
     // 3. Paired positive control: uncontrolled P0 turn with the exact same
@@ -1725,7 +1725,7 @@ fn f1_mindslaver_extrapolate_finishes_without_prompt_and_uncontrolled_reveals_pa
         .any(|name| name == "Dark Ritual"));
 }
 
-/// F2 (CR 406.3 + CR 723.4): While P1 controls P0's turn via Mindslaver and
+/// F2 (CR 406.3 + CR 724.4): While P1 controls P0's turn via Mindslaver and
 /// casts P0's `Coax from the Blind Eternities`, P1 can see and select P0's
 /// face-up exiled `Eldrazi Displacer` through `filter_state_for_viewer` +
 /// `derive_viewer_interaction` + `submit_interaction`, while P0's sideboard
@@ -1871,7 +1871,7 @@ fn f2_mindslaver_coax_selects_public_exile_eldrazi_while_concealing_sideboard() 
     let p1_view_json = serde_json::to_string(&p1_view).expect("serialize p1_view");
     assert!(
         !p1_view_json.contains("Thought-Knot Seer"),
-        "CR 723.4: Mindslaver controller P1 must not see P0's sideboard Thought-Knot Seer"
+        "CR 724.4: Mindslaver controller P1 must not see P0's sideboard Thought-Knot Seer"
     );
     assert!(
         p1_view_json.contains("Eldrazi Displacer"),
@@ -1918,7 +1918,7 @@ fn f2_mindslaver_coax_selects_public_exile_eldrazi_while_concealing_sideboard() 
             },
         )
         .is_err(),
-        "CR 723.4: forged Sideboard selection under Mindslaver must be rejected"
+        "CR 724.4: forged Sideboard selection under Mindslaver must be rejected"
     );
 
     // Submit the FaceUpExile candidate through the full production `submit_interaction` path.

@@ -522,7 +522,7 @@ fn stolen_vronos_activation_reverses_when_its_owner_concedes() {
     for object in [vronos, bears] {
         assert!(left_the_game(runner.state(), object));
     }
-    // CR 606.4 + CR 733.1: the incomplete activation pays no loyalty and
+    // CR 606.4 + CR 734.1: the incomplete activation pays no loyalty and
     // leaves no ability on the stack.
     assert!(!announcement.events.iter().chain(&departure.events).any(|event| {
         matches!(
@@ -648,7 +648,7 @@ fn stolen_vronos_activation_reverses_with_an_unanswered_surviving_target() {
         runner.state().objects[&surviving_spirit].zone,
         Zone::Battlefield
     );
-    // CR 606.4 + CR 733.1: reverse the activation without paying loyalty.
+    // CR 606.4 + CR 734.1: reverse the activation without paying loyalty.
     assert!(!announcement.events.iter().chain(&departure.events).any(|event| {
         matches!(
             event,

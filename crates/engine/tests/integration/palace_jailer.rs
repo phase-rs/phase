@@ -301,7 +301,7 @@ fn opponent_becomes_monarch_before_exile_trigger_resolves_prevents_exile() {
     );
 }
 
-/// CR 610.3 + CR 725.1: An opponent becoming the monarch returns
+/// CR 610.3 + CR 726.1: An opponent becoming the monarch returns
 /// the exiled creature through the event-bounded link path.
 #[test]
 fn opponent_becoming_monarch_returns_exiled_creature() {
@@ -322,7 +322,7 @@ fn opponent_becoming_monarch_returns_exiled_creature() {
     assert_eq!(runner.state().objects[&target].controller, P1);
 }
 
-/// CR 725.1: The specified event is scoped to an opponent, so the controller
+/// CR 726.1: The specified event is scoped to an opponent, so the controller
 /// becoming monarch does not satisfy it.
 #[test]
 fn controller_becoming_monarch_does_not_return_exiled_creature() {
@@ -395,7 +395,7 @@ fn monarch_bounded_return_survives_a_turn_boundary() {
     assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
 }
 
-/// CR 102.2 + CR 725.1: "an opponent" means any opponent, not only the
+/// CR 102.2 + CR 726.1: "an opponent" means any opponent, not only the
 /// opponent whose creature was selected. P2 becomes monarch while P1's
 /// creature is the exiled object.
 #[test]

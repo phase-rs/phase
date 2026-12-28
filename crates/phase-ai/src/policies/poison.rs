@@ -280,7 +280,7 @@ fn candidate_delivery(
         // representative stalls a shared-team window — the window never
         // advances past it — so the delivery budget would burn and the
         // verdict would degrade to pressure on a lethal line.
-        // CR 723.3 + CR 723.5: each seat passes as its authorized submitter,
+        // CR 724.3 + CR 724.5: each seat passes as its authorized submitter,
         // so a controlled seat's pass is made by its controller.
         if let WaitingFor::Priority { player } = &board.waiting_for {
             if board.stack.len() > depth {

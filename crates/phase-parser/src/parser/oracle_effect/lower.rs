@@ -4826,6 +4826,29 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
     false
 }
 
+/// CR 113.10 + CR 602.1: True when a static's `SelfRef` is an EXPLICIT
+/// self-reference to the clause's own source rather than the bare-"it" anaphor
+/// [`sub_targets_moved_card`] looks for.
+///
+/// "<object> loses this ability" (CR 113.10 — "an effect that removes an ability
+/// will state that the object 'loses' that ability") names an ability printed on
+/// that object (CR 602.1). The card the parent instruction just moved has no such
+/// ability, so the clause does not anchor on it and its enclosing chain must not
+/// be stamped `forward_result`: that stamp rewrites a bare `SelfRef` to the moved
+/// object (`effects/mod.rs::bind_forwarded_generic_self_ref`) and re-sources the
+/// child there, which would silently apply the removal to the wrong permanent
+/// (Great Fang Chroniclers: "Conjure a card named Muraganda Petroglyphs onto the
+/// battlefield, then this creature loses this ability").
+///
+/// Asked PER STATIC, not per child: a sibling static in the same `GenericEffect`
+/// that genuinely does carry the bare-"it" anaphor still stamps the flag.
+fn static_names_its_own_printed_ability(static_def: &StaticDefinition) -> bool {
+    static_def
+        .modifications
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+}
+
 /// CR 400.7j + CR 608.2c: True when a sub-ability needs the just-moved
 /// object's forwarded referent, rather than the printed source's identity.
 ///
@@ -4837,6 +4860,9 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
 /// moved-card anaphor with embedded `SelfRef`; their specific binding rules
 /// handle that role separately from a primary source filter. Walk those
 /// operands, delayed-trigger bodies, and nested continuation/else links.
+///
+/// One `SelfRef` shape is EXCLUDED, per static — see
+/// [`static_names_its_own_printed_ability`].
 fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     if matches!(sub.effect.target_filter(), Some(TargetFilter::ParentTarget)) {
         return true;
@@ -4858,10 +4884,11 @@ fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     } = &*sub.effect
     {
         if static_abilities.iter().any(|s| {
-            matches!(
-                s.affected.as_ref(),
-                Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
-            )
+            !static_names_its_own_printed_ability(s)
+                && matches!(
+                    s.affected.as_ref(),
+                    Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
+                )
         }) {
             return true;
         }
@@ -12222,7 +12249,7 @@ enum BattlefieldRider {
     Tapped,
     // CR 708.2a + CR 708.3: turned face down before it enters.
     FaceDown,
-    // CR 712.14a: put onto the battlefield "transformed" — enters with its
+    // CR 712.11a: put onto the battlefield "transformed" — enters with its
     // back face up.
     Transformed,
     // CR 508.4: enters tapped and attacking (attacking flag; the accompanying
@@ -12239,7 +12266,7 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
-/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// CR 712.11a: either adverb puts a double-faced card onto the battlefield
 /// back face up. The older mana-value term is not an entry instruction.
 pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
     alt((
@@ -12288,7 +12315,7 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
 /// table left on `after_destination`, OR-ing each into the flag accumulator.
 /// Returns the unconsumed remainder and the accumulated riders.
 ///
-/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.14a (transformed) + CR
+/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.11a (transformed) + CR
 /// 508.4 (attacking) are all independent entry conditions, so order doesn't
 /// matter.
 fn strip_trailing_battlefield_riders(after_destination: &str) -> (&str, BattlefieldRiders) {
@@ -12327,7 +12354,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // CR 712.11a: back-face entry ("transformed" / "converted") is parsed by the
     // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
     // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
@@ -16516,6 +16543,9 @@ fn apply_where_x_continuous_modification(
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -16685,6 +16715,9 @@ fn rebind_target_anaphor_continuous_modification(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -19458,7 +19491,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
+    /// CR 726.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
     /// printed after the counter clause is NOT part of the destination and must
     /// be handed back as the remainder for normal clause processing. This is
     /// the unit-level discriminator for the bug the PR fixes: the old

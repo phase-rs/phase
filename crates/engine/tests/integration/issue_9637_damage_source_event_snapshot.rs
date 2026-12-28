@@ -4,7 +4,7 @@
 //! A spell deals its damage while on the stack, then leaves the stack before
 //! the engine collects the triggers that damage caused. Once it has moved it is
 //! a new object (CR 400.7), and an Adventure card is also back to its creature
-//! characteristics (CR 715.3b + CR 715.4). Frolicking Familiar // Blow Off
+//! characteristics (CR 716.3b + CR 716.4). Frolicking Familiar // Blow Off
 //! Steam is a red instant on the stack and a blue creature card in exile, so it
 //! separates a qualifier read from the damage event from one read from the
 //! card afterwards.
@@ -78,7 +78,7 @@ fn setup(permanents: &[&str]) -> Option<(GameRunner, ObjectId, ObjectId, Vec<Obj
     Some((runner, phoenix, familiar, permanents))
 }
 
-/// Casts Frolicking Familiar as Blow Off Steam (CR 715.3a) targeting P1 and
+/// Casts Frolicking Familiar as Blow Off Steam (CR 716.3a) targeting P1 and
 /// resolves it and every trigger it causes.
 fn blow_off_steam_at_opponent(runner: &mut GameRunner, familiar: ObjectId) {
     let card_id = runner.state().objects[&familiar].card_id;
@@ -99,7 +99,7 @@ fn blow_off_steam_at_opponent(runner: &mut GameRunner, familiar: ObjectId) {
                 kind: CastOfferKind::Adventure { .. },
             }
         ),
-        "CR 715.3a: the caster chooses whether to cast the Adventure, got {offer:?}"
+        "CR 716.3a: the caster chooses whether to cast the Adventure, got {offer:?}"
     );
     let targeting = runner
         .act(GameAction::ChooseAdventureFace { creature: false })
@@ -161,7 +161,7 @@ fn chandras_phoenix_returns_from_adventure_instant_damage() {
     assert_eq!(
         runner.state().objects[&familiar].zone,
         Zone::Exile,
-        "CR 715.3d: the Adventure resolved into exile as its creature card"
+        "CR 716.3d: the Adventure resolved into exile as its creature card"
     );
     assert_eq!(
         runner.state().objects[&phoenix].zone,

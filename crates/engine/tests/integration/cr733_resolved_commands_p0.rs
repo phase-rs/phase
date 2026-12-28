@@ -21,7 +21,7 @@ fn authority_matrix() -> Value {
         "../fixtures/cr733/authority_matrix.json.gz"
     )))
     .expect("CR733 authority matrix fixture must be valid JSON");
-    // CR 733.1: the committed damage command owns both journals. The
+    // CR 734.1: the committed damage command owns both journals. The
     // decode-only carrier is consumed before a restored game can be played.
     matrix["fields"]
         .as_array_mut()
@@ -406,7 +406,7 @@ fn authority_matrix() -> Value {
             "field": "outside_game_back_faces",
             "classification": "derived",
             "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
-            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.8a + CR 400.11b) from the card database."
+            "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database."
         }));
     // The compressed P0 snapshot also predates the cast whose card left the game with its owner.
     matrix["fields"]

@@ -1213,7 +1213,7 @@ fn players_who_leave_together_keep_what_was_known_before_either_left() {
 }
 
 /// Worst Fears: "(You see all cards that player could see and make all decisions for them.)"
-/// CR 723.4: P0 saw P1's hand during the turn P0 controlled, and does not forget it.
+/// CR 724.4: P0 saw P1's hand during the turn P0 controlled, and does not forget it.
 #[test]
 fn whoever_controlled_the_leavers_turn_keeps_the_hand_they_saw() {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -1370,7 +1370,7 @@ fn a_foretold_card_is_revealed_when_its_owner_leaves() {
     assert_departure_reveals_foretold_doomskar(&mut runner, doomskar);
 }
 
-/// Worst Fears again (CR 723.4): that P0 could look at the foretold card already does not keep it
+/// Worst Fears again (CR 724.4): that P0 could look at the foretold card already does not keep it
 /// from the others.
 #[test]
 fn a_foretold_card_one_opponent_could_see_is_revealed_to_all() {
@@ -1828,7 +1828,7 @@ fn a_manifested_card_beneath_a_mutating_creature_is_revealed_by_its_own_name() {
     departure.assert_reveals(P0, &[(dragon, "Shivan Dragon")]);
 }
 
-/// CR 723.4 speaks of objects in the game, and a card that left with its owner is no longer one
+/// CR 724.4 speaks of objects in the game, and a card that left with its owner is no longer one
 /// (CR 800.4a). P0 looked at it before; whoever controls P0's turn later did not.
 #[test]
 fn controlling_a_turn_does_not_show_what_that_player_knew_of_a_leavers_card() {

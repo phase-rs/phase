@@ -690,7 +690,7 @@ fn concession_after_stealing_an_observer_retires_the_stolen_observers_trigger() 
 
 const BECOME_MONARCH_ORACLE: &str = "Whenever you become the monarch, you gain 1 life.";
 
-/// CR 603.10 + CR 725.4: only the departure is looked back on. When the monarch
+/// CR 603.10 + CR 726.4: only the departure is looked back on. When the monarch
 /// concedes, the active player becomes the monarch as the conceding player
 /// leaves, and a "whenever you become the monarch" ability is checked against
 /// the game immediately after: a creature P2 owned already left with P2, so it
@@ -728,7 +728,7 @@ fn concession_monarch_observer_that_left_with_its_owner_does_not_trigger() {
     assert_eq!(triggers_from(&runner, watcher), 0);
 }
 
-/// CR 603.10 + CR 725.4 + CR 800.4a: P2 steals P0's "whenever you become the
+/// CR 603.10 + CR 726.4 + CR 800.4a: P2 steals P0's "whenever you become the
 /// monarch" creature with a real control-changing spell, is the monarch, and
 /// concedes. Immediately after, P0 controls the creature again and is the
 /// monarch, so its ability triggers under P0.
@@ -766,7 +766,7 @@ fn concession_monarch_observer_that_reverted_to_the_new_monarch_triggers() {
     assert_eq!(
         triggers_from(&runner, watcher),
         1,
-        "CR 725.4: P0 controls the watcher and became the monarch"
+        "CR 726.4: P0 controls the watcher and became the monarch"
     );
 }
 
