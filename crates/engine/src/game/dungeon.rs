@@ -1168,6 +1168,7 @@ pub fn room_effects(
         (DungeonId::BaldursGateWilderness, 16) => (
             simple(
                 Effect::CreateEmblem {
+                    kind: crate::types::ability::EmblemCreationKind::RulesEmblem,
                     statics: vec![StaticDefinition {
                         origin: Default::default(),
                         mode: StaticMode::Continuous,

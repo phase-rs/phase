@@ -6673,14 +6673,88 @@ fn trigger_dies() {
 }
 
 #[test]
-fn trigger_combat_damage_to_player() {
-    let def = parse_trigger_line(
-        "Whenever Eye Collector deals combat damage to a player, each player mills a card.",
-        "Eye Collector",
+fn printed_combat_damage_recipients() {
+    for (name, line, recipient) in [
+        (
+            "Eye Collector",
+            "Whenever this creature deals combat damage to a player, each player mills a card. (Each player puts the top card of their library into their graveyard.)",
+            TargetFilter::Player,
+        ),
+        (
+            "Coastal Piracy",
+            "Whenever a creature you control deals combat damage to an opponent, you may draw a card.",
+            opponent_player_filter(),
+        ),
+    ] {
+        let def = parse_trigger_line(line, name);
+        assert_eq!(def.mode, TriggerMode::DamageDone);
+        assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
+        assert_eq!(def.valid_target, Some(recipient));
+    }
+}
+
+#[test]
+fn delayed_player_recipient_ends_at_a_clause_boundary() {
+    // Synthetic tails: no printed delayed trigger continues past "to that
+    // player". The nearest printed card, Great Train Heist ("... deals combat
+    // damage to that player this turn, ..."), ends the clause there.
+    assert!(parse_damage_to_that_player(" to that player,").is_ok());
+    assert!(parse_damage_to_that_player(" to that player's creatures").is_err());
+    assert!(parse_damage_to_that_player(" to that player or a planeswalker").is_err());
+}
+
+#[test]
+fn great_train_heist_binds_combat_damage_to_the_chosen_opponent() {
+    let parsed = parse_oracle_text(
+        "Spree (Choose one or more additional costs.)
++ {2}{R} — Untap all creatures you control. If it's your combat phase, there is an additional combat phase after this phase.
++ {2} — Creatures you control get +1/+0 and gain first strike until end of turn.
++ {R} — Choose target opponent. Whenever a creature you control deals combat damage to that player this turn, create a tapped Treasure token.",
+        "Great Train Heist",
+        &["Spree".to_string()],
+        &["Instant".to_string()],
+        &[],
     );
-    assert_eq!(def.mode, TriggerMode::DamageDone);
-    assert_eq!(def.damage_kind, DamageKindFilter::CombatOnly);
-    assert_eq!(def.valid_target, Some(TargetFilter::Player));
+    assert_eq!(parsed.modal.unwrap().mode_count, 3);
+    assert_eq!(parsed.abilities.len(), 3);
+    let mode = &parsed.abilities[2];
+    assert_no_unimplemented(mode);
+    assert!(
+        matches!(mode.effect.as_ref(), Effect::TargetOnly { target } if *target == opponent_player_filter())
+    );
+    assert!(!mode.optional_targeting);
+    let watch = mode.sub_ability.as_deref().unwrap();
+    assert!(watch.sub_ability.is_none());
+    let Effect::CreateDelayedTrigger {
+        condition: DelayedTriggerCondition::WheneverEvent { trigger, expiry },
+        effect,
+        ..
+    } = watch.effect.as_ref()
+    else {
+        panic!("expected recurring damage trigger, got {:?}", watch.effect);
+    };
+    assert_eq!(*expiry, WheneverEventExpiry::EndOfTurn);
+    assert_eq!(trigger.mode, TriggerMode::DamageDone);
+    assert!(!trigger.batched);
+    assert_eq!(trigger.damage_kind, DamageKindFilter::CombatOnly);
+    let source = TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You));
+    assert_eq!(trigger.valid_source.as_ref(), Some(&source));
+    assert_eq!(trigger.valid_target, Some(TargetFilter::ParentTarget));
+    assert!(matches!(effect.effect.as_ref(), Effect::Token {
+        name, tapped: true, count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller, ..
+    } if name == "Treasure"));
+
+    // Synthetic printed scope. The nearest printed card, Great Train Heist,
+    // uses this head only in a delayed trigger.
+    let (_, printed) = parse_trigger_condition(
+        "a creature you control deals combat damage to that player",
+        &mut ParseContext::default(),
+    );
+    assert_eq!(printed.mode, TriggerMode::DamageDone);
+    assert_eq!(printed.damage_kind, DamageKindFilter::CombatOnly);
+    assert_eq!(printed.valid_source, Some(source));
+    assert_eq!(printed.valid_target, None);
 }
 
 #[test]
@@ -9710,7 +9784,10 @@ fn walker_short_counter_ajani_resolute() {
     );
     assert!(!has_unimplemented(token_execute));
 
-    let Effect::CreateEmblem { statics, triggers } = minus_ten.effect.as_ref() else {
+    let Effect::CreateEmblem {
+        statics, triggers, ..
+    } = minus_ten.effect.as_ref()
+    else {
         panic!("expected an emblem, got {:?}", minus_ten.effect);
     };
     assert!(triggers.is_empty());
@@ -27053,7 +27130,9 @@ fn trigger_as_transforms_into_self_grants_emblem() {
 
     let execute = t.execute.as_deref().expect("Super Nova execute body");
     match execute.effect.as_ref() {
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             assert!(statics.is_empty(), "got {statics:?}");
             assert_eq!(triggers.len(), 1, "got {triggers:?}");
             let granted = &triggers[0];

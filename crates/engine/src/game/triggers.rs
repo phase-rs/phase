@@ -14190,6 +14190,7 @@ fn as_enters_roller(roll: &GameEvent) -> Option<ObjectId> {
         | GameEvent::DamageDealt { .. }
         | GameEvent::DamagePrevented { .. }
         | GameEvent::SpellCountered { .. }
+        | GameEvent::EmblemCreated { .. }
         // CR 733.1: no abilities trigger from an undone cast.
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::CounterAdded { .. }
@@ -22360,9 +22361,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
         | QuantityRef::CardsDrawnThisTurn { player }
         | QuantityRef::CardsDrawnLastTurn { player }
         | QuantityRef::OpponentSpellsCastSinceLastTurn { player }
-        | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
+        | QuantityRef::CardsDiscardedThisTurn { player } => player_scope_unbound(player, reader),
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
             player_scope_unbound(player, reader)
+                || source
+                    .as_ref()
+                    .is_some_and(|filter| filter_binding_diverges(filter, reader))
         }
         QuantityRef::SacrificedThisTurn { player, filter }
         | QuantityRef::TokensCreatedThisTurn { player, filter }

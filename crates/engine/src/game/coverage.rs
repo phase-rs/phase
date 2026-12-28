@@ -2390,9 +2390,13 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
         }
         QuantityRef::AttackedThisTurn { .. } => "attacked this turn".into(),
         QuantityRef::DescendedThisTurn => "descended this turn".into(),
-        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player } => {
-            format!("loyalty abilities activated this turn ({player:?})")
-        }
+        QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => match source {
+            None => format!("loyalty abilities activated this turn ({player:?})"),
+            Some(filter) => format!(
+                "loyalty abilities of {} activated this turn ({player:?})",
+                fmt_target(filter)
+            ),
+        },
         QuantityRef::CardsCycled {
             scope,
             window,
@@ -7174,7 +7178,9 @@ fn append_effect_static_carrier_items(
             static_registry,
             token_static_traversal,
         )),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 children.push(build_static_item(
                     stat,
@@ -10251,7 +10257,9 @@ fn visit_effect_static_carrier_modifications(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => visit_static_modifications(static_def, visit),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 visit_static_modifications(stat, visit);
             }
@@ -10609,7 +10617,9 @@ fn effect_static_carriers_have_unimplemented_parts(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => static_has_unimplemented_parts(static_def),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics.iter().any(static_has_unimplemented_parts)
                 || triggers.iter().any(trigger_has_unimplemented_parts)
         }
@@ -10761,7 +10771,9 @@ fn collect_effect_static_carrier_missing_parts(
             token_static_traversal,
             missing,
         ),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             check_statics(
                 statics,
                 trigger_registry,
@@ -11645,7 +11657,9 @@ fn effect_static_carriers_are_supported(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => statics_supported(std::slice::from_ref(static_def.as_ref())),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             statics_supported(statics)
                 && triggers.iter().all(|trigger| {
                     is_trigger_supported(
@@ -12443,7 +12457,9 @@ fn extract_effect_static_carrier_features(
             source_rider: Some(CounterSourceRider::LosesAbilities { static_def, .. }),
             ..
         } => extract_static_features(static_def, features, token_static_traversal),
-        Effect::CreateEmblem { statics, triggers } => {
+        Effect::CreateEmblem {
+            statics, triggers, ..
+        } => {
             for stat in statics {
                 extract_static_features(stat, features, token_static_traversal);
             }
@@ -25213,6 +25229,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![static_def()],
                     triggers: vec![token_trigger_with_static(static_def())],
                 },

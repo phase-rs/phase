@@ -4052,8 +4052,9 @@ fn try_parse_whenever_this_turn_from<'a>(
 
     // Parse the condition as a trigger using the trigger parser. This is a DELAYED
     // trigger condition, so the `Delayed` scope enables anaphoric subject resolution
-    // ("he"/"she" → SelfRef, "those creatures" → ParentTarget) that is valid only as
-    // a back-reference to the creating ability. (Parser scaffolding — no CR citation:
+    // ("he"/"she" → SelfRef, "those creatures" → ParentTarget) and the damage
+    // recipient "to that player" (→ ParentTarget), which are valid only as a
+    // back-reference to the creating ability. (Parser scaffolding — no CR citation:
     // this selects a parsing mode, it does not implement a rule.)
     let mut inner_ctx = delayed_condition_context();
     let admission = if leading.is_none() {
@@ -11528,6 +11529,7 @@ fn try_parse_no_max_hand_size_effect(tp: TextPair<'_>) -> Option<Effect> {
     // emblem static it functions from the command zone (CR 114.4).
     declare_emblem_static_zones(&mut statics);
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::ContinuousEffectCarrier,
         statics,
         triggers: Vec::new(),
     })
@@ -41894,6 +41896,7 @@ fn try_parse_emblem_creation(lower: &str, original: &str) -> Option<Effect> {
     }
 
     Some(Effect::CreateEmblem {
+        kind: crate::types::ability::EmblemCreationKind::RulesEmblem,
         statics: all_statics,
         triggers: all_triggers,
     })
@@ -70516,7 +70519,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("quoted phase grant must remain inside CreateEmblem: {def:?}");
         };
         assert!(statics.is_empty());
@@ -70581,7 +70587,10 @@ mod additional_phase_recipient_subject_tests {
             let parsed = parse_oracle_text(&text, "Probe", &[], &["Sorcery".into()], &[]);
             assert_eq!(parsed.abilities.len(), 1, "{text:?}");
             let def = &parsed.abilities[0];
-            let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+            let Effect::CreateEmblem {
+                statics, triggers, ..
+            } = &*def.effect
+            else {
                 panic!("expected creature-static emblem: {def:?}");
             };
             assert!(triggers.is_empty());
@@ -70625,7 +70634,10 @@ mod additional_phase_recipient_subject_tests {
         let parsed = parse_oracle_text(text, "Probe", &[], &["Sorcery".into()], &[]);
         assert_eq!(parsed.abilities.len(), 1);
         let def = &parsed.abilities[0];
-        let Effect::CreateEmblem { statics, triggers } = &*def.effect else {
+        let Effect::CreateEmblem {
+            statics, triggers, ..
+        } = &*def.effect
+        else {
             panic!("expected nested quoted emblem: {def:?}");
         };
         assert!(triggers.is_empty());
