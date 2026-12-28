@@ -32099,48 +32099,52 @@ fn starts_counted_card_object(sub_lower: &str) -> bool {
 /// the `parse_word_bounded` combinator scanned at every word boundary — no `find()`
 /// heuristic. The bare-object-pronoun set is sourced from `is_bare_object_pronoun`
 /// so it has a single authority; the demonstratives are matched as two-word phrases.
-fn has_anaphoric_reference(lower: &str) -> bool {
-    // Single-word object pronouns (it/itself/him/himself/her/herself/them/themselves).
-    const PRONOUNS: [&str; 8] = [
-        "it",
-        "itself",
-        "him",
-        "himself",
-        "her",
-        "herself",
-        "them",
-        "themselves",
-    ];
-    // Two-word demonstrative anaphors ("that creature", "those cards", ...).
-    const DEMONSTRATIVES: [&str; 4] = [
-        "that creature",
-        "that card",
-        "those cards",
-        "that permanent",
-    ];
-    debug_assert!(
-        PRONOUNS.iter().all(|p| is_bare_object_pronoun(p)),
-        "PRONOUNS must stay in sync with is_bare_object_pronoun"
-    );
+const BARE_OBJECT_PRONOUNS: [&str; 8] = [
+    "it",
+    "itself",
+    "him",
+    "himself",
+    "her",
+    "herself",
+    "them",
+    "themselves",
+];
 
-    let mut remaining = lower;
-    while !remaining.is_empty() {
-        let matched = PRONOUNS
-            .iter()
-            .chain(DEMONSTRATIVES.iter())
-            .any(|w| super::oracle_target::parse_word_bounded(remaining, w).is_ok());
-        if matched {
-            return true;
+const DEMONSTRATIVE_OBJECT_ANAPHORS: [&str; 4] = [
+    "that creature",
+    "that card",
+    "those cards",
+    "that permanent",
+];
+
+fn scan_anaphor_words(lower: &str, words: &[&str]) -> bool {
+    nom_primitives::scan_at_word_boundaries(lower, |candidate| {
+        for word in words {
+            if let Ok((rest, ())) = super::oracle_target::parse_word_bounded(candidate, word) {
+                return Ok((rest, ()));
+            }
         }
-        // structural: not dispatch — advance to the next word boundary so the
-        // `parse_word_bounded` combinator can be retried at each position
-        // (the `scan_timing_restrictions` scan-loop idiom).
-        remaining = match remaining.find(' ') {
-            Some(i) => remaining[i + 1..].trim_start(),
-            None => "",
-        };
-    }
-    false
+        Err(oracle_err(candidate))
+    })
+    .is_some()
+}
+
+fn has_bare_object_pronoun(lower: &str) -> bool {
+    debug_assert!(
+        BARE_OBJECT_PRONOUNS
+            .iter()
+            .all(|p| is_bare_object_pronoun(p)),
+        "BARE_OBJECT_PRONOUNS must stay in sync with is_bare_object_pronoun"
+    );
+    scan_anaphor_words(lower, &BARE_OBJECT_PRONOUNS)
+}
+
+fn has_demonstrative_anaphor(lower: &str) -> bool {
+    scan_anaphor_words(lower, &DEMONSTRATIVE_OBJECT_ANAPHORS)
+}
+
+fn has_anaphoric_reference(lower: &str) -> bool {
+    has_bare_object_pronoun(lower) || has_demonstrative_anaphor(lower)
 }
 
 /// CR 608.2c: "that player" / "the player" after an earlier explicit player
@@ -62820,11 +62824,23 @@ fn parse_effect_chain_ir_body(
                 ..
             }
         );
+        // CR 608.2c + CR 608.2k: Only a bare object pronoun ("it"/"him"/"her")
+        // refers back to `~` named in the preceding SelfRef clause (Ajani,
+        // Coveted Jewel, Tamiyo, Civilized Scholar). A demonstrative anaphor
+        // ("that card", "that creature", "that permanent") after a self-action
+        // in a typed-subject trigger names the trigger's event object (Magnanimous
+        // Magistrate, Angelic Renewal, Grave Peril), never `~` — except in
+        // `attach_anaphor_after_self_ref_transform`, where `replace_target_with_self`
+        // rewrites ONLY the bare-pronoun `attachment` operand and leaves the host
+        // target ("to that creature") intact.
+        let self_ref_pronoun_matches = has_bare_object_pronoun(&recipient_anaphor_lower)
+            && (attach_anaphor_after_self_ref_transform
+                || !has_demonstrative_anaphor(&recipient_anaphor_lower));
         if (typed_trigger_subject
             || exile_then_return_transformed
             || attach_anaphor_after_self_ref_transform
             || transform_anaphor_after_self_ref_clause)
-            && has_anaphoric_reference(&recipient_anaphor_lower)
+            && self_ref_pronoun_matches
             && builder
                 .clauses()
                 .last()

@@ -41,7 +41,8 @@ use super::oracle_ir::trigger::{
 use super::oracle_modal::try_parse_inline_modal_ir;
 use super::oracle_nom::bridge::nom_on_lower;
 use super::oracle_nom::condition::{
-    parse_affirmative_reflexive_connector, parse_elided_subject_state_condition, parse_havent,
+    parse_affirmative_reflexive_connector, parse_apostrophe_s,
+    parse_elided_subject_state_condition, parse_havent,
 };
 use super::oracle_nom::condition::{
     parse_inner_condition, parse_spell_history_filter, parse_there_are_battlefield_count_clause,
@@ -4683,9 +4684,23 @@ fn valid_target_blocks_event_source_lift(
         // the card that moved. Other player-targeted
         // zone-change triggers can bind later instructions to that player
         // (Thought Prison's "from it"), so they must retain ParentTarget.
+        // CR 608.2k + CR 603.6: on a put-into-a-graveyard trigger, a
+        // graveyard-owner scope (`TypedFilter { type_filters: [], controller: Some(_), properties: [] }`,
+        // emitted by `try_parse_put_into_graveyard` for "put into your/an opponent's graveyard":
+        // Angelic Renewal, Nim Deathmantle, Narcomoeba, Creeping Chill) is never a
+        // chosen target player — so "that card" / "it" in the body names the moved
+        // card, not that player.
         TriggerMode::ChangesZone
-            if matches!(valid_card, Some(TargetFilter::SelfRef))
-                && destination == Some(Zone::Graveyard)
+            if destination == Some(Zone::Graveyard)
+                && (matches!(valid_card, Some(TargetFilter::SelfRef))
+                    || matches!(
+                        valid_target,
+                        Some(TargetFilter::Typed(TypedFilter {
+                            type_filters,
+                            controller: Some(_),
+                            properties,
+                        })) if type_filters.is_empty() && properties.is_empty()
+                    ))
                 && valid_target.is_some_and(TargetFilter::is_player_scope) =>
         {
             false
@@ -4759,6 +4774,13 @@ fn positive_count_gate_qty(condition: &TriggerCondition) -> Option<QuantityRef> 
             quality: _,
         } => Some(qty.clone()),
         TriggerCondition::QuantityQuality { .. } => None,
+        // CR 603.4 + CR 603.10a + CR 202.3 + CR 608.2h: a positive dying/zone-change
+        // numeric gate ("if its mana value was 1 or greater", Magnanimous Magistrate;
+        // "if its power was 1 or greater") measures the event object's LKI characteristic
+        // so a downstream "that many" / "that much" binds to that exact quantity.
+        TriggerCondition::ZoneChangeObjectMatchesFilter { filter, .. } => {
+            positive_zone_change_filter_gate_qty(filter)
+        }
         TriggerCondition::And { conditions } => {
             let mut gates = conditions.iter().filter_map(positive_count_gate_qty);
             let first = gates.next()?;
@@ -4776,6 +4798,60 @@ fn positive_count_gate_qty(condition: &TriggerCondition) -> Option<QuantityRef> 
         TriggerCondition::EventTime { .. } => None,
         _ => None,
     }
+}
+
+/// CR 603.4 + CR 603.10a + CR 202.3 + CR 107.1b: True when a fixed comparison
+/// guarantees a positive value (`>= 1`, `> 0`, `== n >= 1`, plus `!= 0` ONLY for
+/// inherently non-negative characteristics such as mana value under CR 202.3;
+/// signed stats like power/toughness can be negative under CR 107.1b + CR 208.1).
+fn is_positive_fixed_threshold(
+    comparator: Comparator,
+    value: &QuantityExpr,
+    non_negative_domain: bool,
+) -> bool {
+    match (comparator, value) {
+        (Comparator::GE, QuantityExpr::Fixed { value }) => *value >= 1,
+        (Comparator::GT, QuantityExpr::Fixed { value }) => *value >= 0,
+        (Comparator::EQ, QuantityExpr::Fixed { value }) => *value >= 1,
+        (Comparator::NE, QuantityExpr::Fixed { value }) if non_negative_domain => *value == 0,
+        _ => false,
+    }
+}
+
+/// Extract the unique positive event-object characteristic measured by a
+/// `ZoneChangeObjectMatchesFilter` condition (e.g. `FilterProp::Cmc { GE, 1 }`
+/// -> `QuantityRef::ObjectManaValue { scope: ObjectScope::EventSource }`).
+fn positive_zone_change_filter_gate_qty(filter: &TargetFilter) -> Option<QuantityRef> {
+    let TargetFilter::Typed(typed) = filter else {
+        return None;
+    };
+    let mut measured = typed.properties.iter().filter_map(|prop| match prop {
+        FilterProp::Cmc { comparator, value }
+            if is_positive_fixed_threshold(*comparator, value, true) =>
+        {
+            Some(QuantityRef::ObjectManaValue {
+                scope: ObjectScope::EventSource,
+            })
+        }
+        FilterProp::PtComparison {
+            stat,
+            comparator,
+            value,
+            ..
+        } if is_positive_fixed_threshold(*comparator, value, false) => match stat {
+            PtStat::Power => Some(QuantityRef::Power {
+                scope: ObjectScope::EventSource,
+                target_slot: Default::default(),
+            }),
+            PtStat::Toughness => Some(QuantityRef::Toughness {
+                scope: ObjectScope::EventSource,
+            }),
+            PtStat::TotalPowerToughness => None,
+        },
+        _ => None,
+    });
+    let first = measured.next()?;
+    measured.all(|qty| qty == first).then_some(first)
 }
 
 /// Top-level target rewrite: `ParentTarget` → `TriggeringSource` on the
@@ -11525,34 +11601,56 @@ fn parse_entering_pt_vs_source_possessive_disjunct(input: &str) -> OracleResult<
 fn parse_dying_object_pt_comparison_condition<'a>(
     input: &'a str,
     dying_subject: Option<&TargetFilter>,
+    trigger_zone_change: Option<(Zone, Zone)>,
 ) -> OracleResult<'a, TriggerCondition> {
+    // CR 603.4 + CR 603.10a + CR 700.4: This builder hardcodes a
+    // Battlefield -> Graveyard look-back snapshot, so in production (where
+    // `dying_subject` is supplied) it MUST only activate on a proven dies
+    // trigger head (`Some((Battlefield, Graveyard))`), matching sibling
+    // `parse_zone_change_object_keyword_possession`. Non-dies heads (exile,
+    // mill, discard, LTB) decline rather than emitting an unmatchable
+    // Battlefield -> Graveyard predicate.
+    if dying_subject.is_some() && trigger_zone_change != Some((Zone::Battlefield, Zone::Graveyard))
+    {
+        return Err(oracle_err(input));
+    }
     let (fragment, _) = tag("if ").parse(input)?;
-    // CR 603.6c + CR 201.5 + CR 603.10a + CR 603.4: dying/leaves-the-battlefield
-    // intervening-if whose possessive "its" names an object whose P/T is snapshot
-    // via the CR 603.10a look-back (the past-tense "was"). CR 201.5: when the
-    // trigger's dying subject is the SOURCE itself (self-death: "When this
-    // creature dies, if its power was 3 or greater" — Deathknell Berserker), "its"
-    // binds to the source, and the established `parse_inner_condition` path binds
-    // `QuantityComparison{<stat>(Source)}`; defer to it. When the dying subject is
-    // some OTHER object (Massacre Girl: "a creature an opponent controls dies, if
-    // its toughness was less than 1"), "its" is the dying event object → build the
-    // event-object `ZoneChangeObjectMatchesFilter` below.
-    match dying_subject {
-        // Self-death: "its" == the source. Defer to the parse_inner_condition path.
-        Some(TargetFilter::SelfRef) => return Err(oracle_err(input)),
-        // Other-death: "its" == the dying event object. Fall through to the builder.
-        // ponytail: this arm is broader than "a dying creature" — a non-SelfRef
-        // PLAYER subject (e.g. Typed{controller:Opponent} from an "an opponent"
-        // actor trigger) carrying an "if its <stat> was N" clause would also land
-        // here and mis-bind to the event object. No such card exists (players have
-        // no P/T; the retired proxy mis-binds it identically, so this is not a
-        // regression). If a non-SelfRef player-subject dying condition ever
-        // appears, discriminate object-vs-player subject before this arm.
-        Some(_) => {}
-        // Test-only (extract_if_condition wrapper passes None): no subject
-        // available — keep the parse_inner_condition proxy so the shielded test
-        // sites stay behavior-identical. Production always supplies Some(_).
-        None => {
+    let (rest, _) = alt((
+        value((), tag("its ")),
+        value(
+            (),
+            (
+                tag("that "),
+                alt((tag("creature"), tag("permanent"), tag("card"))),
+                parse_apostrophe_s,
+                tag(" "),
+            ),
+        ),
+    ))
+    .parse(fragment)?;
+    // CR 603.4 + CR 603.10a + CR 202.3: dying-object mana-value snapshot
+    // ("if its mana value was 1 or greater", Magnanimous Magistrate) or
+    // dying-object P/T snapshot ("if its toughness was less than 1", Massacre Girl).
+    #[derive(Clone, Copy)]
+    enum DyingStat {
+        Pt(PtStat),
+        ManaValue,
+    }
+    let (rest, stat) = alt((
+        value(DyingStat::ManaValue, tag("mana value")),
+        map(parse_pt_stat_word, DyingStat::Pt),
+    ))
+    .parse(rest)?;
+    // CR 603.6c + CR 201.5 + CR 603.10a + CR 603.4: when the dying subject is
+    // the SOURCE itself (self-death: "When this creature dies, if its power was
+    // 3 or greater" — Deathknell Berserker), P/T defers to `parse_inner_condition`
+    // which binds `QuantityComparison { <stat>(Source) }`. Mana value is not
+    // parsed by `parse_inner_condition`, so both self-death and other-death
+    // mana-value snapshots build the event-object `ZoneChangeObjectMatchesFilter`.
+    match (stat, dying_subject) {
+        (DyingStat::Pt(_), Some(TargetFilter::SelfRef)) => return Err(oracle_err(input)),
+        (_, Some(_)) => {}
+        (DyingStat::Pt(_), None) => {
             if parse_inner_condition(fragment)
                 .ok()
                 .and_then(|(_rest, sc)| static_condition_to_trigger_condition(&sc))
@@ -11561,23 +11659,37 @@ fn parse_dying_object_pt_comparison_condition<'a>(
                 return Err(oracle_err(input));
             }
         }
+        (DyingStat::ManaValue, None) => {}
     }
-    let (rest, _) = tag("its ").parse(fragment)?;
-    let (rest, stat) = parse_pt_stat_word(rest)?;
     let (rest, _) = tag(" was ").parse(rest)?;
     let (rest, (comparator, threshold)) = parse_dying_pt_comparison_tail(rest)?;
-    Ok((
-        rest,
-        dies_lookback_condition(
-            vec![FilterProp::PtComparison {
-                stat,
-                scope: PtValueScope::Current,
-                comparator,
-                value: QuantityExpr::Fixed { value: threshold },
-            }],
-            false,
-        ),
-    ))
+    match stat {
+        DyingStat::Pt(pt_stat) => Ok((
+            rest,
+            dies_lookback_condition(
+                vec![FilterProp::PtComparison {
+                    stat: pt_stat,
+                    scope: PtValueScope::Current,
+                    comparator,
+                    value: QuantityExpr::Fixed { value: threshold },
+                }],
+                false,
+            ),
+        )),
+        DyingStat::ManaValue => Ok((
+            rest,
+            TriggerCondition::ZoneChangeObjectMatchesFilter {
+                origin: Some(Zone::Battlefield),
+                destination: Zone::Graveyard,
+                filter: TargetFilter::Typed(TypedFilter::permanent().properties(vec![
+                    FilterProp::Cmc {
+                        comparator,
+                        value: QuantityExpr::Fixed { value: threshold },
+                    },
+                ])),
+            },
+        )),
+    }
 }
 
 /// CR 208.1 + CR 107.1: Comparison tail against a LITERAL integer threshold, for
@@ -11706,7 +11818,8 @@ fn parse_zone_change_object_filter_condition<'a>(
     // CR 603.10a: dying-object P/T-vs-fixed ("if its toughness was less than 1",
     // Massacre Girl). Shares the "if its <stat> " prefix with the possessive arm
     // but diverges at " was " vs " is greater than ", so ordering is safe.
-    if let Ok((rest, condition)) = parse_dying_object_pt_comparison_condition(input, dying_subject)
+    if let Ok((rest, condition)) =
+        parse_dying_object_pt_comparison_condition(input, dying_subject, trigger_zone_change)
     {
         return Ok((rest, condition));
     }
