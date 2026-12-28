@@ -17,7 +17,7 @@ use engine::types::game_state::{
     CastPaymentMode, PayCostKind, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 

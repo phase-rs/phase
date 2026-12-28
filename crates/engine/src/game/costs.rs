@@ -6492,8 +6492,7 @@ mod tests {
 
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, ActivationRestriction, Comparator, ContinuousModification,
-        ControllerRef, ParsedCondition, QuantityRef, StaticCondition, StaticDefinition, TypeFilter,
-        TypedFilter,
+        ParsedCondition, QuantityRef, StaticCondition, StaticDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::statics::StaticMode;
 
