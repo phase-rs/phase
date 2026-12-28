@@ -49,17 +49,19 @@
 //! Optional shortcut telemetry: `--shortcut-telemetry` turns loop detection on (CR 733.2a) and
 //! prints one `PODLAB-SHORTCUT` line per game: each `data/combo-seeds.json` package a seat's deck
 //! holds (whether undetected loops are watched for it, the turn it was assembled, its first counted
-//! repetition), each shortcut offer with its answers, and the violations found. `--shortcut-check`
-//! implies it, prints a `SHORTCUT-CHECK FAIL` line per violation, and exits 4 when a run that
-//! otherwise completed has one:
-//! - a seat repeated a package more than twice (the most any loop of the engine's combo corpus
-//!   needed) in one step, and got no offer;
+//! repetition), each shortcut offer with its answers, and the findings. `--shortcut-check` implies
+//! it, prints a `SHORTCUT-CHECK FAIL` line per failure, and exits 4 when a run that otherwise
+//! completed has one:
 //! - a proposer declined an offer that names it the winner;
 //! - a responder shortened at the zero place without a proven answer, or did not play the answer.
 //!
+//! A `SHORTCUT-CHECK SUSPECT` line fails no run: a seat repeated a package more than twice (the
+//! most any loop of the engine's combo corpus needed) in one step, and got no offer. It takes a
+//! person to tell a missed loop from plays that run out.
+//!
 //! `--shortcut-check` ends with a `Shortcut check covered` line: how many of the games finished,
 //! assembled a package, assembled one that is not watched, had a counted repetition, and saw an
-//! offer. A run that otherwise passed with neither a counted repetition nor an offer prints
+//! offer, and how many suspects there are. A run that otherwise passed with neither a counted repetition nor an offer prints
 //! `SHORTCUT-CHECK EXERCISED NOTHING` and exits 5.
 //! A single game cut short by the action cap or a stall exits 2 or 3. A batch never does: its cut
 //! games are the ones the covered line leaves out of its finished count.
@@ -77,7 +79,9 @@
 //! each type, energy counters, and spells and abilities on the stack, so a loop that also taps lands
 //! is counted only once those are tapped. A run that uses up only something else, such as life, the
 //! library or the package's untapped cards, or that puts -1/-1 counters on tokens or on creatures
-//! that already have a counter, is counted even though it cannot go on for ever.
+//! that already have a counter, is counted even though it cannot go on for ever. So are other plays
+//! that run out, as when Luminous Broodmoth returns, once each, three creatures that Grumgully, the
+//! Generous has given a counter.
 //!   cargo run --profile server-release --bin ai-commander -- client/public \
 //!       --feed "$PWD/crates/phase-ai/data/combo-commander-feed.json" --games-file games.txt --shortcut-check
 
@@ -892,15 +896,16 @@ fn run(cli: CliArgs) -> i32 {
     if shortcut_mode != ShortcutMode::Check {
         return exit_code;
     }
-    for ShortcutFailure {
+    for ShortcutFinding {
         seed,
         table,
-        violation,
-    } in &shortcuts.failures
+        finding,
+    } in &shortcuts.findings
     {
+        let verdict = if finding.fails() { "FAIL" } else { "SUSPECT" };
         println!(
-            "SHORTCUT-CHECK FAIL seed={seed} table={table}: {}",
-            serde_json::json!(violation)
+            "SHORTCUT-CHECK {verdict} seed={seed} table={table}: {}",
+            serde_json::json!(finding)
         );
     }
     println!("{}", shortcuts.covered());
@@ -911,11 +916,11 @@ fn run(cli: CliArgs) -> i32 {
     exit_code
 }
 
-/// A violation of `--shortcut-check` and the game it happened in.
-struct ShortcutFailure {
+/// A finding of `--shortcut-check` and the game it happened in.
+struct ShortcutFinding {
     seed: u64,
     table: u32,
-    violation: Violation,
+    finding: Finding,
 }
 
 /// The exit code of a `--shortcut-check` run that watched no loop, so it is not read as a pass.
@@ -924,7 +929,7 @@ const EXERCISED_NOTHING: i32 = 5;
 /// What the games of a run showed the shortcut check.
 #[derive(Default)]
 struct ShortcutRun {
-    failures: Vec<ShortcutFailure>,
+    findings: Vec<ShortcutFinding>,
     /// The games the run set out to play; one that panics reports nothing else here.
     games: usize,
     /// Games that reached their end.
@@ -947,16 +952,12 @@ impl ShortcutRun {
         self.unwatched += any(|package| package.assembled_turn.is_some() && !package.watched);
         self.repeated += any(|package| package.first_repetition.is_some());
         self.offered += usize::from(!report.offers.is_empty());
-        self.failures.extend(
-            report
-                .violations
-                .into_iter()
-                .map(|violation| ShortcutFailure {
-                    seed,
-                    table,
-                    violation,
-                }),
-        );
+        self.findings
+            .extend(report.findings.into_iter().map(|finding| ShortcutFinding {
+                seed,
+                table,
+                finding,
+            }));
     }
 
     fn covered(&self) -> String {
@@ -967,10 +968,12 @@ impl ShortcutRun {
             unwatched,
             repeated,
             offered,
-            ..
+            findings,
         } = self;
+        let suspects = findings.iter().filter(|found| !found.finding.fails());
+        let suspects = suspects.count();
         format!(
-            "Shortcut check covered {games} games ({finished} finished): {assembled} with an assembled package, {unwatched} with an assembled package not watched for undetected loops, {repeated} with a counted repetition, {offered} with an offer"
+            "Shortcut check covered {games} games ({finished} finished): {assembled} with an assembled package, {unwatched} with an assembled package not watched for undetected loops, {repeated} with a counted repetition, {offered} with an offer; {suspects} suspected missed loops"
         )
     }
 
@@ -978,7 +981,7 @@ impl ShortcutRun {
     fn exit_code(&self, run: i32) -> i32 {
         if run != 0 {
             run
-        } else if !self.failures.is_empty() {
+        } else if self.findings.iter().any(|found| found.finding.fails()) {
             4
         } else if self.repeated == 0 && self.offered == 0 {
             EXERCISED_NOTHING
@@ -1867,8 +1870,9 @@ struct OfferResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
-enum Violation {
+enum Finding {
     /// The seat repeated the package past [`OFFER_NEEDS`] in a step that offered it no shortcut.
+    /// Only suspected, because the count cannot tell a loop from plays that run out.
     Undetected {
         seat: PlayerId,
         package: BTreeSet<String>,
@@ -1898,15 +1902,26 @@ enum Violation {
     },
 }
 
+impl Finding {
+    fn fails(&self) -> bool {
+        match self {
+            Self::Undetected { .. } => false,
+            Self::DeclinedOwnWin { .. }
+            | Self::ZeroPlaceUnproven { .. }
+            | Self::ZeroPlaceNotFollowed { .. } => true,
+        }
+    }
+}
+
 #[derive(Debug, Default, serde::Serialize)]
 struct ShortcutReport {
     packages: Vec<PackageWatch>,
     offers: Vec<Offer>,
-    violations: Vec<Violation>,
+    findings: Vec<Finding>,
 }
 
 /// Shortcut telemetry over the driver's batches: which packages are assembled and repeated, which
-/// shortcuts are offered, how each is answered, and the violations `--shortcut-check` fails on.
+/// shortcuts are offered, how each is answered, and what `--shortcut-check` finds.
 struct ShortcutWatch {
     /// The state the next result acted on.
     pre: GameState,
@@ -1999,7 +2014,7 @@ impl ShortcutWatch {
         for package in &mut self.report.packages {
             let count = std::mem::take(&mut package.repetitions).count;
             if count > OFFER_NEEDS && !self.offered.contains(&package.seat) {
-                self.report.violations.push(Violation::Undetected {
+                self.report.findings.push(Finding::Undetected {
                     seat: package.seat,
                     package: package.cards.clone(),
                     step: self.step,
@@ -2162,14 +2177,12 @@ impl ShortcutWatch {
         if let Some(mut owed) = self.owed.remove(&seat) {
             match owed.pop_front() {
                 Some(expected) if expected != *action => {
-                    self.report
-                        .violations
-                        .push(Violation::ZeroPlaceNotFollowed {
-                            seat,
-                            step,
-                            expected: expected.into(),
-                            played: action.clone().into(),
-                        });
+                    self.report.findings.push(Finding::ZeroPlaceNotFollowed {
+                        seat,
+                        step,
+                        expected: expected.into(),
+                        played: action.clone().into(),
+                    });
                 }
                 Some(_) => {
                     self.owed.insert(seat, owed);
@@ -2183,8 +2196,8 @@ impl ShortcutWatch {
             } => {
                 if *predicted_winner == Some(seat) && *action == GameAction::DeclineShortcut {
                     self.report
-                        .violations
-                        .push(Violation::DeclinedOwnWin { seat, step });
+                        .findings
+                        .push(Finding::DeclinedOwnWin { seat, step });
                 }
                 self.record_proposer_answer(action);
             }
@@ -2200,8 +2213,8 @@ impl ShortcutWatch {
                         }
                         None => self
                             .report
-                            .violations
-                            .push(Violation::ZeroPlaceUnproven { seat, step }),
+                            .findings
+                            .push(Finding::ZeroPlaceUnproven { seat, step }),
                     }
                 }
                 if let Some(offer) = self.report.offers.last_mut() {
@@ -4112,20 +4125,31 @@ mod tests {
             ..idle()
         };
         let failed = || ShortcutReport {
-            violations: vec![Violation::DeclinedOwnWin {
+            findings: vec![Finding::DeclinedOwnWin {
                 seat: PlayerId(0),
                 step,
             }],
             ..offered()
         };
+        let suspected = || ShortcutReport {
+            findings: vec![Finding::Undetected {
+                seat: PlayerId(0),
+                package: BTreeSet::new(),
+                step,
+                count: 3,
+            }],
+            ..repeated()
+        };
         // Each row: the finished games' reports, the (finished, assembled, repeated, offered)
-        // counts, and the exit code of a completed run.
-        for (reports, counts, code) in [
-            (vec![], (0, 0, 0, 0), 5),
-            (vec![idle(), assembled()], (2, 1, 0, 0), 5),
-            (vec![idle(), repeated()], (2, 0, 1, 0), 0),
-            (vec![idle(), offered()], (2, 0, 0, 1), 0),
-            (vec![failed(), idle()], (2, 0, 0, 1), 4),
+        // counts, the suspects, and the exit code of a completed run.
+        for (reports, counts, suspects, code) in [
+            (vec![], (0, 0, 0, 0), 0, 5),
+            (vec![idle(), assembled()], (2, 1, 0, 0), 0, 5),
+            (vec![idle(), repeated()], (2, 0, 1, 0), 0, 0),
+            (vec![idle(), offered()], (2, 0, 0, 1), 0, 0),
+            (vec![failed(), idle()], (2, 0, 0, 1), 0, 4),
+            (vec![suspected(), idle()], (2, 0, 1, 0), 1, 0),
+            (vec![suspected(), failed()], (2, 0, 1, 1), 1, 4),
         ] {
             let mut run = ShortcutRun::default();
             for report in reports {
@@ -4139,6 +4163,11 @@ mod tests {
                 [0, 2, 3].map(|exit| run.exit_code(exit)),
                 [code, 2, 3],
                 "{counts:?}"
+            );
+            let covered = run.covered();
+            assert!(
+                covered.ends_with(&format!("; {suspects} suspected missed loops")),
+                "{covered}"
             );
         }
     }
@@ -4414,8 +4443,8 @@ mod tests {
                 self.watch.report.packages[0].repetitions.count
             }
 
-            fn violations(self) -> Vec<Violation> {
-                self.watch.into_report().violations
+            fn findings(self) -> Vec<Finding> {
+                self.watch.into_report().findings
             }
 
             fn life(&self, seat: PlayerId) -> i32 {
@@ -4568,7 +4597,7 @@ mod tests {
             assert_eq!(permanents(&script.state, "Grizzly Bears"), 0, "reach guard");
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         #[test]
@@ -4601,7 +4630,7 @@ mod tests {
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Animar and Hullbreaker Horror act on each of three different creature spells, and Beast
@@ -4633,7 +4662,7 @@ mod tests {
             assert_eq!(permanents(&script.state, "Grizzly Bears"), 0, "reach guard");
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Tapped tokens, as after an attack, are fodder all the same.
@@ -4653,7 +4682,7 @@ mod tests {
             }
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Mob Rule lends P0 three Bears, which attack and are then fodder.
@@ -4693,7 +4722,7 @@ mod tests {
             }
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Automated Assembly Line replaces each Robot, so only the energy runs down.
@@ -4713,7 +4742,7 @@ mod tests {
             assert_eq!(script.state.players[0].energy, 0, "reach guard");
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Young Pyromancer replaces each Elemental and the Treasure pays for the next Bolt, so only
@@ -4744,7 +4773,7 @@ mod tests {
             assert_eq!(permanents(&script.state, "Treasure"), 1, "reach guard");
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Luminous Broodmoth, which makes this a loop, is still in the library, so each return of
@@ -4790,7 +4819,7 @@ mod tests {
                 assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
                 assert_eq!(Step::of(&script.state), step, "reach guard: one step");
                 assert_eq!(script.count(), 0, "float: {float}");
-                assert_eq!(script.violations(), [], "float: {float}");
+                assert_eq!(script.findings(), [], "float: {float}");
             }
         }
 
@@ -4827,7 +4856,7 @@ mod tests {
                 assert_eq!(floating, 6, "reach guard");
             }
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Cathodion's own mana pays its escape. Milling P1 leaves nine Islands to exile and no more;
@@ -4863,7 +4892,7 @@ mod tests {
                 assert_eq!(left, count as usize * 3, "reach guard");
                 assert_eq!(permanents(&script.state, "Cathodion"), 1, "reach guard");
                 assert_eq!(script.count(), count, "{milled:?}");
-                assert_eq!(script.violations().len(), usize::from(count > 0));
+                assert_eq!(script.findings().len(), usize::from(count > 0));
             }
         }
 
@@ -4888,7 +4917,7 @@ mod tests {
             }
             assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Luminous Broodmoth returns each creature once, with a flying counter that bars a second time.
@@ -4914,7 +4943,7 @@ mod tests {
             }
             assert_eq!(script.life(P1), 17, "reach guard: three shots");
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// The same with a package's own creatures.
@@ -4939,7 +4968,7 @@ mod tests {
                 assert_eq!(counters.len(), 1, "reach guard: {creature}");
             }
             assert_eq!(script.count(), 0);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// Ghave with its five +1/+1 counters, a Swamp for its first {1}, and P0's `others`, each its
@@ -5005,7 +5034,7 @@ mod tests {
                 assert_eq!(permanents(&script.state, "Saproling"), 0, "reach guard");
                 assert_eq!(Step::of(&script.state), step, "reach guard: one step");
                 assert_eq!(script.count(), 0, "{bearers:?}");
-                assert_eq!(script.violations(), [], "{bearers:?}");
+                assert_eq!(script.findings(), [], "{bearers:?}");
             }
         }
 
@@ -5179,7 +5208,7 @@ mod tests {
             }
             assert_eq!(script.life(P1), 18, "reach guard: two pings");
             assert_eq!(script.count(), 2);
-            assert_eq!(script.violations(), [], "a seat at the need is not past it");
+            assert_eq!(script.findings(), [], "a seat at the need is not past it");
         }
 
         #[test]
@@ -5260,8 +5289,8 @@ mod tests {
             }
             assert_eq!(script.life(P1), 17, "reach guard: three pings");
             assert_eq!(
-                script.violations(),
-                [Violation::Undetected {
+                script.findings(),
+                [Finding::Undetected {
                     seat: P0,
                     package: HELIOD_PACKAGE.map(str::to_string).into(),
                     step,
@@ -5289,7 +5318,7 @@ mod tests {
             script.ping(TargetRef::Player(P1));
             assert_eq!(script.life(P1), 17, "reach guard: the third ping");
             assert_eq!(script.count(), 1);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         #[test]
@@ -5363,7 +5392,7 @@ mod tests {
                 "{} repetitions at the offer",
                 script.count()
             );
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         #[test]
@@ -5380,12 +5409,12 @@ mod tests {
             }
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert!(script.count() > OFFER_NEEDS, "reach guard: past the need");
-            let violations = script.violations();
+            let findings = script.findings();
             assert!(
-                !violations
+                !findings
                     .iter()
-                    .any(|violation| matches!(violation, Violation::Undetected { .. })),
-                "{violations:?}"
+                    .any(|finding| matches!(finding, Finding::Undetected { .. })),
+                "{findings:?}"
             );
         }
 
@@ -5408,8 +5437,8 @@ mod tests {
                 Some(GameAction::DeclineShortcut)
             );
             assert_eq!(
-                script.violations(),
-                [Violation::DeclinedOwnWin { seat: P0, step }]
+                script.findings(),
+                [Finding::DeclinedOwnWin { seat: P0, step }]
             );
 
             let mut script = heliod_offer(&[]);
@@ -5419,7 +5448,7 @@ mod tests {
             };
             script.act(declared.clone());
             assert_eq!(script.watch.report.offers[0].answer, Some(declared));
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         #[test]
@@ -5439,7 +5468,7 @@ mod tests {
                 script.state.waiting_for
             );
             script.act(GameAction::DeclineShortcut);
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
 
         /// P0's twelve repetitions of the Familiar loop, proposed on the dump; `armed` gives P1
@@ -5501,8 +5530,8 @@ mod tests {
             let shorten = shorten_at_zero(&script);
             script.act(shorten);
             assert_eq!(
-                script.violations(),
-                [Violation::ZeroPlaceUnproven { seat: P1, step }]
+                script.findings(),
+                [Finding::ZeroPlaceUnproven { seat: P1, step }]
             );
         }
 
@@ -5526,8 +5555,8 @@ mod tests {
             let elsewhere = target(TargetRef::Object(feeder));
             script.act(elsewhere.clone());
             assert_eq!(
-                script.violations(),
-                [Violation::ZeroPlaceNotFollowed {
+                script.findings(),
+                [Finding::ZeroPlaceNotFollowed {
                     seat: P1,
                     step,
                     expected: answer[1].clone().into(),
@@ -5565,7 +5594,7 @@ mod tests {
                 Some(("Lightning Bolt", "Samwise Gamgee")),
                 "reach guard: {played:?}"
             );
-            assert_eq!(script.violations(), []);
+            assert_eq!(script.findings(), []);
         }
     }
 }
