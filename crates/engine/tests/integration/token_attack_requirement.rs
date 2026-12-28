@@ -533,7 +533,9 @@ fn a_departure_narrows_or_forces_the_soldiers_choice() {
 fn conceding_at_the_soldiers_choice_finishes_the_spell() {
     let (mut s, spell) = flocking_board();
     card(&mut s, P0, ALLENAL, Zone::Battlefield);
+    card(&mut s, P1, "Soul Warden", Zone::Battlefield);
     let mut r = s.build();
+    let life = r.state().players[1].life;
     cast_flocking(&mut r, spell);
     required_defender_prompt(&r, &[P1, P2]);
     let result = r.act(GameAction::Concede { player_id: P0 }).unwrap();
@@ -547,6 +549,8 @@ fn conceding_at_the_soldiers_choice_finishes_the_spell() {
     assert!(tokens(&r, "Soldier").is_empty());
     assert!(tokens(&r, "Elemental").is_empty());
     no_effect_on_a_missing_object(&r);
+    // CR 603.2 + CR 603.6a: all five entered before the choice, so each one triggered.
+    assert_eq!(r.state().players[1].life, life + 5);
 }
 
 #[test]

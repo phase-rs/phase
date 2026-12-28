@@ -15572,13 +15572,9 @@ pub(crate) fn battlefield_entry_in_progress(state: &GameState) -> bool {
         )
         || !state.liminal_entries.is_empty()
         || state.pending_token_battlefield_entry.is_some()
-        // CR 603.6a: hold entries across batches. A required defender is
-        // chosen after the entire event has entered.
-        || (super::effects::counters::parked_token_event_delivery_is_ready(state)
-            && !matches!(state.waiting_for, WaitingFor::EntryAttackTargetChoice {
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
-                ..
-            }))
+        // CR 603.6a: finishing one batch still leaves the other positions of
+        // its compound creation in the same battlefield-entry instruction.
+        || super::effects::counters::parked_token_event_delivery_is_ready(state)
         || state.deferred_entry_events.iter().any(|parked| {
             matches!(
                 parked.state,
