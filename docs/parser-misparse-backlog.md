@@ -3752,7 +3752,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Skyward Spider
 - Snow Devil
 - Soltari Lancer
-- Soul Sculptor
 - Spara's Adjudicators
 - Spectral Cloak
 - Spelljack

@@ -18751,8 +18751,7 @@ fn fold_retained_type_into_animation(
         .filter(|definition| static_changes_types(definition))
     {
         // CR 205.1b: the sentence keeps every prior card type, not only the one
-        // it names. Prior creature types are still dropped; see the separate
-        // issue.
+        // it names. Prior creature types are still dropped (#12924).
         animation::restore_added_card_types(&mut definition.modifications);
         for modification in &retained.modifications {
             if !definition.modifications.contains(modification) {

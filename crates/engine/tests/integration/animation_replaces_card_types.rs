@@ -63,6 +63,15 @@ const JACE: &str = "[+2]: Each player draws a card.\n[\u{2212}1]: Target player 
 [\u{2212}10]: Target player mills twenty cards.";
 const DEMYSTIFY: &str = "Destroy target enchantment.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
+const PLASMA: &str = "As this creature enters, it becomes your choice of a 3/3 creature, a 2/2 \
+creature with flying, or a 1/6 creature with defender.";
+const SHAPESHIFTER: &str = "Devoid (This card has no color.)\nAs this creature enters, it becomes \
+your choice of a 3/3 creature with flying, a 2/5 creature with vigilance, or a 0/12 creature with \
+defender.";
+const LATTICE: &str =
+    "All permanents are artifacts in addition to their other types.\nAll cards that \
+aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though \
+it were mana of any color.";
 
 fn scenario() -> GameScenario {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -665,5 +674,53 @@ fn damage_to_an_animated_planeswalker_leaves_its_loyalty() {
             assert_eq!(types(&board.runner, jace), vec![CoreType::Planeswalker]);
             assert_eq!(loyalty(&board.runner, jace), 3);
         }
+    }
+}
+
+/// CR 613.2a: the choice made as the creature enters is copiable (layer 1a), so
+/// an older type-adding effect in layer 4 still applies to it.
+#[test]
+fn an_as_enters_choice_keeps_the_types_mycosynth_lattice_adds() {
+    for (name, text, chosen, size) in [
+        ("Primal Plasma", PLASMA, "2/2 Flying", (2, 2)),
+        (
+            "Corrupted Shapeshifter",
+            SHAPESHIFTER,
+            "2/5 Vigilance",
+            (2, 5),
+        ),
+    ] {
+        let mut scenario = scenario();
+        scenario.add_artifact_from_oracle(P0, "Mycosynth Lattice", LATTICE);
+        let creature = scenario
+            .add_creature_to_hand_from_oracle(P0, name, 0, 0, text)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+
+        runner.cast(creature).commit();
+        runner.advance_until_stack_empty();
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
+            "{name}: the entry must ask for a mode"
+        );
+        runner
+            .act(GameAction::ChooseOption {
+                choice: chosen.to_string(),
+            })
+            .expect("choose a mode");
+        runner.advance_until_stack_empty();
+
+        assert_eq!(zone(&runner, creature), Zone::Battlefield, "{name}");
+        assert_eq!(
+            types(&runner, creature),
+            vec![CoreType::Artifact, CoreType::Creature],
+            "{name}"
+        );
+        assert_eq!(
+            pt(&runner, creature),
+            (Some(size.0), Some(size.1)),
+            "{name}"
+        );
     }
 }

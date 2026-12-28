@@ -3,7 +3,7 @@
 //!
 //! Card rows use each card's verbatim Oracle text and drive the real cast and
 //! activation pipeline. Soul Sculptor's rows assert its abilities reading only;
-//! its card-type reading ("becomes an enchantment") belongs to a later phase.
+//! animation_replaces_card_types.rs covers its card types ("becomes an enchantment").
 //! The preservation rows guard the neighbouring "until …" readings the new
 //! duration must leave untouched.
 

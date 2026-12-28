@@ -3213,12 +3213,17 @@ pub(crate) fn lower_as_enters_becomes_choice_modal(text: &str) -> Option<AsEnter
             return None;
         }
         labels.push(synthesize_mode_label(&spec));
-        mode_mods.push(
+        let mut modifications =
             super::oracle_effect::animation::animation_modifications_with_replacement(
                 &spec,
                 is_additive,
-            ),
-        );
+            );
+        // CR 613.2a: an "as enters" ability that sets power and toughness is a
+        // copiable effect in layer 1a, so layer-4 type effects apply after it.
+        // The mode is modeled as a static with the entrant's timestamp, where
+        // setting the card types would wipe an older effect's types.
+        super::oracle_effect::animation::restore_added_card_types(&mut modifications);
+        mode_mods.push(modifications);
     }
 
     // Require >= 2 modes (CR 208.2b lists "two or more").

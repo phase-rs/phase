@@ -2388,6 +2388,20 @@ mod test_card_type_statement {
         )));
     }
 
+    /// CR 613.2a: an as-enters choice that sets power and toughness is copiable,
+    /// so its modes add the card type and leave other type effects in place.
+    #[test]
+    fn an_as_enters_choice_adds_its_card_type() {
+        for (name, text) in [
+            ("Primal Plasma", "As this creature enters, it becomes your choice of a 3/3 creature, a 2/2 creature with flying, or a 1/6 creature with defender."),
+            ("Corrupted Shapeshifter", "Devoid (This card has no color.)\nAs this creature enters, it becomes your choice of a 3/3 creature with flying, a 2/5 creature with vigilance, or a 0/12 creature with defender."),
+        ] {
+            let lists = lists(name, &["Creature"], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), vec![CoreType::Creature; 3], "{name}: {lists:?}");
+        }
+    }
+
     /// CR 205.1b: every retention wording keeps `AddType`.
     #[test]
     fn a_retained_card_type_stays_additive() {
