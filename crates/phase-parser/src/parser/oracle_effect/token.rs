@@ -201,6 +201,7 @@ pub fn try_parse_token(_lower: &str, text: &str, ctx: &mut ParseContext) -> Opti
 
 fn token_description_to_effect(token: TokenDescription) -> Effect {
     Effect::Token {
+        attack_requirement: token.attack_requirement,
         name: token.name,
         power: token.power.unwrap_or(PtValue::Fixed(0)),
         toughness: token.toughness.unwrap_or(PtValue::Fixed(0)),
@@ -689,6 +690,7 @@ fn parse_characteristic_only_token_mode(
     let static_abilities = extract_token_static_abilities(suffix, &name)?;
 
     Some(TokenDescription {
+        attack_requirement: None,
         name,
         power: Some(power),
         toughness: Some(toughness),
@@ -823,11 +825,37 @@ pub(super) fn parse_token_creation_member(
     TokenCreationMember::with_host_choice_timing(effect, timing)
 }
 
+fn token_player_anaphor(input: &str) -> OracleResult<'_, ()> {
+    value((), (tag(" that "), alt((tag("player"), tag("opponent"))))).parse(input)
+}
+
 fn parse_token_description_with_context(
     text: &str,
     ctx: &ParseContext,
 ) -> Option<TokenDescription> {
     let text = text.trim().trim_end_matches('.');
+    let masked = nom_primitives::mask_double_quoted_spans_preserving_len(text).to_ascii_lowercase();
+    let (text, attack_requirement) = if let Some((offset, _, rest)) =
+        nom_primitives::scan_at_word_boundaries_with_offset(&masked, |i| {
+            (tag("that attack"), opt(tag("s")), token_player_anaphor).parse(i)
+        }) {
+        let defenders = ctx.clause_player_iteration.clone()?;
+        let (_, duration) = all_consuming(preceded(
+            tag(" "),
+            super::imperative::attack_requirement_window,
+        ))
+        .parse(rest)
+        .ok()?;
+        (
+            text[..offset].trim_end(),
+            Some(crate::types::ability::TokenAttackRequirement {
+                defenders,
+                duration,
+            }),
+        )
+    } else {
+        (text, None)
+    };
     let lower = text.to_lowercase();
 
     // CR 303.4: Strip the attachment clause and capture its target. Oracle
@@ -1219,6 +1247,7 @@ fn parse_token_description_with_context(
     let static_abilities = extract_token_static_abilities(suffix, &name)?;
 
     Some(TokenDescription {
+        attack_requirement,
         name,
         power,
         toughness,
@@ -1247,7 +1276,7 @@ fn parse_token_description_with_context(
 pub(super) fn parse_token_attack_destination(
     input: &str,
 ) -> OracleResult<'_, TokenAttackDestination> {
-    let (rest, _) = (tag(" that "), alt((tag("player"), tag("opponent")))).parse(input)?;
+    let (rest, ()) = token_player_anaphor(input)?;
     let (rest, scope) = alt((
         value(
             NamedDefenderScope::PlayerOrPlaneswalker,

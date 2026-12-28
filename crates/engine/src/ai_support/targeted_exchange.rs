@@ -1775,6 +1775,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "T".to_string(),
                     power: PtValue::Fixed(1),

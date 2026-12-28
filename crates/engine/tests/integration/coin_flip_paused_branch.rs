@@ -322,6 +322,7 @@ fn a_token_that_asks_as_it_enters_is_on_the_battlefield_before_the_next_branch()
     let mut sheep = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             name: "Sheep".to_string(),
             power: PtValue::Fixed(2),
             toughness: PtValue::Fixed(2),

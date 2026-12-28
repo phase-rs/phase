@@ -12401,6 +12401,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -15741,6 +15742,7 @@ mod tests {
         state.liminal_entries.insert(
             ObjectId(900),
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(TokenProjection::materialize(

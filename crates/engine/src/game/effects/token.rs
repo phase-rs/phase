@@ -49,8 +49,8 @@ use crate::types::resolved_commands::{
     ResolvedCopyBodyModifications, ResolvedTokenBody, ResolvedTokenCreationCommand,
     ResolvedTokenCreationReplayInvariantError,
 };
-use crate::types::statics::CastFrequency;
-use crate::types::token_spec::is_aura_subtype;
+use crate::types::statics::{CastFrequency, RequiredDefender, StaticMode};
+use crate::types::token_spec::{is_aura_subtype, RequiredTokenAttack};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::{EtbTapState, Zone};
 
@@ -860,6 +860,35 @@ pub(crate) fn propose_token_member(
     }
 }
 
+/// CR 508.1d + CR 611.2a: the directing ability fixes the defender
+/// for the stated duration, even if a replacement changed the creator.
+pub(super) fn install_required_attack(
+    state: &mut GameState,
+    object_id: ObjectId,
+    requirement: Option<&RequiredTokenAttack>,
+) {
+    let Some(req) = requirement else { return };
+    if state
+        .objects
+        .get(&object_id)
+        .is_none_or(|object| object.zone != Zone::Battlefield)
+    {
+        return;
+    }
+    state.add_transient_continuous_effect(
+        req.source_id,
+        req.controller,
+        req.duration.clone(),
+        TargetFilter::SpecificObject { id: object_id },
+        vec![ContinuousModification::AddStaticMode {
+            mode: StaticMode::MustAttackDefender {
+                defender: RequiredDefender::Fixed { player: req.player },
+            },
+        }],
+        None,
+    );
+}
+
 /// CR 701.7a + CR 608.2d: Choose all hosts against the pre-creation state,
 /// then propose one event for the entire instruction.
 pub(crate) fn propose_token_instruction(
@@ -936,11 +965,37 @@ pub(crate) fn propose_token_instruction(
         members.push(effect);
         requests.push(request);
     }
-    let views: Vec<_> = members
-        .into_iter()
-        .zip(requests)
-        .map(|(member, request)| propose_token_member(state, ability, member, token_owner, request))
-        .collect();
+    let mut views = Vec::new();
+    for (member, request) in members.into_iter().zip(requests) {
+        let view = propose_token_member(state, ability, member, token_owner, request);
+        let Effect::Token {
+            attack_requirement: Some(requirement),
+            ..
+        } = member
+        else {
+            views.push(view);
+            continue;
+        };
+        // CR 608.2h + CR 701.7a: snapshot the players once and propose
+        // all their batches together, before any replacement applies.
+        for player in crate::game::quantity::player_count_matching_ids_for_ability(
+            state,
+            &requirement.defenders,
+            ability,
+        ) {
+            let mut batch = view.clone();
+            let ProposedEvent::CreateToken { spec, .. } = &mut batch else {
+                unreachable!("a token member proposes creation")
+            };
+            spec.required_attack = Some(RequiredTokenAttack {
+                player,
+                duration: requirement.duration.clone(),
+                source_id: ability.source_id,
+                controller: ability.controller,
+            });
+            views.push(batch);
+        }
+    }
     let Some(event) = ProposedEvent::from_token_batch_views(views) else {
         // Nothing survives the CR 303.4i filter: no token is created, and the
         // caller emits the shared `no_token` outcome.
@@ -1261,6 +1316,7 @@ fn build_token_spec(
     };
 
     TokenSpec {
+        required_attack: None,
         characteristics: TokenCharacteristics {
             display_name,
             power,
@@ -2223,6 +2279,7 @@ fn apply_create_token_batch(
                 });
             }
             post_actions.push(PendingCounterPostAction::FinalizeTokenEntry {
+                required_attack: spec.required_attack.clone(),
                 object_id: obj_id,
                 name: spec.characteristics.display_name.clone(),
                 attach_to: spec.attach_to.bound(),
@@ -2287,6 +2344,7 @@ fn apply_create_token_batch(
             }
         }
 
+        install_required_attack(state, obj_id, spec.required_attack.as_ref());
         created_ids.push(obj_id);
 
         // CR 111.1 + CR 603.6a: "An object that enters the battlefield as a
@@ -3775,6 +3833,7 @@ fn liminal_token_entry_finalization_action(
     entry_events: TokenEntryEventEmission,
 ) -> PendingCounterPostAction {
     PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+        required_attack: entry.required_attack.clone(),
         object_id: entry_ref,
         name: entry.name.clone(),
         source_id: entry.source_id,
@@ -3983,6 +4042,7 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
     events: &mut Vec<GameEvent>,
 ) -> bool {
     let PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+        required_attack,
         object_id,
         name,
         source_id,
@@ -4045,6 +4105,7 @@ pub(crate) fn finalize_committed_liminal_token_entry_from_action(
     // whole entry is PARKED on `GameState` and realized later by
     // `flush_pending_token_battlefield_entry`. Recording here instead would write CR 400.7's "the
     // state at the moment of the move" from a pre-copy 0/0 Shapeshifter.
+    install_required_attack(state, object_id, required_attack.as_ref());
     match entry_events {
         TokenEntryEventEmission::Emit => {
             if blocking_choice == TokenBlockingChoice::Pinned {
@@ -4500,6 +4561,7 @@ pub(crate) fn realize_settled_token_battlefield_entry(
 pub(crate) fn spec_emits_only_etb_pair(spec: &TokenSpec) -> bool {
     spec.enter_with_counters.is_empty() // no CounterAdded event / AddCounter replacement
         && !spec.enters_attacking // no combat-state mutation (CR 508.4)
+        && spec.required_attack.is_none()
         && spec.sacrifice_at.is_none() // no delayed trigger (CR 603.7)
         // no host attachment mutation and no CR 303.4i entry verdict to reach
         && !spec.attach_to.is_requested()
@@ -4658,6 +4720,7 @@ fn condition_invariant_for_token(
 /// deliberately rather than silently assumed.
 pub(crate) fn token_effect_is_source_independent(ability: &ResolvedAbility) -> bool {
     let Effect::Token {
+        attack_requirement: None,
         name: _,
         power: _,
         toughness: _,
@@ -4705,7 +4768,12 @@ fn bulk_token_shape(
     crate::types::proposed_event::EtbTapState,
     u32,
 )> {
-    let Effect::Token { count, .. } = &ability.effect else {
+    let Effect::Token {
+        count,
+        attack_requirement: None,
+        ..
+    } = &ability.effect
+    else {
         return None;
     };
     if !matches!(count, QuantityExpr::Fixed { .. })
@@ -5002,6 +5070,7 @@ pub(crate) fn copy_probe_spec_for(
 ) -> TokenSpec {
     use crate::types::proposed_event::TokenCharacteristics;
     TokenSpec {
+        required_attack: None,
         characteristics: TokenCharacteristics {
             display_name: values.name.clone(),
             power: values.power,
@@ -5066,6 +5135,7 @@ pub(crate) fn resolve_token_spec(
     u32,
 )> {
     let Effect::Token {
+        attack_requirement: None,
         name,
         power,
         toughness,
@@ -6998,6 +7068,7 @@ mod tests {
 
     fn token_member(name: &str, types: &[&str], attach_to: Option<TargetFilter>) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -7145,6 +7216,7 @@ mod tests {
         attack_destination: crate::types::ability::TokenAttackDestination,
     ) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
@@ -7282,6 +7354,7 @@ mod tests {
 
         let (mut state, source) = attacking_token_board();
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -7468,6 +7541,7 @@ mod tests {
     fn token_ability(script: &str) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: script.to_string(),
                 power: PtValue::Fixed(0),
@@ -7541,6 +7615,7 @@ mod tests {
         assert!(finalize_committed_liminal_token_entry_from_action(
             &mut state,
             PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 object_id,
@@ -7920,6 +7995,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Soldier".to_string(),
                 power: PtValue::Fixed(1),
@@ -8012,6 +8088,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "w_1_1_soldier".to_string(),
                 power: PtValue::Fixed(0),
@@ -8061,6 +8138,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),
@@ -8100,6 +8178,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Powerstone".to_string(),
                 power: PtValue::Fixed(0),
@@ -8137,6 +8216,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "r_1_1_warrior".to_string(),
                 power: PtValue::Fixed(0),
@@ -8200,6 +8280,7 @@ mod tests {
         );
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Map".to_string(),
                 power: PtValue::Fixed(0),
@@ -9360,6 +9441,7 @@ mod tests {
             "the Gingerbrute preset must carry its {{1}} cost reminder"
         );
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -9772,6 +9854,7 @@ mod tests {
         );
 
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -9880,6 +9963,7 @@ mod tests {
                 offered_batch: OfferedBatchCustody::Settled,
             });
             let copy = CopyTokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 values: Box::new(intrinsic_copiable_values(&state.objects[&voice])),
@@ -9983,6 +10067,7 @@ mod tests {
             Zone::Battlefield,
         );
         let creature_spec = |name: &str| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -10070,6 +10155,7 @@ mod tests {
             .source_related_token_ids
             .push("0060ce13-67e2-5607-a29b-721c743e6770".to_string());
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -10147,6 +10233,7 @@ mod tests {
             .source_related_token_ids
             .push("48b5010a-9c00-5cc1-b5e1-f407670846ba".to_string());
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -10232,6 +10319,7 @@ mod tests {
             Zone::Battlefield,
         );
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -10327,6 +10415,7 @@ mod tests {
 
         let create_role = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Monster Role".to_string(),
                 power: PtValue::Fixed(0),
@@ -10438,6 +10527,7 @@ mod tests {
                 vec![MONSTER_PRESET.to_string(), SORCERER_PRESET.to_string()];
         }
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11007,6 +11097,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let mut state = GameState::new_two_player(42);
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11127,6 +11218,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let mut state = GameState::new_two_player(42);
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11221,6 +11313,7 @@ mod tests {
         host: TokenHostRequest,
     ) -> ProposedEvent {
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11379,6 +11472,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let mut state = GameState::new_two_player(42);
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11462,6 +11556,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let mut state = GameState::new_two_player(42);
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11524,6 +11619,7 @@ mod tests {
 
         use crate::types::proposed_event::TokenCharacteristics;
         let spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -11601,6 +11697,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "soldier".to_string(),
                 power: PtValue::Fixed(1),
@@ -11737,6 +11834,7 @@ mod tests {
         source_id: ObjectId,
     ) -> crate::types::game_state::LiminalEntry {
         crate::types::game_state::LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object,
@@ -12007,6 +12105,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -12022,6 +12121,7 @@ mod tests {
                 remaining_count: 0,
                 created_ids: Vec::new(),
                 copy_resume: Some(Box::new(CopyTokenSpec {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     values: Box::new(values.clone()),
@@ -12149,6 +12249,7 @@ mod tests {
         // per-land quantity (3), with no `repeat_for` loop.
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "treasure".to_string(),
                 power: PtValue::Fixed(0),
@@ -12190,6 +12291,7 @@ mod tests {
     /// caller. The Role enters as Enchantment Aura Role per CR 303.7.
     fn role_token_effect(attach_to: Option<TargetFilter>) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Cursed Role".to_string(),
             power: PtValue::Fixed(0),
@@ -13744,6 +13846,7 @@ mod tests {
         entry_counter_creature(&mut state, PlayerId(1), "Opponent Creature", 2);
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Ooze".to_string(),
                 power: PtValue::Fixed(0),

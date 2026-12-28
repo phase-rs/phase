@@ -298,11 +298,17 @@ fn effect_is_creature_token(e: &&Effect) -> bool {
 /// True if the effect creates ≥2 creature tokens (mass generator). CR 111.1.
 fn effect_is_mass_token(e: &&Effect) -> bool {
     e.token_creation_members().any(|member| match member {
-        Effect::Token { types, count, .. } if types.iter().any(|s| s == "Creature") => {
-            match count {
-                QuantityExpr::Fixed { value } => *value >= 2,
-                _ => true,
-            }
+        Effect::Token {
+            types,
+            count,
+            attack_requirement,
+            ..
+        } if types.iter().any(|s| s == "Creature") => {
+            attack_requirement.is_some()
+                || match count {
+                    QuantityExpr::Fixed { value } => *value >= 2,
+                    _ => true,
+                }
         }
         _ => false,
     })
@@ -407,6 +413,7 @@ mod tests {
 
     fn creature_token_effect(count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Saproling".to_string(),
             power: engine::types::ability::PtValue::Fixed(1),
@@ -429,6 +436,7 @@ mod tests {
 
     fn treasure_token_effect() -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Treasure".to_string(),
             power: engine::types::ability::PtValue::Fixed(0),
@@ -498,6 +506,24 @@ mod tests {
         let feature = detect(&[deck_entry(face)]);
         assert_eq!(feature.token_generator_count, 1);
         assert_eq!(feature.mass_token_generator_count, 1);
+    }
+
+    #[test]
+    fn one_creature_per_opponent_is_a_mass_generator() {
+        use engine::types::ability::{Duration, PlayerFilter, TokenAttackRequirement};
+        let mut effect = creature_token_effect(QuantityExpr::Fixed { value: 1 });
+        assert!(!effect_is_mass_token(&&effect));
+        let Effect::Token {
+            attack_requirement, ..
+        } = &mut effect
+        else {
+            unreachable!()
+        };
+        *attack_requirement = Some(TokenAttackRequirement {
+            defenders: PlayerFilter::Opponent,
+            duration: Duration::Permanent,
+        });
+        assert!(effect_is_mass_token(&&effect));
     }
 
     #[test]

@@ -608,6 +608,7 @@ fn effect_specified_host_raises_no_prompt() {
     let maker = scenario
         .add_enchantment_from_oracle(P0, "Role Maker", "")
         .with_ability(Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Wicked Role".to_string(),
             power: PtValue::Fixed(0),

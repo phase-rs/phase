@@ -600,6 +600,7 @@ mod tests {
         token_gen.abilities.push(AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Goblin".to_string(),
                 power: PtValue::Fixed(1),

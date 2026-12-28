@@ -3757,6 +3757,7 @@ mod tests {
         };
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: name.to_string(),
                 power: crate::types::ability::PtValue::Fixed(0),

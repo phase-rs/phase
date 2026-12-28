@@ -2062,6 +2062,7 @@ mod tests {
 
         // Opponent (PlayerId(1)) proposes creating a Treasure token under their control.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -2164,6 +2165,7 @@ mod tests {
         // Opponent's Rabblemaster-style "create a 1/1 Goblin that's tapped
         // and attacking" — `enters_attacking: true`, `spec.controller: P1`.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -2261,6 +2263,7 @@ mod tests {
 
         // Our own token creation — must not be intercepted.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),

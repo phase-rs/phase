@@ -66,6 +66,7 @@ fn chapter_two_granted_ability() -> AbilityDefinition {
     AbilityDefinition::new(
         AbilityKind::Activated,
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Construct".to_string(),
             power: PtValue::Fixed(0),

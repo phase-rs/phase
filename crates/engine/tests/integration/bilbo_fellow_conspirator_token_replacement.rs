@@ -56,6 +56,7 @@ fn scenario_with_parsed_bilbo() -> GameRunner {
 
 fn artifact_token_spec(subtype: &str, controller: PlayerId) -> TokenSpec {
     TokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
         blocking_choice: Default::default(),

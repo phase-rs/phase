@@ -1538,6 +1538,7 @@ mod tests {
     fn player_scope_counts_as_linked_exile_consumer() {
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: crate::types::ability::PtValue::Quantity(QuantityExpr::Ref {

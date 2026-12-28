@@ -2881,6 +2881,7 @@ fn fast_loyalty_owner_resumes_after_replacement_child_trigger_retires() {
     let child = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             name: "Soldier Token".into(),
             power: engine::types::ability::PtValue::Fixed(1),
             toughness: engine::types::ability::PtValue::Fixed(1),

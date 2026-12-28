@@ -215,6 +215,7 @@ fn enter_plain_creature(runner: &mut GameRunner) {
         .expect("the premise board is non-empty");
     let ability = ResolvedAbility::new(
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Saproling".to_string(),
             power: PtValue::Fixed(1),

@@ -71,6 +71,7 @@ use crate::types::proposed_event::{
     SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use crate::types::replacements::ReplacementEvent;
+use crate::types::token_spec::RequiredTokenAttack;
 use crate::types::zones::Zone;
 
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
@@ -7717,7 +7718,23 @@ fn create_token_applier(
     apply_create_token_replacement(event, rid, state, None)
 }
 
+fn batch_required_attack<'a>(
+    spec: &'a TokenSpec,
+    copy: Option<&'a CopyTokenSpec>,
+) -> Option<&'a RequiredTokenAttack> {
+    copy.and_then(|c| c.required_attack.as_ref())
+        .or(spec.required_attack.as_ref())
+}
+
+fn view_required_attack(view: &ProposedEvent) -> Option<&RequiredTokenAttack> {
+    let ProposedEvent::CreateToken { spec, copy, .. } = view else {
+        return None;
+    };
+    batch_required_attack(spec, copy.as_deref())
+}
+
 struct CompoundTokenAdjustment {
+    appended_attack: Option<RequiredTokenAttack>,
     append_count: Option<u32>,
     reduced_count: Option<u32>,
     appended_blocking: Option<AppendedTokenBlocking>,
@@ -7921,6 +7938,10 @@ fn apply_create_token_replacement(
             // rulings) — and a later ETB-tap replacement that matches it still
             // applies to it as part of the event.
             extra.tapped |= spec.tapped;
+            extra.required_attack = compound_adjustment.as_ref().map_or_else(
+                || batch_required_attack(&spec, copy.as_deref()).cloned(),
+                |adjustment| adjustment.appended_attack.clone(),
+            );
             // CR 614.6 + CR 508.4: the creating instruction still governs
             // whether it enters attacking and any destination named for the
             // whole batch. Per-entrant destinations only seat the original tokens.
@@ -8102,6 +8123,7 @@ fn create_entry_copy_spec_for_replacement(
         )
     };
     Some(CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values),
@@ -14914,6 +14936,7 @@ fn stage_transformed_entry_projection(
     state.liminal_entries.insert(
         entrant,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Card(projected),
@@ -19165,9 +19188,13 @@ fn apply_replacement_with(
                         _ => {}
                     }
                 }
-                if let (Some(copy_spec), ProposedEvent::CreateToken { copy, .. }) =
+                if let (Some(mut copy_spec), ProposedEvent::CreateToken { spec, copy, .. }) =
                     (entry_copy.clone(), &mut new_event)
                 {
+                    // CR 614.6: entering as a copy changes the body while
+                    // the creating instruction still names the same player.
+                    copy_spec.required_attack =
+                        batch_required_attack(spec, copy.as_deref()).cloned();
                     *copy = Some(Box::new(copy_spec));
                 }
                 if let (
@@ -19843,6 +19870,7 @@ fn apply_replacement_to_token_batches(
     // admitted batch its own share so each appended batch inherits its
     // originating batch's creating-instruction riders; every other count gives
     // the whole total to the first admitted batch as before.
+    let mut append_attack = vec![None; views.len()];
     let mut append_blocking: Vec<Option<AppendedTokenBlocking>> = vec![None; views.len()];
     let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
         let admitted_counts: Vec<Option<u32>> = views
@@ -19876,15 +19904,28 @@ fn apply_replacement_to_token_batches(
             .collect();
         if proportional {
             for (slot, &(view_index, _)) in admitted_blocking.iter().enumerate() {
+                append_attack[view_index] = view_required_attack(&views[view_index]).cloned();
                 append_blocking[view_index] = Some(AppendedTokenBlocking::for_appended_token(
                     &requests,
                     Some(slot),
                 ));
             }
         } else {
+            // CR 614.6: a fixed addition belongs to the entire modified event.
+            // With several different opponents no rule or ruling names the
+            // opponent for the added token, so that combination isn't modelled.
+            let unanimous = admitted_blocking
+                .first()
+                .and_then(|(index, _)| view_required_attack(&views[*index]))
+                .filter(|req| {
+                    admitted_blocking
+                        .iter()
+                        .all(|(index, _)| view_required_attack(&views[*index]) == Some(*req))
+                });
             let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
             for (index, admitted) in admits.iter().enumerate() {
                 if *admitted {
+                    append_attack[index] = unanimous.cloned();
                     append_blocking[index] = Some(whole);
                 }
             }
@@ -19907,6 +19948,7 @@ fn apply_replacement_to_token_batches(
         let appended_blocking = append_blocking.get(index).copied().flatten();
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
+                appended_attack: append_attack[index].take(),
                 append_count,
                 reduced_count,
                 appended_blocking,
@@ -20039,6 +20081,7 @@ trait SubstituteEntryTarget {
     fn set_attack_request(&mut self, request: TokenAttackRequest);
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
     fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]);
 }
@@ -20071,6 +20114,10 @@ impl SubstituteEntryTarget for TokenSpec {
             self.blocking_attacker = None;
             self.blocking_attacker_incarnation = None;
         }
+    }
+
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -20109,6 +20156,10 @@ impl SubstituteEntryTarget for CopyTokenSpec {
         if matches!(choice, TokenBlockingChoice::ControllerChooses) {
             self.blocking_attacker = None;
         }
+    }
+
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
     }
 
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
@@ -20186,6 +20237,9 @@ fn keep_creating_instruction_entry(
         .and_then(|c| c.sacrifice_at.as_ref())
         .or(orig_spec.sacrifice_at.as_ref());
 
+    if let Some(requirement) = batch_required_attack(orig_spec, orig_copy) {
+        sub.set_required_attack(requirement.clone());
+    }
     sub.set_tapped(sub.tapped() | tapped);
     sub.set_enters_attacking(sub.enters_attacking() | enters_attacking);
     if !attack_request.is_unspecified() {
@@ -20277,6 +20331,7 @@ fn substitute_token_batch(
                 copy.sacrifice_at.clone(),
                 &copy.values,
             );
+            spec.required_attack = copy.required_attack.clone();
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
@@ -21008,6 +21063,9 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
+                || batch.spec.required_attack != other.spec.required_attack
+                || batch.copy.as_ref().and_then(|c| c.required_attack.as_ref())
+                    != other.copy.as_ref().and_then(|c| c.required_attack.as_ref())
                 || batch.spec.sacrifice_at != other.spec.sacrifice_at
                 || !same_token_kind(
                     state,
@@ -27642,6 +27700,7 @@ mod tests {
         walker.base_card_types.core_types = vec![CoreType::Planeswalker];
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -29100,6 +29159,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -33323,6 +33383,7 @@ mod tests {
             state.command_zone.push_back(host);
 
             let spec = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -35508,6 +35569,7 @@ mod tests {
     ) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -38217,6 +38279,7 @@ mod tests {
         liminal_state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
@@ -40986,6 +41049,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let chatterfang = ObjectId(500);
         let squirrel_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41022,6 +41086,7 @@ mod tests {
         let mut events = Vec::new();
 
         let plant_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41102,6 +41167,7 @@ mod tests {
         fn artifact_spec(name: &str) -> TokenSpec {
             use crate::types::proposed_event::TokenCharacteristics;
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41209,6 +41275,7 @@ mod tests {
 
         fn canonical_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41282,6 +41349,7 @@ mod tests {
 
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy_payload = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: Some(attacker_pin),
             blocking_choice: TokenBlockingChoice::Pinned,
             values: Box::new(values),
@@ -41398,6 +41466,7 @@ mod tests {
 
         fn canonical_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -41498,6 +41567,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let creature = core == CoreType::Creature;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41733,6 +41803,7 @@ mod tests {
         state.battlefield.push_back(primal_vigor);
 
         let food_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41952,6 +42023,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(power),
@@ -42162,6 +42234,7 @@ mod tests {
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
@@ -42281,6 +42354,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Beast".to_string(),
                     power: PtValue::Fixed(3),
@@ -42354,6 +42428,7 @@ mod tests {
     fn token_spec_of(name: &str, core: CoreType, subtype: &str) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -42615,6 +42690,7 @@ mod tests {
         state.battlefield.push_back(halving_season);
 
         let soldier_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -43164,6 +43240,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -43290,6 +43367,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -43479,6 +43557,7 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -44373,6 +44452,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),

@@ -1133,6 +1133,7 @@ fn reveal_library_token(
         keywords: obj.keywords.clone(),
     };
     let spec = TokenSpec {
+        required_attack: None,
         characteristics,
         script_name: obj.name.clone(),
         static_abilities: Vec::new(),

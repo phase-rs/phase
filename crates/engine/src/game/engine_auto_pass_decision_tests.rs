@@ -776,6 +776,7 @@ fn prodigal_pyromancer_activation(
 
 fn insect_token_effect() -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: "Insect".to_string(),
         power: PtValue::Fixed(1),

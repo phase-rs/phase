@@ -1878,6 +1878,7 @@ mod tests {
 
         let mut token = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Inkling".to_string(),
                 power: PtValue::Fixed(2),

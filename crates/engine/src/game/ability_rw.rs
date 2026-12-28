@@ -3918,6 +3918,7 @@ fn legacy_effect(x: &Effect) -> bool {
 
         // ---- Token creation / counters with enter-with-counters ----
         Effect::Token {
+            attack_requirement,
             count,
             power,
             toughness,
@@ -3929,6 +3930,9 @@ fn legacy_effect(x: &Effect) -> bool {
             ..
         } => {
             legacy_quantity_expr(count)
+                || attack_requirement.as_ref().is_some_and(|req| {
+                    legacy_player_filter(&req.defenders) || legacy_duration(&req.duration)
+                })
                 || pt(power)
                 || pt(toughness)
                 || legacy_target_filter(owner)
@@ -6358,6 +6362,7 @@ fn rw_effect(
 
         // ---- Creation (SetMembership, fresh ids) ----
         Effect::Token {
+            attack_requirement,
             name: _,
             power,
             toughness,
@@ -6397,6 +6402,10 @@ fn rw_effect(
             }
             p.merge(rw_pt_value(power));
             p.merge(rw_pt_value(toughness));
+            if let Some(req) = attack_requirement {
+                p.merge(rw_player_filter(&req.defenders));
+                p.merge(rw_duration(&req.duration));
+            }
             p.merge(rw_token_attack_destination(attack_destination));
             // CR 509.1h: the blocking rider assigns a blocker in combat — a
             // turn-structure write on the resolved attacker, like
@@ -9399,6 +9408,7 @@ mod tests {
     }
     fn token(types: &[&str], count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "t".into(),
             power: PtValue::Fixed(1),

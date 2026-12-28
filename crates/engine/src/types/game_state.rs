@@ -14484,6 +14484,8 @@ pub enum PendingCounterPostAction {
         object_id: ObjectId,
     },
     FinalizeTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         attach_to: Option<AttachTarget>,
@@ -14520,6 +14522,8 @@ pub enum PendingCounterPostAction {
         delivery: Box<PendingTokenEventDelivery>,
     },
     FinalizeCopyTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14544,6 +14548,8 @@ pub enum PendingCounterPostAction {
         remaining_count: u32,
     },
     ApplyCopyTokenModificationsAndFinalize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14598,6 +14604,8 @@ pub enum PendingCounterPostAction {
         tail: Box<CopyTokenEntryTail>,
     },
     FinalizeCommittedLiminalTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         source_id: ObjectId,
@@ -37953,6 +37961,8 @@ pub struct TokenCopySettlement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiminalEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub object: LiminalEntrant,
     pub name: String,
     pub source_id: ObjectId,
@@ -62986,6 +62996,7 @@ mod tests {
         let projection = TokenProjection::materialize(state.objects[&object_id].clone());
         check(
             |attack_destination| LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(projection.clone()),
@@ -63008,6 +63019,7 @@ mod tests {
             |entry| entry.attack_destination.clone(),
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -63042,6 +63054,7 @@ mod tests {
         );
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 object_id,
@@ -63062,6 +63075,7 @@ mod tests {
 
     fn squirrel_spec() -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -63383,6 +63397,7 @@ mod tests {
                     owner: PlayerId(0),
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),

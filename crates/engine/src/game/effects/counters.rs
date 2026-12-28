@@ -1138,6 +1138,7 @@ fn apply_pending_counter_post_action(
             true
         }
         PendingCounterPostAction::FinalizeTokenEntry {
+            required_attack,
             object_id,
             name,
             attach_to,
@@ -1176,6 +1177,7 @@ fn apply_pending_counter_post_action(
             // `TokenCreated` on the authority's own `None` verdict, which is the same predicate
             // that keeps `restrictions::record_token_created` above from writing a row. See that
             // function's doc for the wrong-trigger-fire measurement this prevents.
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1242,6 +1244,7 @@ fn apply_pending_counter_post_action(
             super::token::continue_token_event_delivery(state, *delivery, events)
         }
         PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -1281,6 +1284,7 @@ fn apply_pending_counter_post_action(
             if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
                 super::token::place_token_blocking(state, object_id, blocking_attacker, events);
             }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1331,6 +1335,7 @@ fn apply_pending_counter_post_action(
             )
         }
         PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -1344,6 +1349,7 @@ fn apply_pending_counter_post_action(
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
             state,
+            required_attack,
             object_id,
             name,
             enters_attacking,
@@ -10779,6 +10785,7 @@ mod tests {
             );
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -10796,6 +10803,7 @@ mod tests {
                 };
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -10806,6 +10814,7 @@ mod tests {
                     controller: PlayerId(0),
                 },
                 Route::FinalizeTokenEntry => PendingCounterPostAction::FinalizeTokenEntry {
+                    required_attack: None,
                     object_id,
                     name: "Saproling".to_string(),
                     attach_to: None,
@@ -10818,6 +10827,7 @@ mod tests {
                 // without needing an `, except` body.
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         object_id,
@@ -11136,6 +11146,7 @@ mod tests {
             );
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_choice: Default::default(),
                     object_id,
@@ -11147,6 +11158,7 @@ mod tests {
                 },
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         object_id,

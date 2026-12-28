@@ -637,6 +637,7 @@ mod tests {
         AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Saproling".to_string(),
                 power: PtValue::Fixed(1),
@@ -663,6 +664,7 @@ mod tests {
         AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),

@@ -73,6 +73,16 @@ impl TokenBlockingChoice {
     }
 }
 
+/// CR 508.1d + CR 707.2: a creating instruction's fixed requirement
+/// is independent of the resulting token's copiable characteristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredTokenAttack {
+    pub player: PlayerId,
+    pub duration: Duration,
+    pub source_id: ObjectId,
+    pub controller: PlayerId,
+}
+
 /// CR 111.1 + CR 111.4 + CR 111.10: Fully-resolved token creation specification.
 ///
 /// `Effect::Token` carries authoring-time fields (`PtValue`, `QuantityExpr`,
@@ -83,6 +93,8 @@ impl TokenBlockingChoice {
 /// characteristics of the token that's about to be created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<RequiredTokenAttack>,
     pub characteristics: TokenCharacteristics,
     /// Original Forge-style script name (or custom name) used by the token
     /// parser on the apply path to re-derive attributes. Preserved so the
@@ -354,6 +366,7 @@ mod tests {
     #[test]
     fn a_token_spec_writes_the_copied_card_only_when_it_has_one() {
         let mut spec = TokenSpec {
+            required_attack: None,
             characteristics: TokenCharacteristics {
                 display_name: "Gingerbrute".to_string(),
                 power: Some(1),

@@ -135,6 +135,8 @@ pub(crate) struct SubjectApplication {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TokenDescription {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) attack_requirement: Option<crate::types::ability::TokenAttackRequirement>,
     pub(crate) name: String,
     pub(crate) power: Option<crate::types::ability::PtValue>,
     pub(crate) toughness: Option<crate::types::ability::PtValue>,

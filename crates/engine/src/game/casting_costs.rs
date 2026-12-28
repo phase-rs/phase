@@ -37043,6 +37043,7 @@ mod tests {
         }
 
         let token_effect = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Insect".to_string(),
             power: PtValue::Fixed(1),

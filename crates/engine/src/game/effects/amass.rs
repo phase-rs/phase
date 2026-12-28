@@ -204,6 +204,7 @@ fn create_army_token(
 ) -> Option<ObjectId> {
     let name = format!("{subtype} Army");
     let spec = TokenSpec {
+        required_attack: None,
         characteristics: TokenCharacteristics {
             display_name: name.clone(),
             power: Some(0),
@@ -411,6 +412,7 @@ mod tests {
             .token_owner_scope(ControllerRef::You)
             .additional_token_spec(
                 TokenSpec {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_attacker_incarnation: None,
                     blocking_choice: Default::default(),
