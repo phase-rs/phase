@@ -400,7 +400,7 @@ fn abandoning_mana_payment_releases_burn_at_the_stake_tap_selection() {
     assert_settled(&runner);
 }
 
-/// The same cost on a spell with no target.
+/// The same cost on a spell with no target and a hybrid mana cost.
 #[test]
 fn scarscale_ritual_puts_a_counter_and_draws_two() {
     let mut scenario = main_phase();
@@ -416,6 +416,14 @@ fn scarscale_ritual_puts_a_counter_and_draws_two() {
     let mut runner = scenario.build();
 
     announce(&mut runner, spell, None);
+    // CR 601.2g + CR 601.2h: the {U/B} half opens the mana window, and the counter is
+    // paid after it.
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    assert_eq!(minus_counters(&runner, creature), 0);
+    runner.act(GameAction::PassPriority).unwrap();
     assert_counter_prompt(&runner, &[creature]);
     runner.act(select(&[creature])).unwrap();
     // CR 704.5f: the 1/1 that got the counter dies before anyone can respond.
