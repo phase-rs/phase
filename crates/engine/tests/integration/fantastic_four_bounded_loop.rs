@@ -1541,7 +1541,8 @@ fn d1p_provenance_at_seat(aimed: PlayerId) {
 // ─────────────────────────────────────────────────────────────────────────────────────────
 
 /// **Row D6 — WIRE / POSITIVE.** At the real F4 bounded offer the AI candidate generator now
-/// emits `DeclareShortcut { Fixed(capacity), Some(declaration) }` beside the decline, and
+/// emits `DeclareShortcut { Fixed(n), Some(declaration) }` beside the decline, `n` being the
+/// suggestion less the card its next draw step takes, never above the suggestion, and
 /// the `template` it carries IS THE OFFER'S OWN published declaration — not one the AI built.
 ///
 /// ⚠ **THIS ROW'S PREVIOUS CLAIM WAS THE OPPOSITE, AND IT IS SUPERSEDED, NOT BROKEN.** As
@@ -1602,8 +1603,14 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
     let declaration = offer_declaration(&state).expect(
         "reach-guard: the offer PUBLISHES a declaration — that is the generator's new input",
     );
+    // CR 504.1: the dump stands in P0's draw step, so its next draw is its next turn's: buffer 1.
+    assert_eq!(state.library_of(P0).len(), 88);
+    assert_eq!(state.active_player, P0);
+    assert!(state.phase >= engine::types::phase::Phase::Draw);
+    assert_eq!(published_suggestion(&schema), 88);
+    let buffered = 87;
 
-    // CR 732.2a: the candidate declares the offer's suggestion, the witness over the observation.
+    // CR 732.2a: the candidate carries the offer's suggested declaration.
     let suggested = schema
         .suggestion(Some(&declaration))
         .cloned()
@@ -1615,12 +1622,11 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
         actions,
         vec![
             GameAction::DeclareShortcut {
-                // THE SUGGESTION, not the capacity. The candidate has to be an action the declare
-                // handler accepts AND the consumption seam's drivability gate then admits, and
-                // the gate re-derives the cascade under the declaration this candidate carries —
-                // the offer's own. A candidate at the capacity would open the CR 732.2b window and
-                // then commit zero cycles, i.e. the engine refusing its own candidate.
-                count: IterationCount::Fixed(published_suggestion(&schema)),
+                // The suggestion less the card its next draw step takes, never above the
+                // suggestion. The candidate has to be an action the declare handler accepts AND
+                // the consumption seam's drivability gate then admits, and the gate re-derives the
+                // cascade under the declaration this candidate carries — the offer's own.
+                count: IterationCount::Fixed(buffered),
                 template: Some(suggested.clone()),
             },
             GameAction::DeclineShortcut,
@@ -1638,7 +1644,7 @@ fn d6_the_ai_declare_candidate_carries_the_offers_own_published_declaration() {
             GameAction::DeclareShortcut {
                 count: IterationCount::Fixed(n),
                 template: Some(t),
-            } if *n == published_suggestion(&schema) && *t == suggested
+            } if *n == buffered && *t == suggested
         )),
         "the candidate's template is the offer's own declaration, VALUE-EQUAL — a fabricated \
          template of the same shape would fail here and pass an `is_some()` check"
@@ -8136,9 +8142,10 @@ fn the_f4_offer_suggests_the_most_repetitions_its_proposer_survives() {
                 (77, seat(P3)),
             ]))]
     )));
+    // CR 504.1: the AI's declare leaves the card its next turn's draw step takes.
     let ai = engine::ai_support::legal_actions(&state);
     assert!(ai.contains(&GameAction::DeclareShortcut {
-        count: IterationCount::Fixed(88),
+        count: IterationCount::Fixed(87),
         template: Some(suggestion),
     }));
 
@@ -8282,28 +8289,118 @@ fn a_proposer_who_survives_no_repetition_is_offered_no_shortcut() {
     );
 }
 
-/// CR 121.1 + CR 704.5b: the paired control — one card left at the offer beat is one repetition
-/// offered, and taking it leaves P0 in the game.
+/// CR 504.1 + CR 704.5b + CR 732.2a: one card left at the offer beat is one repetition offered,
+/// which a human proposer takes and survives; the AI's take would leave no card for its next draw
+/// step, so it is shown only the decline.
 #[test]
-fn a_proposer_with_one_card_left_is_offered_one_repetition() {
-    let mut state = f4_library_at_offer(1);
-    let (_, _, schema) = offer_parts(&state);
+fn a_proposer_with_one_card_left_is_offered_one_repetition_the_ai_declines() {
+    use engine::analysis::resource::SignatureScope;
+    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionResponseSpec, InteractionSessionId,
+        InteractionShortcutCountSpec,
+    };
+    use engine::types::phase::Phase;
+
+    let state = f4_library_at_offer(1);
+    let (_, certificate, schema) = offer_parts(&state);
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the counted offer states its repetition");
+    assert_eq!(signature.scope, SignatureScope::OneRepetition);
+    assert_eq!(signature.period.delta.library_delta.get(&P0), Some(&-1));
     assert_eq!(schema.iteration_count, IterationCount::Fixed(1));
-    let declares: Vec<GameAction> = engine::ai_support::legal_actions(&state)
+    assert_eq!((state.phase, state.active_player), (Phase::Draw, P0));
+    assert_eq!(
+        engine::ai_support::legal_actions(&state),
+        vec![GameAction::DeclineShortcut]
+    );
+
+    let mut human = state.clone();
+    bind_interaction_authority(
+        &mut human,
+        InteractionSessionId("f4-one-card-picker".to_string()),
+    )
+    .expect("bind the interaction authority over the live offer");
+    let filtered = filter_state_for_viewer(&human, P0);
+    let view = derive_viewer_interaction(&human, &filtered, P0);
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Shortcut { count, .. },
+        ..
+    } = &view.opportunities[0].response
+    else {
+        panic!("the loop shortcut offer uses a shortcut schema");
+    };
+    let InteractionShortcutCountSpec::Fixed { max, suggested, .. } = *count else {
+        panic!("a bounded offer projects a `Fixed` count window, got {count:?}");
+    };
+    assert_eq!((suggested, max), (1, 2));
+
+    let template = match &state.waiting_for {
+        WaitingFor::LoopShortcut {
+            schema,
+            declaration,
+            ..
+        } => schema.suggestion(declaration.as_ref()).cloned(),
+        _ => unreachable!("offer_parts read the offer"),
+    };
+    let mut human = state.clone();
+    apply(
+        &mut human,
+        P0,
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1),
+            template,
+        },
+    )
+    .expect("the human's declaration of the offered count is dispatched");
+    assert!(
+        accept_all_opponents(&mut human) > 0,
+        "the respond window opens"
+    );
+    assert!(!f4_eliminated(&human, P0));
+    assert_eq!(human.library_of(P0).len(), 0);
+}
+
+/// CR 504.1 + CR 704.5b: with two cards left the AI declares one repetition, leaving the card its
+/// next draw step takes.
+#[test]
+fn the_ai_declares_one_repetition_of_two_and_keeps_its_next_draw() {
+    use engine::analysis::resource::SignatureScope;
+    use engine::types::phase::Phase;
+
+    let mut state = f4_library_at_offer(2);
+    let (_, certificate, schema) = offer_parts(&state);
+    assert_eq!(
+        certificate
+            .per_cycle
+            .as_ref()
+            .map(|signature| signature.scope),
+        Some(SignatureScope::EveryRepetition)
+    );
+    assert_eq!(schema.iteration_count, IterationCount::Fixed(2));
+    assert_eq!((state.phase, state.active_player), (Phase::Draw, P0));
+    assert_eq!(take_the_ai_declare(&mut state), IterationCount::Fixed(1));
+    assert!(!f4_eliminated(&state, P0));
+    assert_eq!(state.library_of(P0).len(), 1);
+}
+
+/// Dispatches the AI's one declare candidate at `state`'s offer with every opponent accepting,
+/// returning its count.
+fn take_the_ai_declare(state: &mut GameState) -> IterationCount {
+    let declares: Vec<GameAction> = engine::ai_support::legal_actions(state)
         .into_iter()
         .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
         .collect();
     let [declare @ GameAction::DeclareShortcut { count, .. }] = declares.as_slice() else {
         panic!("the AI has one bounded declare candidate, got {declares:?}");
     };
-    assert_eq!(*count, IterationCount::Fixed(1));
-    apply(&mut state, P0, declare.clone()).expect("the AI's candidate is dispatched");
-    assert!(
-        accept_all_opponents(&mut state) > 0,
-        "the respond window opens"
-    );
-    assert!(!f4_eliminated(&state, P0));
-    assert_eq!(state.library_of(P0).len(), 0);
+    let count = count.clone();
+    apply(state, P0, declare.clone()).expect("the AI's candidate is dispatched");
+    assert!(accept_all_opponents(state) > 0, "the respond window opens");
+    count
 }
 
 /// CR 121.1 + CR 704.5b: with two cards left both replayed cycles come round, so the offer
@@ -8355,24 +8452,14 @@ fn a_life_total_the_library_cannot_reach_bounds_the_suggestion_at_the_last_card(
     assert_eq!(state.library_of(P0).len(), 0);
 }
 
-/// CR 704.5b: the AI's bounded declare candidate is the count its proposer survives.
+/// CR 504.1 + CR 704.5b: the AI's declare candidate leaves its proposer the card its next turn's
+/// draw step takes.
 #[test]
-fn the_ai_declare_candidate_stops_at_the_proposers_last_card() {
+fn the_ai_declare_candidate_leaves_the_card_its_next_draw_takes() {
     let mut state = f4_library_at_offer(30);
-    let declares: Vec<GameAction> = engine::ai_support::legal_actions(&state)
-        .into_iter()
-        .filter(|action| matches!(action, GameAction::DeclareShortcut { .. }))
-        .collect();
-    let [declare @ GameAction::DeclareShortcut { count, .. }] = declares.as_slice() else {
-        panic!("the AI has one bounded declare candidate, got {declares:?}");
-    };
-    assert_eq!(*count, IterationCount::Fixed(30));
-    apply(&mut state, P0, declare.clone()).expect("the AI's candidate is dispatched");
-    assert!(
-        accept_all_opponents(&mut state) > 0,
-        "the respond window opens"
-    );
+    assert_eq!(take_the_ai_declare(&mut state), IterationCount::Fixed(29));
     assert!(!f4_eliminated(&state, P0));
+    assert_eq!(state.library_of(P0).len(), 1);
 }
 
 /// CR 704.5b: where no suggestion is published, the count the offer publishes is its own

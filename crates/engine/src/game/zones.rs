@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::layers::ExitLayersFlush;
 use crate::types::ability::{EffectKind, InstructionJoin, StaticDefinition};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -123,20 +124,13 @@ pub(super) fn copy_of_card_outside_battlefield_and_stack(
 ///    with a different active/excluded split would need an explicit
 ///    `active_zones` check added here.
 ///
-/// 2. Layer-6 ability removal (Humility / Yixlid Jailer's "Cards in graveyards
-///    lose all abilities"): `evaluate_layers` (layers.rs) only applies layers to
-///    battlefield + hand objects, so a graveyard/exile object's
-///    `static_definitions` never has its abilities stripped. With Yixlid Jailer
-///    in play and Me/Skullbriar in a graveyard bearing counters, this helper
-///    still observes the persistence static and would INCORRECTLY persist the
-///    counters on a graveyard→exile move — CR 113.6b reads the ability from the
-///    from-zone state, where it is rules-meant to be removed. This is not a
-///    regression (graveyard ability-removal is unmodeled engine-wide), but it is
-///    a known-wrong interaction on this new path, called out here explicitly
-///    rather than left implicit.
-///    TODO: once `evaluate_layers` applies Layer-6 ability removal to non-
-///    battlefield zones, re-check persistence against the layer-resolved view
-///    here so Humility/Yixlid correctly suppress it.
+/// 2. Layer-6 ability removal and grants now run through the layer pass on
+///    tracked off-battlefield recipients (`layers.rs`), and a zone-exit group
+///    flushes those real recipients once
+///    (`layers::flush_remote_ability_recipients_before_zone_exit`) before this
+///    helper reads the from-zone state. Retain limitation 1 (`active_zones`);
+///    any remaining stale-layer timing risk belongs beside that gate rather
+///    than a future Layer-6 prerequisite.
 fn counters_persist_on_move(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
@@ -317,6 +311,9 @@ pub(crate) fn apply_raw_zone_exit_cleanup(
     to: Zone,
     attachments: Vec<crate::types::game_state::AttachmentSnapshot>,
 ) {
+    if from != to {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
     let occurrence = state
         .objects
         .get(&object_id)
@@ -337,6 +334,12 @@ fn zone_exit_bookkeeping(
     to: Zone,
 ) {
     let object_id = occurrence.object_id;
+    // CR 400.7: a zone change creates a new object; last pass's attribution
+    // belongs to the departing incarnation and must not be mistaken for remote
+    // Layer-6 provenance when the new object is reconstructed after a load.
+    if from != to {
+        state.attribution.remove(&object_id);
+    }
     // CR 400.7: An object that changes zones becomes a new object with no
     // memory of its previous existence, so the pre-move occurrence's reveal
     // state ends without ever exposing the new incarnation through the old
@@ -575,6 +578,9 @@ pub(crate) fn finish_object_departure(
             object.revert_layered_characteristics_to_base();
         }
         state.layers_dirty.mark_full();
+    }
+    if from != to {
+        crate::game::layers::restore_remote_ability_recipient_on_zone_exit(state, object_id, to);
     }
     // CR 400.7 + CR 707.2: a spell that became a copy (Kallist Rhoka) and leaves the
     // stack without resolving onto the battlefield is its printed card again. CR
@@ -1579,29 +1585,42 @@ fn retire_prototype_form_on_zone_change(object: &mut GameObject, from: Zone, to:
     true
 }
 
+fn is_cast_counterprohibition(definition: &StaticDefinition) -> bool {
+    let mut normalized = definition.clone();
+    normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
+    normalized == StaticDefinition::new(StaticMode::CantBeCountered)
+}
+
 /// CR 112.1 + CR 400.7: a cast-bound rules prohibition ends with the spell;
 /// printed intrinsic prohibitions remain part of the new object's base.
 fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Zone, to: Zone) {
     if from != Zone::Stack || to == Zone::Stack {
         return;
     }
-    if let Some(prohibition) = cast_counterprohibition(object) {
+    if cast_counterprohibition(object).is_some() {
         object
             .static_definitions
-            .retain(|definition| *definition != prohibition);
+            .retain(|definition| !is_cast_counterprohibition(definition));
     }
 }
 
 /// CR 101.2: the "can't be countered" rules prohibition a cast bound to this spell
-/// (Cavern of Souls' mana), as opposed to one its own text prints.
+/// (Cavern of Souls' mana), as opposed to one its own text prints. Legacy saves
+/// stored it with Characteristic origin; recovery normalizes the returned
+/// rule effect to resolution origin so Layer-6 ability removal retains it.
 pub(crate) fn cast_counterprohibition(object: &GameObject) -> Option<StaticDefinition> {
-    let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
-    (object
+    if !object
         .static_definitions
         .iter_all()
-        .any(|definition| *definition == canonical)
-        && !object.base_static_definitions.contains(&canonical))
-    .then_some(canonical)
+        .any(is_cast_counterprohibition)
+        || object
+            .base_static_definitions
+            .iter()
+            .any(is_cast_counterprohibition)
+    {
+        return None;
+    }
+    Some(StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed())
 }
 
 pub fn apply_resolved_zone_change(
@@ -1877,7 +1896,16 @@ pub fn move_to_zone(
     to: Zone,
     events: &mut Vec<GameEvent>,
 ) {
-    move_to_zone_with_entry_flags(state, object_id, to, events, false, None, None);
+    move_to_zone_with_entry_flags(
+        state,
+        object_id,
+        to,
+        events,
+        false,
+        None,
+        None,
+        ExitLayersFlush::BeforeExit,
+    );
 }
 
 /// CR 400.7: Move an object to a new zone. An object that moves to a new zone becomes a new object.
@@ -1916,7 +1944,11 @@ pub fn move_to_zone(
 ///
 /// `receiver` (see `zone_pipeline::entry_receiver`) takes effect on every
 /// destination but the command zone, so a CR 717.6 redirect never rebinds
-/// ownership.
+/// ownership. `exit_layers` is `GroupAlreadyFlushed` only when the caller
+/// already flushed tracked departing recipients once for a whole zone-change
+/// group; a single move passes `BeforeExit` so it brings the real layers up to
+/// date before snapshotting the zone-change record and LKI.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn move_to_zone_with_entry_flags(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1925,6 +1957,7 @@ pub(crate) fn move_to_zone_with_entry_flags(
     enter_transformed: bool,
     receiver: Option<PlayerId>,
     merged_departure: Option<ObjectIncarnationRef>,
+    exit_layers: ExitLayersFlush,
 ) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // or come back onto the battlefield — "if such a token would change zones, it
@@ -2043,6 +2076,10 @@ pub(crate) fn move_to_zone_with_entry_flags(
     } else {
         to = boss_hand_redirect_destination(state, owner, to);
     }
+    if from != to && exit_layers.flushes_before_exit() {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
+    let obj = state.objects.get(&object_id).expect("object exists");
     // CR 400.7 + CR 611.3a: a static may depend on an object's membership in
     // either the leaving or destination zone through its recipient filter,
     // condition, or dynamic quantity. Query before the move and repeat below
@@ -4079,6 +4116,22 @@ pub fn move_to_library_at_index(
     index: Option<usize>,
     events: &mut Vec<GameEvent>,
 ) {
+    move_to_library_at_index_with_exit_layers(
+        state,
+        object_id,
+        index,
+        events,
+        ExitLayersFlush::BeforeExit,
+    );
+}
+
+pub(crate) fn move_to_library_at_index_with_exit_layers(
+    state: &mut GameState,
+    object_id: ObjectId,
+    index: Option<usize>,
+    events: &mut Vec<GameEvent>,
+    exit_layers: ExitLayersFlush,
+) {
     // CR 111.8: A token that has left the battlefield can't move to another zone
     // (Horde-deck tokens exempt — boss-deck loops move them by design).
     if state
@@ -4097,6 +4150,10 @@ pub fn move_to_library_at_index(
         return;
     }
 
+    if exit_layers.flushes_before_exit() {
+        crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
+    }
+    let obj = state.objects.get(&object_id).expect("object exists");
     let unattached_from = state.objects.get(&object_id).and_then(|obj| {
         obj.attached_to
             .map(super::effects::attach::target_ref_from_attach_target)
@@ -8061,6 +8118,7 @@ mod tests {
             true,
             None,
             None,
+            ExitLayersFlush::BeforeExit,
         );
 
         assert_eq!(
@@ -8179,6 +8237,7 @@ mod tests {
             true,
             None,
             None,
+            ExitLayersFlush::BeforeExit,
         );
 
         assert_eq!(

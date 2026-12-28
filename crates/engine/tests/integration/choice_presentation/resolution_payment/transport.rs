@@ -25,6 +25,7 @@ pub fn check(t: &mut impl Transport, db: &CardDatabase) {
     for (name, payer, actor, funds) in [
         ("Dawn of Hope", P0, P0, 2),
         ("Smothering Tithe", P1, P1, 2),
+        ("Smothering Tithe", P0, P1, 2),
         ("Mana Vault", P0, P0, 4),
         ("Horn of Plenty", P0, P0, 1),
         ("Dawn of Hope", P0, P1, 2),
@@ -62,23 +63,48 @@ pub fn check(t: &mut impl Transport, db: &CardDatabase) {
         );
         if name == "Well of Lost Dreams" {
             assert_eq!(v["question"]["type"], "Generic");
+            assert!(v["question"].get("consequence").is_none());
             continue;
         }
         assert_eq!(v["question"]["type"], "PayResolutionMana");
+        let expected = match name {
+            "Dawn of Hope" => {
+                let player = if actor == payer {
+                    json!({"type":"You"})
+                } else {
+                    json!({"type":"Player","id":payer})
+                };
+                json!({"answer":{"type":"Accept"},"instruction":{"type":"Draw","player":player,"count":1}})
+            }
+            "Mana Vault" => {
+                json!({"answer":{"type":"Accept"},"instruction":{"type":"UntapSource"}})
+            }
+            "Smothering Tithe" => {
+                let creator = if payer == P0 {
+                    json!({"type":"You"})
+                } else {
+                    json!({"type":"Player","id":P0})
+                };
+                json!({"answer":{"type":"Decline"},"instruction":{"type":"CreateToken","player":creator,"count":1,"kind":"Treasure"}})
+            }
+            "Horn of Plenty" => Value::Null,
+            _ => unreachable!(),
+        };
+        assert_eq!(v["question"].get("consequence"), Some(&expected));
         assert_eq!(v.get("default_answer"), Some(&Value::Null));
         if name == "Smothering Tithe" {
             // Answer the original offer on the live session before any fixture reset.
             let pay = exact_choice(
                 start,
-                payer,
+                actor,
                 &GameAction::DecideOptionalEffect { accept: true },
             );
             assert!(
-                t.submit(payer, pay),
-                "reconnected payer must be able to pay"
+                t.submit(actor, pay),
+                "the reconnected player must be able to answer"
             );
             let paid = t.state();
-            assert!(compare(t, &paid, payer).is_null());
+            assert!(compare(t, &paid, actor).is_null());
             assert!(matches!(paid.waiting_for, WaitingFor::Priority { .. }));
             assert!(paid.stack.is_empty());
             assert_eq!(paid.battlefield, start.battlefield);
