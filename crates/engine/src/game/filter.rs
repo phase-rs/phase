@@ -3823,18 +3823,21 @@ fn quantity_ref_contains_input(
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::AttackedThisTurn { filter, .. }
-        | QuantityRef::SpellsCastThisGame { filter, .. } => filter.as_ref().is_some_and(|inner| {
-            scalar_filter(inner, object_information_available, slot_context)
-                || filter_contains_input(
-                    inner,
-                    predicate,
-                    raw_reference,
-                    scalar_filter,
-                    population_leaf,
-                    object_information_available,
-                    slot_context,
-                )
-        }),
+        | QuantityRef::SpellsCastThisGame { filter, .. }
+        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { source: filter, .. } => {
+            filter.as_ref().is_some_and(|inner| {
+                scalar_filter(inner, object_information_available, slot_context)
+                    || filter_contains_input(
+                        inner,
+                        predicate,
+                        raw_reference,
+                        scalar_filter,
+                        population_leaf,
+                        object_information_available,
+                        slot_context,
+                    )
+            })
+        }
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
             scalar_filter(source, object_information_available, slot_context)
                 || filter_contains_input(
@@ -3933,7 +3936,6 @@ fn quantity_ref_contains_input(
         | QuantityRef::NotedNumber
         | QuantityRef::DescendedThisTurn
         | QuantityRef::CardsCycled { .. }
-        | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
         | QuantityRef::DungeonsCompleted
@@ -5311,8 +5313,9 @@ pub(crate) fn filter_requires_card(filter: &TargetFilter) -> bool {
 /// creature card in a graveyard still has the creature card type (CR 205.2a).
 /// Callers: `replacement::replacement_valid_card_matches` (counter
 /// replacements), `trigger_matchers::counter_event_subject_matches` (counter
-/// triggers) and `trigger_matchers::match_becomes_target` (Horobi, Death's
-/// Wail's "Whenever a creature becomes the target...").
+/// triggers), `trigger_matchers::match_becomes_target` (Horobi, Death's
+/// Wail's "Whenever a creature becomes the target...") and
+/// `trigger_matchers::damage_done_once_source_matches` ("Pirates you control").
 pub(crate) fn filter_denotes_battlefield_permanent(filter: &TargetFilter) -> bool {
     filter.population_zones().is_empty() && filter_implies_battlefield_permanent(filter)
 }
@@ -6873,6 +6876,7 @@ impl BattlefieldEntrantProjection {
             staging.face.enters_transformed(),
             None,
             None,
+            crate::game::layers::ExitLayersFlush::BeforeExit,
         );
         if let Some(prior) = prior_face_down {
             // CR 400.2 + CR 406.3 + CR 708.3: match delivery's departure stamp —
@@ -35041,8 +35045,9 @@ mod entry_projection_tests {
         let original =
             ProposedEvent::zone_change(entrant, Zone::Graveyard, Zone::Battlefield, None);
         let record = |proposed: ProposedEvent| PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
