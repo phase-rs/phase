@@ -492,7 +492,7 @@ fn riches_asks_the_active_opponent_first_when_cast_with_flash_permission() {
 }
 
 #[test]
-fn riches_keeps_both_opponents_picks_across_a_save() {
+fn riches_keeps_the_first_pick_across_a_save() {
     let (scenario, spell, first, second) = riches_board(&[P0, P1, P2]);
     let mut runner = scenario.build();
     resolve_riches(&mut runner, spell);

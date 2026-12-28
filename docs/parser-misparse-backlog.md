@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4149
-- **Total card appearances across root causes:** 4178 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4148
+- **Total card appearances across root causes:** 4177 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -2982,7 +2982,7 @@ per-player target announcement.
 
 </details>
 
-### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (170 cards)
+### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (169 cards)
 
 **Signature.** Effect recipient / filter controller / chooser uses You/Controller where Opponent/TargetPlayer/ScopedPlayer/DefendingPlayer is required, or per-player fan-out is dropped.
 
@@ -3103,7 +3103,6 @@ per-player target announcement.
 - Regna's Sanction
 - Reservoir Kraken
 - Resistance Reunited
-- Riches
 - Riptide Gearhulk
 - Rishadan Footpad
 - Riveteers Charm
