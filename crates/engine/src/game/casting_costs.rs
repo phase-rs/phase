@@ -4497,7 +4497,7 @@ fn declaration_options_match(options: &[OptionalCostOption], offered: &AbilityCo
     matches!(options, [OptionalCostOption::Pay(pay), OptionalCostOption::Decline] if pay == offered)
 }
 
-fn fixed_declaration_cost(cost: &AbilityCost) -> Option<&ManaCost> {
+pub(super) fn fixed_declaration_cost(cost: &AbilityCost) -> Option<&ManaCost> {
     match cost {
         AbilityCost::Mana { cost } => match cost {
             ManaCost::Cost { .. } => (!cost_has_x(cost)).then_some(cost),
@@ -4643,12 +4643,26 @@ fn provisional_announcement(state: &GameState, d: &Declaration<'_>) -> bool {
         .is_none()
 }
 
+/// Whether this spell's own cost can be stated as read. The census marks one
+/// read without part of its text, such as "Spend only mana produced by Treasures".
+fn printed_price_is_complete(state: &GameState, spell: &super::game_object::GameObject) -> bool {
+    use crate::types::confirmed_misparse::MisparseClass;
+    spell
+        .base_printed_ref
+        .as_ref()
+        .and_then(|printed| super::derived_views::printed_face(state, printed))
+        .is_some_and(|face| face.metadata.confirmed_misparse != Some(MisparseClass::CostWrong))
+}
+
 // CR 118.9b + CR 601.2b: alternative costs are announced during casting
 // and a permission may require one. Only present a choice for voluntary offers.
 pub(super) fn casting_cost_election(
     state: &GameState,
-) -> Option<(&AbilityCost, super::derived_views::OtherwiseCost)> {
-    use super::derived_views::OtherwiseCost;
+) -> Option<(
+    Option<super::derived_views::CastingCostOperand>,
+    super::derived_views::OtherwiseCost,
+)> {
+    use super::derived_views::{CastingCostOperand, OtherwiseCost};
     use crate::types::game_state::SpellAlternativeCostElection::Offered;
     let d = spell_declaration(state, AdditionalCostOrigin::Other)?;
     let p = d.pending;
@@ -4672,8 +4686,29 @@ pub(super) fn casting_cost_election(
         return None;
     }
     let (_, next) = settled_offer(state, d.player, p, (first, p.alt_cost_grant_source))?;
+    let printed = spell
+        .casting_options
+        .iter()
+        .any(|option| option.cost.as_ref() == Some(first));
+    // CR 709.3a + CR 709.4b: only the chosen half of a split card is cast, but
+    // payment reads the card in hand, where both halves count. State "life equal
+    // to its mana value" as an amount only when the two agree.
+    let mana_value = spell.effective_mana_value();
+    let fused = p.casting_variant == CastingVariant::Fuse;
+    let price = if spell.spell_mana_value_with_announced_x(fused, 0) == mana_value {
+        concretize_spell_mana_value_cost(first, mana_value)
+    } else {
+        first.clone()
+    };
+    let alternative = CastingCostOperand::describe(&price)
+        .filter(|_| !printed || printed_price_is_complete(state, spell));
+    // The previewed spell doesn't show a price another object grants, so an
+    // undescribed one keeps the prompt that lists it.
+    if alternative.is_none() && !printed {
+        return None;
+    }
     Some((
-        first,
+        alternative,
         if next.is_some() {
             OtherwiseCost::NextAlternative
         } else {

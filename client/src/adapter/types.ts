@@ -2808,7 +2808,9 @@ export type CastingCostOperand =
   | { type: "Mana"; cost: ManaCost }
   | { type: "WithoutPayingManaCost" }
   | { type: "Life"; amount: number }
-  | { type: "ExileFromHand"; color: ManaColor; count: number; life: number | null };
+  | { type: "ExileFromHand"; color: ManaColor; count: number; life: number | null }
+  | { type: "Energy"; amount: number }
+  | { type: "CollectEvidence"; amount: number };
 
 export type ChoiceQuestion =
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }

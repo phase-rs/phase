@@ -495,7 +495,7 @@ fn accepted_reduction() {
         let mut r = start(s, id);
         assert_eq!(r.waiting_for_kind(), "DefilerPayment");
         answer(&mut r, 0);
-        question(&r, id, Value::Null, "NextAlternative");
+        question(&r, id, mana_base("{W}{U}{B}{R}{G}"), "NextAlternative");
         answer(&mut r, index);
         if index == 1 {
             zero(&r, id);
@@ -745,6 +745,209 @@ fn unresolved_old_choice() {
     );
     let error = serde_json::from_value::<GameState>(raw).unwrap_err();
     assert!(error.to_string().contains("Legacy cost choice"), "{error}");
+}
+
+/// The price each permanent grants to a spell cast from hand, before any answer.
+fn granted_offers(mut visit: impl FnMut(&str, GameRunner, ObjectId, u32)) {
+    for (key, source, spell, budget, energy, alternative, printed) in [
+        (
+            "CastSuns",
+            "Fist of Suns",
+            BEARS,
+            "WUBRG",
+            0,
+            mana_base("{W}{U}{B}{R}{G}"),
+            2,
+        ),
+        (
+            "CastEnergy",
+            "Nissa, Worldsoul Speaker",
+            BEARS,
+            "CG",
+            8,
+            json!({"type":"Energy","amount":8}),
+            2,
+        ),
+        (
+            "CastPrayers",
+            "Primal Prayers",
+            BEARS,
+            "CG",
+            8,
+            json!({"type":"Energy","amount":1}),
+            2,
+        ),
+        (
+            "CastEvidence",
+            "Conspiracy Unraveler",
+            BEARS,
+            "CG",
+            0,
+            json!({"type":"CollectEvidence","amount":10}),
+            2,
+        ),
+        // The Samurai's own mana value sets the price.
+        (
+            "CastKentaro",
+            "Kentaro, the Smiling Cat",
+            "Kitsune Blademaster",
+            "CCW",
+            0,
+            mana_base("{3}"),
+            3,
+        ),
+    ] {
+        let (mut s, id) = board(spell, budget);
+        card(&mut s, P0, source, Zone::Battlefield);
+        for name in ["Commandeer", FORCE] {
+            card(&mut s, P0, name, Zone::Graveyard);
+        }
+        let mut r = build(s);
+        r.state_mut().players[0].energy = energy;
+        elections::bind(&mut r);
+        cast(&mut r, id);
+        last(&r, id, alternative);
+        visit(key, r, id, printed);
+    }
+}
+
+#[test]
+fn granted_prices_are_named_and_paid() {
+    granted_offers(|key, initial, id, printed| {
+        for index in [0, 1] {
+            let mut r = GameRunner::from_state(initial.state().clone());
+            let grave: Vec<_> = r.state().graveyard_of(P0).iter().copied().collect();
+            answer(&mut r, index);
+            if (key, index) == ("CastEvidence", 0) {
+                // CR 701.59a: exile cards with total mana value 10 or greater.
+                assert_eq!(r.waiting_for_kind(), "CollectEvidenceChoice");
+                r.act(GameAction::SelectCards {
+                    cards: grave.clone(),
+                })
+                .unwrap();
+            }
+            let mana = match (key, index) {
+                ("CastSuns", 0) => 5,
+                ("CastKentaro", 0) => 3,
+                (_, 0) => 0,
+                _ => printed,
+            };
+            finished(&r, id, &[], mana);
+            let energy = match (key, index) {
+                ("CastEnergy", 0) | ("CastSuns" | "CastEvidence" | "CastKentaro", _) => 0,
+                ("CastPrayers", 0) => 7,
+                _ => 8,
+            };
+            assert_eq!(r.state().players[0].energy, energy, "{key} {index}");
+            let exiled = (key, index) == ("CastEvidence", 0);
+            for card in grave {
+                let expected = if exiled { Zone::Exile } else { Zone::Graveyard };
+                assert_eq!(zone(&r, card), expected, "{key} {index}");
+            }
+        }
+    });
+}
+
+#[test]
+fn granted_generic_price_replaces_the_printed_cost() {
+    // Kitsune Blademaster costs {2}{W}. Kentaro's {3} needs no white mana.
+    let (mut s, id) = board("Kitsune Blademaster", "CCC");
+    card(&mut s, P0, "Kentaro, the Smiling Cat", Zone::Battlefield);
+    let mut r = start(s, id);
+    last(&r, id, mana_base("{3}"));
+    answer(&mut r, 0);
+    finished(&r, id, &[], 3);
+}
+
+fn cast_through_maze(spell: &str) -> (GameRunner, ObjectId, ObjectId) {
+    // Access Maze is the right half of this Room.
+    let (mut s, maze) = board("Cramped Vents", "CCCCCBB");
+    let id = card(&mut s, P0, spell, Zone::Hand);
+    for land in ["Forest", "Forest", "Mountain"] {
+        card(&mut s, P0, land, Zone::Battlefield);
+    }
+    let mut r = build(s);
+    r.cast(maze).modal_back_face(true).resolve();
+    assert_eq!(zone(&r, maze), Zone::Battlefield);
+    elections::bind(&mut r);
+    cast(&mut r, id);
+    (r, id, maze)
+}
+
+fn maze_lists_its_price(r: &GameRunner, id: ObjectId, maze: ObjectId) {
+    let (cost, pending) = offer(r, id);
+    assert!(
+        matches!(cost, AdditionalCost::Choice(rows) if matches!(rows[0], AbilityCost::PayLife { .. }))
+    );
+    assert_eq!(pending.alt_cost_grant_source, Some(maze));
+    rejected(r.state());
+}
+
+#[test]
+fn split_card_life_price_is_listed() {
+    // CR 709.3a: only Assault is cast, for {R}. The card in hand still counts
+    // both halves, so no amount is stated.
+    let (mut r, id, maze) = cast_through_maze("Assault");
+    if matches!(r.state().waiting_for, WaitingFor::ModalFaceChoice { .. }) {
+        r.act(GameAction::ChooseModalFace { back_face: false })
+            .unwrap();
+    }
+    if matches!(r.state().waiting_for, WaitingFor::TargetSelection { .. }) {
+        select(&mut r, vec![TargetRef::Player(P1)]);
+    }
+    assert_eq!(r.state().objects[&id].name, "Assault");
+    maze_lists_its_price(&r, id, maze);
+}
+
+#[test]
+fn granted_life_follows_the_spell() {
+    // Access Maze's price is the spell's mana value. A price of 0 life has no
+    // description, so the prompt that lists the rows stays.
+    for (spell, life) in [(BEARS, 2), ("Memnite", 0)] {
+        for index in [0, 1] {
+            let (mut r, id, maze) = cast_through_maze(spell);
+            if life == 0 {
+                maze_lists_its_price(&r, id, maze);
+            } else {
+                last(&r, id, json!({"type":"Life","amount":life}));
+            }
+            answer(&mut r, index);
+            let accepted = index == 0;
+            finished(&r, id, &[], if accepted { 0 } else { life });
+            assert_eq!(r.life(P0), 20 - if accepted { life as i32 } else { 0 });
+            assert_eq!(
+                r.state().alt_cost_grant_permissions_used.contains(&maze),
+                accepted
+            );
+        }
+    }
+}
+
+#[test]
+fn misread_price_is_not_described() {
+    // Security Rhox: "Spend only mana produced by Treasures to cast it this
+    // way." The census marks its cost as read without that restriction.
+    let (s, id) = board("Security Rhox", "CCRG");
+    let mut r = start(s, id);
+    assert!(
+        matches!(offer(&r, id).0, AdditionalCost::Choice(rows) if rows[0] == AbilityCost::Mana { cost: price("{R}{G}") })
+    );
+    last(&r, id, Value::Null);
+    let without_cards = |r: &GameRunner| {
+        let mut state = r.state().clone();
+        state.card_db = None;
+        state.card_face_registry = Default::default();
+        GameRunner::from_state(state)
+    };
+    last(&without_cards(&r), id, Value::Null);
+    // A price another permanent grants to it is read from that permanent.
+    let (mut s, id) = board("Security Rhox", "WUBRG");
+    card(&mut s, P0, "Fist of Suns", Zone::Battlefield);
+    r = start(s, id);
+    question(&r, id, Value::Null, "NextAlternative");
+    answer(&mut r, 1);
+    last(&r, id, mana_base("{W}{U}{B}{R}{G}"));
+    last(&without_cards(&r), id, mana_base("{W}{U}{B}{R}{G}"));
 }
 
 #[test]
@@ -1022,15 +1225,25 @@ fn operand_boundaries() {
             "expected whole price refusal: {cost:?}"
         )
     };
-    for c in ["{0}", "{3}", "{2}{U}{U}"] {
+    for c in [
+        "{0}",
+        "{3}",
+        "{2}{U}{U}",
+        "{W}{U}{B}{R}{G}",
+        "{2}{B/G}{B/G}",
+    ] {
         assert_eq!(
             Operand::describe(&AbilityCost::Mana { cost: price(c) }),
             Some(Operand::Mana { cost: price(c) })
         );
     }
-    for c in ["{X}", "{C}", "{U/B}", "{R}{G}"] {
-        other(&AbilityCost::Mana { cost: price(c) });
+    other(&AbilityCost::Mana { cost: price("{X}") });
+    for value in [0, -1] {
+        other(&AbilityCost::PayEnergy {
+            amount: QuantityExpr::Fixed { value },
+        });
     }
+    other(&AbilityCost::CollectEvidence { amount: 0 });
     other(&AbilityCost::ManaDynamic {
         quantity: QuantityExpr::Fixed { value: 1 },
         printed: None,
@@ -1146,6 +1359,11 @@ pub(super) fn record_frames(frames: &mut Value) {
     use super::bargain::capture;
 
     hand_exile_offers(|key, r, _, _, _, _| frames[key] = capture(&r, P0));
+    granted_offers(|key, r, _, _| {
+        if matches!(key, "CastSuns" | "CastEnergy" | "CastEvidence") {
+            frames[key] = capture(&r, P0);
+        }
+    });
 
     let (mut r, id) = local(false);
     force(&r, id);

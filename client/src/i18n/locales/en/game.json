@@ -2360,6 +2360,8 @@
       "base": "Use the {{cost}} cost",
       "waive": "Cast without paying its mana cost",
       "other": "Use the alternative cost",
+      "energy": "Pay {{amount}} energy",
+      "evidence": "Collect evidence {{amount}}",
       "life_one": "Pay {{count}} life",
       "life_few": "Pay {{count}} life",
       "life_many": "Pay {{count}} life",

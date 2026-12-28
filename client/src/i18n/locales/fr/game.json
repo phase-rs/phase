@@ -2319,6 +2319,8 @@
       "base": "Utiliser le coût de {{cost}}",
       "waive": "Lancer sans payer son coût de mana",
       "other": "Utiliser le coût alternatif",
+      "energy": "Payer {{amount}} énergie",
+      "evidence": "Rassembler des preuves {{amount}}",
       "life_one": "Payer {{count}} point de vie",
       "life_few": "Payer {{count}} points de vie",
       "life_many": "Payer {{count}} points de vie",

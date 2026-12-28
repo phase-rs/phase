@@ -2319,6 +2319,8 @@
       "base": "Usar el coste de {{cost}}",
       "waive": "Lanzar sin pagar su coste de maná",
       "other": "Usar el coste alternativo",
+      "energy": "Pagar {{amount}} de energía",
+      "evidence": "Reunir pruebas {{amount}}",
       "life_one": "Pagar {{count}} vida",
       "life_few": "Pagar {{count}} vidas",
       "life_many": "Pagar {{count}} vidas",

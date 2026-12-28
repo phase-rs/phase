@@ -61,9 +61,10 @@ function validAlternative(a: CastingCostOperand | null) {
       return fields(a, "type");
     case "Mana":
       return fields(a, "type", "cost") && fields(a.cost, "type", "generic", "shards")
-        && isDisplayableManaCost(a.cost)
-        && a.cost.shards.every((shard, _, shards) => colors.includes(shard) && shard === shards[0]);
+        && isDisplayableManaCost(a.cost) && !a.cost.shards.includes("X");
     case "Life":
+    case "Energy":
+    case "CollectEvidence":
       return fields(a, "type", "amount") && validLife(a.amount);
     case "ExileFromHand":
       return fields(a, "type", "color", "count", "life") && colors.includes(a.color)
@@ -111,6 +112,8 @@ function castingOptions(
       case "WithoutPayingManaCost": return t("optionalCost.cast.waive");
       case "Mana": return fill(t("optionalCost.cast.base", slots), name, <RichLabel text={symbols(a.cost)} size="sm" />);
       case "Life": return t("optionalCost.cast.life", { count: a.amount });
+      case "Energy": return t("optionalCost.cast.energy", { amount: a.amount });
+      case "CollectEvidence": return t("optionalCost.cast.evidence", { amount: a.amount });
       case "ExileFromHand": {
         const cards = a.count === 1 ? "one" : "two";
         const color = t(`optionalCost.cast.color.${cards}.${a.color}`);

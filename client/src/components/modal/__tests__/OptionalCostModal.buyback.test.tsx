@@ -503,6 +503,9 @@ describe("casting cost election", () => {
     ["CastGuest", accept, decline],
     ["CastTwo", "Exile two blue cards from your hand", decline],
     ["CastLife", "Pay 4 life", decline],
+    ["CastSuns", "Use the {W}{U}{B}{R}{G} cost", decline],
+    ["CastEnergy", "Pay 8 energy", decline],
+    ["CastEvidence", "Collect evidence 10", decline],
     ["CastWaiver", "Cast without paying its mana cost", decline],
     ["CastOther", "Use the alternative cost", decline],
     ["CastDelegated", "Pay 1 life and exile a blue card from Seat 1’s hand", decline],
@@ -707,8 +710,8 @@ describe("casting cost election", () => {
   });
 
   it("rejects invalid quantities and unsupported mana", () => {
-    for (const amount of [-1, 0, 1.5, 2 ** 31, "1"]) {
-      const frame = capturedDeclaration("CastLife");
+    for (const key of ["CastLife", "CastEnergy", "CastEvidence"] as const) for (const amount of [-1, 0, 1.5, 2 ** 31, "1"]) {
+      const frame = capturedDeclaration(key);
       const q = frame.view!.question;
       if (q.type !== "ChooseCastingCost" || !q.alternative) throw new Error("expected election");
       Object.assign(q.alternative, { amount });
@@ -721,7 +724,7 @@ describe("casting cost election", () => {
       Object.assign(q.alternative.cost, { generic });
       fallback(frame, frame.view?.interaction_id);
     }
-    for (const shards of [["X"], ["WhiteBlue"], ["White", "Blue"], ["Colorless"]]) {
+    for (const shards of [["X"], ["Purple"], ["White", "X"]]) {
       const frame = capturedDeclaration("CastGrant");
       const q = frame.view!.question;
       if (q.type !== "ChooseCastingCost" || !q.alternative) throw new Error("expected election");
@@ -882,6 +885,18 @@ describe("casting cost election", () => {
     },
   } as const;
 
+  const grantedLabels = {
+    en: ["Use the {W}{U}{B}{R}{G} cost", "Pay 8 energy", "Collect evidence 10"],
+    de: ["Kosten von {W}{U}{B}{R}{G} verwenden", "8 Energie bezahlen", "Beweise sammeln 10"],
+    es: ["Usar el coste de {W}{U}{B}{R}{G}", "Pagar 8 de energía", "Reunir pruebas 10"],
+    fr: ["Utiliser le coût de {W}{U}{B}{R}{G}", "Payer 8 énergie", "Rassembler des preuves 10"],
+    it: ["Usa il costo di {W}{U}{B}{R}{G}", "Paga 8 energia", "Raccogli prove 10"],
+    ja: ["{W}{U}{B}{R}{G}のコストを使う", "エネルギーを8点支払う", "証拠収集10を行う"],
+    pl: ["Użyj kosztu {W}{U}{B}{R}{G}", "Zapłać 8 energii", "Zbierz dowody 10"],
+    pt: ["Usar o custo de {W}{U}{B}{R}{G}", "Pagar 8 de energia", "Coletar evidências 10"],
+    zh: ["使用{W}{U}{B}{R}{G}费用", "支付8点能量", "搜证10"],
+  } as const;
+
   function words(element: HTMLElement) {
     const clone = element.cloneNode(true) as HTMLElement;
     clone.querySelectorAll("img").forEach(img => img.replaceWith(`{${img.alt}}`));
@@ -909,6 +924,9 @@ describe("casting cost election", () => {
         ["CastFury", "Fury of the Horde", exileLabels[lng].CastFury],
         ["CastDryad", "Vine Dryad", exileLabels[lng].CastDryad],
         ["CastRider", "Allosaurus Rider", exileLabels[lng].CastRider],
+        ["CastSuns", "Grizzly Bears", grantedLabels[lng][0]],
+        ["CastEnergy", "Grizzly Bears", grantedLabels[lng][1]],
+        ["CastEvidence", "Grizzly Bears", grantedLabels[lng][2]],
         ["CastWaiver", "Fierce Guardianship", waive],
         ["CastOther", "Fireblast", other],
       ] as const) {

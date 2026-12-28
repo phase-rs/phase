@@ -2319,6 +2319,8 @@
       "base": "Kosten von {{cost}} verwenden",
       "waive": "Wirken, ohne die Manakosten zu bezahlen",
       "other": "Alternative Kosten verwenden",
+      "energy": "{{amount}} Energie bezahlen",
+      "evidence": "Beweise sammeln {{amount}}",
       "life_one": "{{count}} Lebenspunkt bezahlen",
       "life_few": "{{count}} Lebenspunkte bezahlen",
       "life_many": "{{count}} Lebenspunkte bezahlen",

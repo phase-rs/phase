@@ -942,6 +942,12 @@ pub enum CastingCostOperand {
         count: u32,
         life: Option<u32>,
     },
+    Energy {
+        amount: u32,
+    },
+    CollectEvidence {
+        amount: u32,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1080,6 +1086,24 @@ impl ChoiceRulesText {
     }
 }
 
+pub(super) fn printed_face<'a>(
+    state: &'a GameState,
+    printed: &PrintedCardRef,
+) -> Option<&'a crate::types::card::CardFace> {
+    state
+        .card_db
+        .as_ref()
+        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
+        .or_else(|| {
+            state
+                .card_face_registry
+                .get(&printed.face_name.to_lowercase())
+                .filter(|face| {
+                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
+                })
+        })
+}
+
 fn printed_choice_text(
     state: &GameState,
     source: &GameObject,
@@ -1102,18 +1126,7 @@ fn printed_choice_text(
     {
         return None;
     }
-    let face = state
-        .card_db
-        .as_ref()
-        .and_then(|db| db.arc().get_face_by_printed_ref(printed))
-        .or_else(|| {
-            state
-                .card_face_registry
-                .get(&printed.face_name.to_lowercase())
-                .filter(|face| {
-                    super::printed_cards::printed_ref_from_face(face).as_ref() == Some(printed)
-                })
-        })?;
+    let face = printed_face(state, printed)?;
     let mut node = match binding.producer {
         PrintedProducer::Spell(index) => {
             let cast = ability.cast_occurrence?;
@@ -1329,7 +1342,6 @@ fn positive_fixed(quantity: &crate::types::ability::QuantityExpr) -> Option<u32>
 impl CastingCostOperand {
     pub fn describe(cost: &AbilityCost) -> Option<Self> {
         use crate::types::ability::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
-        use crate::types::mana::ManaCostShard::{Black, Blue, Green, Red, White};
         use CastingCostOperand as Operand;
 
         fn hand(cost: &AbilityCost, life: Option<u32>) -> Option<CastingCostOperand> {
@@ -1364,13 +1376,8 @@ impl CastingCostOperand {
             AbilityCost::Mana {
                 cost: ManaCost::NoCost,
             } => Some(Operand::WithoutPayingManaCost),
-            AbilityCost::Mana {
-                cost: price @ ManaCost::Cost { shards, .. },
-            } if shards.iter().all(|s| {
-                matches!(s, White | Blue | Black | Red | Green) && Some(s) == shards.first()
-            }) =>
-            {
-                Some(Operand::Mana {
+            AbilityCost::Mana { .. } => {
+                super::casting_costs::fixed_declaration_cost(cost).map(|price| Operand::Mana {
                     cost: price.clone(),
                 })
             }
@@ -1384,8 +1391,13 @@ impl CastingCostOperand {
                 }
                 _ => None,
             },
-            AbilityCost::Mana { .. }
-            | AbilityCost::ManaDynamic { .. }
+            AbilityCost::PayEnergy { amount } => {
+                positive_fixed(amount).map(|amount| Operand::Energy { amount })
+            }
+            AbilityCost::CollectEvidence { amount } => {
+                (*amount > 0).then_some(Operand::CollectEvidence { amount: *amount })
+            }
+            AbilityCost::ManaDynamic { .. }
             | AbilityCost::Tap
             | AbilityCost::Untap
             | AbilityCost::Loyalty { .. }
@@ -1393,11 +1405,9 @@ impl CastingCostOperand {
             | AbilityCost::Sacrifice(_)
             | AbilityCost::Discard { .. }
             | AbilityCost::ExileMaterials { .. }
-            | AbilityCost::CollectEvidence { .. }
             | AbilityCost::ExileWithAggregate { .. }
             | AbilityCost::TapCreatures { .. }
             | AbilityCost::RemoveCounter { .. }
-            | AbilityCost::PayEnergy { .. }
             | AbilityCost::PaySpeed { .. }
             | AbilityCost::ReturnToHand { .. }
             | AbilityCost::Unattach
@@ -1508,11 +1518,11 @@ fn optional_cost_presentation(
         {
             return None;
         }
-        let (cost, otherwise) = super::casting_costs::casting_cost_election(state)?;
+        let (alternative, otherwise) = super::casting_costs::casting_cost_election(state)?;
         (
             ChoiceQuestion::ChooseCastingCost {
                 caster: PlayerRef::relative(*player, viewer),
-                alternative: CastingCostOperand::describe(cost),
+                alternative,
                 otherwise,
             },
             neutral(),

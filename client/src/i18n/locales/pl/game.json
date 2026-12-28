@@ -2319,6 +2319,8 @@
       "base": "Użyj kosztu {{cost}}",
       "waive": "Rzuć bez płacenia kosztu many",
       "other": "Użyj kosztu alternatywnego",
+      "energy": "Zapłać {{amount}} energii",
+      "evidence": "Zbierz dowody {{amount}}",
       "life_one": "Zapłać {{count}} punkt życia",
       "life_few": "Zapłać {{count}} punkty życia",
       "life_many": "Zapłać {{count}} punktów życia",

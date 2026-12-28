@@ -2332,6 +2332,8 @@
       "base": "使用{{cost}}费用",
       "waive": "不支付法术力费用施放",
       "other": "使用替代性费用",
+      "energy": "支付{{amount}}点能量",
+      "evidence": "搜证{{amount}}",
       "life_one": "支付{{count}}点生命",
       "life_few": "支付{{count}}点生命",
       "life_many": "支付{{count}}点生命",

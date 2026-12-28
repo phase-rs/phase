@@ -2319,6 +2319,8 @@
       "base": "Usa il costo di {{cost}}",
       "waive": "Lancia senza pagare il suo costo di mana",
       "other": "Usa il costo alternativo",
+      "energy": "Paga {{amount}} energia",
+      "evidence": "Raccogli prove {{amount}}",
       "life_one": "Paga {{count}} punto vita",
       "life_few": "Paga {{count}} punti vita",
       "life_many": "Paga {{count}} punti vita",

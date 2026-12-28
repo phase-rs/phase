@@ -2319,6 +2319,8 @@
       "base": "Usar o custo de {{cost}}",
       "waive": "Conjurar sem pagar o custo de mana",
       "other": "Usar o custo alternativo",
+      "energy": "Pagar {{amount}} de energia",
+      "evidence": "Coletar evidências {{amount}}",
       "life_one": "Pagar {{count}} ponto de vida",
       "life_few": "Pagar {{count}} pontos de vida",
       "life_many": "Pagar {{count}} pontos de vida",

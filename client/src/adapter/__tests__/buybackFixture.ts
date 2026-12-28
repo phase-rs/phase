@@ -47,7 +47,7 @@ const handExiles = [
 export const actionFrames = [
   "Force", "CastDelegated", "CastGuest", "CastFirst", "CastGrant", "CastLife",
   ...handExiles.map(([key]) => key),
-  "CastWaiver", "CastOther", "RedactedFireblast",
+  "CastSuns", "CastEnergy", "CastEvidence", "CastWaiver", "CastOther", "RedactedFireblast",
   "Teamwork", "TeamworkDelegated", "TeamworkHidden", "Conspire", "ConspireDelegated", "ConspireHidden",
   "Casualty", "CasualtyJoin", "CasualtyLight", "CasualtyDelegated", "CasualtyHidden",
   "Bargain", "BargainTorch", "BargainDelegated", "BargainHidden",
@@ -72,6 +72,9 @@ export function declarationProjection(name: typeof declarationCases[number]) {
     const exile = handExiles.find(([key]) => key === name);
     const alternative = name === "CastGrant" ? { type: "Mana", cost: { type: "Cost", generic: 0, shards: [] } }
       : name === "CastLife" ? { type: "Life", amount: 4 }
+      : name === "CastSuns" ? { type: "Mana", cost: { type: "Cost", generic: 0, shards: ["White", "Blue", "Black", "Red", "Green"] } }
+      : name === "CastEnergy" ? { type: "Energy", amount: 8 }
+      : name === "CastEvidence" ? { type: "CollectEvidence", amount: 10 }
       : exile ? { type: "ExileFromHand", color: exile[1], count: exile[2], life: exile[3] }
       : name === "CastWaiver" ? { type: "WithoutPayingManaCost" }
       : name === "CastOther" ? null

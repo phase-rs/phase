@@ -2360,6 +2360,8 @@
       "base": "{{cost}}のコストを使う",
       "waive": "マナ・コストを支払わずに唱える",
       "other": "代替コストを使う",
+      "energy": "エネルギーを{{amount}}点支払う",
+      "evidence": "証拠収集{{amount}}を行う",
       "life_one": "ライフを{{count}}点支払う",
       "life_few": "ライフを{{count}}点支払う",
       "life_many": "ライフを{{count}}点支払う",
