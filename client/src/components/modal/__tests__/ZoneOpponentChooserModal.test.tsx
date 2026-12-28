@@ -65,14 +65,15 @@ describe("ZoneOpponentChooserModalContent", () => {
     prompt.data.purpose = "PerPlayerChoiceOrder";
     const chosen = { id: 73, public_name: "Removed" };
     prompt.data.prior_choices = [
-      { player: 1, chosen }, { player: 2, chosen: null }, { player: 3, chosen },
+      { player: 1, chosen, additional_cards: [{ id: 74, public_name: "Crib Swap" }] },
+      { player: 2, chosen: null }, { player: 3, chosen },
       { player: 0, chosen: { id: 41, public_name: "Removed" } },
       { player: 1, chosen: { id: 20, public_name: null } },
     ];
     const dispatch = renderModal(prompt);
     const list = screen.getByRole("list", { name: "Previous choices" });
     expect(within(list).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
-      "Alice — Removed · Object #73", "Bob — Declined", "Cara — Removed · Object #73",
+      "Alice — Removed · Object #73, Crib Swap · Object #74", "Bob — Declined", "Cara — Removed · Object #73",
       "You — Removed · Object #41", "Alice — Object #20",
     ]);
     fireEvent.click(within(list).getByText("Object #20"));

@@ -9,10 +9,11 @@ use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
     effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
-    ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
-    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
-    ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
-    TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
+    ChooseFromZoneConstraint, ChosenCreatureTypeBy, ControllerRef, Effect, EffectError, EffectKind,
+    FilterProp, ForEachCategoryAction, InstructionResultDeclaration, ParentTargetMissingReason,
+    PerPlayerScope, ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef,
+    TurnOrderAnchor, TypeFilter, TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser,
+    ZoneChoiceGatherRole, ZoneOwner,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -26,11 +27,44 @@ use crate::types::player::PlayerId;
 use crate::types::resolution::{PublicZoneChoice, PublicZoneChoices, PublicZoneObject};
 use crate::types::zones::Zone;
 
-/// CR 101.4 + CR 608.2d: each instructed player chooses one object (or up
-/// to one) from a specified public pool. Reject an unsupported actor
+pub(super) fn is_own_graveyard_chosen_type(filter: &TargetFilter) -> bool {
+    matches!(filter, TargetFilter::Typed(filter)
+        if filter.type_filters.as_slice() == [TypeFilter::Card]
+            && filter.controller.is_none()
+            && filter.properties.len() == 3
+            && [
+                FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::Source },
+                FilterProp::Owned { controller: ControllerRef::ScopedPlayer },
+                FilterProp::InZone { zone: Zone::Graveyard },
+            ].iter().all(|property| filter.properties.contains(property)))
+}
+
+pub(super) fn is_graveyard_type_picker(effect: &Effect) -> bool {
+    matches!(effect, Effect::ChooseFromZone {
+        chooser: ZoneChoiceChooser::Each(choice),
+        zone_owner: ZoneOwner::Each(PerPlayerScope::AllPlayers),
+        zone: Zone::Graveyard,
+        additional_zones,
+        filter: Some(filter),
+        up_to: true,
+        count: u32::MAX,
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        selection: CardSelectionMode::Chosen,
+        reciprocal_role: None,
+        gather_role: None,
+        constraint: None,
+    } if choice.scope() == PerPlayerScope::AllPlayers
+        && choice.repetition() == ChoiceRepetition::Allowed
+        && additional_zones.is_empty()
+        && is_own_graveyard_chosen_type(filter))
+}
+
+/// CR 101.4 + CR 608.2d: each instructed player chooses from a public pool.
+/// Reject an unsupported actor
 /// and pool combination before the resolver can bind an empty or random pick.
 pub(super) fn validate_distributed_choice(effect: &Effect) -> Result<(), EffectError> {
     match effect {
+        _ if is_graveyard_type_picker(effect) => Ok(()),
         Effect::ChooseFromZone {
             chooser: ZoneChoiceChooser::Each(choice),
             filter,
@@ -1342,6 +1376,16 @@ impl PerPlayerSpec {
         // (CR 109.5).
         let reader = ability.scoped_to_player(owner);
         let ability = &reader;
+        // CR 608.2c: The typed picker can only read the answer for this pool's seat.
+        if is_graveyard_type_picker(&ability.effect)
+            && !ability
+                .context
+                .graveyard_return_types
+                .iter()
+                .any(|(seat, _)| *seat == owner)
+        {
+            return Vec::new();
+        }
         if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
             return retain_matching_candidates(
                 state,
@@ -1730,11 +1774,16 @@ fn advance_per_player_iteration(
                 }
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
+                    let mut display_ability = ability.clone();
+                    if is_graveyard_type_picker(&ability.effect) {
+                        display_ability.context.graveyard_return_types.clear();
+                        display_ability.target_incarnations.clear();
+                    }
                     state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                         prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
-                        ability: Box::new(ability.clone()),
+                        ability: Box::new(display_ability),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
                         outside_game_subset: None,
                         suspended_vote: None,
@@ -1881,6 +1930,20 @@ fn finish_per_player_iteration(
     result: Option<PendingChoiceResult>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 400.7 + CR 608.2c: the delivery reads the selected incarnations from
+    // this iteration, and independently requires current graveyard membership.
+    if is_graveyard_type_picker(&ability.effect) && !ability.target_incarnations.is_empty() {
+        let delivery = state
+            .active_ability_continuation_frame_mut()
+            .ok_or_else(|| {
+                EffectError::MissingParam("graveyard pick delivery continuation".into())
+            })?;
+        delivery
+            .pending
+            .chain
+            .target_incarnations
+            .clone_from(&ability.target_incarnations);
+    }
     if let Some(result) = result {
         let unchosen = result
             .cohort
@@ -2066,11 +2129,10 @@ pub(crate) fn validate_public_answer(
         .current
         .expect("a public choice binds its original chooser");
     let pool = spec.reduced_pool(state, &frame.ability, owner, frame.into());
-    let valid = match chosen {
-        [] => spec.up_to && !pool.is_empty(),
-        [id] => pool.contains(id),
-        _ => false,
-    };
+    let cap = spec.count.min(pool.len());
+    let valid = !pool.is_empty()
+        && (chosen.len() == cap || (spec.up_to && chosen.len() < cap))
+        && chosen.iter().all(|card| pool.contains(card));
     if !valid {
         return Err(EffectError::InvalidParam(
             "invalid answer for the current public choice".into(),
@@ -2098,7 +2160,7 @@ pub(crate) fn drain_active_per_player_zone_choice(
     else {
         return;
     };
-    let (ability, mut cursor) = PerPlayerCursor::of(pending);
+    let (mut ability, mut cursor) = PerPlayerCursor::of(pending);
     // Resuming an exposed frame without a player answer advances the iteration
     // without adding a decline to its public history.
     if let (
@@ -2111,7 +2173,7 @@ pub(crate) fn drain_active_per_player_zone_choice(
     {
         // CR 101.4b: later players know each earlier public choice. Snapshot
         // the public face now, since the object can change or leave the game.
-        let chosen = chosen.first().map(|&id| PublicZoneObject {
+        let mut cards = chosen.iter().map(|&id| PublicZoneObject {
             id,
             public_name: state
                 .objects
@@ -2119,9 +2181,11 @@ pub(crate) fn drain_active_per_player_zone_choice(
                 .filter(|object| !object.face_down && !object.name.is_empty())
                 .map(|object| object.name.clone()),
         });
-        cursor
-            .prior_choices
-            .push(PublicZoneChoice { player, chosen });
+        cursor.prior_choices.push(PublicZoneChoice {
+            player,
+            chosen: cards.next(),
+            additional_cards: cards.collect(),
+        });
         if let Some(seat) = cursor.current {
             cursor.completed_players.push(seat);
         }
@@ -2143,6 +2207,13 @@ pub(crate) fn drain_active_per_player_zone_choice(
     // impulse "milled this way" path is unaffected — it never uses this per-player
     // drain.
     let chosen = answer.map(|(_, cards)| cards).unwrap_or_default();
+    if is_graveyard_type_picker(&ability.effect) {
+        ability.target_incarnations.extend(
+            chosen
+                .iter()
+                .map(|id| ObjectIncarnationRef::of(*id, state.objects[id].incarnation)),
+        );
+    }
     if let Some(result) = &mut cursor.choice_result {
         result.chosen.extend(chosen.iter().filter_map(|id| {
             state
@@ -2354,6 +2425,18 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         return Ok(());
     };
     validate_distributed_choice(&frame.ability.effect).map_err(|error| error.to_string())?;
+    if is_graveyard_type_picker(&frame.ability.effect) {
+        let answers = frame.ability.context.graveyard_return_types.as_slice();
+        if frame
+            .remaining_players
+            .iter()
+            .copied()
+            .chain(frame.current)
+            .any(|seat| !answers.iter().any(|(answered, _)| *answered == seat))
+        {
+            return Err("graveyard pick is missing the seat's creature type".into());
+        }
+    }
     if !frame.completed_players.is_empty()
         && (frame.completed_players.len() != frame.prior_choices.answering_players().count()
             || frame

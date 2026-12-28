@@ -11671,6 +11671,21 @@ pub(super) fn handle_resolution_choice(
                 return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
             }
 
+            if let Some(seat) =
+                persist_player.filter(|_| matches!(choice_type, ChoiceType::CreatureType { .. }))
+            {
+                if effects::choose::record_graveyard_return_type(state, seat, &choice) {
+                    effects::choose::record_player_quality_choice(
+                        state,
+                        seat,
+                        &choice_type,
+                        &choice,
+                    );
+                    let waiting_for = finish_with_continuation(state, player, events);
+                    return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+                }
+            }
+
             // CR 607.2d + CR 613.1: Persist the chosen attribute on the source
             // (Morophon buffs, Pithing Needle prohibitions, Serra's Emissary
             // protection, Sewer Nemesis CDA, …), recompute layers for the

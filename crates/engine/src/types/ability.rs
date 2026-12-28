@@ -2899,6 +2899,13 @@ pub struct SpellContext {
     /// CR 805.6: outstanding teammates on the first leg of a table quality group.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_quality_choice_team: Vec<PlayerId>,
+    /// CR 101.4 + CR 608.2c: Seat-local type answers, in choice order, on
+    /// the pending graveyard picker for this resolving ability.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::game_state::LazyBoxedVec::is_empty"
+    )]
+    pub graveyard_return_types: crate::types::game_state::LazyBoxedVec<(PlayerId, String)>,
     /// CR 608.2c + CR 608.2d: the per-object player assignment this ability
     /// has made while resolving — for each member of a population its
     /// repetition iterated, the player its own choice chose for that member

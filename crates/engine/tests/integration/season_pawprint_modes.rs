@@ -249,11 +249,6 @@ fn grave_sifter_still_filters_the_graveyard_by_creature_subtype() {
         WaitingFor::NamedChoice { player: P0, choice_type: ChoiceType::CreatureType { .. }, options, .. }
             if options.iter().any(|option| option == "Bear")));
     answer(&mut runner, "Bear");
-    assert!(matches!(&runner.state().waiting_for,
-        WaitingFor::EffectZoneChoice { player: P0, cards, .. } if cards.as_slice() == [bear]));
-    runner
-        .act(GameAction::SelectCards { cards: vec![bear] })
-        .unwrap();
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::NamedChoice {
@@ -264,7 +259,13 @@ fn grave_sifter_still_filters_the_graveyard_by_creature_subtype() {
     ));
     answer(&mut runner, "Giant");
     assert!(matches!(&runner.state().waiting_for,
-        WaitingFor::EffectZoneChoice { player: P1, cards, .. } if cards.as_slice() == [opponent_giant]));
+        WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if cards.as_slice() == [bear]));
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .unwrap();
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P1, cards, .. } if cards.as_slice() == [opponent_giant]));
     runner
         .act(GameAction::SelectCards {
             cards: vec![opponent_giant],

@@ -3502,6 +3502,7 @@ export type UntapStepProgress = "BeforeTurnBasedActions" | "AfterTurnBasedAction
 export interface PublicZoneChoice {
   player: PlayerId;
   chosen: { id: ObjectId; public_name: string | null } | null;
+  additional_cards?: NonNullable<PublicZoneChoice["chosen"]>[];
 }
 
 /** The paused instruction of an unless payment. Only the origin is displayed. */

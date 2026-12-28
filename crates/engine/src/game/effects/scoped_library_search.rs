@@ -146,10 +146,13 @@ fn is_plain_parent_target_delivery(delivery: &ResolvedAbility) -> bool {
 pub(crate) fn has_no_resolution_riders(ability: &ResolvedAbility) -> bool {
     ability.sub_ability.is_none()
         && ability.sub_link == SubAbilityLink::ContinuationStep
-        && has_no_resolution_riders_beyond_chain(ability)
+        && has_no_resolution_riders_beyond_chain(ability, TargetChoiceTiming::Stack)
 }
 
-pub(super) fn has_no_resolution_riders_beyond_chain(ability: &ResolvedAbility) -> bool {
+pub(super) fn has_no_resolution_riders_beyond_chain(
+    ability: &ResolvedAbility,
+    timing: TargetChoiceTiming,
+) -> bool {
     ability.else_ability.is_none()
         && ability.duration.is_none()
         && ability.condition.is_none()
@@ -158,7 +161,7 @@ pub(super) fn has_no_resolution_riders_beyond_chain(ability: &ResolvedAbility) -
         && ability.optional_for.is_none()
         && ability.optional_player.is_none()
         && ability.target_constraints.is_empty()
-        && matches!(ability.target_choice_timing, TargetChoiceTiming::Stack)
+        && ability.target_choice_timing == timing
         && ability.target_selection_mode.is_chosen()
         && ability.target_chooser.is_none()
         && ability.repeat_for.is_none()

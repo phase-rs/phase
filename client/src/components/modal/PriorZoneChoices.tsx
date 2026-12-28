@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { PublicZoneChoice } from "../../adapter/types.ts";
@@ -14,13 +15,16 @@ export function PriorZoneChoices({ choices }: { choices?: PublicZoneChoice[] }) 
     <section className="mb-3 text-sm">
       <h3 className="font-semibold">{heading}</h3>
       <ol aria-label={heading} className="list-inside list-decimal">
-        {choices.map(({ player, chosen }, index) => (
+        {choices.map(({ player, chosen, additional_cards = [] }, index) => (
           <li key={index}>
             {getPlayerDisplayName(player, viewer, "seat")} — {chosen ? (
-              <>
-                {chosen.public_name && `${chosen.public_name} · `}
-                <span>{t("priorZoneChoices.object", { id: chosen.id })}</span>
-              </>
+              [chosen, ...additional_cards].map((card, cardIndex) => (
+                <Fragment key={card.id}>
+                  {cardIndex > 0 && ", "}
+                  {card.public_name && `${card.public_name} · `}
+                  <span>{t("priorZoneChoices.object", { id: card.id })}</span>
+                </Fragment>
+              ))
             ) : t("priorZoneChoices.declined")}
           </li>
         ))}

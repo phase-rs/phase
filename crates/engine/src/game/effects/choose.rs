@@ -4,16 +4,21 @@ use rand::Rng;
 use crate::game::game_object::LinkedColor;
 use crate::game::players;
 use crate::types::ability::{
-    ChoiceType, ChoiceValue, ChosenAttribute, ChosenSubtypeKind, Effect, EffectError, EffectKind,
-    PlayerChoiceDistinctness, ResolvedAbility, SeatDirection, TargetSelectionMode,
+    CardSelectionMode, ChoiceType, ChoiceValue, ChosenAttribute, ChosenColorBy,
+    ChosenCreatureTypeBy, ChosenSubtypeKind, ControllerRef, DistributedZoneChoice, Effect,
+    EffectError, EffectKind, FilterProp, LibraryInstructionActor, LibraryShuffleMode,
+    PerPlayerScope, PlayerChoiceDistinctness, PlayerFilter, ResolvedAbility, SeatDirection,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetSelectionMode,
+    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneOwner,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, NamedChoiceSource, NamedChoiceSourceBinding, TriggerSourceContext, WaitingFor,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::mana::ManaColor;
 use crate::types::player::PlayerId;
+use crate::types::zones::{EtbTapState, Zone};
 
 /// Rank printed creature types in the chooser's registered game deck, per copy.
 /// Live objects deliberately do not participate: control, copying, face-down
@@ -870,11 +875,12 @@ pub(crate) fn choose_table_quality_team_order(state: &mut GameState, seat: Playe
 }
 
 pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&ChoiceType> {
-    use crate::types::ability::{ChosenColorBy, ChosenCreatureTypeBy, FilterProp};
-
     let Effect::Choose { choice_type, .. } = &ability.effect else {
         return None;
     };
+    if per_player_type_return(ability).is_some() {
+        return Some(choice_type);
+    }
     let consumer = ability.sub_ability.as_deref()?;
     let target = crate::types::ability::mass_all_target_filter(&consumer.effect)?;
     crate::types::ability::filter_contains_filter_prop(target, &|property| {
@@ -894,6 +900,136 @@ pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&Ch
         )
     })
     .then_some(choice_type)
+}
+
+fn per_player_type_return(ability: &ResolvedAbility) -> Option<&TargetFilter> {
+    let Effect::Choose {
+        choice_type: ChoiceType::CreatureType { options },
+        chooser: ControllerRef::You,
+        persist: true,
+        selection: TargetSelectionMode::Chosen,
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let consumer = ability.sub_ability.as_deref()?;
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Hand,
+        target,
+        up_to: true,
+        actor: LibraryInstructionActor::Controller,
+        owner_library: false,
+        library_shuffle: LibraryShuffleMode::PerObject,
+        enter_transformed: false,
+        enters_under: None,
+        enter_tapped: EtbTapState::Unspecified,
+        enters_attacking: false,
+        enter_with_counters,
+        conditional_enter_with_counters,
+        face_down_profile: None,
+        enters_modified_if: None,
+    } = &consumer.effect
+    else {
+        return None;
+    };
+    (options.is_empty()
+        && [ability, consumer].into_iter().all(|node| {
+            node.player_scope == Some(PlayerFilter::All)
+                && node.starting_with.is_none()
+                && node.targets.is_empty()
+                && node.multi_target.is_none()
+        })
+        && super::scoped_library_search::has_no_resolution_riders_beyond_chain(
+            ability,
+            TargetChoiceTiming::Stack,
+        )
+        && super::scoped_library_search::has_no_resolution_riders_beyond_chain(
+            consumer,
+            TargetChoiceTiming::Resolution,
+        )
+        && consumer.sub_ability.is_none()
+        && consumer.sub_link == SubAbilityLink::ContinuationStep
+        && enter_with_counters.is_empty()
+        && conditional_enter_with_counters.is_empty()
+        && super::choose_from_zone::is_own_graveyard_chosen_type(target))
+    .then_some(target)
+}
+
+/// CR 101.4 + CR 608.2c + CR 608.2f: Collect each seat's type, then each
+/// seat's public picks, before moving the selected cards as one event.
+pub(super) fn split_player_scope_type_return(
+    ability: &ResolvedAbility,
+) -> Option<(ResolvedAbility, Option<Box<ResolvedAbility>>)> {
+    let filter = per_player_type_return(ability)?.clone();
+    let mut named = ability.clone();
+    let mut picker = named.sub_ability.take()?;
+    named.player_scope = None;
+
+    let scope = PerPlayerScope::AllPlayers;
+    picker.player_scope = None;
+    picker.target_choice_timing = TargetChoiceTiming::Stack;
+    let mut delivery = picker.clone();
+    delivery.effect = Effect::ChangeZoneAll {
+        actor: LibraryInstructionActor::Controller,
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Hand,
+        target: TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        },
+        enters_under: None,
+        enter_tapped: EtbTapState::Unspecified,
+        enters_attacking: false,
+        enter_with_counters: Vec::new(),
+        conditional_enter_with_counters: Vec::new(),
+        face_down_profile: None,
+        library_position: None,
+        library_shuffle: LibraryShuffleMode::PerObject,
+        random_order: false,
+        host_restriction: None,
+    };
+    picker.effect = Effect::ChooseFromZone {
+        count: u32::MAX,
+        zone: Zone::Graveyard,
+        additional_zones: Vec::new(),
+        zone_owner: ZoneOwner::Each(scope),
+        filter: Some(filter),
+        chooser: ZoneChoiceChooser::Each(DistributedZoneChoice::Scope(scope)),
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        reciprocal_role: None,
+        gather_role: None,
+        up_to: true,
+        selection: CardSelectionMode::Chosen,
+        constraint: None,
+    };
+    picker.sub_ability = Some(delivery);
+    Some((named, Some(picker)))
+}
+
+/// CR 101.4b + CR 608.2c: The live named-choice chain ends at this
+/// resolution's picker. A substitute answers for the original seat.
+pub(crate) fn record_graveyard_return_type(
+    state: &mut GameState,
+    seat: PlayerId,
+    answer: &str,
+) -> bool {
+    let Some(frame) = state.active_ability_continuation_frame_mut() else {
+        return false;
+    };
+    let mut node = frame.pending.chain.as_mut();
+    while node.context.table_quality_choice_seat.is_some() {
+        let Some(next) = node.sub_ability.as_deref_mut() else {
+            return false;
+        };
+        node = next;
+    }
+    if !super::choose_from_zone::is_graveyard_type_picker(&node.effect) {
+        return false;
+    }
+    node.context
+        .graveyard_return_types
+        .push((seat, answer.to_owned()));
+    true
 }
 
 pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option<&ChoiceType>) {

@@ -12523,13 +12523,23 @@ fn source_context_from_filter<'a>(
     };
     let source_is_aura = source_is_aura_or_bestow(&lki.subtypes, &lki.keywords);
     let source_is_equipment = lki.subtypes.iter().any(|subtype| subtype == "Equipment");
-    let chosen_creature_type = lki
-        .chosen_attributes
-        .iter()
-        .find_map(|attribute| match attribute {
-            ChosenAttribute::CreatureType(value) => Some(value.clone()),
-            _ => None,
-        });
+    // CR 608.2c: a distributed graveyard pick reads the type this seat chose.
+    let chosen_creature_type = if let Some(ability) =
+        ability.filter(|ability| !ability.context.graveyard_return_types.is_empty())
+    {
+        ability
+            .context
+            .graveyard_return_types
+            .iter()
+            .find_map(|(seat, name)| (Some(*seat) == ability.scoped_player).then(|| name.clone()))
+    } else {
+        lki.chosen_attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                ChosenAttribute::CreatureType(value) => Some(value.clone()),
+                _ => None,
+            })
+    };
 
     SourceContext {
         threshold_binding: ThresholdBinding::Ability,

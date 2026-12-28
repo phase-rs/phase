@@ -4511,6 +4511,7 @@ impl AdvanceOperands for SpellContext {
             prior_player_choices: _,
             table_quality_choice_seat: _,
             table_quality_choice_team: _,
+            graveyard_return_types: _,
             object_player_assignment: _,
             pending_choice_member,
             trigger_bound_player: _,

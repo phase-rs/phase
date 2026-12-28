@@ -15,9 +15,13 @@ impl PublicZoneChoices {
     }
 
     pub(crate) fn contains_object(&self, id: ObjectId) -> bool {
-        self.0
-            .iter()
-            .any(|answer| answer.chosen.as_ref().is_some_and(|chosen| chosen.id == id))
+        self.0.iter().any(|answer| {
+            answer
+                .chosen
+                .iter()
+                .chain(&answer.additional_cards)
+                .any(|card| card.id == id)
+        })
     }
 
     pub(crate) fn answering_players(&self) -> impl Iterator<Item = PlayerId> + '_ {
@@ -37,6 +41,8 @@ impl PublicZoneChoices {
 pub struct PublicZoneChoice {
     pub player: PlayerId,
     pub chosen: Option<PublicZoneObject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_cards: Vec<PublicZoneObject>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
