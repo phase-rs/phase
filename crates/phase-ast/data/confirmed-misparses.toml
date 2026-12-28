@@ -394,7 +394,6 @@ face = [
   { key = "deathmist raptor", class = "missing_effect", clauses = ["Whenever a permanent you control is turned face up, you may return this card from your graveyard to the battlefield face up or face down."] },
   { key = "decimator beetle", class = "missing_effect", clauses = ["Whenever this creature attacks, remove a -1/-1 counter from target creature you control", "and put a -1/-1 counter on up to one target creature defending player controls."] },
   { key = "decoy gambit", class = "target_wrong", clauses = ["For each opponent, choose up to one target creature that player controls"] },
-  { key = "deep-cavern bat", class = "wrong_object", clauses = ["You may exile a nonland card from it until this creature leaves the battlefield."] },
   { key = "defensive maneuvers", class = "dropped_qualifier", clauses = ["Creatures of the creature type of your choice get +0/+4 until end of turn."] },
   { key = "defossilize", class = "wrong_object", clauses = ["That creature explores, then it explores again."] },
   { key = "delight in the hunt", class = "missing_effect", clauses = ["and prevent all damage that would be dealt to creatures you control this turn."] },
