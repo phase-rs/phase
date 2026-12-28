@@ -2858,8 +2858,8 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
     assert!(sacrifice < later_hit);
 }
 
-/// CR 614.9 + CR 120.3a + CR 810.8c: the redirected point is still Rampage's
-/// damage, and it takes the heroes' last shared life.
+/// CR 614.9 + CR 120.3a: the redirected point remains Rampage's damage.
+/// Turtle Team-Up's shared-life rule makes the heroes lose (compare CR 810.8c).
 #[test]
 fn split_rampage_damage_kills_a_hero_without_naming_a_card() {
     use engine::game::deck_loading::{create_object_from_card_face, load_horde_library};

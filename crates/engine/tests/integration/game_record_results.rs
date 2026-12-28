@@ -23,7 +23,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
 use engine::types::ability::{
-    AbilityTag, Effect, ManaProduction, QuantityModification, ReplacementDefinition, TargetRef,
+    AbilityTag, Effect, ManaProduction, PreventionAmount, QuantityModification,
+    RedirectionLifetime, ReplacementDefinition, ShieldKind, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card::PrintedCardRef;
@@ -3833,6 +3834,194 @@ fn a_whole_harms_way_redirect_names_the_attacker_for_the_lethal_hit() {
         final_blow(state, P0),
         blow("Grizzly Bears", P0, BlowCause::Damage, 2, Some(P0))
     );
+}
+
+/// CR 120.4a + CR 120.8 + CR 120.3a + CR 704.5a: under P1's Zilortha, an
+/// undamaged Yoked Ox's lethal damage is its power 0, so all 4 of Flame Spill's
+/// damage is excess and goes to P1 instead. The Ox is dealt no damage, P1 loses,
+/// and the final blow names Flame Spill for 4, taken by P1.
+#[test]
+fn whole_excess_redirect_names_the_lethal_flame_spill() {
+    let mut scenario = duel();
+    let zilortha = on_board(&mut scenario, P1, "Zilortha, Strength Incarnate");
+    let ox = on_board(&mut scenario, P1, "Yoked Ox");
+    let spill = in_hand(&mut scenario, P0, "Flame Spill");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 4);
+    assert!(
+        runner.state().pending_damage_replacements.is_empty(),
+        "reach guard: no replacement shield selects the batch; the unscheduled path runs"
+    );
+    assert_eq!(
+        runner.state().objects[&zilortha].zone,
+        Zone::Battlefield,
+        "reach guard: Zilortha is on the battlefield"
+    );
+
+    ready(&mut runner, P0, &[RED, RED, RED]);
+    let outcome = runner.cast(spill).target_object(ox).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::GameOver { .. }),
+        "reach guard: the damage resolved to the loss, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert!(
+        !outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt { target: TargetRef::Object(object), .. } if *object == ox
+        )),
+        "CR 120.8: the Ox is dealt no damage: {:?}",
+        outcome.events()
+    );
+    assert!(
+        state
+            .damage_dealt_this_turn
+            .iter()
+            .all(|record| record.target != TargetRef::Object(ox)),
+        "CR 120.8: the Ox has no damage record"
+    );
+    assert_eq!(state.objects[&ox].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&ox].damage_marked(Reader::Outside), 0);
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, spill, P1), [4]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Flame Spill", P0, BlowCause::Damage, 4, Some(P1))
+    );
+}
+
+/// The same three-card witness with P0's Harm's Way shield active on Zilortha:
+/// the unspent finite redirect makes Flame Spill take the scheduled batch path,
+/// though it cannot match Flame Spill's source or P1 as recipient. The whole
+/// redirect still names Flame Spill for 4, taken by P1.
+#[test]
+fn scheduled_whole_excess_redirect_names_the_lethal_flame_spill() {
+    let mut scenario = duel();
+    let zilortha = on_board(&mut scenario, P1, "Zilortha, Strength Incarnate");
+    let ox = on_board(&mut scenario, P1, "Yoked Ox");
+    let harms_way = in_hand(&mut scenario, P0, "Harm's Way");
+    let spill = in_hand(&mut scenario, P0, "Flame Spill");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 4);
+    ready(&mut runner, P0, &[WHITE]);
+    let cast = runner.cast(harms_way).target_player(P1).commit().resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = cast.final_waiting_for()
+    else {
+        panic!(
+            "reach guard: Harm's Way asks for its source, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P0, "P0 chooses the source of its own redirection");
+    assert!(
+        options.contains(&zilortha),
+        "Zilortha is a legal redirection source: {options:?}"
+    );
+    runner
+        .act(GameAction::ChooseDamageSource { source: zilortha })
+        .expect("P0 selects Zilortha for Harm's Way");
+    assert!(
+        runner.state().stack.is_empty(),
+        "reach guard: Harm's Way resolves"
+    );
+    assert_eq!(
+        runner.state().objects[&harms_way].zone,
+        Zone::Graveyard,
+        "reach guard: Harm's Way is in the graveyard"
+    );
+    assert!(
+        runner
+            .state()
+            .pending_damage_replacements
+            .iter()
+            .any(|shield| {
+                !shield.is_consumed
+                    && matches!(
+                        shield.shield_kind,
+                        ShieldKind::Redirection {
+                            amount: PreventionAmount::Next(2),
+                            lifetime: RedirectionLifetime::OneOpportunity,
+                            ..
+                        }
+                    )
+            }),
+        "reach guard: an unspent finite redirect selects the batch scheduler"
+    );
+
+    ready(&mut runner, P0, &[RED, RED, RED]);
+    let outcome = runner.cast(spill).target_object(ox).resolve();
+    assert!(
+        matches!(outcome.final_waiting_for(), WaitingFor::GameOver { .. }),
+        "reach guard: the damage resolved to the loss, got {:?}",
+        outcome.final_waiting_for()
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert!(
+        !outcome.events().iter().any(|event| matches!(
+            event,
+            GameEvent::DamageDealt { target: TargetRef::Object(object), .. } if *object == ox
+        )),
+        "CR 120.8: the Ox is dealt no damage: {:?}",
+        outcome.events()
+    );
+    assert!(
+        state
+            .damage_dealt_this_turn
+            .iter()
+            .all(|record| record.target != TargetRef::Object(ox)),
+        "CR 120.8: the Ox has no damage record"
+    );
+    assert_eq!(state.objects[&ox].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&ox].damage_marked(Reader::Outside), 0);
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, spill, P1), [4]);
+    assert_eq!(
+        final_blow(state, P1),
+        blow("Flame Spill", P0, BlowCause::Damage, 4, Some(P1))
+    );
+}
+
+/// CR 120.4a: a true excess split deals the lethal portion to the creature and
+/// the remainder to its controller. The split stays unnamed; only a whole
+/// redirect to one controller is one named leg.
+#[test]
+fn true_excess_split_does_not_name_the_final_blow() {
+    let mut scenario = duel();
+    on_board(&mut scenario, P1, "Zilortha, Strength Incarnate");
+    let bears = on_board(&mut scenario, P1, "Grizzly Bears");
+    let spill = in_hand(&mut scenario, P0, "Flame Spill");
+    let mut runner = scenario.build();
+    set_life(&mut runner, &[P1], 2);
+    cast_at(
+        &mut runner,
+        P0,
+        spill,
+        &[RED, RED, RED],
+        TargetRef::Object(bears),
+    );
+    assert_over(&runner, false);
+    let state = runner.state();
+    assert!(
+        state
+            .damage_dealt_this_turn
+            .iter()
+            .any(|hit| hit.target == TargetRef::Object(bears) && hit.amount == 2),
+        "CR 120.4a: the creature takes its lethal 2"
+    );
+    let left = departed_player(state, P1);
+    assert_eq!(left.reasons, BTreeSet::from([LossReason::LifeTotal]));
+    assert_eq!(left.life, Some(0));
+    assert_eq!(hit_amounts(state, spill, P1), [2]);
+    assert_eq!(final_blow(state, P1), None);
 }
 
 /// A spell that takes a player from above the limit to it names its damage; an earlier spell is

@@ -807,10 +807,33 @@ fn apply_damage_to_target_naming(
 
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => {
-            let dealer = attribution.dealer(state, &event, ctx.controller);
-            Ok(apply_damage_after_replacement_with_dealer(
-                state, ctx, &event, is_combat, dealer, events,
-            ))
+            let excess_to_player = ctx.excess_recipient.is_some()
+                && matches!(
+                    &event,
+                    ProposedEvent::Damage {
+                        target: TargetRef::Object(_),
+                        ..
+                    }
+                );
+            if excess_to_player {
+                // The creature leg has no player-target dealer; hand the fresh
+                // attribution to the whole redirect's player leg instead.
+                let _ = attribution.dealer(state, &event, ctx.controller);
+                Ok(apply_damage_after_replacement_with_redirect(
+                    state,
+                    ctx,
+                    &event,
+                    is_combat,
+                    None,
+                    Some(attribution),
+                    events,
+                ))
+            } else {
+                let dealer = attribution.dealer(state, &event, ctx.controller);
+                Ok(apply_damage_after_replacement_with_dealer(
+                    state, ctx, &event, is_combat, dealer, events,
+                ))
+            }
         }
         ReplacementResult::Prevented => {
             // CR 615.5: A prevention effect's additional effect (e.g.
@@ -1004,6 +1027,20 @@ pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
     event: &ProposedEvent,
     is_combat: bool,
     dealer: Option<DamageNoteDealer<'_>>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
+    apply_damage_after_replacement_with_redirect(state, ctx, event, is_combat, dealer, None, events)
+}
+
+/// [`apply_damage_after_replacement_with_dealer`], plus the fresh attribution
+/// an unscheduled whole excess redirect hands to its player leg.
+fn apply_damage_after_replacement_with_redirect(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    redirect_attribution: Option<&mut FanoutAttribution>,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
     let ProposedEvent::Damage {
@@ -1379,11 +1416,19 @@ pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // Only a whole redirect keeps the fresh naming attribution: a true
+                // split stays unnamed and conservative.
+                let naming = if primary_amount == 0 {
+                    redirect_attribution
+                } else {
+                    None
+                };
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    naming,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -2960,11 +3005,13 @@ pub(crate) fn wither_infect_post_counter_core(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // The post-counter tail stays unnamed.
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    None,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -5170,10 +5217,13 @@ fn perform_damage_rider_sacrifices(
 
 /// CR 120.4a–b: partition original damage before proposing either leg for
 /// replacement. Both legs keep the source snapshot and go through the same batch.
+/// Returns the scheduler's split (any overflow gathers committed delivery and
+/// lifelink) and the display attribution's split (a residual or pooled delivery;
+/// a whole redirect to one controller is a single whole leg).
 fn partition_original_damage(
     state: &GameState,
     portions: &mut Vec<(DamageContext, TargetRef, u32)>,
-) -> DamageBatchSplit {
+) -> (DamageBatchSplit, DamageBatchSplit) {
     let allocations: Vec<_> = portions
         .iter()
         .enumerate()
@@ -5216,8 +5266,10 @@ fn partition_original_damage(
         context.excess_recipient = None;
     }
     if allocations.is_empty() {
-        return DamageBatchSplit::Intact;
+        return (DamageBatchSplit::Intact, DamageBatchSplit::Intact);
     }
+    let original_count = portions.len();
+    let single_overflow = allocations.len() == 1;
     for (index, primary, overflow, controller) in allocations {
         let (context, _, amount) = &mut portions[index];
         *amount = primary;
@@ -5227,7 +5279,15 @@ fn partition_original_damage(
         };
         portions.push((context, TargetRef::Player(controller), overflow));
     }
-    DamageBatchSplit::Split
+    let original_delivery = portions[..original_count]
+        .iter()
+        .any(|(_, _, amount)| *amount > 0);
+    let display = if single_overflow && !original_delivery {
+        DamageBatchSplit::Intact
+    } else {
+        DamageBatchSplit::Split
+    };
+    (DamageBatchSplit::Split, display)
 }
 
 /// CR 615.12: a freshly started damage instruction needs one owner for any additional
@@ -5284,11 +5344,15 @@ pub(crate) fn run_object_damage_batch(
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let partition = partition_original_damage(state, &mut portions);
+    let (partition, display_partition) = partition_original_damage(state, &mut portions);
     if partition == DamageBatchSplit::Split {
         schedule.split = DamageBatchSplit::Split;
-        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
-            ledger.damage_partition = partition;
+        if let Some(ledger) = state
+            .damage_batch_ledger
+            .as_mut()
+            .filter(|_| display_partition == DamageBatchSplit::Split)
+        {
+            ledger.damage_partition = DamageBatchSplit::Split;
         }
     }
     let portions = portions
@@ -5428,18 +5492,30 @@ fn deliver_legacy_excess(
     context: DamageContext,
     target: PlayerId,
     amount: u32,
+    attribution: Option<&mut FanoutAttribution>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ExcessLifelinkHandoff, EffectError> {
     if !replacement::damage_may_split(state) {
-        return apply_damage_to_target(
-            state,
-            &context,
-            TargetRef::Player(target),
-            amount,
-            false,
-            events,
-        )
-        .map(|damage| match damage {
+        let result = match attribution {
+            Some(attribution) => apply_damage_to_target_naming(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                attribution,
+                events,
+            ),
+            None => apply_damage_to_target(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                events,
+            ),
+        };
+        return result.map(|damage| match damage {
             DamageResult::Applied(0) => ExcessLifelinkHandoff::NoDamage,
             DamageResult::Applied(_) => ExcessLifelinkHandoff::Delivered,
             DamageResult::NeedsChoice => ExcessLifelinkHandoff::Paused,

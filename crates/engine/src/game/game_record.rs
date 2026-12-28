@@ -540,7 +540,7 @@ fn joined(earlier: &NotedSource, later: NotedSource) -> NotedSource {
     }
 }
 
-/// CR 704.3: discard the loss notes after a completed loss check.
+/// Clear the display notes once the loss check settles and play continues.
 pub(super) fn forget_loss_notes(state: &mut GameState) {
     let notes = state.loss_notes.get().as_ref();
     if notes.is_none_or(|kept| **kept != LossNotes::default()) {
