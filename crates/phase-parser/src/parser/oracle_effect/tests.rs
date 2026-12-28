@@ -60611,7 +60611,7 @@ fn targeted_player_chooses_own_permanent_to_return() {
     }
 }
 
-/// CR 701.24c + CR 400.3: "each … they control" after an announced player is
+/// CR 701.24d + CR 400.3: "each … they control" after an announced player is
 /// that player's population, moved to its owners' libraries.
 /// No printed card has this exact text; the nearest is Teferi, Temporal Pilgrim's −12.
 #[test]
@@ -60645,7 +60645,7 @@ fn announced_player_shuffles_their_population_into_owners_libraries() {
     ));
 }
 
-/// CR 701.24c + CR 400.6: "each card not put onto the battlefield this way" is
+/// CR 701.24d + CR 400.6: "each card not put onto the battlefield this way" is
 /// a partial looked-at population. It must not widen to a battlefield-wide
 /// ChangeZoneAll; the clause fails closed.
 #[test]
