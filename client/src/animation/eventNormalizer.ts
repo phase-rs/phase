@@ -94,6 +94,8 @@ const NON_VISUAL_EVENTS = new Set([
   // The attachment moves on the board once the update commits (AttachLayer).
   "Attached",
   "Unattached",
+  // PermanentCard paints this on the committed tile, not as a queued beat.
+  "ControllerChanged",
 ]);
 
 /** Skipped events that nevertheless keep what follows out of the beats before them. */
