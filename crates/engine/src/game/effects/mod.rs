@@ -42767,14 +42767,7 @@ fn evaluate_condition_for_reader(
         // `matches_target_filter_on_cost_paid_reference` for why only the
         // keyword set is refreshed.
         AbilityCondition::CostPaidObjectMatchesFilter { filter } => {
-            if let Some(snapshot) = &ability.cost_paid_object {
-                crate::game::filter::matches_target_filter_on_cost_paid_reference(
-                    state,
-                    snapshot,
-                    filter,
-                    &crate::game::filter::FilterContext::from_ability(ability),
-                )
-            } else if let Some(snapshot) = &ability.sacrificed_object {
+            if let Some(snapshot) = &ability.sacrificed_object {
                 // CR 608.2i: Check the subtype at sacrifice, even after another move.
                 crate::game::filter::matches_target_filter_on_lki_snapshot_for_incarnation(
                     state,
@@ -42783,6 +42776,13 @@ fn evaluate_condition_for_reader(
                     filter,
                     &crate::game::filter::FilterContext::from_ability(ability),
                     snapshot.incarnation,
+                )
+            } else if let Some(snapshot) = &ability.cost_paid_object {
+                crate::game::filter::matches_target_filter_on_cost_paid_reference(
+                    state,
+                    snapshot,
+                    filter,
+                    &crate::game::filter::FilterContext::from_ability(ability),
                 )
             } else {
                 controller_sacrificed_matching_this_way(state, ability, filter)

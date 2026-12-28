@@ -516,6 +516,51 @@ fn tip_the_scales_uses_boosted_toughness_on_a_separate_targetless_trigger() {
 }
 
 #[test]
+fn tip_the_scales_reads_the_resolution_sacrifice_over_casualty() {
+    let mut s = scenario();
+    let spell = card(&mut s, P0, "Tip the Scales", Zone::Hand);
+    let anhelo = card(&mut s, P0, "Anhelo, the Painter", Zone::Battlefield);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let stifle = card(&mut s, P1, "Stifle", Zone::Hand);
+    let wall = card(&mut s, P1, "Wall of Stone", Zone::Battlefield);
+    fund(&mut s, &[ManaType::Black; 3]);
+    s.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+    );
+    let mut r = s.build();
+
+    // CR 702.153a: counter the copy trigger after paying casualty.
+    r.cast(spell)
+        .accept_optional()
+        .sacrifice_with(&[bears])
+        .commit();
+    priority(&r, 2);
+    assert_eq!(r.state().objects[&bears].zone, Zone::Graveyard);
+    let casualty = r.state().stack.back().unwrap().id;
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(stifle).target_object(casualty).commit();
+    priority(&r, 3);
+    pass(&mut r);
+    priority(&r, 1);
+    assert_eq!(r.state().stack.back().unwrap().source_id, spell);
+    pass(&mut r);
+    priority(&r, 1);
+    assert_eq!(r.state().objects[&anhelo].zone, Zone::Graveyard);
+    assert_eq!(top(&r).cost_paid_object.as_ref().unwrap().object_id, bears);
+    assert_eq!(
+        top(&r).sacrificed_object.as_ref().unwrap().object_id,
+        anhelo
+    );
+
+    // CR 603.12 + CR 608.2i: the reflexive uses Anhelo's toughness.
+    pass(&mut r);
+    priority(&r, 0);
+    assert_eq!(r.state().objects[&wall].power(Reader::Outside), Some(-3));
+    assert_eq!(r.state().objects[&wall].toughness(Reader::Outside), Some(5));
+}
+
+#[test]
 fn deadly_brew_only_returns_a_card_when_its_controller_sacrifices() {
     for own in [false, true] {
         let mut s = scenario();

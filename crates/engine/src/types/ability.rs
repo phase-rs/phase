@@ -7496,11 +7496,11 @@ impl ResolvedAbility {
         }
     }
 
-    /// CR 608.2i: A payment takes precedence over an effect sacrifice.
-    pub(crate) fn cost_or_sacrificed_object(&self) -> Option<&CostPaidObjectSnapshot> {
-        self.cost_paid_object
+    /// CR 608.2i: A reflexive reads its own sacrifice before any inherited payment.
+    pub(crate) fn sacrificed_or_cost_paid_object(&self) -> Option<&CostPaidObjectSnapshot> {
+        self.sacrificed_object
             .as_ref()
-            .or(self.sacrificed_object.as_ref())
+            .or(self.cost_paid_object.as_ref())
     }
 
     /// CR 701.47c + CR 608.2c: Stamp the Army chosen by an amass instruction
