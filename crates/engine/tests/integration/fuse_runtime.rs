@@ -211,8 +211,8 @@ fn hand_fuse_normal_right_casts_only_entering_with_preexisting_graveyard_creatur
     outcome.assert_zone(&[breaking], Zone::Graveyard);
 }
 
-/// Regression for PR #3687 review: spell//spell split cards with Fuse must keep
-/// the `CastingVariant::Fuse` prompt — not the Life // Death ModalFaceChoice path.
+/// Regression for PR #3687 review: spell//spell split cards with Fuse cast from hand
+/// must keep the `CastingVariant::Fuse` prompt — not the Life // Death ModalFaceChoice path.
 #[test]
 fn fuse_split_card_uses_casting_variant_choice_not_modal_face_choice() {
     let db = load_db().expect("fuse runtime coverage requires the real card database");
@@ -242,7 +242,7 @@ fn fuse_split_card_uses_casting_variant_choice_not_modal_face_choice() {
             runner.state().waiting_for,
             WaitingFor::ModalFaceChoice { .. }
         ),
-        "Fuse split cards must not use ModalFaceChoice; got {:?}",
+        "Fuse split cards in hand must not use ModalFaceChoice; got {:?}",
         runner.state().waiting_for
     );
 }
@@ -477,8 +477,12 @@ fn outside_hand_fuse_other_permissions_offer_the_second_half() {
             missing.push(source);
             continue;
         }
+        // With this mana the fused spell could be paid for, as the hand control in the
+        // flashback test shows.
+        for unit in pool_units(&[ManaType::Colorless, ManaType::Red]) {
+            let _ = runner.state_mut().add_mana_to_pool(P0, unit);
+        }
         announce_half_choice(&mut runner, action, wear);
-        // The hand control in the flashback test shows this card can offer fuse.
         assert!(
             !current_casting_variant_choice_options(runner.state(), P0, wear)
                 .iter()
