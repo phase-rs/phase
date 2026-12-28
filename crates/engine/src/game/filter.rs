@@ -268,6 +268,9 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         // Structurally board-population dependent.
         FilterProp::MostPrevalentCreatureTypeIn { .. }
         | FilterProp::NameMatchesAnyPermanent { .. } => true,
+        // CR 404.2: another card entering or leaving the pile changes which one
+        // is topmost.
+        FilterProp::TopmostInGraveyard { .. } => true,
         // Membership depends on the names of every battlefield permanent matched
         // by the inner filter ("with a different name than each X you control"),
         // so any entry/exit of a matching permanent can flip membership for a
@@ -379,7 +382,7 @@ fn filter_prop_uses_object_population(prop: &FilterProp) -> bool {
         // CR 700.2: modality reads the object's own printed characteristic, not
         // the board population.
         | FilterProp::Modal
-        // CR 722.3d: the prepare-spell marker is the candidate's own designation.
+        // CR 723.3d: the prepare-spell marker is the candidate's own designation.
         | FilterProp::PrepareSpell
         | FilterProp::NotColor { .. }
         | FilterProp::NotSupertype { .. }
@@ -1006,6 +1009,9 @@ fn filter_prop_characteristic_reads_at(
         // `ControllerRef` (mirrors `Owned`/`ProtectorMatches` above) — layer 2
         // can move the referenced player's board.
         | FilterProp::AttachedTo { to: AttachmentReferent::Player { .. } } => CharacteristicKinds::CONTROLLER,
+        // CR 404.2: which card is topmost depends on the types of the cards
+        // above it.
+        FilterProp::TopmostInGraveyard { .. } => CharacteristicKinds::CARD_TYPES,
         // CR 702.95e: a pair breaks when either half changes controller (layer 2,
         // CR 613.1b) or stops being a creature (layer 4, CR 613.1d), so the
         // unpaired verdict reads both kinds.
@@ -1082,7 +1088,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::HasSingleTarget
         | FilterProp::Modal
-        // CR 722.3d: zone plus the prepare-spell marker; neither is layer-writable.
+        // CR 723.3d: zone plus the prepare-spell marker; neither is layer-writable.
         | FilterProp::PrepareSpell
         | FilterProp::FaceDown
         | FilterProp::Transformed
@@ -1218,6 +1224,9 @@ fn entered_object_perturbs_filter_prop(
         // CR 701.15b: An entering printed source can goad a pre-existing
         // creature; conservatively refresh the live designation query.
         FilterProp::Goaded => true,
+        // CR 404.2: another card entering or leaving the pile changes which one
+        // is topmost.
+        FilterProp::TopmostInGraveyard { .. } => true,
         // The entered object's name joins the comparison set, so any entry
         // matching the inner filter changes the "different name than each X"
         // membership for pre-existing objects. No inner filter ⇒ conservatively
@@ -1327,7 +1336,7 @@ fn entered_object_perturbs_filter_prop(
         // CR 700.2: modality is candidate-local (the object's own printed
         // characteristic), so a board entry cannot perturb it.
         | FilterProp::Modal
-        // CR 722.3d: the prepare-spell marker is candidate-local as well.
+        // CR 723.3d: the prepare-spell marker is candidate-local as well.
         | FilterProp::PrepareSpell
         | FilterProp::NotColor { .. }
         | FilterProp::NotSupertype { .. }
@@ -3428,6 +3437,7 @@ fn filter_prop_contains_input(
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
             | FilterProp::CastThisTurn { .. }
@@ -4249,6 +4259,7 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -4914,6 +4925,7 @@ fn absent_search_property_truth(prop: &FilterProp) -> Option<bool> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { .. }
@@ -5447,7 +5459,7 @@ pub(crate) fn matches_target_filter_on_entry_observation(
                 observation.identity.expected_zone,
             );
             view.overlay_source_projection(observation);
-            // CR 701.27g + CR 400.7: a skeleton has no stored face and no modal flag, so its raw
+            // CR 701.27h + CR 400.7: a skeleton has no stored face and no modal flag, so its raw
             // `transformed` is the only orientation the authority can read; it carries the
             // latched answer, as `matches_target_filter_on_event_snapshot` reconstructs
             // `EventObjectSnapshot.transformed`. The live-clone view keeps the raw record beside
@@ -6597,14 +6609,14 @@ pub fn reset_battlefield_entry_projection_builds() {
 #[cfg(any(test, feature = "test-support"))]
 pub use crate::game::exile_links::{link_store_work, reset_link_store_work, LinkStoreWork};
 
-/// CR 712.14 + CR 712.14a: the face a double-faced entrant has up as it is put onto the battlefield.
+/// CR 712.11 + CR 712.11a: the face a double-faced entrant has up as it is put onto the battlefield.
 /// Engine-internal: the entry event and `BattlefieldEntrantProjection::new` keep their
 /// `enter_transformed` flag, converted once here (`EntryFace::from_enter_transformed`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryFace {
-    /// CR 712.14: front face up, the default.
+    /// CR 712.11: front face up, the default.
     Front,
-    /// CR 712.14a: put onto the battlefield "transformed": back face up.
+    /// CR 712.11a: put onto the battlefield "transformed": back face up.
     Back,
 }
 
@@ -6667,9 +6679,9 @@ impl BattlefieldEntrantProjection {
     /// `None` when the entrant can't be projected: it does not resolve through
     /// `GameState::entering_or_live_object`, it is a liminal entry, or the scratch
     /// placement leaves it off the battlefield (CR 614.1d / CR 400.4a / CR 111.8 /
-    /// CR 712.14a refusals inside `zones::move_to_zone_with_entry_flags`). The caller then
+    /// CR 712.11a refusals inside `zones::move_to_zone_with_entry_flags`). The caller then
     /// keeps today's pre-move read. With `enter_transformed`, the scratch entrant
-    /// is turned to its back face after placement (CR 712.14a), as the real
+    /// is turned to its back face after placement (CR 712.11a), as the real
     /// delivery does.
     ///
     /// Known gaps: an effect-carried entry gate does not install a with-entry
@@ -6709,7 +6721,7 @@ impl BattlefieldEntrantProjection {
     /// down, as-enters choices, enter as a copy, CR 616.1; counters and the tapped status the event
     /// carries are not staged, a known gap: no printed external entry replacement reads P/T or tapped
     /// status), turned back
-    /// face up when it enters transformed (CR 712.14a), the carried effect installed on it, and the
+    /// face up when it enters transformed (CR 712.11a), the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
     /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
@@ -6903,7 +6915,7 @@ impl BattlefieldEntrantProjection {
             staging.enter_as_copy,
             &mut events,
         );
-        // CR 712.14a: a transformed entry is turned back face up after placement, as delivery does.
+        // CR 712.11a: a transformed entry is turned back face up after placement, as delivery does.
         match staging.face {
             EntryFace::Back => {
                 let placed = scratch.objects.get(&entrant)?;
@@ -7996,6 +8008,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
         | FilterProp::CastFromZone { zone: _ }
@@ -8644,9 +8657,9 @@ pub(crate) fn source_incarnation_matches_filter(
     })
 }
 
-/// CR 400.7 + CR 730.2d: token status for an LKI-snapshot read, bound to the
+/// CR 400.7 + CR 731.2d: token status for an LKI-snapshot read, bound to the
 /// SAME incarnation the snapshot was selected for. A merged permanent's token
-/// status is set by its topmost component (CR 730.2d), which can differ from
+/// status is set by its topmost component (CR 731.2d), which can differ from
 /// the status the same storage id carried at an earlier departure: reading the
 /// LATEST departure row would let a later token-topped pile answer for an
 /// earlier non-token incarnation's trigger recheck (CR 400.7: an object that
@@ -8790,7 +8803,7 @@ fn matches_target_filter_on_lki_snapshot_with_incarnation(
         // CR 701.60b: Carry suspected status from the LKI snapshot so
         // `FilterProp::Suspected` reads the cost-paid look-back value.
         is_suspected: lki.is_suspected,
-        // CR 722.3a + CR 608.2h: Carry the exit-time prepared designation so
+        // CR 723.3a + CR 608.2h: Carry the exit-time prepared designation so
         // `FilterProp::Prepared` reads last known information for a departed
         // source's intervening-if recheck (CR 603.4).
         was_prepared: lki.was_prepared,
@@ -9727,7 +9740,7 @@ fn filter_inner_for_object(
             } else {
                 Some(*id)
             };
-            // CR 730.3c + CR 400.7: a reader that can find the new object a merged
+            // CR 731.3c + CR 400.7: a reader that can find the new object a merged
             // permanent became finds all of its components, so a component split at
             // a member's recorded battlefield departure is in the set too.
             set_id.is_some_and(|sid| {
@@ -9773,7 +9786,7 @@ fn filter_inner_for_object(
             };
             let in_set = resolved.is_some_and(|(set_id, set)| {
                 if !set.contains(&object_id) {
-                    // CR 730.3c + CR 400.7 + CR 608.2c + CR 614.6: a component of a
+                    // CR 731.3c + CR 400.7 + CR 608.2c + CR 614.6: a component of a
                     // merged permanent the producer moved is found with it, and
                     // inherits its member's producer action (D4); the inner filter
                     // below still applies to it as to any member.
@@ -9990,7 +10003,7 @@ fn filter_inner_for_object(
         // CR 709.4a + CR 709.3b + CR 709.4d: use the object's names in
         // its current zone. A spell being announced can still be stored
         // in hand, so protection checks use source_has_chosen_name instead.
-        // CR 712.8a: a double-faced card in hand has only its front name.
+        // CR 712.6a: a double-faced card in hand has only its front name.
         TargetFilter::HasChosenName => {
             let source_ctx = source_context_from_filter(
                 state,
@@ -11426,6 +11439,7 @@ pub(super) fn filter_reads_pt(filter: &TargetFilter) -> bool {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -11954,7 +11968,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // CR 107.3 + CR 202.1: The snapshot captured whether the printed mana
         // cost contained an `{X}` shard at cast time.
         FilterProp::HasXInManaCost => record.has_x_in_cost,
-        // CR 715.2a + CR 715.2b: A spell-cast snapshot preserves the
+        // CR 716.2a + CR 716.2b: A spell-cast snapshot preserves the
         // Adventure alternative-characteristics fact after the spell leaves
         // the stack; this is distinct from casting the Adventure face.
         FilterProp::HasAdventure => record.has_adventure,
@@ -12022,7 +12036,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // SpellCastRecord carries no modal field — conservative gap (CR 700.2
         // evaluated on the live stack object, not the snapshot).
         FilterProp::Modal => false,
-        // CR 722.3d: the record captured the spell's prepare-spell designation
+        // CR 723.3d: the record captured the spell's prepare-spell designation
         // as it became cast (CR 601.2i), so the positive answer and its
         // `FilterProp::Not` / `TargetFilter::Not` inversion are both exact.
         FilterProp::PrepareSpell => record.prepared_copy_source.is_some(),
@@ -12030,6 +12044,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // CR 607 (by analogy): the controller's per-player anchor label is a
         // live-game read, not a cast-time snapshot property — fail closed.
         FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -13793,7 +13808,7 @@ fn matches_filter_prop(
         // CR 702.143c-d: Foretold is a designation of a card in exile, tracked
         // directly on the object. It is not equivalent to `KeywordKind::Foretell`.
         FilterProp::Foretold => obj.foretold,
-        // CR 715.2: A card has an Adventure when its stored alternate face is
+        // CR 716.2: A card has an Adventure when its stored alternate face is
         // an Adventure face; the front face is normally a permanent card.
         FilterProp::HasAdventure => obj.back_face.as_ref().is_some_and(|face| {
             face.layout_kind == Some(crate::types::card::LayoutKind::Adventure)
@@ -13873,7 +13888,7 @@ fn matches_filter_prop(
             let controller_pid = controller
                 .as_ref()
                 .and_then(|controller| source_controller_ref_player(state, source, controller));
-            // CR 730.2: iterate `state.battlefield` — the authoritative list of
+            // CR 731.2: iterate `state.battlefield` — the authoritative list of
             // INDEPENDENT permanents — so an absorbed merge component (zone is
             // Battlefield but it is not a member of this list) is never counted
             // as a separate permanent. This also avoids an O(n) per-object
@@ -13926,6 +13941,19 @@ fn matches_filter_prop(
             })
         }
         FilterProp::InZone { zone } => obj.zone == *zone,
+        // CR 404.2: the graveyard is one ordered pile, stored bottom to top, so
+        // the topmost match is the last one. CR 108.2b + CR 707.10: tokens aren't cards, and
+        // neither a token nor a copy of a card stands in for one.
+        FilterProp::TopmostInGraveyard { among } => {
+            state.graveyard_of(obj.owner).iter().rev().find(|id| {
+                state.objects.get(id).is_some_and(|card| {
+                    card.is_represented_by_a_card()
+                        && among
+                            .iter()
+                            .all(|tf| type_filter_matches(tf, card, &state.all_creature_types))
+                })
+            }) == Some(&object_id)
+        }
         FilterProp::Owned { controller } => owned_axis_admits(state, source, controller, obj.owner),
         // CR 303.4 + CR 301.5f: `EnchantedBy` is source-relative when the
         // source is an Aura ("enchanted creature gets +1/+1"). When the source
@@ -14111,7 +14139,7 @@ fn matches_filter_prop(
             } else {
                 Some(*id)
             };
-            // CR 730.3c + CR 400.7: components of a merged permanent the producer
+            // CR 731.3c + CR 400.7: components of a merged permanent the producer
             // moved are found with it (see the `TargetFilter::TrackedSet` arm).
             resolved.is_some_and(|sid| {
                 state
@@ -14271,7 +14299,7 @@ fn matches_filter_prop(
         ),
         // CR 701.60b: Match creatures with the suspected designation.
         FilterProp::Suspected => obj.is_suspected,
-        // CR 722.3a: Match permanents with the prepared designation.
+        // CR 723.3a: Match permanents with the prepared designation.
         FilterProp::Prepared => obj.prepared.is_some(),
         // CR 702.112b: Match permanents with the renowned designation.
         FilterProp::Renowned => obj.is_renowned,
@@ -14532,18 +14560,18 @@ fn matches_filter_prop(
         // from the static printed characteristic populated at object creation,
         // available at SpellCast-trigger match time (Riku, of Many Paths).
         FilterProp::Modal => obj.modal.is_some(),
-        // CR 722.3c + CR 722.3d: a spell cast as a prepare spell, or a copy of
+        // CR 723.3c + CR 723.3d: a spell cast as a prepare spell, or a copy of
         // one, carries the `prepared_copy_source` marker on the stack. The zone
         // conjunct is load-bearing: the linked copy waiting in exile carries the
         // same marker and is not a spell (CR 112.1; a copy of a spell is a spell
-        // only on the stack, CR 112.1a). The CR 722.3a permanent designation
+        // only on the stack, CR 112.1a). The CR 723.3a permanent designation
         // (`obj.prepared`) is deliberately not read. Cast-history and live
         // cast-candidate filters read the same marker from the record captured by
         // `restrictions::spell_cast_record_for` (`spell_record_matches_property`).
         FilterProp::PrepareSpell => obj.zone == Zone::Stack && obj.prepared_copy_source.is_some(),
         // CR 707.2: Match face-down permanents on the battlefield.
         FilterProp::FaceDown => obj.face_down,
-        // CR 701.27g: Match transformed permanents ("a double-faced permanent on the
+        // CR 701.27h: Match transformed permanents ("a double-faced permanent on the
         // battlefield with its back face up"), read through the one authority.
         FilterProp::Transformed => crate::game::transform::is_transformed_permanent(obj),
         // CR 115.9c: a stack entry with exactly one different chosen target that matches;
@@ -14813,6 +14841,8 @@ fn zone_change_record_matches_property(
         // prove attachment legality against a referenced target.
         FilterProp::CanEnchant { .. } => false,
         FilterProp::CouldBeTargetedByTriggeringSpell => false,
+        // CR 404.2: a zone-change snapshot carries no position in the pile.
+        FilterProp::TopmostInGraveyard { .. } => false,
         // CR 205.4a: Supertype membership as of the zone change.
         FilterProp::HasSupertype { value } => record.supertypes.contains(value),
         FilterProp::NotSupertype { value } => !record.supertypes.contains(value),
@@ -15367,7 +15397,7 @@ fn zone_change_record_matches_property(
         // was suspected" reads the cost-paid LKI, taken before the sacrifice
         // zone-change reset the flag).
         FilterProp::Suspected => record.is_suspected,
-        // CR 722.3a + CR 608.2h: Prepared status as of the zone change,
+        // CR 723.3a + CR 608.2h: Prepared status as of the zone change,
         // snapshotted onto the record. A departed source's "isn't prepared"
         // intervening-if recheck (CR 603.4) reads the exit-time value —
         // a preparation after triggering but before departure suppresses the
@@ -15385,7 +15415,7 @@ fn zone_change_record_matches_property(
         // ZoneChangeRecord carries no modal field — conservative gap (CR 700.2
         // evaluated on the live stack object, not the snapshot).
         | FilterProp::Modal
-        // CR 722.3d: ZoneChangeRecord carries no prepare marker, so this arm fails
+        // CR 723.3d: ZoneChangeRecord carries no prepare marker, so this arm fails
         // closed. Producer boundary: `FilterProp::PrepareSpell` is produced only by
         // `parse_spell_designation_adjective`, which is private to
         // `oracle_trigger.rs` and called only while building `TriggerMode::SpellCast`
@@ -15730,7 +15760,7 @@ fn shared_quality_values(
     }
 }
 
-/// CR 202.3d + CR 709.4b + CR 712.8a: Off-stack mana value of a bare `CardFace`,
+/// CR 202.3d + CR 709.4b + CR 712.6a: Off-stack mana value of a bare `CardFace`,
 /// honoring the combined split-card / front-face override when present.
 pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
     face.metadata
@@ -15738,7 +15768,7 @@ pub(crate) fn face_effective_mana_value(face: &CardFace) -> u32 {
         .unwrap_or_else(|| face.mana_cost.mana_value())
 }
 
-/// CR 109.3 + CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.8a + CR 208.1 + CR 702.73a:
+/// CR 109.3 + CR 201.2 + CR 202.3d + CR 709.4b + CR 709.4c + CR 712.6a + CR 208.1 + CR 702.73a:
 /// Shared-quality extractor for a bare `CardFace` (sideboard, revealed companion,
 /// or opened booster pack card outside the game). Delegates directly to the
 /// single `shared_quality_values` authority so all 10 `SharedQuality` variants
@@ -15790,7 +15820,7 @@ pub(crate) fn face_shared_quality_values(
             | crate::types::ability::PtValue::Quantity(_) => 0,
         })
     };
-    // CR 709.4a + CR 712.8a: A split card off the stack has the names of both
+    // CR 709.4a + CR 712.6a: A split card off the stack has the names of both
     // halves (`off_stack_names`); a DFC/flip/adventure reads its front face's name.
     let names: smallvec::SmallVec<[&str; 2]> = if !face.metadata.off_stack_names.is_empty() {
         face.metadata
@@ -16678,7 +16708,7 @@ pub(crate) fn single_target_count(filter: &TargetFilter) -> Option<SingleTargetC
 ///
 /// CR 702.26b: phased-out permanents are excluded by `matches_target_filter`'s
 /// own entry gate (`filter_inner`, filter.rs:4131-4140) — no extra gate here.
-/// CR 730.2 note: iterate `state.battlefield`, the authoritative list of
+/// CR 731.2 note: iterate `state.battlefield`, the authoritative list of
 /// INDEPENDENT permanents, so an absorbed merge component is not counted
 /// separately. This is also the convention `FilterProp::NameMatchesAnyPermanent`
 /// (filter.rs:6952-6954) already follows.
@@ -17925,6 +17955,51 @@ mod tests {
         TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature))
     }
 
+    /// CR 404.2 + CR 108.2b: the topmost match is ranked per owner, over cards
+    /// only, among the listed types.
+    #[test]
+    fn topmost_in_graveyard_ranks_cards_of_one_owner_among_types() {
+        let mut state = setup();
+        let mut card = |owner: PlayerId, zone: Zone, name: &str, core_type: CoreType| {
+            let id = create_object(&mut state, CardId(900), owner, name.to_string(), zone);
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types = vec![core_type];
+            obj.base_card_types = obj.card_types.clone();
+            id
+        };
+        let p0 = PlayerId(0);
+        let grave = Zone::Graveyard;
+        let bears = card(p0, grave, "Grizzly Bears", CoreType::Creature);
+        let giant = card(p0, grave, "Hill Giant", CoreType::Creature);
+        let wastes = card(p0, grave, "Wastes", CoreType::Land);
+        let token = card(p0, grave, "Saproling", CoreType::Creature);
+        let copy = card(p0, grave, "Grizzly Bears", CoreType::Creature);
+        let theirs = card(PlayerId(1), grave, "Hill Giant", CoreType::Creature);
+        let outside = card(p0, Zone::Battlefield, "Hill Giant", CoreType::Creature);
+        state.objects.get_mut(&token).unwrap().is_token = true;
+        state.objects.get_mut(&copy).unwrap().is_copy = true;
+
+        let topmost = |among: Vec<TypeFilter>| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: among.clone(),
+                controller: None,
+                properties: vec![FilterProp::TopmostInGraveyard { among }],
+            })
+        };
+        let matching = |filter: &TargetFilter| -> Vec<ObjectId> {
+            [bears, giant, wastes, token, copy, theirs, outside]
+                .into_iter()
+                .filter(|&id| matches_target_filter(&state, id, filter, outside))
+                .collect()
+        };
+
+        assert_eq!(
+            matching(&topmost(vec![TypeFilter::Creature])),
+            vec![giant, theirs]
+        );
+        assert_eq!(matching(&topmost(vec![])), vec![wastes, theirs]);
+    }
+
     fn march_board() -> GameState {
         let mut scenario = crate::game::scenario::GameScenario::new();
         scenario.add_enchantment_from_oracle(
@@ -18637,7 +18712,7 @@ mod tests {
         );
     }
 
-    /// CR 614.12 + CR 712.14a + CR 400.4a (V-P6): the projection applies (a)
+    /// CR 614.12 + CR 712.11a + CR 400.4a (V-P6): the projection applies (a)
     /// another permanent's continuous effect, (b) the entrant's own static that
     /// would apply on the battlefield, (c) a transformed entry's back face; it
     /// declines (c′) a single-faced card entering transformed and (d) an
@@ -18705,7 +18780,7 @@ mod tests {
             BattlefieldEntrantProjection::new(&state, dfc, None, true)
                 .expect("a DFC can enter transformed")
                 .matches(&creature_filter(), &ctx),
-            "entering transformed reads the back face (CR 712.14a)"
+            "entering transformed reads the back face (CR 712.11a)"
         );
         assert!(
             !BattlefieldEntrantProjection::new(&state, dfc, None, false)
@@ -18714,7 +18789,7 @@ mod tests {
             "entering front face up reads the front face"
         );
 
-        // (c′) A single-faced card can't enter transformed (CR 712.14a): no projection.
+        // (c′) A single-faced card can't enter transformed (CR 712.11a): no projection.
         let single = graveyard_card(&mut state, "Single Face", &[CoreType::Artifact]);
         assert!(BattlefieldEntrantProjection::new(&state, single, None, true).is_none());
         // Reach guard: the same card entering normally is projectable.
@@ -22231,7 +22306,7 @@ mod tests {
         assert!(matches_target_filter(&state, id, &filter, id));
     }
 
-    // CR 701.27g: `Transformed` matches only permanents whose back face is up.
+    // CR 701.27h: `Transformed` matches only permanents whose back face is up.
     #[test]
     fn transformed_property_matches_only_transformed() {
         use crate::types::card::LayoutKind;
@@ -22251,7 +22326,7 @@ mod tests {
             "a non-transformed permanent must not match"
         );
 
-        // CR 701.27g: the filter reads `transform::is_transformed_permanent`. Each object
+        // CR 701.27h: the filter reads `transform::is_transformed_permanent`. Each object
         // below stores an other face; the modal ones stand in for Valentin, Dean of the Vein
         // cast as Lisette, Dean of the Root (and then Moonmisted), the Room for Mirror Room
         // cast as Fractured Realm, the mutated one for Gemrazer mutated under a transformed
@@ -22276,12 +22351,12 @@ mod tests {
         let modal_back = with_stash(&mut state, "Lisette", LayoutKind::Modal, false, true);
         assert!(
             matches_target_filter(&state, modal_back, &filter, modal_back),
-            "CR 701.27g + CR 712.11b: a modal double-faced card back face up must match"
+            "CR 701.27h + CR 712.8b: a modal double-faced card back face up must match"
         );
         let both_flags = with_stash(&mut state, "Valentin", LayoutKind::Modal, true, true);
         assert!(
             !matches_target_filter(&state, both_flags, &filter, both_flags),
-            "CR 701.27g: a front-face-up permanent with both flags must not match"
+            "CR 701.27h: a front-face-up permanent with both flags must not match"
         );
         let room = with_stash(
             &mut state,
@@ -22308,11 +22383,11 @@ mod tests {
             Some(crate::game::game_object::MergeKind::Mutate);
         assert!(
             !matches_target_filter(&state, merged, &filter, merged),
-            "CR 701.27g + CR 730.2i: a merged permanent must not match"
+            "CR 701.27h + CR 731.2i: a merged permanent must not match"
         );
     }
 
-    /// CR 701.27g: an event snapshot carries the authority's answer, which its skeleton
+    /// CR 701.27h: an event snapshot carries the authority's answer, which its skeleton
     /// reconstruction (`matches_target_filter_on_event_snapshot`) reads back. Synthetic: no
     /// printed card filters a connive subject or any other event snapshot on "transformed";
     /// the nearest printed reader of the property is Mutagen Connoisseur ("This creature gets
@@ -30402,7 +30477,7 @@ mod tests {
         ));
     }
 
-    /// CR 715.2a: A spell-cast snapshot must preserve the distinction between
+    /// CR 716.2a: A spell-cast snapshot must preserve the distinction between
     /// a creature spell with an Adventure and an ordinary creature spell.
     #[test]
     fn spell_record_adventure_property_matches_snapshot() {
@@ -32351,7 +32426,7 @@ mod tests {
         )
     }
 
-    /// CR 722.3c + CR 722.3d: `PrepareSpell` matches only a Stack-zone object
+    /// CR 723.3c + CR 723.3d: `PrepareSpell` matches only a Stack-zone object
     /// carrying the prepare-spell marker. Each negative is paired with the
     /// positive asserted first in the same test.
     #[test]
@@ -32371,7 +32446,7 @@ mod tests {
             "a marked stack spell is a spell cast as a prepare spell"
         );
 
-        // CR 722.3c: the linked copy waiting in exile carries the marker but is
+        // CR 723.3c: the linked copy waiting in exile carries the marker but is
         // not a spell (CR 112.1).
         let exile_copy = add_object_in(&mut state, "Linked Exile Copy", Zone::Exile);
         {
@@ -32384,7 +32459,7 @@ mod tests {
         let plain_spell = add_object_in(&mut state, "Plain Spell", Zone::Stack);
         assert!(!matches_target_filter(&state, plain_spell, &filter, source));
 
-        // CR 722.3a: the permanent designation is not the spell-side reading.
+        // CR 723.3a: the permanent designation is not the spell-side reading.
         let prepared_permanent = add_creature(&mut state, PlayerId(0), "Prepared Permanent");
         state.objects.get_mut(&prepared_permanent).unwrap().prepared =
             Some(crate::game::game_object::PreparedState);
@@ -32679,6 +32754,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::NonToken
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
             | FilterProp::CastFromZone { .. }
@@ -35420,7 +35496,7 @@ mod entry_observation_tests {
         ));
     }
 
-    /// CR 701.27g + CR 400.7: the enters-observer view of a departed entrant reads the
+    /// CR 701.27h + CR 400.7: the enters-observer view of a departed entrant reads the
     /// "transformed permanent" answer latched at its observation; the live-clone view keeps the
     /// raw face record beside the live stash and modal flag. Synthetic: no printed enters
     /// observer filters on "transformed"; the shapes stand in for Valentin, Dean of the Vein cast

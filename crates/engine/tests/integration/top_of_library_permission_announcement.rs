@@ -358,7 +358,7 @@ fn equal_terms_permissions_collapse() {
     assert_eq!(runner.life(P0), 20);
 }
 
-/// T6 — CR 715.3 + CR 601.2b + CR 611.3d: Bonecrusher Giant on top of the
+/// T6 — CR 716.3 + CR 601.2b + CR 611.3d: Bonecrusher Giant on top of the
 /// library under Thundermane Dragon and Citadel: choosing the creature face
 /// reaches the permission menu, and electing Thundermane pays {2}{R} and
 /// grants haste.
@@ -534,7 +534,7 @@ fn unlimited_permission_is_offered_first() {
     );
 }
 
-/// T12 — CR 715.3 + CR 601.3: Bonecrusher Giant in hand is not admitted by
+/// T12 — CR 716.3 + CR 601.3: Bonecrusher Giant in hand is not admitted by
 /// either library permission, so its creature face is cast for {2}{R} with no
 /// permission menu and no haste.
 #[test]

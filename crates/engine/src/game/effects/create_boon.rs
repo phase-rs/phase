@@ -108,7 +108,7 @@ pub fn resolve(
         .find(|(player, _)| *player == noting_player)
         .map(|(_, noted)| *noted);
 
-    // CR 701.27f + CR 400.7: same creation-time generation/incarnation
+    // CR 701.27g + CR 400.7: same creation-time generation/incarnation
     // capture as `delayed_trigger::resolve`.
     let source = state
         .objects

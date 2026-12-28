@@ -818,7 +818,7 @@ pub(crate) fn prepare_effective_search(
             .get(&candidate.object_id)
             .is_some_and(|object| object.zone == Zone::Graveyard)
     });
-    // CR 723.1a + CR 723.5: choose the newest applicable player-control effect
+    // CR 724.1a + CR 724.5: choose the newest applicable player-control effect
     // before exposing hidden information, then use the same snapshotted
     // controller for both audience and decision authority.
     let effective_library_owner = searched_library.then_some(searched_zone_owner);
